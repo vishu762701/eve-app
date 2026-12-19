@@ -56,6 +56,56 @@ public class EveStorage extends BaseController {
     public static final String KV_BANNER_INSTALLATION_ID = "banner_installation_id_v1";
     public static final String KV_BANNER_CAP_STATE = "banner_cap_state_v1";
     public static final String KV_EXAM_EDITOR_DRAFT_PREFIX = "exam_editor_draft_v1_";
+    public static final String KV_PENDING_SUBMIT_PREFIX = "pending_submit_v1_";
+
+    public void savePendingSubmit(@Nullable String attemptKey, @Nullable String jsonPayload) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return;
+        String cleanKey = KV_PENDING_SUBMIT_PREFIX + attemptKey.trim();
+        if (jsonPayload == null || jsonPayload.trim().isEmpty()) {
+            deleteKvCache(cleanKey);
+        } else {
+            // Never stores answer keys; only student's selected picks, timings, and idempotency key.
+            saveKvCache(cleanKey, jsonPayload, true);
+        }
+    }
+
+    @NonNull
+    public String loadPendingSubmit(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return "";
+        return loadKvCache(KV_PENDING_SUBMIT_PREFIX + attemptKey.trim());
+    }
+
+    public void clearPendingSubmit(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return;
+        deleteKvCache(KV_PENDING_SUBMIT_PREFIX + attemptKey.trim());
+    }
+
+    @NonNull
+    public Map<String, String> listPendingSubmits() {
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return Collections.emptyMap();
+            try {
+                List<String[]> rows = driver.queryRows(
+                        "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { KV_PENDING_SUBMIT_PREFIX + "%" },
+                        c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                Map<String, String> out = new LinkedHashMap<>();
+                for (String[] row : rows) {
+                    if (row != null && row.length == 2 && row[0] != null && row[1] != null && !row[1].trim().isEmpty()) {
+                        String attemptKey = row[0].startsWith(KV_PENDING_SUBMIT_PREFIX)
+                                ? row[0].substring(KV_PENDING_SUBMIT_PREFIX.length())
+                                : row[0];
+                        out.put(attemptKey, row[1]);
+                    }
+                }
+                return out;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "listPendingSubmits failed", t);
+                return Collections.emptyMap();
+            }
+        }
+    }
 
     public void saveExamEditorDraft(@Nullable String draftKey, @Nullable String jsonPayload) {
         String key = (draftKey == null || draftKey.trim().isEmpty()) ? "new" : draftKey.trim();

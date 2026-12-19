@@ -648,6 +648,7 @@ public class EveExamTestsFragment extends BaseFragment {
         super.onResume();
         applyCleanTheme();
         autoSync.onResume();
+        EveExamRepository.getInstance().flushPendingSubmits(null);
         if (examBannerCarousel != null) {
             refreshExamBanners(false);
             examBannerCarousel.onResumeCarousel();

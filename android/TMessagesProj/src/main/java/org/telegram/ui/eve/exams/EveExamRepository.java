@@ -1069,8 +1069,16 @@ public final class EveExamRepository {
             payload.put("category", category != null ? category : "General");
             payload.put("displayName", displayName);
             payload.put("clientAttemptId", clientAttemptId != null ? clientAttemptId : "");
+            payload.put("sessionInstanceId", clientAttemptId != null ? clientAttemptId : "");
             payload.put("answers", answersPayload != null ? answersPayload : new JSONArray());
+            // Durable offline-safe queue: persist BEFORE network POST, clear ONLY after server 200 confirmation.
+            if (attemptKey != null && !attemptKey.trim().isEmpty()) {
+                storage().savePendingSubmit(attemptKey.trim(), payload.toString());
+            }
             JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
+            if (attemptKey != null && !attemptKey.trim().isEmpty()) {
+                storage().clearPendingSubmit(attemptKey.trim());
+            }
             parsedMemoryCache.remove("leaderboard_overall");
             storage().invalidateLeaderboard("overall");
             if (attemptKey != null && !attemptKey.trim().isEmpty()) {
@@ -2766,6 +2774,15 @@ public final class EveExamRepository {
         String wrongText = mr != null ? firstNonEmpty(mr, "wrongPenaltyText", "") : "0";
         String blankText = mr != null ? firstNonEmpty(mr, "blankPenaltyText", "") : "0";
         boolean lbEnabled = !data.has("leaderboardEnabled") || data.optBoolean("leaderboardEnabled", true);
+        int peerCount = data.optInt("peerCount", 0);
+        boolean percentileReady = data.optBoolean("percentileReady", false);
+        Double percentile = null;
+        if (percentileReady && data.has("percentile") && !data.isNull("percentile")) {
+            double pct = data.optDouble("percentile", Double.NaN);
+            if (!Double.isNaN(pct) && !Double.isInfinite(pct)) {
+                percentile = pct;
+            }
+        }
         return new EveExamModels.AttemptResult(
                 attemptId,
                 firstNonEmpty(data, "examId", "").isEmpty() ? (fallbackExamId != null ? fallbackExamId : "") : data.optString("examId", ""),
@@ -2793,7 +2810,10 @@ public final class EveExamRepository {
                 mpq,
                 wrongText,
                 blankText,
-                lbEnabled
+                lbEnabled,
+                percentile,
+                peerCount,
+                percentileReady && percentile != null
         );
     }
 
@@ -3466,5 +3486,178 @@ public final class EveExamRepository {
             ));
         }
         return list;
+    }
+
+    // ---- Pack 9B: Mistake Notebook, Mastery & Durable Pending-Submit Flush ----
+
+    public void loadMistakeNotebook(
+            @Nullable String examId,
+            @Nullable String topic,
+            boolean includeMastered,
+            @NonNull ApiCallback<EveExamModels.MistakeNotebookData> callback) {
+        withFreshToken(callback, token -> {
+            StringBuilder url = new StringBuilder("/api/attempts/mistakes?limit=200&filter=all");
+            if (includeMastered) {
+                url.append("&includeMastered=1");
+            }
+            if (examId != null && !examId.trim().isEmpty()) {
+                url.append("&examId=").append(android.net.Uri.encode(examId.trim()));
+            }
+            if (topic != null && !topic.trim().isEmpty()) {
+                url.append("&topic=").append(android.net.Uri.encode(topic.trim()));
+            }
+            JSONObject root = backendClient.getJsonRoot(url.toString(), token);
+            JSONArray dataArr = root != null ? root.optJSONArray("data") : null;
+            List<EveExamModels.MistakeItem> items = parseMistakeItems(dataArr);
+            List<EveExamModels.MistakeFacetExam> exams = new ArrayList<>();
+            JSONArray examsArr = root != null ? root.optJSONArray("exams") : null;
+            if (examsArr != null) {
+                for (int i = 0; i < examsArr.length(); i++) {
+                    JSONObject eo = examsArr.optJSONObject(i);
+                    if (eo == null) continue;
+                    exams.add(new EveExamModels.MistakeFacetExam(
+                            cleanOptString(eo, "examId", ""),
+                            cleanOptString(eo, "examName", "Exam"),
+                            eo.optInt("count", 0)));
+                }
+            }
+            List<EveExamModels.MistakeFacetTopic> topics = new ArrayList<>();
+            JSONArray topicsArr = root != null ? root.optJSONArray("topics") : null;
+            if (topicsArr != null) {
+                for (int i = 0; i < topicsArr.length(); i++) {
+                    JSONObject to = topicsArr.optJSONObject(i);
+                    if (to == null) continue;
+                    String tl = cleanOptString(to, "topic", "");
+                    if (!tl.isEmpty()) {
+                        topics.add(new EveExamModels.MistakeFacetTopic(tl, to.optInt("count", 0)));
+                    }
+                }
+            }
+            int totalMistakes = root != null ? root.optInt("totalMistakes", items.size()) : items.size();
+            int masteredCount = root != null ? root.optInt("masteredCount", 0) : 0;
+            EveExamModels.MistakeNotebookData result = new EveExamModels.MistakeNotebookData(
+                    items, totalMistakes, masteredCount, exams, topics);
+            postComplete(callback, result, "");
+        });
+    }
+
+    public static List<EveExamModels.MistakeItem> parseMistakeItems(@Nullable JSONArray arr) {
+        List<EveExamModels.MistakeItem> list = new ArrayList<>();
+        if (arr == null) return list;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            list.add(new EveExamModels.MistakeItem(
+                    cleanOptString(o, "questionId", ""),
+                    cleanOptString(o, "examId", ""),
+                    cleanOptString(o, "examName", ""),
+                    cleanOptString(o, "topic", ""),
+                    cleanOptString(o, "questionText", ""),
+                    cleanOptString(o, "questionTextHi", ""),
+                    cleanOptString(o, "selected", ""),
+                    cleanOptString(o, "selectedText", ""),
+                    cleanOptString(o, "selectedTextHi", ""),
+                    cleanOptString(o, "correct", ""),
+                    cleanOptString(o, "correctText", ""),
+                    cleanOptString(o, "correctTextHi", ""),
+                    cleanOptString(o, "explanation", ""),
+                    cleanOptString(o, "explanationHi", ""),
+                    o.optBoolean("explanationsLocked", false),
+                    cleanOptString(o, "optionA", ""),
+                    cleanOptString(o, "optionB", ""),
+                    cleanOptString(o, "optionC", ""),
+                    cleanOptString(o, "optionD", ""),
+                    cleanOptString(o, "optionAHi", ""),
+                    cleanOptString(o, "optionBHi", ""),
+                    cleanOptString(o, "optionCHi", ""),
+                    cleanOptString(o, "optionDHi", ""),
+                    o.optInt("timesMissed", 1),
+                    o.optBoolean("mastered", false),
+                    o.optLong("timestamp", 0L)));
+        }
+        return list;
+    }
+
+    public void setMistakesMastered(
+            @NonNull List<String> questionIds,
+            boolean mastered,
+            @NonNull String source,
+            @Nullable ApiCallback<Boolean> callback) {
+        if (questionIds.isEmpty()) {
+            if (callback != null) {
+                postComplete(callback, Boolean.TRUE, "");
+            }
+            return;
+        }
+        ApiCallback<Boolean> safeCb = callback != null ? callback : (ok, err) -> {};
+        withFreshToken(safeCb, token -> {
+            JSONArray idsArr = new JSONArray();
+            for (String qId : questionIds) {
+                if (qId != null && !qId.trim().isEmpty()) {
+                    idsArr.put(qId.trim());
+                }
+            }
+            if (idsArr.length() == 0) {
+                postComplete(safeCb, Boolean.TRUE, "");
+                return;
+            }
+            JSONObject payload = new JSONObject();
+            payload.put("questionIds", idsArr);
+            payload.put("mastered", mastered);
+            payload.put("source", "manual".equals(source) ? "manual" : "drill");
+            backendClient.postJsonRoot("/api/attempts/mistakes/master", token, payload);
+            postComplete(safeCb, Boolean.TRUE, "");
+        });
+    }
+
+    public boolean hasPendingSubmit(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return false;
+        return !storage().loadPendingSubmit(attemptKey.trim()).trim().isEmpty();
+    }
+
+    public int getPendingSubmitCount() {
+        return storage().listPendingSubmits().size();
+    }
+
+    public void flushPendingSubmits(@Nullable ApiCallback<Integer> callback) {
+        Map<String, String> pending = storage().listPendingSubmits();
+        if (pending.isEmpty()) {
+            if (callback != null) {
+                postComplete(callback, 0, "");
+            }
+            return;
+        }
+        ApiCallback<Integer> safeCb = callback != null ? callback : (count, err) -> {};
+        withFreshToken(safeCb, token -> {
+            int flushed = 0;
+            for (Map.Entry<String, String> entry : pending.entrySet()) {
+                String aKey = entry.getKey();
+                String rawJson = entry.getValue();
+                if (aKey == null || rawJson == null || rawJson.trim().isEmpty()) continue;
+                try {
+                    JSONObject payload = new JSONObject(rawJson);
+                    JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
+                    JSONObject rawData = root != null ? root.optJSONObject("data") : null;
+                    // Clear durable pending submit ONLY after confirmed server 200 response.
+                    storage().clearPendingSubmit(aKey);
+                    EveExamModels.AttemptResult parsed = parseAttemptResult(
+                            rawData,
+                            aKey,
+                            payload.optString("examName", "Mock Test"),
+                            payload.optString("category", "General"),
+                            payload.optString("displayName", "Student"));
+                    if (parsed != null) {
+                        recentSubmittedAttempts.put(aKey, parsed);
+                        storage().upsertAttempt(parsed, rawData);
+                        storage().clearSyncVersion();
+                        markSessionCleared(aKey);
+                    }
+                    flushed++;
+                } catch (Throwable ignored) {
+                    // Keep pending payload intact for next retry cycle.
+                }
+            }
+            postComplete(safeCb, flushed, "");
+        });
     }
 }

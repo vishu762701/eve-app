@@ -20,6 +20,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -77,6 +78,8 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int FILTER_CORRECT = 1;
     private static final int FILTER_WRONG = 2;
     private static final int FILTER_SKIPPED = 3;
+    private static final int FILTER_FAST_WRONG = 4;
+    private static final int FILTER_SLOW_CORRECT = 5;
 
     private static final int MENU_TOGGLE_LANG = 1;
     private static final int MENU_MORE = 2;
@@ -88,6 +91,9 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int ID_STANDING_SECTION = 120;
     private static final int ID_CUTOFF_VERDICT = 130;
     private static final int ID_ANALYTICS_SECTION = 140;
+    private static final int ID_TOPIC_ACCURACY_CARD = 142;
+    private static final int ID_TIME_INSIGHTS_CARD = 143;
+    private static final int ID_REATTEMPT_WRONG_CARD = 144;
     private static final int ID_WEAK_TOPIC_PRACTICE = 145;
 
     private static final int ID_REVIEW_PALETTE = 200;
@@ -201,6 +207,8 @@ public class EveTestResultFragment extends BaseFragment {
     private boolean preferHindi = safeIsHindiSelected();
     private int currentTab = TAB_OVERVIEW;
     private int currentFilter = FILTER_ALL;
+    private String topicFilter = "";
+    private boolean loadingReattemptDrill = false;
     private int focusedReviewIndex = 0;
     private String selectedCutoffCategory = resolveInitialCategory();
     private String rankText = "";
@@ -817,6 +825,60 @@ public class EveTestResultFragment extends BaseFragment {
             }
         }));
 
+        // 5B. Pack 9B: Inline Topic-Wise Accuracy Card (weakest-to-strongest, tap jumps to Review filtered by topic)
+        final List<EveResultDetailFragment.TopicBreakdown> topicBreakdowns =
+                EveResultDetailFragment.buildTopicBreakdowns(result.answers);
+        if (!topicBreakdowns.isEmpty()) {
+            final List<EveResultDetailFragment.TopicBreakdown> sortedTopics = new ArrayList<>(topicBreakdowns);
+            Collections.sort(sortedTopics, (a, b) -> Integer.compare(a.accuracyPercent, b.accuracyPercent));
+            items.add(UItem.asShadow(null));
+            items.add(ResultCardFactory.of(ID_TOPIC_ACCURACY_CARD, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    bindTopicAccuracyCard(root, rp, sortedTopics, topic -> jumpToReviewWithTopic(topic));
+                }
+
+                @Override
+                public String key() {
+                    return "ov_topics_" + sortedTopics.size() + "_" + result.correct + "_" + result.wrong;
+                }
+            }));
+        }
+
+        // 5C. Pack 9B: Time-Per-Question Insights Card (only when real measured timing data exists)
+        final TimeInsights timeInsights = classifyTimeInsights(result.answers, result.timeTakenSeconds);
+        if (timeInsights.hasTimingData) {
+            items.add(UItem.asShadow(null));
+            items.add(ResultCardFactory.of(ID_TIME_INSIGHTS_CARD, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    bindTimeInsightsCard(root, rp, timeInsights, filterId -> jumpToReviewWithFilter(filterId));
+                }
+
+                @Override
+                public String key() {
+                    return "ov_time_" + timeInsights.fastWrongCount + "_" + timeInsights.slowCorrectCount + "_" + timeInsights.skippedCount;
+                }
+            }));
+        }
+
+        // 5D. Pack 9B: 1-Tap Re-Attempt Wrong & Skipped Only (Mistake Drill Mode)
+        final int wrongAndSkippedCount = result.wrong + result.unattempted;
+        if (wrongAndSkippedCount > 0) {
+            items.add(UItem.asShadow(null));
+            items.add(ResultCardFactory.of(ID_REATTEMPT_WRONG_CARD, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    bindReattemptWrongCard(root, rp, wrongAndSkippedCount, loadingReattemptDrill, v -> startWrongAndSkippedDrill());
+                }
+
+                @Override
+                public String key() {
+                    return "ov_reattempt_" + wrongAndSkippedCount + "_" + loadingReattemptDrill;
+                }
+            }));
+        }
+
         // 6. 1-Tap Weak-Topic Practice Loop
         final WeakTopicPracticeTarget weakTarget = findWeakestPracticeTarget(result, examTests);
         if (weakTarget != null && weakTarget.test != null) {
@@ -915,33 +977,47 @@ public class EveTestResultFragment extends BaseFragment {
                     preferHindi ? "Solution Language: Hindi (Tap for EN)" : "Solution Language: English (Tap for HI)"));
         }
 
+        final int avgSecondsPerQ = (!answers.isEmpty() && result.timeTakenSeconds > 0)
+                ? Math.max(1, Math.round(result.timeTakenSeconds / (float) answers.size()))
+                : computeAverageQuestionTime(answers);
+        final TimeInsights reviewTimeInsights = classifyTimeInsights(answers, result.timeTakenSeconds);
+
         items.add(ResultCardFactory.of(ID_REVIEW_FILTERS, new CardBinder() {
             @Override
             public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
-                bindFilterRowCard(root, rp, result, currentFilter, filterId -> {
+                bindFilterRowCard(root, rp, result, reviewTimeInsights, currentFilter, topicFilter, filterId -> {
                     currentFilter = filterId;
+                    if (filterId == FILTER_ALL) {
+                        topicFilter = "";
+                    }
+                    updateList();
+                }, () -> {
+                    topicFilter = "";
                     updateList();
                 });
             }
 
             @Override
             public String key() {
-                return "rev_filter_" + currentFilter + "_" + result.correct + "_" + result.wrong + "_" + result.unattempted;
+                return "rev_filter_" + currentFilter + "_" + topicFilter + "_" + reviewTimeInsights.hasTimingData
+                        + "_" + reviewTimeInsights.fastWrongCount + "_" + reviewTimeInsights.slowCorrectCount
+                        + "_" + result.correct + "_" + result.wrong + "_" + result.unattempted;
             }
         }));
-
-        final int avgSecondsPerQ = (!answers.isEmpty() && result.timeTakenSeconds > 0)
-                ? Math.max(1, Math.round(result.timeTakenSeconds / (float) answers.size()))
-                : computeAverageQuestionTime(answers);
 
         int addedCount = 0;
         for (int i = 0; i < answers.size(); i++) {
             final int qIndex = i;
             final EveExamModels.AttemptAnswerReview ans = answers.get(i);
             if (ans == null) continue;
+            if (!TextUtils.isEmpty(topicFilter) && !topicFilter.equalsIgnoreCase(ans.topic != null ? ans.topic.trim() : "")) {
+                continue;
+            }
             if (currentFilter == FILTER_CORRECT && !ans.isCorrect()) continue;
             if (currentFilter == FILTER_WRONG && (ans.isUnattempted() || ans.isCorrect())) continue;
             if (currentFilter == FILTER_SKIPPED && !ans.isUnattempted()) continue;
+            if (currentFilter == FILTER_FAST_WRONG && !reviewTimeInsights.isFastWrong(ans)) continue;
+            if (currentFilter == FILTER_SLOW_CORRECT && !reviewTimeInsights.isSlowCorrect(ans)) continue;
             addedCount++;
             final String expKey = !TextUtils.isEmpty(ans.questionId) ? ans.questionId : ("q_" + i);
             final boolean expExpanded = expandedExplanations.contains(expKey);
@@ -1366,9 +1442,18 @@ public class EveTestResultFragment extends BaseFragment {
             rankVal = "Unavailable";
         }
 
-        String pctVal = (stats != null && stats.myPercentile != null)
-                ? String.format(Locale.US, "%.1f%%ile", stats.myPercentile)
-                : "\u2014";
+        String pctVal;
+        if (r.percentileReady && r.percentile != null && r.peerCount >= 10) {
+            double topPct = Math.max(0.1, Math.round((100.0 - r.percentile) * 10.0) / 10.0);
+            pctVal = String.format(Locale.US, "Top %.1f%% \u2022 %.1fth Percentile (%d students)",
+                    topPct, r.percentile, r.peerCount);
+        } else if (stats != null && stats.myPercentile != null && stats.participants >= 10) {
+            double topPct = Math.max(0.1, Math.round((100.0 - stats.myPercentile) * 10.0) / 10.0);
+            pctVal = String.format(Locale.US, "Top %.1f%% \u2022 %.1fth Percentile (%d students)",
+                    topPct, stats.myPercentile, stats.participants);
+        } else {
+            pctVal = "Early attempt \u2022 Percentile unlocks at 10+ students";
+        }
 
         String batchVal = (stats != null && stats.participants > 0)
                 ? ("Top: " + formatScore(stats.topperScore) + " \u2022 Avg: " + formatScore(stats.averageScore))
@@ -1604,14 +1689,345 @@ public class EveTestResultFragment extends BaseFragment {
         row.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
     }
 
+    public static final class TimeInsights {
+        public final boolean hasTimingData;
+        public final double avgSeconds;
+        public final double fastWrongThreshold;
+        public final double slowCorrectThreshold;
+        public final int fastWrongCount;
+        public final int slowCorrectCount;
+        public final int skippedCount;
+
+        public TimeInsights(
+                boolean hasTimingData,
+                double avgSeconds,
+                double fastWrongThreshold,
+                double slowCorrectThreshold,
+                int fastWrongCount,
+                int slowCorrectCount,
+                int skippedCount) {
+            this.hasTimingData = hasTimingData;
+            this.avgSeconds = avgSeconds;
+            this.fastWrongThreshold = fastWrongThreshold;
+            this.slowCorrectThreshold = slowCorrectThreshold;
+            this.fastWrongCount = fastWrongCount;
+            this.slowCorrectCount = slowCorrectCount;
+            this.skippedCount = skippedCount;
+        }
+
+        public boolean isFastWrong(@Nullable EveExamModels.AttemptAnswerReview ans) {
+            return hasTimingData && ans != null && !ans.isUnattempted() && !ans.isCorrect()
+                    && ans.timeTakenSeconds > 0 && ans.timeTakenSeconds < fastWrongThreshold;
+        }
+
+        public boolean isSlowCorrect(@Nullable EveExamModels.AttemptAnswerReview ans) {
+            return hasTimingData && ans != null && ans.isCorrect()
+                    && ans.timeTakenSeconds > slowCorrectThreshold;
+        }
+    }
+
+    public static TimeInsights classifyTimeInsights(
+            @Nullable List<EveExamModels.AttemptAnswerReview> answers,
+            int totalTimeSeconds) {
+        if (answers == null || answers.isEmpty()) {
+            return new TimeInsights(false, 0, 15, 60, 0, 0, 0);
+        }
+        int timedCount = 0;
+        long timedSum = 0;
+        int skipped = 0;
+        for (EveExamModels.AttemptAnswerReview a : answers) {
+            if (a == null) continue;
+            if (a.isUnattempted()) skipped++;
+            if (a.timeTakenSeconds > 0) {
+                timedCount++;
+                timedSum += a.timeTakenSeconds;
+            }
+        }
+        if (timedCount == 0) {
+            return new TimeInsights(false, 0, 15, 60, 0, 0, skipped);
+        }
+        double avg = timedSum / (double) timedCount;
+        if (avg <= 0 && totalTimeSeconds > 0) {
+            avg = totalTimeSeconds / (double) Math.max(1, answers.size());
+        }
+        double fastThresh = Math.min(15.0, 0.5 * avg);
+        double slowThresh = Math.max(60.0, 1.8 * avg);
+        int fastWrong = 0;
+        int slowCorrect = 0;
+        for (EveExamModels.AttemptAnswerReview a : answers) {
+            if (a == null) continue;
+            if (!a.isUnattempted() && !a.isCorrect() && a.timeTakenSeconds > 0 && a.timeTakenSeconds < fastThresh) {
+                fastWrong++;
+            } else if (a.isCorrect() && a.timeTakenSeconds > slowThresh) {
+                slowCorrect++;
+            }
+        }
+        return new TimeInsights(true, avg, fastThresh, slowThresh, fastWrong, slowCorrect, skipped);
+    }
+
+    private void jumpToReviewWithFilter(int filterId) {
+        currentTab = TAB_REVIEW;
+        currentFilter = filterId;
+        topicFilter = "";
+        if (pinnedTabs != null) {
+            pinnedTabs.selectTab(TAB_REVIEW, true);
+        }
+        updateList();
+        if (listView != null) {
+            listView.scrollToPosition(0);
+        }
+    }
+
+    private void jumpToReviewWithTopic(@NonNull String topic) {
+        currentTab = TAB_REVIEW;
+        currentFilter = FILTER_ALL;
+        topicFilter = topic.trim();
+        if (pinnedTabs != null) {
+            pinnedTabs.selectTab(TAB_REVIEW, true);
+        }
+        updateList();
+        if (listView != null) {
+            listView.scrollToPosition(0);
+        }
+    }
+
+    private void startWrongAndSkippedDrill() {
+        if (destroyed || loadingReattemptDrill || result == null || result.answers == null) return;
+        final Set<String> targetIds = new HashSet<>();
+        for (EveExamModels.AttemptAnswerReview a : result.answers) {
+            if (a != null && !a.isCorrect() && !TextUtils.isEmpty(a.questionId)) {
+                targetIds.add(a.questionId.trim());
+            }
+        }
+        if (targetIds.isEmpty()) {
+            return;
+        }
+        loadingReattemptDrill = true;
+        updateList();
+        String baseExamId = result.examId != null ? result.examId : "";
+        int sep = baseExamId.indexOf("__");
+        if (sep > 0) baseExamId = baseExamId.substring(0, sep);
+        final String resolvedBaseExamId = baseExamId;
+        EveExamRepository.getInstance().loadMistakeNotebook(resolvedBaseExamId, null, true, (data, err) -> {
+            if (destroyed || isFragmentFinishing()) return;
+            loadingReattemptDrill = false;
+            updateList();
+            List<EveExamModels.MistakeDrillItem> drillList = new ArrayList<>();
+            if (data != null && data.items != null) {
+                int num = 1;
+                for (EveExamModels.MistakeItem m : data.items) {
+                    if (m != null && targetIds.contains(m.questionId) && m.hasOptions()) {
+                        drillList.add(m.toDrillItem(num++));
+                        if (drillList.size() >= 25) break;
+                    }
+                }
+            }
+            if (drillList.isEmpty()) {
+                BulletinFactory.of(this).createErrorBulletin(
+                        !TextUtils.isEmpty(err) ? err : "Could not load question options for drill. Try Mistake Notebook in Study Hub."
+                ).show();
+                return;
+            }
+            String title = !TextUtils.isEmpty(result.examName) ? result.examName : "Wrong & Skipped";
+            EveAdminUiChrome.safePresentFragment(this, EveTestPlayerFragment.forMistakeDrill(drillList, title, preferHindi));
+        });
+    }
+
+    private interface StringConsumer {
+        void accept(String value);
+    }
+
+    private static void bindTopicAccuracyCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            List<EveResultDetailFragment.TopicBreakdown> topics,
+            StringConsumer onTopicClick) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+
+        TextView hdr = new TextView(ctx);
+        hdr.setText("Topic-Wise Accuracy");
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+        hdr.setTypeface(AndroidUtilities.bold());
+        hdr.setTextColor(black);
+        root.addView(hdr, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
+
+        TextView sub = new TextView(ctx);
+        sub.setText("Weakest to strongest \u2022 Tap a topic to review questions");
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        sub.setTextColor(gray);
+        root.addView(sub, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        int maxRows = Math.min(8, topics.size());
+        for (int i = 0; i < maxRows; i++) {
+            final EveResultDetailFragment.TopicBreakdown tb = topics.get(i);
+            int barColor = tb.accuracyPercent >= 70 ? green : (tb.accuracyPercent >= 40 ? orange : red);
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+            row.setBackground(Theme.createRoundRectDrawable(dp(10), grayBg));
+            row.setOnClickListener(v -> onTopicClick.accept(tb.topic));
+
+            LinearLayout top = new LinearLayout(ctx);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name = new TextView(ctx);
+            name.setText(tb.topic);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            name.setTypeface(AndroidUtilities.bold());
+            name.setTextColor(black);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            top.addView(name, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            TextView stat = new TextView(ctx);
+            stat.setText(tb.correctCount + "/" + tb.totalCount + " (" + tb.accuracyPercent + "%)");
+            stat.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            stat.setTypeface(AndroidUtilities.bold());
+            stat.setTextColor(barColor);
+            top.addView(stat, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+            row.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+            LinearLayout track = new LinearLayout(ctx);
+            track.setOrientation(LinearLayout.HORIZONTAL);
+            track.setBackground(Theme.createRoundRectDrawable(dp(3), Theme.multAlpha(barColor, 0.18f)));
+            int pct = Math.max(0, Math.min(100, tb.accuracyPercent));
+            if (pct > 0) {
+                View fill = new View(ctx);
+                fill.setBackground(Theme.createRoundRectDrawable(dp(3), barColor));
+                track.addView(fill, new LinearLayout.LayoutParams(0, dp(6), pct));
+            }
+            if (pct < 100) {
+                View rest = new View(ctx);
+                track.addView(rest, new LinearLayout.LayoutParams(0, dp(6), 100 - pct));
+            }
+            row.addView(track, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 6));
+            root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, i == maxRows - 1 ? 0 : 8));
+        }
+    }
+
+    private static void bindTimeInsightsCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            TimeInsights ti,
+            IntConsumer onFilterTap) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+
+        TextView hdr = new TextView(ctx);
+        hdr.setText("Time-Per-Question Insights");
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+        hdr.setTypeface(AndroidUtilities.bold());
+        hdr.setTextColor(black);
+        root.addView(hdr, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
+
+        TextView sub = new TextView(ctx);
+        sub.setText(String.format(Locale.US, "Avg %.0fs/Q \u2022 Tap a tile to review those questions", ti.avgSeconds));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        sub.setTextColor(gray);
+        root.addView(sub, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        addInsightTile(row, "Fast-Wrong", ti.fastWrongCount + " Silly", red, grayBg, black, gray, v -> onFilterTap.accept(FILTER_FAST_WRONG));
+        addInsightTile(row, "Slow-Correct", ti.slowCorrectCount + " Traps", orange, grayBg, black, gray, v -> onFilterTap.accept(FILTER_SLOW_CORRECT));
+        addInsightTile(row, "Skipped", String.valueOf(ti.skippedCount), gray, grayBg, black, gray, v -> onFilterTap.accept(FILTER_SKIPPED));
+        root.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
+    private static void addInsightTile(
+            LinearLayout row,
+            String title,
+            String value,
+            int accentColor,
+            int bgColor,
+            int black,
+            int gray,
+            View.OnClickListener onClick) {
+        Context ctx = row.getContext();
+        LinearLayout tile = new LinearLayout(ctx);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(8), dp(10), dp(8), dp(10));
+        tile.setBackground(Theme.createRoundRectDrawable(dp(10), bgColor));
+        tile.setOnClickListener(onClick);
+        TextView valTv = new TextView(ctx);
+        valTv.setText(value);
+        valTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        valTv.setTypeface(AndroidUtilities.bold());
+        valTv.setTextColor(accentColor);
+        valTv.setGravity(Gravity.CENTER);
+        tile.addView(valTv);
+        TextView lblTv = new TextView(ctx);
+        lblTv.setText(title);
+        lblTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        lblTv.setTextColor(gray);
+        lblTv.setGravity(Gravity.CENTER);
+        tile.addView(lblTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+        row.addView(tile, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 3, 0, 3, 0));
+    }
+
+    private static void bindReattemptWrongCard(
+            LinearLayout root,
+            Theme.ResourcesProvider rp,
+            int count,
+            boolean loading,
+            View.OnClickListener onClick) {
+        Context ctx = root.getContext();
+        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+
+        TextView title = new TextView(ctx);
+        title.setText("Fix Your Mistakes Now");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+        title.setTypeface(AndroidUtilities.bold());
+        title.setTextColor(black);
+        root.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
+
+        TextView sub = new TextView(ctx);
+        sub.setText(count + " wrong & skipped question(s) ready for a quick drill.");
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        sub.setTextColor(gray);
+        root.addView(sub, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        TextView btn = new TextView(ctx);
+        btn.setText(loading ? "Loading drill..." : "Re-Attempt Wrong & Skipped Only");
+        btn.setGravity(Gravity.CENTER);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        btn.setTypeface(AndroidUtilities.bold());
+        btn.setTextColor(btnText);
+        btn.setPadding(dp(16), dp(11), dp(16), dp(11));
+        btn.setBackground(Theme.createRoundRectDrawable(dp(10), accent));
+        btn.setEnabled(!loading);
+        btn.setOnClickListener(onClick);
+        root.addView(btn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+    }
+
     private static void bindFilterRowCard(
             LinearLayout root,
             Theme.ResourcesProvider rp,
             EveExamModels.AttemptResult r,
+            TimeInsights ti,
             int activeFilter,
-            IntConsumer onSelect) {
+            String activeTopic,
+            IntConsumer onSelect,
+            Runnable onClearTopic) {
         Context ctx = root.getContext();
-        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
@@ -1620,25 +2036,56 @@ public class EveTestResultFragment extends BaseFragment {
         int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
         int totalCount = r.answers != null ? r.answers.size() : r.total;
 
-        String[] labels = new String[] {
-                "All (" + totalCount + ")",
-                "Right (" + r.correct + ")",
-                "Wrong (" + r.wrong + ")",
-                "Skipped (" + r.unattempted + ")"
-        };
-        for (int i = 0; i < 4; i++) {
-            final int filterId = i;
-            boolean active = activeFilter == i;
+        HorizontalScrollView scroll = new HorizontalScrollView(ctx);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        scroll.addView(row);
+
+        List<int[]> ids = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        ids.add(new int[] { FILTER_ALL });
+        labels.add("All (" + totalCount + ")");
+        ids.add(new int[] { FILTER_CORRECT });
+        labels.add("Right (" + r.correct + ")");
+        ids.add(new int[] { FILTER_WRONG });
+        labels.add("Wrong (" + r.wrong + ")");
+        ids.add(new int[] { FILTER_SKIPPED });
+        labels.add("Skipped (" + r.unattempted + ")");
+        if (ti != null && ti.hasTimingData) {
+            ids.add(new int[] { FILTER_FAST_WRONG });
+            labels.add("Fast-Wrong (" + ti.fastWrongCount + ")");
+            ids.add(new int[] { FILTER_SLOW_CORRECT });
+            labels.add("Slow-Correct (" + ti.slowCorrectCount + ")");
+        }
+
+        for (int i = 0; i < ids.size(); i++) {
+            final int filterId = ids.get(i)[0];
+            boolean active = activeFilter == filterId;
             TextView chip = new TextView(ctx);
             chip.setGravity(Gravity.CENTER);
-            chip.setText(labels[i]);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            chip.setSingleLine(true);
+            chip.setText(labels.get(i));
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             chip.setTypeface(AndroidUtilities.bold());
-            chip.setPadding(dp(6), dp(8), dp(6), dp(8));
+            chip.setPadding(dp(12), dp(8), dp(12), dp(8));
             chip.setBackground(Theme.createRoundRectDrawable(dp(8), active ? accent : normalBg));
             chip.setTextColor(active ? btnText : normalText);
             chip.setOnClickListener(v -> onSelect.accept(filterId));
-            root.addView(chip, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 3, 0, 3, 0));
+            row.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == ids.size() - 1 ? 0 : 6, 0));
+        }
+        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (!TextUtils.isEmpty(activeTopic)) {
+            TextView topicChip = new TextView(ctx);
+            topicChip.setText("Topic: " + activeTopic + "  \u00D7");
+            topicChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            topicChip.setTypeface(AndroidUtilities.bold());
+            topicChip.setTextColor(accent);
+            topicChip.setPadding(dp(10), dp(5), dp(10), dp(5));
+            topicChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(accent, 0.14f)));
+            topicChip.setOnClickListener(v -> onClearTopic.run());
+            root.addView(topicChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
         }
     }
 

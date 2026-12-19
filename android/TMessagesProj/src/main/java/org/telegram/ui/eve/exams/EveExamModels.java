@@ -840,6 +840,9 @@ public final class EveExamModels {
         public final String wrongPenaltyText;
         public final String blankPenaltyText;
         public final boolean leaderboardEnabled;
+        @Nullable public final Double percentile;
+        public final int peerCount;
+        public final boolean percentileReady;
 
         public AttemptResult(
                 String attemptId,
@@ -859,7 +862,8 @@ public final class EveExamModels {
             this(attemptId, examId, examName, category, displayName,
                     score, total, correct, wrong, unattempted, timestampMs, timeTakenSeconds, counted, answers,
                     Math.max(0, total), Math.max(0, correct), 0.0, 0.0,
-                    Math.max(0, unattempted), 0, false, false, 10.0, 1.0, "0", "0", true);
+                    Math.max(0, unattempted), 0, false, false, 10.0, 1.0, "0", "0", true,
+                    null, 0, false);
         }
 
         public AttemptResult(
@@ -890,6 +894,45 @@ public final class EveExamModels {
                 String wrongPenaltyText,
                 String blankPenaltyText,
                 boolean leaderboardEnabled) {
+            this(attemptId, examId, examName, category, displayName,
+                    score, total, correct, wrong, unattempted, timestampMs, timeTakenSeconds, counted, answers,
+                    maxScore, positiveTotal, wrongPenaltyTotal, blankPenaltyTotal,
+                    unmarkedCount, explicitECount, disqualifiedBlankRule, omrFifthOptionEnabled,
+                    disqualifyBlankPct, marksPerQuestion, wrongPenaltyText, blankPenaltyText, leaderboardEnabled,
+                    null, 0, false);
+        }
+
+        public AttemptResult(
+                String attemptId,
+                String examId,
+                String examName,
+                String category,
+                String displayName,
+                double score,
+                int total,
+                int correct,
+                int wrong,
+                int unattempted,
+                long timestampMs,
+                int timeTakenSeconds,
+                int counted,
+                List<AttemptAnswerReview> answers,
+                double maxScore,
+                double positiveTotal,
+                double wrongPenaltyTotal,
+                double blankPenaltyTotal,
+                int unmarkedCount,
+                int explicitECount,
+                boolean disqualifiedBlankRule,
+                boolean omrFifthOptionEnabled,
+                double disqualifyBlankPct,
+                double marksPerQuestion,
+                String wrongPenaltyText,
+                String blankPenaltyText,
+                boolean leaderboardEnabled,
+                @Nullable Double percentile,
+                int peerCount,
+                boolean percentileReady) {
             this.attemptId = attemptId != null ? attemptId : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -917,6 +960,9 @@ public final class EveExamModels {
             this.wrongPenaltyText = wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0";
             this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
             this.leaderboardEnabled = leaderboardEnabled;
+            this.peerCount = Math.max(0, peerCount);
+            this.percentileReady = percentileReady && percentile != null && this.peerCount >= 10;
+            this.percentile = this.percentileReady ? percentile : null;
         }
 
         public double getScoreDenominator() {
@@ -1757,6 +1803,179 @@ public final class EveExamModels {
 
         public boolean isPaused() {
             return "PAUSED".equalsIgnoreCase(status);
+        }
+    }
+
+    // ---- Pack 9B: Mistake Notebook & Practice Drill Models ----
+
+    public static final class MistakeFacetExam {
+        public final String examId;
+        public final String examName;
+        public final int count;
+
+        public MistakeFacetExam(String examId, String examName, int count) {
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null && !examName.trim().isEmpty() ? examName.trim() : "Exam";
+            this.count = Math.max(0, count);
+        }
+    }
+
+    public static final class MistakeFacetTopic {
+        public final String topic;
+        public final int count;
+
+        public MistakeFacetTopic(String topic, int count) {
+            this.topic = topic != null ? topic.trim() : "";
+            this.count = Math.max(0, count);
+        }
+    }
+
+    public static final class MistakeItem {
+        public final String questionId;
+        public final String examId;
+        public final String examName;
+        public final String topic;
+        public final String questionText;
+        public final String questionTextHi;
+        public final String selected;
+        public final String selectedText;
+        public final String selectedTextHi;
+        public final String correct;
+        public final String correctText;
+        public final String correctTextHi;
+        public final String explanation;
+        public final String explanationHi;
+        public final boolean explanationsLocked;
+        public final String optionA;
+        public final String optionB;
+        public final String optionC;
+        public final String optionD;
+        public final String optionAHi;
+        public final String optionBHi;
+        public final String optionCHi;
+        public final String optionDHi;
+        public final int timesMissed;
+        public final boolean mastered;
+        public final long timestampMs;
+
+        public MistakeItem(
+                String questionId,
+                String examId,
+                String examName,
+                String topic,
+                String questionText,
+                String questionTextHi,
+                String selected,
+                String selectedText,
+                String selectedTextHi,
+                String correct,
+                String correctText,
+                String correctTextHi,
+                String explanation,
+                String explanationHi,
+                boolean explanationsLocked,
+                String optionA,
+                String optionB,
+                String optionC,
+                String optionD,
+                String optionAHi,
+                String optionBHi,
+                String optionCHi,
+                String optionDHi,
+                int timesMissed,
+                boolean mastered,
+                long timestampMs) {
+            this.questionId = questionId != null ? questionId : "";
+            this.examId = examId != null ? examId : "";
+            this.examName = examName != null ? examName : "";
+            this.topic = topic != null ? topic.trim() : "";
+            this.questionText = questionText != null ? questionText : "";
+            this.questionTextHi = questionTextHi != null ? questionTextHi : "";
+            this.selected = selected != null ? selected : "";
+            this.selectedText = selectedText != null ? selectedText : "";
+            this.selectedTextHi = selectedTextHi != null ? selectedTextHi : "";
+            this.correct = correct != null ? correct : "";
+            this.correctText = correctText != null ? correctText : "";
+            this.correctTextHi = correctTextHi != null ? correctTextHi : "";
+            this.explanation = explanation != null ? explanation : "";
+            this.explanationHi = explanationHi != null ? explanationHi : "";
+            this.explanationsLocked = explanationsLocked;
+            this.optionA = optionA != null ? optionA : "";
+            this.optionB = optionB != null ? optionB : "";
+            this.optionC = optionC != null ? optionC : "";
+            this.optionD = optionD != null ? optionD : "";
+            this.optionAHi = optionAHi != null ? optionAHi : "";
+            this.optionBHi = optionBHi != null ? optionBHi : "";
+            this.optionCHi = optionCHi != null ? optionCHi : "";
+            this.optionDHi = optionDHi != null ? optionDHi : "";
+            this.timesMissed = Math.max(1, timesMissed);
+            this.mastered = mastered;
+            this.timestampMs = timestampMs;
+        }
+
+        public boolean hasHindiVariant() {
+            return !questionTextHi.trim().isEmpty() || !optionAHi.trim().isEmpty();
+        }
+
+        public boolean hasOptions() {
+            return !optionA.trim().isEmpty() || !optionB.trim().isEmpty()
+                    || !optionAHi.trim().isEmpty() || !optionBHi.trim().isEmpty();
+        }
+
+        public boolean isSkipped() {
+            return selected.trim().isEmpty();
+        }
+
+        public MistakeDrillItem toDrillItem(int displayNumber) {
+            TestQuestion q = new TestQuestion(
+                    questionId, examId, displayNumber,
+                    questionText, questionTextHi,
+                    optionA, optionB, optionC, optionD,
+                    optionAHi, optionBHi, optionCHi, optionDHi,
+                    topic);
+            return new MistakeDrillItem(q, correct, explanation, explanationHi, explanationsLocked);
+        }
+    }
+
+    public static final class MistakeNotebookData {
+        public final List<MistakeItem> items;
+        public final int totalMistakes;
+        public final int masteredCount;
+        public final List<MistakeFacetExam> exams;
+        public final List<MistakeFacetTopic> topics;
+
+        public MistakeNotebookData(
+                List<MistakeItem> items,
+                int totalMistakes,
+                int masteredCount,
+                List<MistakeFacetExam> exams,
+                List<MistakeFacetTopic> topics) {
+            this.items = items != null ? Collections.unmodifiableList(new ArrayList<>(items)) : Collections.emptyList();
+            this.totalMistakes = Math.max(0, totalMistakes);
+            this.masteredCount = Math.max(0, masteredCount);
+            this.exams = exams != null ? Collections.unmodifiableList(new ArrayList<>(exams)) : Collections.emptyList();
+            this.topics = topics != null ? Collections.unmodifiableList(new ArrayList<>(topics)) : Collections.emptyList();
+        }
+    }
+
+    public static final class MistakeDrillItem {
+        public final TestQuestion question;
+        public final String correctAnswer;
+        public final String explanation;
+        public final String explanationHi;
+        public final boolean explanationsLocked;
+
+        public MistakeDrillItem(
+                TestQuestion question,
+                String correctAnswer,
+                String explanation,
+                String explanationHi,
+                boolean explanationsLocked) {
+            this.question = question;
+            this.correctAnswer = correctAnswer != null ? correctAnswer.trim().toUpperCase(Locale.US) : "";
+            this.explanation = explanation != null ? explanation : "";
+            this.explanationHi = explanationHi != null ? explanationHi : "";
+            this.explanationsLocked = explanationsLocked;
         }
     }
 }

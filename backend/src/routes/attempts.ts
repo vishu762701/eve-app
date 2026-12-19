@@ -769,6 +769,39 @@ attemptRoutes.post("/resume", async (c) => {
   });
 });
 
+const MIN_PERCENTILE_PEERS = 10;
+
+export async function computePeerPercentile(
+  db: Env["DB"],
+  examId: string,
+  score: number
+): Promise<{ percentile: number | null; peerCount: number; percentileReady: boolean }> {
+  const cleanExamId = String(examId || "").trim();
+  if (!cleanExamId) {
+    return { percentile: null, peerCount: 0, percentileReady: false };
+  }
+  const row = await db
+    .prepare(
+      `SELECT
+         COUNT(*) AS peer_count,
+         SUM(CASE WHEN score < ? THEN 1 ELSE 0 END) AS strictly_below,
+         SUM(CASE WHEN score = ? THEN 1 ELSE 0 END) AS equal_count
+       FROM attempts
+       WHERE exam_id = ? AND counted = 1`
+    )
+    .bind(score, score, cleanExamId)
+    .first<{ peer_count: number; strictly_below: number; equal_count: number }>();
+  const peerCount = Math.max(0, Number(row?.peer_count || 0));
+  if (peerCount < MIN_PERCENTILE_PEERS) {
+    return { percentile: null, peerCount, percentileReady: false };
+  }
+  const below = Math.max(0, Number(row?.strictly_below || 0));
+  const equal = Math.max(0, Number(row?.equal_count || 0));
+  const raw = ((below + 0.5 * equal) / peerCount) * 100;
+  const percentile = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+  return { percentile, peerCount, percentileReady: true };
+}
+
 // POST /api/attempts/submit - Server-side trusted test grading & atomic submission
 attemptRoutes.post("/submit", async (c) => {
   const user = c.get("user");
@@ -780,7 +813,9 @@ attemptRoutes.post("/submit", async (c) => {
   const examName = String(body.examName || "Test").trim();
   const category = String(body.category || "").trim();
   const displayName = String(body.displayName || user.displayName || "Student").trim();
-  const clientAttemptId = String(body.clientAttemptId || "").trim();
+  const clientAttemptId = String(
+    body.clientAttemptId || body.sessionInstanceId || body.submitIdempotencyKey || ""
+  ).trim();
   const rawAnswers: any[] = Array.isArray(body.answers) ? body.answers : [];
 
   if (!examId || !Array.isArray(body.answers) || rawAnswers.length > 300 || clientAttemptId.length > 100 || (c.req.header("X-Eve-Client") === "2" && !clientAttemptId)) {
@@ -822,6 +857,7 @@ attemptRoutes.post("/submit", async (c) => {
           });
         }
       }
+      const cachedPercentile = await computePeerPercentile(db, existing.exam_id, existing.score);
       return c.json({
         success: true,
         data: {
@@ -837,6 +873,9 @@ attemptRoutes.post("/submit", async (c) => {
           ...(cachedRules ? { markingRulesSnapshot: cachedRules } : {}),
           timeTakenSeconds: existing.time_taken_seconds || 0,
           counted: existing.counted !== undefined ? existing.counted : 1,
+          percentile: cachedPercentile.percentile,
+          peerCount: cachedPercentile.peerCount,
+          percentileReady: cachedPercentile.percentileReady,
           explanationsLocked: cachedExplanationsLocked,
           ...(cachedPaywall ? { paywall: cachedPaywall } : {}),
           answers: (answers || []).map((a) => ({
@@ -1598,6 +1637,8 @@ attemptRoutes.post("/submit", async (c) => {
     }
   }
 
+  const freshPercentile = await computePeerPercentile(db, examId, score);
+
   return c.json({
     success: true,
     data: {
@@ -1619,6 +1660,9 @@ attemptRoutes.post("/submit", async (c) => {
       leaderboardEnabled: examRow?.enable_leaderboard === undefined ? true : Boolean(examRow.enable_leaderboard),
       timeTakenSeconds: attemptTimeTakenSeconds,
       counted,
+      percentile: freshPercentile.percentile,
+      peerCount: freshPercentile.peerCount,
+      percentileReady: freshPercentile.percentileReady,
       explanationsLocked,
       ...(paywall ? { paywall } : {}),
       answers: explanationsLocked
@@ -1697,9 +1741,44 @@ attemptRoutes.get("/", async (c) => {
     });
   }
 
+  const uniqueExamIds = Array.from(new Set(attempts.map((a) => String(a.exam_id || "")).filter(Boolean)));
+  const peerScoresByExam = new Map<string, number[]>();
+  if (uniqueExamIds.length > 0) {
+    const { results: peerRows } = await db
+      .prepare(
+        `SELECT exam_id, score FROM attempts
+         WHERE counted = 1 AND exam_id IN (SELECT value FROM json_each(?))`
+      )
+      .bind(JSON.stringify(uniqueExamIds))
+      .all<{ exam_id: string; score: number }>();
+    for (const pr of peerRows || []) {
+      const k = String(pr.exam_id || "");
+      let arr = peerScoresByExam.get(k);
+      if (!arr) {
+        arr = [];
+        peerScoresByExam.set(k, arr);
+      }
+      arr.push(Number(pr.score || 0));
+    }
+  }
+
   const list = attempts.map((a) => {
     const snapshot = a.marking_rules_snapshot_json ? safeJsonParseObject(a.marking_rules_snapshot_json) : null;
     const explanationsLocked = attemptLockedMap.get(a.id) === true;
+    const peers = peerScoresByExam.get(String(a.exam_id || "")) || [];
+    const peerCount = peers.length;
+    let percentile: number | null = null;
+    const percentileReady = peerCount >= MIN_PERCENTILE_PEERS;
+    if (percentileReady) {
+      let below = 0;
+      let equal = 0;
+      const myScore = Number(a.score || 0);
+      for (const s of peers) {
+        if (s < myScore) below++;
+        else if (s === myScore) equal++;
+      }
+      percentile = Math.max(0, Math.min(100, Math.round((((below + 0.5 * equal) / peerCount) * 100) * 10) / 10));
+    }
     return {
       id: a.id,
       userId: a.user_id,
@@ -1719,6 +1798,9 @@ attemptRoutes.get("/", async (c) => {
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
       counted: a.counted !== undefined ? a.counted : 1,
+      percentile,
+      peerCount,
+      percentileReady,
       explanationsLocked,
       answers: answersByAttempt.get(a.id) || [],
     };
@@ -1817,18 +1899,29 @@ attemptRoutes.get("/sessions", async (c) => {
   return c.json({ success: true, data: sessions });
 });
 
-// GET /api/attempts/mistakes - Mistake Notebook
+// GET /api/attempts/mistakes - Mistake Notebook with mastery tracking & filter facets
 attemptRoutes.get("/mistakes", async (c) => {
   const user = c.get("user");
   const db = c.env.DB;
 
   const limit = Math.min(200, Math.max(1, parseInt(c.req.query("limit") || "100", 10)));
   const filter = (c.req.query("filter") || "all").trim().toLowerCase();
+  const examFilterRaw = (c.req.query("examId") || "").trim();
+  const topicFilterRaw = (c.req.query("topic") || "").trim().toLowerCase();
+  const includeMastered = c.req.query("includeMastered") === "1" || c.req.query("includeMastered") === "true";
 
-  // Retrieve most recent answer per question_id for this user
+  // Retrieve most recent answer per question_id for this user + miss count + mastery + options for drill
   const { results } = await db
     .prepare(
-      `WITH ranked_answers AS (
+      `WITH miss_counts AS (
+        SELECT aa.question_id AS questionId, COUNT(*) AS timesMissed
+        FROM attempt_answers aa
+        JOIN attempts a ON aa.attempt_id = a.id
+        WHERE a.user_id = ?
+          AND (aa.selected = '' OR aa.selected != aa.correct)
+        GROUP BY aa.question_id
+      ),
+      ranked_answers AS (
         SELECT
           aa.question_id as questionId,
           aa.question_text as questionText,
@@ -1850,27 +1943,107 @@ attemptRoutes.get("/mistakes", async (c) => {
         JOIN attempts a ON aa.attempt_id = a.id
         WHERE a.user_id = ?
       )
-      SELECT questionId, questionText, questionTextHi, selected, selectedText, selectedTextHi,
-             correct, correctText, correctTextHi, explanation, explanationHi, topic, examId, examName, timestamp
-      FROM ranked_answers
-      WHERE rn = 1
+      SELECT
+        r.questionId, r.questionText, r.questionTextHi,
+        r.selected, r.selectedText, r.selectedTextHi,
+        r.correct, r.correctText, r.correctTextHi,
+        r.explanation, r.explanationHi, r.topic,
+        r.examId, r.examName, r.timestamp,
+        COALESCE(mc.timesMissed, 1) as timesMissed,
+        CASE WHEN smm.question_id IS NOT NULL THEN 1 ELSE 0 END as mastered,
+        smm.mastered_at as masteredAt,
+        COALESCE(q.option_a, '') as optionA,
+        COALESCE(q.option_b, '') as optionB,
+        COALESCE(q.option_c, '') as optionC,
+        COALESCE(q.option_d, '') as optionD,
+        COALESCE(q.option_a_hi, '') as optionAHi,
+        COALESCE(q.option_b_hi, '') as optionBHi,
+        COALESCE(q.option_c_hi, '') as optionCHi,
+        COALESCE(q.option_d_hi, '') as optionDHi
+      FROM ranked_answers r
+      LEFT JOIN miss_counts mc ON mc.questionId = r.questionId
+      LEFT JOIN student_mistake_mastery smm ON smm.user_id = ? AND smm.question_id = r.questionId
+      LEFT JOIN questions q ON q.id = r.questionId
+      WHERE r.rn = 1
         AND (
-          (? = 'all' AND (selected = '' OR selected != correct))
-          OR (? = 'wrong' AND selected != '' AND selected != correct)
-          OR (? = 'skipped' AND selected = '')
+          (? = 'all' AND (r.selected = '' OR r.selected != r.correct))
+          OR (? = 'wrong' AND r.selected != '' AND r.selected != r.correct)
+          OR (? = 'skipped' AND r.selected = '')
         )
-      ORDER BY timestamp DESC
-      LIMIT ?`
+      ORDER BY r.timestamp DESC`
     )
-    .bind(user.uid, filter, filter, filter, limit)
+    .bind(user.uid, user.uid, user.uid, filter, filter, filter)
     .all<any>();
 
+  const allMistakeRows = (results || []).map((r) => ({
+    ...r,
+    timesMissed: Math.max(1, Number(r.timesMissed || 1)),
+    mastered: Boolean(r.mastered),
+    masteredAt: r.masteredAt ? Number(r.masteredAt) : null,
+  }));
+
+  let masteredCount = 0;
+  const examFacetMap = new Map<string, { examId: string; examName: string; count: number }>();
+  const topicFacetMap = new Map<string, { topic: string; count: number }>();
+
+  for (const r of allMistakeRows) {
+    if (r.mastered) {
+      masteredCount++;
+    }
+    if (!includeMastered && r.mastered) continue;
+    const baseExamId = parseAttemptKey(String(r.examId || "")).sourceExamId;
+    const eKey = baseExamId || String(r.examId || "");
+    if (eKey) {
+      const existingExam = examFacetMap.get(eKey);
+      if (existingExam) {
+        existingExam.count++;
+      } else {
+        examFacetMap.set(eKey, {
+          examId: eKey,
+          examName: String(r.examName || "Exam").split("•")[0].trim() || "Exam",
+          count: 1,
+        });
+      }
+    }
+    const matchesExamForTopic =
+      !examFilterRaw || String(r.examId || "") === examFilterRaw || baseExamId === examFilterRaw;
+    if (matchesExamForTopic) {
+      const tLabel = String(r.topic || "").trim();
+      if (tLabel) {
+        const tKey = tLabel.toLowerCase();
+        const existingTopic = topicFacetMap.get(tKey);
+        if (existingTopic) {
+          existingTopic.count++;
+        } else {
+          topicFacetMap.set(tKey, { topic: tLabel, count: 1 });
+        }
+      }
+    }
+  }
+
+  const totalMistakes = allMistakeRows.filter((r) => !r.mastered).length;
+
+  let filteredRows = allMistakeRows.filter((r) => {
+    if (!includeMastered && r.mastered) return false;
+    if (examFilterRaw) {
+      const baseExamId = parseAttemptKey(String(r.examId || "")).sourceExamId;
+      if (String(r.examId || "") !== examFilterRaw && baseExamId !== examFilterRaw) {
+        return false;
+      }
+    }
+    if (topicFilterRaw && String(r.topic || "").trim().toLowerCase() !== topicFilterRaw) {
+      return false;
+    }
+    return true;
+  });
+
+  filteredRows = filteredRows.slice(0, limit);
+
   const mistakeGates = user.isAdmin ? null : await getPremiumGates(db);
-  let mistakeRows = results || [];
-  if (!user.isAdmin && mistakeGates?.lockExplanations && mistakeRows.length > 0) {
+  if (!user.isAdmin && mistakeGates?.lockExplanations && filteredRows.length > 0) {
     const accessCache = new Map<string, boolean>();
     const out: any[] = [];
-    for (const r of mistakeRows) {
+    for (const r of filteredRows) {
       const baseExamId = parseAttemptKey(String(r.examId || "")).sourceExamId;
       let allowed = accessCache.get(baseExamId);
       if (allowed === undefined) {
@@ -1879,10 +2052,75 @@ attemptRoutes.get("/mistakes", async (c) => {
       }
       out.push(allowed ? r : { ...r, explanation: "", explanationHi: "", explanationsLocked: true });
     }
-    mistakeRows = out;
+    filteredRows = out;
   }
 
-  return c.json({ success: true, data: mistakeRows });
+  const exams = Array.from(examFacetMap.values()).sort((a, b) => b.count - a.count);
+  const topics = Array.from(topicFacetMap.values()).sort((a, b) => b.count - a.count);
+
+  return c.json({
+    success: true,
+    data: filteredRows,
+    totalMistakes,
+    masteredCount,
+    exams,
+    topics,
+  });
+});
+
+// POST /api/attempts/mistakes/master - Mark/unmark mistakes mastered (from drill or manual toggle)
+attemptRoutes.post("/mistakes/master", async (c) => {
+  const user = c.get("user");
+  const db = c.env.DB;
+  const body = await c.req.json().catch(() => ({}));
+
+  const rawIds: unknown[] = Array.isArray(body?.questionIds) ? body.questionIds : [];
+  const questionIds = Array.from(
+    new Set(
+      rawIds
+        .map((id) => String(id || "").trim())
+        .filter((id) => id.length > 0 && id.length <= 160)
+    )
+  ).slice(0, 100);
+
+  if (questionIds.length === 0 || typeof body?.mastered !== "boolean") {
+    return c.json(
+      { success: false, error: "questionIds (1..100 strings) and mastered (boolean) are required" },
+      400
+    );
+  }
+
+  const mastered = body.mastered;
+  const source = body.source === "manual" ? "manual" : "drill";
+  const now = Date.now();
+
+  if (mastered) {
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO student_mistake_mastery (user_id, question_id, mastered_at, source)
+         SELECT ?, value, ?, ? FROM json_each(?)`
+      )
+      .bind(user.uid, now, source, JSON.stringify(questionIds))
+      .run();
+  } else {
+    await db
+      .prepare(
+        `DELETE FROM student_mistake_mastery
+         WHERE user_id = ? AND question_id IN (SELECT value FROM json_each(?))`
+      )
+      .bind(user.uid, JSON.stringify(questionIds))
+      .run();
+  }
+
+  return c.json({
+    success: true,
+    data: {
+      updatedCount: questionIds.length,
+      mastered,
+      source,
+      masteredAt: mastered ? now : null,
+    },
+  });
 });
 
 async function computeStreakStats(db: Env["DB"], userId: string, tzOffsetMinutes: number) {

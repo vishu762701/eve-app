@@ -164,6 +164,22 @@ public class EveStudentStudyHubMission6Test {
                         "", "", "", "", "A", "New Delhi", "", "Geography", false, 0, "",
                         1733210000000L, "Revise GK", 1733210000000L)));
 
+        // Verify Mistake Notebook tab (default tab 0) renders header
+        ArrayList<UItem> mistakeTabItems = new ArrayList<>();
+        fillItems.invoke(fragment, mistakeTabItems, null);
+        boolean hasMistakeHeader = false;
+        for (UItem item : mistakeTabItems) {
+            if (item != null && item.text != null && item.text.toString().contains("Mistake Notebook")) {
+                hasMistakeHeader = true;
+            }
+        }
+        assertTrue(hasMistakeHeader);
+
+        // Switch to Bookmarks tab (tab 1) and verify all existing Study Hub sections stay intact
+        Field tabField = EveStudyHubFragment.class.getDeclaredField("currentTab");
+        tabField.setAccessible(true);
+        tabField.setInt(fragment, 1);
+
         ArrayList<UItem> populatedItems = new ArrayList<>();
         fillItems.invoke(fragment, populatedItems, null);
 

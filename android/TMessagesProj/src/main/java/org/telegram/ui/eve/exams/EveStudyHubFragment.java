@@ -11,6 +11,7 @@ package org.telegram.ui.eve.exams;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.app.Activity;
 import android.content.Context;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -18,6 +19,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -67,15 +69,34 @@ public class EveStudyHubFragment extends BaseFragment {
     private static final int MENU_TOGGLE_LANG = 1;
     private static final int MENU_SYNC_HUB = 2;
 
+    private static final int TAB_MISTAKES = 0;
+    private static final int TAB_BOOKMARKS = 1;
+    private static final int TABS_BAR_HEIGHT_DP = EveAdminUiChrome.TABS_BAR_HEIGHT_DP;
+
     private static final int ID_STREAK_STATUS = 101;
     private static final int ID_EDIT_GOAL = 102;
     private static final int ID_RETRY_ALL = 103;
+    private static final int ID_MISTAKE_PRACTICE_CTA = 110;
+    private static final int ID_MISTAKE_FILTERS = 111;
+    private static final int ID_MISTAKE_MASTERED_TOGGLE = 112;
+    private static final int ID_MISTAKE_RETRY = 113;
     private static final int BASE_WEAK_TOPIC_ID = 1000;
     private static final int BASE_WRONG_ID = 2000;
     private static final int BASE_BOOKMARK_ID = 3000;
+    private static final int BASE_MISTAKE_ID = 4000;
 
     private UniversalRecyclerView listView;
+    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
     private SimpleActionBarMenuItem langMenuItem;
+
+    private int currentTab = TAB_MISTAKES;
+    @Nullable
+    private EveExamModels.MistakeNotebookData mistakeData;
+    private String selectedMistakeExamId = "";
+    private String selectedMistakeTopic = "";
+    private boolean includeMastered = false;
+    private boolean loadingMistakes = true;
+    private String mistakesError = "";
 
     @Nullable
     private EveExamModels.StudyHubSummary summary;
@@ -142,7 +163,7 @@ public class EveStudyHubFragment extends BaseFragment {
                 glassEngine,
                 getResourceProvider(),
                 "Study Hub",
-                "Streak, Weak Topics, Revision & Notes",
+                "Mistake Notebook & Bookmarks",
                 true,
                 this::fillItems,
                 this::onClick,
@@ -163,6 +184,23 @@ public class EveStudyHubFragment extends BaseFragment {
                 null
         );
         listView = chrome.listView;
+        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                new String[] { "Mistake Notebook", "Bookmarks" },
+                currentTab,
+                page -> {
+                    if (page != null && (page == TAB_MISTAKES || page == TAB_BOOKMARKS) && currentTab != page) {
+                        currentTab = page;
+                        updateList();
+                        if (listView != null) {
+                            listView.scrollToPosition(0);
+                        }
+                    }
+                }
+        );
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -206,8 +244,10 @@ public class EveStudyHubFragment extends BaseFragment {
 
     private void reloadAll() {
         if (destroyed) return;
+        loadingMistakes = true;
         loadingSummary = true;
         loadingBookmarks = true;
+        mistakesError = "";
         summaryError = "";
         bookmarksError = "";
         EveExamRepository repo = EveExamRepository.getInstance();
@@ -217,6 +257,7 @@ public class EveStudyHubFragment extends BaseFragment {
             loadingBookmarks = false;
         }
         updateList();
+        reloadMistakes();
         repo.loadStudyHubSummary((loadedSummary, err) -> {
             if (destroyed || isFragmentFinishing()) return;
             loadingSummary = false;
@@ -244,10 +285,38 @@ public class EveStudyHubFragment extends BaseFragment {
         });
     }
 
+    private void reloadMistakes() {
+        if (destroyed) return;
+        loadingMistakes = true;
+        mistakesError = "";
+        String examArg = TextUtils.isEmpty(selectedMistakeExamId) ? null : selectedMistakeExamId;
+        String topicArg = TextUtils.isEmpty(selectedMistakeTopic) ? null : selectedMistakeTopic;
+        EveExamRepository.getInstance().loadMistakeNotebook(examArg, topicArg, includeMastered, (data, err) -> {
+            if (destroyed || isFragmentFinishing()) return;
+            loadingMistakes = false;
+            if (data != null) {
+                mistakeData = data;
+                mistakesError = "";
+            } else {
+                mistakesError = !TextUtils.isEmpty(err) ? err : "Unable to load mistakes.";
+            }
+            refreshLangToggleVisibility();
+            updateList();
+        });
+    }
+
     private void refreshLangToggleVisibility() {
         if (langMenuItem == null) return;
         boolean hasHindi = false;
-        if (summary != null) {
+        if (mistakeData != null && mistakeData.items != null) {
+            for (EveExamModels.MistakeItem m : mistakeData.items) {
+                if (m != null && m.hasHindiVariant()) {
+                    hasHindi = true;
+                    break;
+                }
+            }
+        }
+        if (!hasHindi && summary != null) {
             for (EveExamModels.StudyWrongQuestion q : summary.wrongRevisionQueue) {
                 if (q.hasHindiVariant()) {
                     hasHindi = true;
@@ -275,6 +344,249 @@ public class EveStudyHubFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         if (items == null) return;
         EveAdminUiChrome.addTopSpace(items);
+        items.add(UItem.asSpace(dp(TABS_BAR_HEIGHT_DP)));
+        if (currentTab == TAB_MISTAKES) {
+            fillMistakeNotebookTab(items);
+        } else {
+            fillBookmarksTab(items);
+        }
+    }
+
+    private void fillMistakeNotebookTab(ArrayList<UItem> items) {
+        List<EveExamModels.MistakeItem> mItems = mistakeData != null && mistakeData.items != null
+                ? mistakeData.items : Collections.emptyList();
+        int totalUnmastered = mistakeData != null ? mistakeData.totalMistakes : mItems.size();
+        int masteredCnt = mistakeData != null ? mistakeData.masteredCount : 0;
+
+        items.add(UItem.asHeader("Mistake Notebook (" + totalUnmastered + ")"));
+
+        // 1-Tap "Practice My Mistakes" CTA
+        if (!mItems.isEmpty() || loadingMistakes) {
+            int drillableCount = 0;
+            for (EveExamModels.MistakeItem m : mItems) {
+                if (m != null && m.hasOptions() && (!m.mastered || includeMastered)) {
+                    drillableCount++;
+                }
+            }
+            if (drillableCount > 0) {
+                int cap = Math.min(25, drillableCount);
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_MISTAKE_PRACTICE_CTA,
+                        IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                        R.drawable.msg_retry,
+                        "Practice My Mistakes (" + cap + ")",
+                        "Focused mini-drill \u2022 Auto-marks newly correct as mastered",
+                        "Start"));
+            }
+        }
+
+        // Exam & Topic filter chips
+        if (mistakeData != null && (!mistakeData.exams.isEmpty() || !mistakeData.topics.isEmpty())) {
+            final EveExamModels.MistakeNotebookData snap = mistakeData;
+            final String curExam = selectedMistakeExamId;
+            final String curTopic = selectedMistakeTopic;
+            View filterStrip = buildMistakeFilterStrip(snap, curExam, curTopic);
+            if (filterStrip != null) {
+                items.add(UItem.asCustom(ID_MISTAKE_FILTERS, filterStrip));
+            }
+        }
+
+        if (masteredCnt > 0 || includeMastered) {
+            items.add(UItem.asButton(
+                    ID_MISTAKE_MASTERED_TOGGLE,
+                    includeMastered ? R.drawable.msg_list : R.drawable.msg_select,
+                    includeMastered
+                            ? ("Showing Mastered (" + masteredCnt + ") \u2022 Tap to Hide")
+                            : ("Mastered: " + masteredCnt + " \u2022 Tap to Show")));
+        }
+
+        if (loadingMistakes && mistakeData == null) {
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+        } else if (!TextUtils.isEmpty(mistakesError) && mItems.isEmpty()) {
+            items.add(UItem.asButton(ID_MISTAKE_RETRY, R.drawable.msg_retry, "Retry Loading Mistakes"));
+            items.add(UItem.asShadow(mistakesError));
+        } else if (mItems.isEmpty()) {
+            items.add(UItem.asShadow(
+                    masteredCnt > 0 && !includeMastered
+                            ? "All mistakes mastered! Great work \u2014 tap above to review mastered items."
+                            : "Wrong or skipped questions from mock tests automatically appear here for focused revision."));
+        } else {
+            for (int i = 0; i < mItems.size(); i++) {
+                EveExamModels.MistakeItem m = mItems.get(i);
+                if (m == null) continue;
+                String rawQ = preferHindi && !m.questionTextHi.trim().isEmpty() ? m.questionTextHi : m.questionText;
+                String title = EveAnimatedEmojiHelper.stripMarkupToPlainText(rawQ);
+                if (TextUtils.isEmpty(title)) title = "Question";
+                StringBuilder sub = new StringBuilder();
+                if (!TextUtils.isEmpty(m.topic)) sub.append(m.topic).append(" \u2022 ");
+                String shortExam = m.examName.split("\u2022")[0].trim();
+                if (!TextUtils.isEmpty(shortExam)) sub.append(shortExam).append(" \u2022 ");
+                sub.append(m.isSkipped() ? "Skipped" : ("Missed " + m.timesMissed + "x"));
+                IconBackgroundColors color = m.mastered
+                        ? IconBackgroundColors.GREEN
+                        : (m.isSkipped() ? IconBackgroundColors.ORANGE : IconBackgroundColors.RED);
+                String badge = m.mastered ? "Mastered" : (m.timesMissed > 1 ? (m.timesMissed + "x") : "Revise");
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        BASE_MISTAKE_ID + i,
+                        color.top, color.bottom,
+                        m.mastered ? R.drawable.msg_select : R.drawable.msg_report,
+                        title,
+                        sub.toString(),
+                        badge));
+            }
+            items.add(UItem.asShadow("Tap any mistake to inspect explanation or mark it mastered."));
+        }
+    }
+
+    @Nullable
+    private View buildMistakeFilterStrip(
+            EveExamModels.MistakeNotebookData data,
+            String curExam,
+            String curTopic) {
+        Context ctx = getParentActivity();
+        if (ctx == null) return null;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int cardBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(cardBg);
+        wrap.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        if (!data.exams.isEmpty()) {
+            HorizontalScrollView examScroll = new HorizontalScrollView(ctx);
+            examScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout examRow = new LinearLayout(ctx);
+            examRow.setOrientation(LinearLayout.HORIZONTAL);
+            examScroll.addView(examRow);
+
+            addFilterChip(examRow, "All Exams", TextUtils.isEmpty(curExam), accent, btnText, grayBg, black, () -> {
+                selectedMistakeExamId = "";
+                selectedMistakeTopic = "";
+                reloadMistakes();
+            });
+            for (EveExamModels.MistakeFacetExam e : data.exams) {
+                boolean active = e.examId.equals(curExam);
+                addFilterChip(examRow, e.examName + " (" + e.count + ")", active, accent, btnText, grayBg, black, () -> {
+                    selectedMistakeExamId = active ? "" : e.examId;
+                    selectedMistakeTopic = "";
+                    reloadMistakes();
+                });
+            }
+            wrap.addView(examScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        if (!TextUtils.isEmpty(curExam) && !data.topics.isEmpty()) {
+            HorizontalScrollView topicScroll = new HorizontalScrollView(ctx);
+            topicScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout topicRow = new LinearLayout(ctx);
+            topicRow.setOrientation(LinearLayout.HORIZONTAL);
+            topicScroll.addView(topicRow);
+
+            addFilterChip(topicRow, "All Topics", TextUtils.isEmpty(curTopic), accent, btnText, grayBg, black, () -> {
+                selectedMistakeTopic = "";
+                reloadMistakes();
+            });
+            for (EveExamModels.MistakeFacetTopic t : data.topics) {
+                boolean active = t.topic.equalsIgnoreCase(curTopic);
+                addFilterChip(topicRow, t.topic + " (" + t.count + ")", active, accent, btnText, grayBg, black, () -> {
+                    selectedMistakeTopic = active ? "" : t.topic;
+                    reloadMistakes();
+                });
+            }
+            wrap.addView(topicScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+        }
+        return wrap;
+    }
+
+    private static void addFilterChip(
+            LinearLayout row,
+            String label,
+            boolean active,
+            int accent,
+            int btnText,
+            int grayBg,
+            int black,
+            Runnable onClick) {
+        Context ctx = row.getContext();
+        TextView chip = new TextView(ctx);
+        chip.setText(label);
+        chip.setSingleLine(true);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        chip.setTypeface(AndroidUtilities.bold());
+        chip.setPadding(dp(12), dp(7), dp(12), dp(7));
+        chip.setBackground(Theme.createRoundRectDrawable(dp(8), active ? accent : grayBg));
+        chip.setTextColor(active ? btnText : black);
+        chip.setOnClickListener(v -> onClick.run());
+        row.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+    }
+
+    private void startFilteredMistakeDrill() {
+        if (destroyed || mistakeData == null || mistakeData.items == null) return;
+        List<EveExamModels.MistakeDrillItem> drillList = new ArrayList<>();
+        int num = 1;
+        for (EveExamModels.MistakeItem m : mistakeData.items) {
+            if (m != null && m.hasOptions() && (!m.mastered || includeMastered)) {
+                drillList.add(m.toDrillItem(num++));
+                if (drillList.size() >= 25) break;
+            }
+        }
+        if (drillList.isEmpty()) {
+            showErrorBulletin("No drillable mistakes found for this filter.");
+            return;
+        }
+        String title = !TextUtils.isEmpty(selectedMistakeTopic)
+                ? selectedMistakeTopic
+                : (!TextUtils.isEmpty(selectedMistakeExamId) ? "Filtered Mistakes" : "My Mistakes");
+        EveAdminUiChrome.safePresentFragment(this, EveTestPlayerFragment.forMistakeDrill(drillList, title, preferHindi));
+    }
+
+    private void openMistakeDetailDialog(@NonNull EveExamModels.MistakeItem m) {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        String qText = preferHindi && !m.questionTextHi.trim().isEmpty() ? m.questionTextHi : m.questionText;
+        String pickedText = preferHindi && !m.selectedTextHi.trim().isEmpty() ? m.selectedTextHi : m.selectedText;
+        String corrText = preferHindi && !m.correctTextHi.trim().isEmpty() ? m.correctTextHi : m.correctText;
+        String expText = preferHindi && !m.explanationHi.trim().isEmpty() ? m.explanationHi : m.explanation;
+
+        StringBuilder msg = new StringBuilder();
+        msg.append(qText).append("\n\n");
+        msg.append("Your answer: ").append(m.isSkipped() ? "Skipped" : (m.selected + (TextUtils.isEmpty(pickedText) ? "" : " \u2014 " + pickedText))).append("\n");
+        msg.append("Correct answer: ").append(m.correct).append(TextUtils.isEmpty(corrText) ? "" : " \u2014 " + corrText).append("\n\n");
+        if (m.explanationsLocked) {
+            msg.append("Explanation: Locked (EVE Premium)");
+        } else if (!TextUtils.isEmpty(expText)) {
+            msg.append("Explanation:\n").append(expText);
+        } else {
+            msg.append("No explanation recorded.");
+        }
+
+        boolean nextMastered = !m.mastered;
+        AlertDialog.Builder b = new AlertDialog.Builder(act, rp);
+        b.setTitle(!TextUtils.isEmpty(m.topic) ? m.topic : "Mistake Review");
+        b.setMessage(msg.toString());
+        b.setPositiveButton(nextMastered ? "Mark Mastered" : "Move to Mistakes", (d, w) -> {
+            EveExamRepository.getInstance().setMistakesMastered(
+                    Collections.singletonList(m.questionId), nextMastered, "manual", (ok, err) -> {
+                        if (destroyed || isFragmentFinishing()) return;
+                        if (Boolean.TRUE.equals(ok)) {
+                            showSimpleBulletin(R.raw.contact_check, nextMastered ? "Marked as mastered" : "Moved back to mistakes");
+                            reloadMistakes();
+                        } else {
+                            showErrorBulletin(!TextUtils.isEmpty(err) ? err : "Could not update mastery.");
+                        }
+                    });
+        });
+        b.setNegativeButton(LocaleController.getString(R.string.Close), null);
+        showDialog(b.create());
+    }
+
+    private void fillBookmarksTab(ArrayList<UItem> items) {
 
         // 1. Daily Streak & Goal
         items.add(UItem.asHeader("Daily Study Streak & Goal"));
@@ -439,7 +751,30 @@ public class EveStudyHubFragment extends BaseFragment {
             }
             return;
         }
-        if (item.id >= BASE_BOOKMARK_ID) {
+        if (item.id == ID_MISTAKE_PRACTICE_CTA) {
+            startFilteredMistakeDrill();
+            return;
+        }
+        if (item.id == ID_MISTAKE_MASTERED_TOGGLE) {
+            includeMastered = !includeMastered;
+            reloadMistakes();
+            return;
+        }
+        if (item.id == ID_MISTAKE_RETRY) {
+            reloadMistakes();
+            return;
+        }
+        if (item.id >= BASE_MISTAKE_ID) {
+            int idx = item.id - BASE_MISTAKE_ID;
+            if (mistakeData != null && mistakeData.items != null && idx >= 0 && idx < mistakeData.items.size()) {
+                EveExamModels.MistakeItem m = mistakeData.items.get(idx);
+                if (m != null) {
+                    openMistakeDetailDialog(m);
+                }
+            }
+            return;
+        }
+        if (item.id >= BASE_BOOKMARK_ID && item.id < BASE_MISTAKE_ID) {
             int idx = item.id - BASE_BOOKMARK_ID;
             if (bookmarks != null && idx >= 0 && idx < bookmarks.size()) {
                 EveExamModels.BookmarkedQuestion b = bookmarks.get(idx);

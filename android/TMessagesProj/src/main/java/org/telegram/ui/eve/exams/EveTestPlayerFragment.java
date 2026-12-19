@@ -236,6 +236,12 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private boolean submitting = false;
+    private boolean pendingOfflineSubmit = false;
+    private boolean mistakeDrillMode = false;
+    private String drillTitle = "";
+    private final List<EveExamModels.MistakeDrillItem> drillItems = new ArrayList<>();
+    private final Map<String, EveExamModels.MistakeDrillItem> drillItemById = new HashMap<>();
+    private ImageView paletteSheetBtn;
     private boolean finishedAttempt = false;
     private volatile boolean destroyed = false;
     private int navBarHeight = 0;
@@ -315,6 +321,24 @@ public class EveTestPlayerFragment extends BaseFragment {
                 EveExamModels.buildAttemptKey(
                         exam != null ? exam.id : (test != null ? test.examId : ""),
                         test != null ? test.id : "")));
+    }
+
+    public static EveTestPlayerFragment forMistakeDrill(
+            @NonNull List<EveExamModels.MistakeDrillItem> items,
+            @NonNull String title,
+            boolean initialPreferHindi) {
+        EveTestPlayerFragment frag = new EveTestPlayerFragment(null, null, initialPreferHindi);
+        frag.mistakeDrillMode = true;
+        frag.drillTitle = title != null ? title.trim() : "";
+        int cap = Math.min(25, items.size());
+        for (int i = 0; i < cap; i++) {
+            EveExamModels.MistakeDrillItem it = items.get(i);
+            if (it != null && it.question != null) {
+                frag.drillItems.add(it);
+                frag.drillItemById.put(it.question.id, it);
+            }
+        }
+        return frag;
     }
 
     public EveTestPlayerFragment(
@@ -510,8 +534,13 @@ public class EveTestPlayerFragment extends BaseFragment {
         offlineBanner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         offlineBanner.setTypeface(AndroidUtilities.bold());
         offlineBanner.setGravity(Gravity.CENTER);
-        offlineBanner.setPadding(dp(16), dp(6), dp(16), dp(6));
+        offlineBanner.setPadding(dp(16), dp(8), dp(16), dp(8));
         offlineBanner.setVisibility(View.GONE);
+        offlineBanner.setOnClickListener(v -> {
+            if (pendingOfflineSubmit && !submitting && !finishedAttempt) {
+                performSubmit(false);
+            }
+        });
         contentContainer.addView(offlineBanner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         paletteStripContainer = new FrameLayout(context);
@@ -521,11 +550,18 @@ public class EveTestPlayerFragment extends BaseFragment {
         inlinePaletteView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
         inlinePaletteView.setItemAnimator(null);
         inlinePaletteView.setClipToPadding(false);
-        inlinePaletteView.setPadding(dp(12), dp(6), dp(12), dp(6));
+        inlinePaletteView.setPadding(dp(12), dp(6), dp(52), dp(6));
         inlinePaletteView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         inlinePaletteAdapter = new PaletteAdapter();
         inlinePaletteView.setAdapter(inlinePaletteAdapter);
         paletteStripContainer.addView(inlinePaletteView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER_VERTICAL));
+
+        paletteSheetBtn = new ImageView(context);
+        paletteSheetBtn.setImageResource(R.drawable.msg_list);
+        paletteSheetBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        paletteSheetBtn.setContentDescription("Question Palette & Legend");
+        paletteSheetBtn.setOnClickListener(v -> showFullPaletteLegendSheet());
+        paletteStripContainer.addView(paletteSheetBtn, LayoutHelper.createFrame(40, 40, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
 
         sectionStripScroll = new HorizontalScrollView(context);
         sectionStripScroll.setHorizontalScrollBarEnabled(false);
@@ -718,6 +754,10 @@ public class EveTestPlayerFragment extends BaseFragment {
             offlineBanner.setTextColor(orange);
         }
         if (paletteStripContainer != null) paletteStripContainer.setBackgroundColor(white);
+        if (paletteSheetBtn != null) {
+            paletteSheetBtn.setColorFilter(accent);
+            paletteSheetBtn.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.12f)));
+        }
         if (sectionStripScroll != null) sectionStripScroll.setBackgroundColor(white);
         if (sectionDivider != null) sectionDivider.setBackgroundColor(divider);
         if (questionPager != null) questionPager.setBackgroundColor(white);
@@ -747,6 +787,12 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void updateOfflineBannerVisibility() {
         if (offlineBanner == null) return;
+        if (pendingOfflineSubmit) {
+            offlineBanner.setText("Answers Saved Offline \u2014 Tap to Retry Submit");
+            offlineBanner.setVisibility(View.VISIBLE);
+            return;
+        }
+        offlineBanner.setText("Offline mode \u2022 Answers saved locally");
         boolean online = true;
         try {
             online = ApplicationLoader.isNetworkOnline();
@@ -875,9 +921,59 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (destroyed || getParentActivity() == null) {
             return;
         }
+        if (mistakeDrillMode) {
+            if (drillItems.isEmpty()) {
+                showErrorCard("No Mistakes to Drill", "All caught up! No questions are queued for practice.", false);
+                return;
+            }
+            List<EveExamModels.TestQuestion> qs = new ArrayList<>();
+            for (EveExamModels.MistakeDrillItem it : drillItems) {
+                qs.add(it.question);
+            }
+            allQuestions = qs;
+            omrFifthOptionEnabled = false;
+            timeLimitSeconds = 0;
+            remainingSeconds = 0;
+            timerAnchorElapsedMs = 0L;
+            if (timerContainer != null) timerContainer.setVisibility(View.GONE);
+            if (actionBar != null) {
+                actionBar.setTitle("Mistake Drill \u2022 1/" + allQuestions.size());
+                if (!TextUtils.isEmpty(drillTitle)) {
+                    actionBar.setSubtitle(drillTitle);
+                }
+            }
+            buildSections();
+            applySectionFilter("");
+            if (questionPagerAdapter != null) {
+                questionPagerAdapter.notifyDataSetChanged();
+            }
+            boolean anyHindi = false;
+            for (EveExamModels.TestQuestion q : allQuestions) {
+                if (q.hasHindiVariant()) {
+                    anyHindi = true;
+                    break;
+                }
+            }
+            if (langMenuItem != null) {
+                langMenuItem.setVisibility(anyHindi ? View.VISIBLE : View.GONE);
+                langMenuItem.setText(preferHindi ? "HI" : "EN");
+            }
+            loadingBar.setVisibility(View.GONE);
+            statusMessageView.setVisibility(View.GONE);
+            if (errorCard != null) errorCard.setVisibility(View.GONE);
+            contentContainer.setVisibility(View.VISIBLE);
+            EveExamModels.TestQuestion firstQ = currentQuestion();
+            if (firstQ != null) visitedIds.add(firstQ.id);
+            questionShownElapsedMs = SystemClock.elapsedRealtime();
+            syncPagerAndUiAfterJump(true);
+            return;
+        }
         if (TextUtils.isEmpty(attemptKey)) {
             showErrorCard("Test Unavailable", "Invalid mock test identifier. Please go back and try again.", false);
             return;
+        }
+        if (EveExamRepository.getInstance().hasPendingSubmit(attemptKey)) {
+            pendingOfflineSubmit = true;
         }
         String draftAttemptId = loadSavedClientAttemptId();
         String sourceExamId = exam != null ? exam.id : (test != null ? test.examId : "");
@@ -1208,6 +1304,9 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void syncChromeForCurrentQuestion(int prevPos, int targetPos) {
         updateFooterButtons();
+        if (mistakeDrillMode && actionBar != null && !allQuestions.isEmpty()) {
+            actionBar.setTitle("Mistake Drill \u2022 " + (currentQuestionIdx + 1) + "/" + allQuestions.size());
+        }
         int fPos = targetPos >= 0 ? targetPos : filteredPosOf(currentQuestionIdx);
         if (inlinePaletteAdapter != null) {
             if (fPos > furthestRevealedPos && fPos < filteredIndices.size()) {
@@ -1509,6 +1608,10 @@ public class EveTestPlayerFragment extends BaseFragment {
     private void promptSubmitConfirmation() {
         Activity activity = getParentActivity();
         if (activity == null || submitting || allQuestions.isEmpty()) return;
+        if (mistakeDrillMode) {
+            finishMistakeDrill();
+            return;
+        }
         recordCurrentQuestionTime();
         int answered = selectedAnswers.size();
         int marked = markedForReview.size();
@@ -1535,7 +1638,279 @@ public class EveTestPlayerFragment extends BaseFragment {
         showDialog(builder.create());
     }
 
+    private void finishMistakeDrill() {
+        if (finishedAttempt) return;
+        finishedAttempt = true;
+        timerHandler.removeCallbacks(timerRunnable);
+        List<String> newlyMasteredIds = new ArrayList<>();
+        int answeredCount = 0;
+        for (EveExamModels.MistakeDrillItem it : drillItems) {
+            String picked = selectedAnswers.get(it.question.id);
+            if (!TextUtils.isEmpty(picked)) {
+                answeredCount++;
+                if (picked.equalsIgnoreCase(it.correctAnswer)) {
+                    newlyMasteredIds.add(it.question.id);
+                }
+            }
+        }
+        final int masteredCount = newlyMasteredIds.size();
+        final int totalDrill = drillItems.size();
+        if (!newlyMasteredIds.isEmpty()) {
+            EveExamRepository.getInstance().setMistakesMastered(newlyMasteredIds, true, "drill", null);
+        }
+        Activity activity = getParentActivity();
+        if (activity == null) {
+            finishFragment();
+            return;
+        }
+        String summary = String.format(Locale.US,
+                "Mastered %d of %d mistakes!\n\nAttempted: %d/%d\nNewly mastered questions are automatically cleared from your Mistake Notebook.",
+                masteredCount, totalDrill, answeredCount, totalDrill);
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("Mistake Drill Complete");
+        b.setMessage(summary);
+        b.setPositiveButton("Review Solutions", (d, w) -> showDrillSolutionsDialog());
+        b.setNegativeButton("Done", (d, w) -> finishFragment());
+        b.setCancelable(false);
+        showDialog(b.create());
+    }
+
+    private void showDrillSolutionsDialog() {
+        Activity activity = getParentActivity();
+        if (activity == null) {
+            finishFragment();
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int divider = Theme.getColor(Theme.key_divider, rp);
+
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(12));
+        scroll.addView(box);
+
+        for (int i = 0; i < drillItems.size(); i++) {
+            EveExamModels.MistakeDrillItem it = drillItems.get(i);
+            String picked = selectedAnswers.get(it.question.id);
+            boolean skipped = TextUtils.isEmpty(picked);
+            boolean right = !skipped && picked.equalsIgnoreCase(it.correctAnswer);
+
+            TextView qTv = new TextView(activity);
+            qTv.setText((i + 1) + ". " + it.question.getQuestionText(preferHindi));
+            qTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            qTv.setTypeface(AndroidUtilities.bold());
+            qTv.setTextColor(black);
+            box.addView(qTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, i == 0 ? 0 : 12, 0, 4));
+
+            TextView statusTv = new TextView(activity);
+            String statusText = right
+                    ? ("\u2713 Correct (" + it.correctAnswer + ") \u2022 Mastered")
+                    : skipped
+                    ? ("Skipped \u2022 Answer: " + it.correctAnswer)
+                    : ("\u2717 Your pick: " + picked + " \u2022 Answer: " + it.correctAnswer);
+            statusTv.setText(statusText);
+            statusTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            statusTv.setTypeface(AndroidUtilities.bold());
+            statusTv.setTextColor(right ? green : (skipped ? gray : red));
+            box.addView(statusTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 3));
+
+            String exp = (preferHindi && !it.explanationHi.trim().isEmpty()) ? it.explanationHi : it.explanation;
+            if (it.explanationsLocked) {
+                TextView lockTv = new TextView(activity);
+                lockTv.setText("Explanation locked (EVE Premium)");
+                lockTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+                lockTv.setTextColor(gray);
+                box.addView(lockTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+            } else if (!TextUtils.isEmpty(exp)) {
+                TextView expTv = new TextView(activity);
+                expTv.setText(exp);
+                expTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                expTv.setTextColor(gray);
+                expTv.setLineSpacing(dp(2), 1f);
+                box.addView(expTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+            }
+
+            if (i < drillItems.size() - 1) {
+                View line = new View(activity);
+                line.setBackgroundColor(divider);
+                box.addView(line, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 8, 0, 0));
+            }
+        }
+
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, rp);
+        b.setTitle("Drill Solutions");
+        b.setView(scroll);
+        b.setPositiveButton("Done", (d, w) -> finishFragment());
+        b.setOnDismissListener(d -> {
+            if (!isFragmentFinishing() && !destroyed) {
+                finishFragment();
+            }
+        });
+        showDialog(b.create());
+    }
+
+    private void showFullPaletteLegendSheet() {
+        Activity activity = getParentActivity();
+        if (activity == null || allQuestions.isEmpty()) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int green = Theme.getColor(Theme.key_color_green, rp);
+        int markedColor = resolveMarkedReviewColor(rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int divider = Theme.getColor(Theme.key_divider, rp);
+
+        int cAnswered = 0;
+        int cMarked = 0;
+        int cAnsweredMarked = 0;
+        int cNotAnswered = 0;
+        int cNotVisited = 0;
+        for (EveExamModels.TestQuestion q : allQuestions) {
+            boolean ans = !TextUtils.isEmpty(selectedAnswers.get(q.id));
+            boolean mrk = markedForReview.contains(q.id);
+            boolean vis = visitedIds.contains(q.id);
+            DetailedPaletteState st = resolveDetailedPaletteState(ans, mrk, vis);
+            if (st == DetailedPaletteState.ANSWERED_AND_MARKED) cAnsweredMarked++;
+            else if (st == DetailedPaletteState.MARKED) cMarked++;
+            else if (st == DetailedPaletteState.ANSWERED) cAnswered++;
+            else if (st == DetailedPaletteState.VISITED) cNotAnswered++;
+            else cNotVisited++;
+        }
+
+        BottomSheet.Builder builder = new BottomSheet.Builder(activity, false, rp);
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(16));
+
+        TextView title = new TextView(activity);
+        title.setText("Question Palette (" + allQuestions.size() + ")");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+        title.setTypeface(AndroidUtilities.bold());
+        title.setTextColor(black);
+        root.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        LinearLayout legendRow1 = new LinearLayout(activity);
+        legendRow1.setOrientation(LinearLayout.HORIZONTAL);
+        addLegendBadge(legendRow1, rp, green, 0, "Answered (" + cAnswered + ")", black);
+        addLegendBadge(legendRow1, rp, markedColor, 0, "Marked (" + cMarked + ")", black);
+        root.addView(legendRow1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+        LinearLayout legendRow2 = new LinearLayout(activity);
+        legendRow2.setOrientation(LinearLayout.HORIZONTAL);
+        addLegendBadge(legendRow2, rp, markedColor, green, "Ans & Marked (" + cAnsweredMarked + ")", black);
+        addLegendBadge(legendRow2, rp, Theme.multAlpha(accent, 0.16f), accent, "Not Answered (" + cNotAnswered + ")", black);
+        root.addView(legendRow2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+        LinearLayout legendRow3 = new LinearLayout(activity);
+        legendRow3.setOrientation(LinearLayout.HORIZONTAL);
+        addLegendBadge(legendRow3, rp, grayBg, divider, "Not Visited (" + cNotVisited + ")", gray);
+        root.addView(legendRow3, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout gridWrap = new LinearLayout(activity);
+        gridWrap.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(gridWrap);
+
+        final BottomSheet sheet = builder.setCustomView(root).create();
+        int cols = 5;
+        LinearLayout currentRow = null;
+        for (int i = 0; i < allQuestions.size(); i++) {
+            if (i % cols == 0) {
+                currentRow = new LinearLayout(activity);
+                currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                gridWrap.addView(currentRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            }
+            final int targetIdx = i;
+            EveExamModels.TestQuestion q = allQuestions.get(i);
+            boolean ans = !TextUtils.isEmpty(selectedAnswers.get(q.id));
+            boolean mrk = markedForReview.contains(q.id);
+            boolean vis = visitedIds.contains(q.id);
+            DetailedPaletteState st = resolveDetailedPaletteState(ans, mrk, vis);
+
+            int fill;
+            int txtColor;
+            int stroke = 0;
+            if (st == DetailedPaletteState.ANSWERED_AND_MARKED) {
+                fill = markedColor;
+                txtColor = btnText;
+                stroke = green;
+            } else if (st == DetailedPaletteState.MARKED) {
+                fill = markedColor;
+                txtColor = btnText;
+            } else if (st == DetailedPaletteState.ANSWERED) {
+                fill = green;
+                txtColor = btnText;
+            } else if (st == DetailedPaletteState.VISITED) {
+                fill = Theme.multAlpha(accent, 0.14f);
+                txtColor = accent;
+                stroke = Theme.multAlpha(accent, 0.55f);
+            } else {
+                fill = grayBg;
+                txtColor = gray;
+                stroke = Theme.multAlpha(divider, 0.7f);
+            }
+
+            TextView cell = new TextView(activity);
+            cell.setText(String.valueOf(q.number));
+            cell.setGravity(Gravity.CENTER);
+            cell.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            cell.setTypeface(targetIdx == currentQuestionIdx ? AndroidUtilities.bold() : Typeface.DEFAULT);
+            cell.setTextColor(txtColor);
+            cell.setBackground(createRoundedBorderSelectorDrawable(
+                    dp(10), fill, stroke, stroke != 0 ? Math.max(1, dp(st == DetailedPaletteState.ANSWERED_AND_MARKED ? 2f : 1f)) : 0,
+                    Theme.getColor(Theme.key_listSelector, rp)));
+            cell.setOnClickListener(v -> {
+                sheet.dismiss();
+                jumpToFilteredQuestion(targetIdx, false);
+            });
+            currentRow.addView(cell, LayoutHelper.createLinear(0, 44, 1f, 3, 0, 3, 0));
+        }
+        int rem = allQuestions.size() % cols;
+        if (rem != 0 && currentRow != null) {
+            for (int k = rem; k < cols; k++) {
+                View spacer = new View(activity);
+                currentRow.addView(spacer, LayoutHelper.createLinear(0, 44, 1f, 3, 0, 3, 0));
+            }
+        }
+        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, Math.min(dp(340), dp(52) * ((allQuestions.size() + cols - 1) / cols))));
+        showDialog(sheet);
+    }
+
+    private static void addLegendBadge(
+            LinearLayout row,
+            Theme.ResourcesProvider rp,
+            int fillColor,
+            int strokeColor,
+            String label,
+            int textColor) {
+        Context ctx = row.getContext();
+        LinearLayout item = new LinearLayout(ctx);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(ctx);
+        dot.setBackground(createRoundedBorderSelectorDrawable(
+                dp(6), fillColor, strokeColor, strokeColor != 0 ? Math.max(1, dp(1.5f)) : 0, 0));
+        item.addView(dot, LayoutHelper.createLinear(12, 12, 0, 0, 6, 0));
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        tv.setTextColor(textColor);
+        item.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        row.addView(item, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+    }
+
     private void performSubmit(boolean autoSubmitted) {
+        if (mistakeDrillMode) {
+            finishMistakeDrill();
+            return;
+        }
         if (submitting || finishedAttempt) return;
         submitting = true;
         recordCurrentQuestionTime();
@@ -1569,14 +1944,31 @@ public class EveTestPlayerFragment extends BaseFragment {
             submitting = false;
             if (destroyed || getParentActivity() == null) return;
             if (result == null || !TextUtils.isEmpty(err)) {
-                BulletinFactory.of(this).createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Submission failed. Please retry.").show();
+                pendingOfflineSubmit = true;
+                updateOfflineBannerVisibility();
+                String msg = !TextUtils.isEmpty(err)
+                        ? err
+                        : "Network issue while submitting. Your answers are safely saved offline.";
                 if (actionBar != null) {
-                    actionBar.setSubtitle(null);
+                    actionBar.setSubtitle("Saved offline \u2014 retry submit");
+                }
+                Activity act = getParentActivity();
+                if (act != null) {
+                    AlertDialog.Builder retryDlg = new AlertDialog.Builder(act, getResourceProvider());
+                    retryDlg.setTitle("Answers Saved Offline");
+                    retryDlg.setMessage(msg + "\n\nYour complete test answers are saved locally and will auto-retry when back online.");
+                    retryDlg.setPositiveButton("Retry Submit", (d, w) -> performSubmit(false));
+                    retryDlg.setNegativeButton("Stay on Test", null);
+                    showDialog(retryDlg.create());
+                } else {
+                    BulletinFactory.of(this).createErrorBulletin("Answers Saved Offline \u2014 Tap to Retry Submit").show();
                 }
                 questionShownElapsedMs = SystemClock.elapsedRealtime();
                 timerHandler.postDelayed(timerRunnable, 1000L);
                 return;
             }
+            pendingOfflineSubmit = false;
+            updateOfflineBannerVisibility();
             finishedAttempt = true;
             if (activePlayerInstance == this) {
                 activePlayerInstance = null;
@@ -1592,7 +1984,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (!invoked) {
             return super.onBackPressed(false);
         }
-        if (finishedAttempt || allQuestions.isEmpty()) {
+        if (finishedAttempt || allQuestions.isEmpty() || mistakeDrillMode) {
             return super.onBackPressed(true);
         }
         Activity activity = getParentActivity();
@@ -1695,6 +2087,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void saveDraftAnswers() {
+        if (mistakeDrillMode) return;
         try {
             if (ApplicationLoader.applicationContext == null) return;
             JSONObject root = new JSONObject();
