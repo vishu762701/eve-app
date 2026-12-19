@@ -1671,8 +1671,9 @@ public class EveTestPlayerFragment extends BaseFragment {
         b.setMessage(summary);
         b.setPositiveButton("Review Solutions", (d, w) -> showDrillSolutionsDialog());
         b.setNegativeButton("Done", (d, w) -> finishFragment());
-        b.setCancelable(false);
-        showDialog(b.create());
+        AlertDialog summaryDialog = b.create();
+        summaryDialog.setCancelable(false);
+        showDialog(summaryDialog);
     }
 
     private void showDrillSolutionsDialog() {
