@@ -10,7 +10,12 @@ package org.telegram.ui.eve.admin;
 
 import android.app.Activity;
 import android.content.Context;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.View;
+import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -20,7 +25,11 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
@@ -28,42 +37,48 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.premium.EvePremiumRepository;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 
 /**
- * Unified Telegram-native Manage Premium hub grouping Plan & UPI Settings +
- * Student Checkout Preview, Premium Subscribers, Payment Orders, and Demo Cleanup.
+ * Rebuilt Telegram-native Manage Premium hub backed by a single fast
+ * GET /api/admin/premium/summary call with inline 14-day IST revenue chart,
+ * KPI rows, sales-by-plan breakdown, catalog links, and overflow cleanup actions.
  */
 public class EveAdminPremiumHubFragment extends BaseFragment {
 
-    private static final int ID_PLAN_UPI_QR = 101;
-    private static final int ID_SUBSCRIBERS = 102;
-    private static final int ID_PAYMENT_ORDERS = 103;
-    private static final int ID_REV_SUMMARY = 104;
-    private static final int ID_REV_14D = 105;
-    private static final int ID_RETRY_COUNTS = 106;
-    private static final int ID_RECONCILIATION = 107;
-    private static final int ID_RESET_DEMO_PLAN = 201;
-    private static final int ID_CLEAR_TEST_ORDERS = 202;
+    private static final int MENU_MORE = 1;
+    private static final int MENU_RESET_DEMO_PLAN = 201;
+    private static final int MENU_CLEAR_TEST_ORDERS = 202;
+
+    private static final int ID_CHART_14D = 90;
+    private static final int ID_KPI_GROSS_NET = 91;
+    private static final int ID_KPI_WINDOWS = 92;
+    private static final int ID_KPI_ORDERS = 93;
+    private static final int ID_RETRY_SUMMARY = 94;
+    private static final int BASE_SALES_PLAN_ID = 500;
+
+    private static final int ID_PLANS_PRICING = 101;
+    private static final int ID_GATES = 102;
+    private static final int ID_COUPONS = 103;
+    private static final int ID_CHECKOUT_SETTINGS = 104;
+    private static final int ID_SUBSCRIBERS = 105;
+    private static final int ID_PAYMENT_ORDERS = 106;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private boolean loadingCounts = true;
-    private String countsError = "";
+    private boolean loading = true;
+    private String errorText = "";
     private boolean destroyed = false;
-    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
-            new EveAdminUiChrome.TransitionRefreshGate(this::loadLiveCounts);
     private boolean busyCleanup = false;
-    private int activeSubscribersCount = -1;
-    private int totalSubscribersCount = -1;
-    private int pendingOrdersCount = -1;
-    private int totalOrdersCount = -1;
-    @Nullable private EveAdminModels.RevenueAnalyticsData revenueData;
-    @Nullable private EveAdminModels.TransactionReconciliation reconciliationData;
+    private final EveAdminUiChrome.AutoSyncController autoSync =
+            new EveAdminUiChrome.AutoSyncController(this::loadSummary);
+    private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
+            new EveAdminUiChrome.TransitionRefreshGate(this::loadSummary);
+    @Nullable private EveAdminRevenueModels.PremiumSummaryData summaryData;
 
     @Override
     public boolean onFragmentCreate() {
@@ -100,7 +115,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
-        EveAdminUiChrome.Chrome setupChrome = EveAdminUiChrome.setup(
+        chrome = EveAdminUiChrome.setup(
                 this,
                 context,
                 simpleActionBar,
@@ -108,7 +123,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                 glassEngine,
                 getResourceProvider(),
                 "Manage Premium",
-                "Plans, subscribers & orders",
+                "Commercial engine & revenue",
                 false,
                 this::fillItems,
                 this::onClick,
@@ -117,16 +132,27 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
+                        } else if (id == MENU_RESET_DEMO_PLAN) {
+                            confirmResetDemoPlan();
+                        } else if (id == MENU_CLEAR_TEST_ORDERS) {
+                            confirmClearTestOrders();
                         }
                     }
                 },
                 null
         );
-        chrome = setupChrome;
-        listView = setupChrome.listView;
-        fragmentView = setupChrome.rootView;
+        listView = chrome.listView;
+
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+            moreItem.addSubItem(MENU_RESET_DEMO_PLAN, R.drawable.msg_edit, "Reset Demo Plan");
+            moreItem.addSubItem(MENU_CLEAR_TEST_ORDERS, R.drawable.msg_delete, "Clear Test Orders");
+        }
+
+        fragmentView = chrome.rootView;
         initialRefreshGate.scheduleAfterCreate(this);
-        return setupChrome.rootView;
+        return chrome.rootView;
     }
 
     @Override
@@ -139,14 +165,21 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
     public void onResume() {
         super.onResume();
         if (!initialRefreshGate.isWaitingForInitialTransition()) {
-            loadLiveCounts();
+            autoSync.onResume();
         }
+    }
+
+    @Override
+    public void onPause() {
+        autoSync.onPause();
+        super.onPause();
     }
 
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
         initialRefreshGate.cancel();
+        autoSync.destroy();
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
@@ -157,271 +190,208 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         }
     }
 
-    private static final class HubSummary {
-        final int activeSubs;
-        final int totalSubs;
-        final int pendingOrd;
-        final int totalOrd;
-        @Nullable final EveAdminModels.RevenueAnalyticsData revenue;
-        @Nullable final EveAdminModels.TransactionReconciliation reconciliation;
-
-        HubSummary(
-                int activeSubs,
-                int totalSubs,
-                int pendingOrd,
-                int totalOrd,
-                @Nullable EveAdminModels.RevenueAnalyticsData revenue,
-                @Nullable EveAdminModels.TransactionReconciliation reconciliation) {
-            this.activeSubs = activeSubs;
-            this.totalSubs = totalSubs;
-            this.pendingOrd = pendingOrd;
-            this.totalOrd = totalOrd;
-            this.revenue = revenue;
-            this.reconciliation = reconciliation;
+    private void loadSummary() {
+        loading = summaryData == null;
+        errorText = "";
+        if (loading) {
+            updateList();
         }
-    }
-
-    private void loadLiveCounts() {
-        loadingCounts = revenueData == null && activeSubscribersCount < 0;
-        countsError = "";
-        if (loadingCounts && listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
-        }
-        EveAdminRepository.ResultCallback<HubSummary> cb = new EveAdminRepository.ResultCallback<HubSummary>() {
-            @Override
-            public void onSuccess(HubSummary counts) {
-                if (destroyed || counts == null) return;
-                loadingCounts = false;
-                countsError = "";
-                activeSubscribersCount = counts.activeSubs;
-                totalSubscribersCount = counts.totalSubs;
-                pendingOrdersCount = counts.pendingOrd;
-                totalOrdersCount = counts.totalOrd;
-                if (counts.revenue != null) {
-                    revenueData = counts.revenue;
-                }
-                if (counts.reconciliation != null) {
-                    reconciliationData = counts.reconciliation;
-                }
-                if (chrome != null) {
-                    chrome.hideEmptyState();
-                }
-                updateList();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                loadingCounts = false;
-                countsError = !android.text.TextUtils.isEmpty(message) ? message : "Unable to load live revenue stats.";
-                EveErrorReporter.reportAsyncFailure("EveAdminPremiumHubFragment", "loadLiveCounts", countsError, httpStatus);
-                updateList();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            int active = 0;
-            int totalSubs = 0;
-            int pending = 0;
-            int totalOrd = 0;
-            EveAdminModels.RevenueAnalyticsData rev = null;
-            EveAdminModels.TransactionReconciliation rec = null;
-            try {
-                List<EveAdminModels.PremiumUserItem> subs = repo.fetchPremiumUsers(token);
-                totalSubs = subs != null ? subs.size() : 0;
-                if (subs != null) {
-                    for (EveAdminModels.PremiumUserItem u : subs) {
-                        if (u.active) active++;
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                EveAdminModels.TransactionsResult txResult = repo.fetchTransactionsWithReconciliation(token, 200, "");
-                List<EveAdminModels.PaymentTransactionItem> orders = txResult != null ? txResult.transactions : null;
-                rec = txResult != null ? txResult.reconciliation : null;
-                totalOrd = orders != null ? orders.size() : 0;
-                if (rec != null && rec.pending > 0) {
-                    pending = rec.pending;
-                } else if (orders != null) {
-                    for (EveAdminModels.PaymentTransactionItem o : orders) {
-                        String st = o.status != null ? o.status.toUpperCase(Locale.US) : "";
-                        if ("PENDING".equals(st) || "CREATED".equals(st)) {
-                            pending++;
+        EveAdminRepository.ResultCallback<EveAdminRevenueModels.PremiumSummaryData> cb =
+                new EveAdminRepository.ResultCallback<EveAdminRevenueModels.PremiumSummaryData>() {
+                    @Override
+                    public void onSuccess(EveAdminRevenueModels.PremiumSummaryData data) {
+                        if (destroyed) return;
+                        loading = false;
+                        errorText = "";
+                        summaryData = data;
+                        autoSync.markSynced();
+                        if (chrome != null) {
+                            chrome.hideEmptyState();
                         }
+                        updateList();
                     }
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                rev = repo.fetchRevenueAnalytics(token);
-            } catch (Throwable ignored) {
-            }
-            repo.postSuccess(cb, new HubSummary(active, totalSubs, pending, totalOrd, rev, rec));
-        });
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed) return;
+                        loading = false;
+                        autoSync.markSynced();
+                        errorText = !TextUtils.isEmpty(message) ? message : "Unable to load premium summary.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminPremiumHubFragment", "loadSummary", errorText, httpStatus);
+                        if (summaryData != null) {
+                            BulletinFactory.of(EveAdminPremiumHubFragment.this).createErrorBulletin(errorText).show();
+                        }
+                        updateList();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.revenue.fetchPremiumSummary(token)));
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
 
-        items.add(UItem.asHeader("Membership & Checkout"));
+        if (loading && summaryData == null) {
+            items.add(UItem.asHeader("14-Day Revenue (IST)"));
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            items.add(UItem.asShadow(null));
+        } else if (!errorText.isEmpty() && summaryData == null) {
+            items.add(UItem.asHeader("Summary Unavailable"));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY_SUMMARY,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_retry,
+                    "Retry Loading Summary",
+                    errorText,
+                    "Retry"
+            ));
+            items.add(UItem.asShadow(null));
+        } else if (summaryData != null) {
+            items.add(EveAdminRevenueBarChartView.Factory.of(
+                    ID_CHART_14D,
+                    summaryData.daily14dBreakdown,
+                    summaryData.timezone
+            ));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_KPI_GROSS_NET,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.msg_stats,
+                    String.format(Locale.US, "Net: \u20B9%.0f • Gross: \u20B9%.0f",
+                            summaryData.netCollectionsInr, summaryData.grossCollectionsInr),
+                    String.format(Locale.US, "Refunds: \u20B9%.0f • Discounts: \u20B9%.0f",
+                            summaryData.refundTotalInr, summaryData.discountTotalInr),
+                    summaryData.paidOrders + " paid"
+            ));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_KPI_WINDOWS,
+                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                    R.drawable.msg_calendar2,
+                    String.format(Locale.US, "7d: \u20B9%.0f • 30d: \u20B9%.0f",
+                            summaryData.last7dRevenueInr, summaryData.last30dRevenueInr),
+                    String.format(Locale.US, "14d IST total: \u20B9%.0f • Success rate: %.1f%%",
+                            summaryData.getLast14dRevenueInr(), summaryData.orderSuccessRatePct),
+                    String.format(Locale.US, "%.1f%%", summaryData.orderSuccessRatePct)
+            ));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_KPI_ORDERS,
+                    summaryData.pendingOrders > 0 ? IconBackgroundColors.ORANGE.top : IconBackgroundColors.GRAY.top,
+                    summaryData.pendingOrders > 0 ? IconBackgroundColors.ORANGE.bottom : IconBackgroundColors.GRAY.bottom,
+                    R.drawable.msg_info,
+                    String.format(Locale.US, "%d Paid • %d Pending • %d Failed • %d Refunded",
+                            summaryData.paidOrders, summaryData.pendingOrders,
+                            summaryData.failedOrders, summaryData.refundedOrders),
+                    "Live orders only (sandbox/test & admin grants excluded from revenue)",
+                    null
+            ));
+            if (!summaryData.salesByPlan.isEmpty()) {
+                items.add(UItem.asShadow(null));
+                items.add(UItem.asHeader("Sales by Plan"));
+                for (int i = 0; i < Math.min(8, summaryData.salesByPlan.size()); i++) {
+                    EveAdminRevenueModels.SalesByPlanItem sp = summaryData.salesByPlan.get(i);
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            BASE_SALES_PLAN_ID + i,
+                            IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                            R.drawable.settings_premium,
+                            sp.planName,
+                            String.format(Locale.US, "%d orders • \u20B9%.0f discounts",
+                                    sp.ordersCount, sp.discountPaise / 100.0),
+                            String.format(Locale.US, "\u20B9%.0f", sp.revenueInr)
+                    ));
+                }
+            }
+            items.add(UItem.asShadow("Daily bars are strictly grouped in Asia/Kolkata (IST, UTC+5:30)."));
+        }
+
+        items.add(UItem.asHeader("Commercial Engine"));
+        String plansBadge = summaryData != null ? (summaryData.activePlansCount + " active") : null;
         items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_PLAN_UPI_QR,
+                ID_PLANS_PRICING,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.settings_premium,
-                "Plan, UPI & Checkout Preview",
-                "Price, duration, perks & UPI QR settings",
-                null
+                "Plans & Pricing",
+                "Global & exam-specific tiers, Play SKUs & archive",
+                plansBadge
         ));
-        items.add(UItem.asShadow("Updates apply immediately to the student upgrade flow. Payments are confirmed only by verified payment webhooks."));
+        String gatesBadge = summaryData != null
+                ? (summaryData.gates.freeAttemptsPerTest + " free")
+                : null;
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_GATES,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.msg_permissions,
+                "Free vs Premium Gates",
+                "Attempt limits, topic/PYQ, explanations, rank & cutoff locks",
+                gatesBadge
+        ));
+        String couponsBadge = summaryData != null ? (summaryData.activeCouponsCount + " active") : null;
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_COUPONS,
+                IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
+                R.drawable.msg_gift_premium,
+                "Coupons & Offers",
+                "Promo codes, caps, expiry & live redemption counts",
+                couponsBadge
+        ));
+        EvePremiumRepository.PremiumSnapshot cachedStudentSnap = EvePremiumRepository.getInstance().getCachedSnapshot();
+        String checkoutMode = cachedStudentSnap != null && cachedStudentSnap.plan != null
+                ? cachedStudentSnap.plan.checkoutMode
+                : "play_billing";
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CHECKOUT_SETTINGS,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_settings_old,
+                "Checkout & Play Settings",
+                "Mode: " + checkoutMode + " • Merchant VPA is Owner-only",
+                "play_billing".equalsIgnoreCase(checkoutMode) ? "Play" : "UPI"
+        ));
 
+        items.add(UItem.asShadow(null));
         items.add(UItem.asHeader("Subscribers & Orders"));
-        String subsBadge = activeSubscribersCount >= 0
-                ? (activeSubscribersCount + " active")
-                : (totalSubscribersCount >= 0 ? String.valueOf(totalSubscribersCount) : null);
+        String subsBadge = summaryData != null
+                ? (summaryData.activeSubscribers + " active"
+                + (summaryData.expiring7d > 0 ? " • " + summaryData.expiring7d + " expiring" : ""))
+                : null;
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SUBSCRIBERS,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                 R.drawable.msg_groups,
                 "Premium Subscribers",
-                "Grant, extend, inspect expiry or revoke access",
+                "Search by phone/EV-ID, grant scoped plans, extend or revoke",
                 subsBadge
         ));
-        String ordersBadge;
-        if (reconciliationData != null && reconciliationData.stalePending > 0) {
-            ordersBadge = reconciliationData.stalePending + " stale";
-        } else if (pendingOrdersCount >= 0) {
-            ordersBadge = pendingOrdersCount > 0 ? pendingOrdersCount + " pending" : totalOrdersCount + " total";
-        } else {
-            ordersBadge = null;
-        }
+        String ordersBadge = summaryData != null
+                ? (summaryData.pendingOrders > 0 ? (summaryData.pendingOrders + " pending") : (summaryData.paidOrders + " paid"))
+                : null;
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PAYMENT_ORDERS,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_payment_card,
                 "Payment Orders",
-                reconciliationData != null && reconciliationData.stalePending > 0
-                        ? String.format(Locale.US, "%d pending (%d stale) • Order history & CSV export",
-                                reconciliationData.pending, reconciliationData.stalePending)
-                        : "Order history, failure reasons & CSV export",
+                "Cursor-paginated ledger, event timeline, refund & masked CSV",
                 ordersBadge
         ));
-        items.add(UItem.asShadow("Payments from UPI/QR are processed asynchronously via payment provider webhooks."));
-
-        if (loadingCounts && revenueData == null) {
-            items.add(UItem.asHeader("Revenue & Refund Summary"));
-            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-            items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-            items.add(UItem.asShadow(null));
-        } else if (!countsError.isEmpty() && revenueData == null) {
-            items.add(UItem.asHeader("Revenue & Refund Summary"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_RETRY_COUNTS,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
-                    "Retry Loading Revenue Stats",
-                    countsError,
-                    "Retry"
-            ));
-            items.add(UItem.asShadow(null));
-        } else if (revenueData != null) {
-            items.add(UItem.asHeader("Revenue & Refund Summary"));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_REV_SUMMARY,
-                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_stats,
-                    String.format(Locale.US, "Gross Revenue: \u20B9%d", revenueData.grossRevenueInr),
-                    String.format(Locale.US, "%d paid • %d pending • %d failed • %d refunded",
-                            revenueData.paidOrdersCount, revenueData.pendingOrdersCount,
-                            revenueData.failedOrdersCount, revenueData.refundedOrdersCount),
-                    revenueData.paidOrdersCount + " paid"
-            ));
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_REV_14D,
-                    IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_calendar2,
-                    String.format(Locale.US, "14-Day Revenue: \u20B9%d", revenueData.last14dRevenueInr),
-                    String.format(Locale.US, "7d: \u20B9%d • 30d: \u20B9%d • %.1f%% success rate",
-                            revenueData.last7dRevenueInr, revenueData.last30dRevenueInr, revenueData.orderSuccessRatePct),
-                    "Breakdown"
-            ));
-            if (reconciliationData != null) {
-                boolean hasStale = reconciliationData.stalePending > 0;
-                items.add(SettingsActivity.SettingCell.Factory.of(
-                        ID_RECONCILIATION,
-                        hasStale ? IconBackgroundColors.ORANGE.top : IconBackgroundColors.GREEN.top,
-                        hasStale ? IconBackgroundColors.ORANGE.bottom : IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_info,
-                        "Order Reconciliation",
-                        buildReconciliationSummary(reconciliationData),
-                        hasStale ? (reconciliationData.stalePending + " stale") : "Synced"
-                ));
-            }
-            items.add(UItem.asShadow("Tap 14-Day Revenue above for daily paid order totals."));
-        }
-
-        items.add(UItem.asHeader("Clean Demo Data"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_RESET_DEMO_PLAN,
-                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_edit,
-                "Reset Demo Plan",
-                "Set neutral 'Eve Premium' title, short copy & empty benefits",
-                busyCleanup ? "..." : "Reset"
-        ));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_CLEAR_TEST_ORDERS,
-                IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                R.drawable.msg_delete,
-                "Clear Test Orders",
-                "Preview and remove sandbox/test payment orders",
-                busyCleanup ? "..." : "Clear"
-        ));
-        items.add(UItem.asShadow("Cleanup actions require confirmation and are recorded in the admin audit log."));
+        items.add(UItem.asShadow("Cleanup tools (Reset Demo Plan, Clear Test Orders) are inside the top-right overflow menu."));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) {
             return;
         }
-        if (item.id == ID_PLAN_UPI_QR) {
+        if (item.id == ID_RETRY_SUMMARY) {
+            loadSummary();
+        } else if (item.id == ID_PLANS_PRICING) {
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumPlansFragment());
+        } else if (item.id == ID_GATES) {
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumGatesFragment());
+        } else if (item.id == ID_COUPONS) {
+            EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumCouponsFragment());
+        } else if (item.id == ID_CHECKOUT_SETTINGS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumConfigFragment());
         } else if (item.id == ID_SUBSCRIBERS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPremiumUsersFragment());
-        } else if (item.id == ID_PAYMENT_ORDERS || item.id == ID_RECONCILIATION) {
+        } else if (item.id == ID_PAYMENT_ORDERS || item.id == ID_KPI_ORDERS) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminPaymentsFragment());
-        } else if (item.id == ID_RETRY_COUNTS) {
-            loadLiveCounts();
-        } else if (item.id == ID_REV_SUMMARY || item.id == ID_REV_14D) {
-            showRevenueBreakdownDialog();
-        } else if (item.id == ID_RESET_DEMO_PLAN) {
-            confirmResetDemoPlan();
-        } else if (item.id == ID_CLEAR_TEST_ORDERS) {
-            confirmClearTestOrders();
         }
-    }
-
-    private void showRevenueBreakdownDialog() {
-        Activity act = getParentActivity();
-        if (act == null || revenueData == null) return;
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format(Locale.US, "Gross: \u20B9%d | 30d: \u20B9%d | 14d: \u20B9%d | 7d: \u20B9%d\n",
-                revenueData.grossRevenueInr, revenueData.last30dRevenueInr, revenueData.last14dRevenueInr, revenueData.last7dRevenueInr));
-        sb.append(String.format(Locale.US, "Orders: %d paid, %d pending, %d failed, %d refunded\n\n",
-                revenueData.paidOrdersCount, revenueData.pendingOrdersCount, revenueData.failedOrdersCount, revenueData.refundedOrdersCount));
-        sb.append("Last 14 Days:\n");
-        if (revenueData.daily14dBreakdown.isEmpty()) {
-            sb.append("No daily entries.");
-        } else {
-            for (EveAdminModels.DailyRevenuePoint p : revenueData.daily14dBreakdown) {
-                sb.append(p.date).append("  \u2022  \u20B9").append(p.revenueInr)
-                        .append(" (").append(p.paidCount).append(" paid)\n");
-            }
-        }
-        showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("14-Day Revenue & Orders")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton(LocaleController.getString(R.string.OK), null)
-                .create());
     }
 
     private void confirmResetDemoPlan() {
@@ -429,23 +399,23 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         if (act == null || busyCleanup) return;
         AlertDialog.Builder resetBuilder = new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Reset Demo Plan?")
-                .setMessage("Reset plan name to 'Eve Premium', set a neutral short description, and clear all listed benefits? Pricing and merchant VPA stay unchanged. This action is logged to the audit log.")
+                .setMessage("Reset legacy default plan name to 'Eve Premium', neutral short copy, and empty benefits? Active multi-tier plans and merchant VPA stay unchanged.")
                 .setPositiveButton("Reset Plan", (d, w) -> {
                     busyCleanup = true;
-                    updateList();
                     EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                        @Override public void onSuccess(Void data) {
+                        @Override
+                        public void onSuccess(Void data) {
                             if (destroyed) return;
                             busyCleanup = false;
-                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createSimpleBulletin(R.raw.contact_check, "Premium plan reset to neutral defaults").show();
+                            loadSummary();
                         }
 
-                        @Override public void onError(String message, int httpStatus) {
+                        @Override
+                        public void onError(String message, int httpStatus) {
                             if (destroyed) return;
                             busyCleanup = false;
-                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createErrorBulletin(message != null ? message : "Reset failed").show();
                         }
@@ -474,13 +444,11 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         Activity act = getParentActivity();
         if (act == null || busyCleanup || destroyed) return;
         busyCleanup = true;
-        updateList();
         EveAdminRepository.ResultCallback<Integer> dryRunCb = new EveAdminRepository.ResultCallback<Integer>() {
             @Override
             public void onSuccess(Integer wouldDelete) {
                 if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                 busyCleanup = false;
-                updateList();
                 int count = wouldDelete != null ? Math.max(0, wouldDelete) : 0;
                 if (count == 0) {
                     BulletinFactory.of(EveAdminPremiumHubFragment.this)
@@ -488,14 +456,13 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                             .show();
                     return;
                 }
-                showClearTestOrdersConfirmationDialog(count);
+                showClearTestOrdersTypeConfirmDialog(count);
             }
 
             @Override
             public void onError(String message, int httpStatus) {
                 if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                 busyCleanup = false;
-                updateList();
                 BulletinFactory.of(EveAdminPremiumHubFragment.this)
                         .createErrorBulletin(message != null ? message : "Unable to preview test orders.").show();
             }
@@ -503,38 +470,76 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         repo.runWithAdminToken(dryRunCb, token -> repo.postSuccess(dryRunCb, repo.clearTestOrdersDryRun(token)));
     }
 
-    private void showClearTestOrdersConfirmationDialog(int wouldDeleteCount) {
+    private void showClearTestOrdersTypeConfirmDialog(int wouldDeleteCount) {
         Activity act = getParentActivity();
         if (act == null || busyCleanup || destroyed) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(act, getResourceProvider())
+
+        LinearLayout form = EveAdminDialogUi.makeFormContainer(act);
+        EditTextBoldCursor confirmInput = new EditTextBoldCursor(act);
+        confirmInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        confirmInput.setHint("Type DELETE to confirm");
+        confirmInput.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, getResourceProvider()));
+        confirmInput.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, getResourceProvider()));
+        confirmInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, getResourceProvider()));
+        form.addView(confirmInput);
+
+        AlertDialog dialog = new AlertDialog.Builder(act, getResourceProvider())
                 .setTitle("Clear Test Orders?")
-                .setMessage(buildClearTestOrdersConfirmMessage(wouldDeleteCount))
+                .setMessage(buildClearTestOrdersConfirmMessage(wouldDeleteCount) + "\n\nType DELETE below to confirm (targets is_test=1 / sandbox orders only).")
+                .setView(form)
                 .setPositiveButton("Clear Orders", (d, w) -> {
+                    String typed = confirmInput.getText() != null ? confirmInput.getText().toString().trim() : "";
+                    if (!"DELETE".equals(typed)) {
+                        BulletinFactory.of(EveAdminPremiumHubFragment.this)
+                                .createErrorBulletin("Confirmation word DELETE is required.").show();
+                        return;
+                    }
                     busyCleanup = true;
-                    updateList();
                     EveAdminRepository.ResultCallback<Integer> cb = new EveAdminRepository.ResultCallback<Integer>() {
-                        @Override public void onSuccess(Integer deleted) {
+                        @Override
+                        public void onSuccess(Integer deleted) {
                             if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                             busyCleanup = false;
                             int count = deleted != null ? deleted : 0;
-                            loadLiveCounts();
-                            updateList();
+                            loadSummary();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createSimpleBulletin(R.raw.ic_delete, "Cleared " + count + " test order(s)").show();
                         }
 
-                        @Override public void onError(String message, int httpStatus) {
+                        @Override
+                        public void onError(String message, int httpStatus) {
                             if (destroyed || isFragmentFinishing() || getParentActivity() == null) return;
                             busyCleanup = false;
-                            updateList();
                             BulletinFactory.of(EveAdminPremiumHubFragment.this)
                                     .createErrorBulletin(message != null ? message : "Clear failed").show();
                         }
                     };
                     repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.clearTestOrders(token)));
                 })
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
-        showDialog(builder.create());
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create();
+
+        confirmInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                View btn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (btn != null) {
+                    boolean ok = s != null && "DELETE".equals(s.toString().trim());
+                    btn.setEnabled(ok);
+                    btn.setAlpha(ok ? 1f : 0.4f);
+                }
+            }
+        });
+        dialog.setOnShowListener(di -> {
+            View btn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (btn != null) {
+                btn.setEnabled(false);
+                btn.setAlpha(0.4f);
+            }
+        });
+        showDialog(dialog);
     }
 }

@@ -119,7 +119,7 @@ public final class EveBannerActionRouter {
             }
             case EveAdminModels.BannerItem.ACTION_PREMIUM: {
                 if (resolvedHost == null) return false;
-                EveAdminUiChrome.safePresentFragment(resolvedHost, new PremiumPreviewFragment("eve_banner"));
+                EveAdminUiChrome.safePresentFragment(resolvedHost, new org.telegram.ui.eve.premium.EveMyPremiumFragment());
                 return true;
             }
             case EveAdminModels.BannerItem.ACTION_ANNOUNCEMENTS: {

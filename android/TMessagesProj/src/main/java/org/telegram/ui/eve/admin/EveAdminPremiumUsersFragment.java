@@ -2,17 +2,16 @@ package org.telegram.ui.eve.admin;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
-import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -20,12 +19,10 @@ import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
-import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -33,15 +30,14 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Edge-to-Edge Premium Subscribers directory with status filters, sorting,
- * Grant Premium dialog, idempotent Extend (UUID requestId + optional reason), and Revoke + reason.
+ * Phone-first cursor-paginated Premium Subscribers directory with server-side
+ * search (Phone/EV-ID/@username/Name/Email), status filter, sort, multi-grant
+ * badges, scoped Grant dialog, Extend, Revoke, and Open Student 360.
  */
 public class EveAdminPremiumUsersFragment extends BaseFragment {
 
@@ -60,66 +56,44 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
     private static final String SORT_NEWEST = "NEWEST";
     private static final String SORT_NAME = "NAME";
 
+    private static final int PAGE_SIZE = 50;
     private static final int ID_RETRY = 101;
     private static final int ID_GRANT_ACTION = 102;
-    private static final int ID_FILTER_BAR = 103;
+    private static final int ID_LOAD_MORE = 104;
     private static final int BASE_USER_ID = 1000;
 
-    private static final long SEVEN_DAYS_MS = 7L * 86400_000L;
-
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
+    private final Handler searchDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingSearchRunnable;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     private ActionBarMenuItem searchItem;
     private boolean loading = true;
+    private boolean loadingMore = false;
+    private boolean hasMore = false;
     private boolean destroyed = false;
+    @Nullable private String nextCursor = null;
     private String errorText = "";
     private String searchQuery = "";
     private String statusFilter = FILTER_ALL;
     private String sortMode = SORT_EXPIRY;
-    private List<EveAdminModels.PremiumUserItem> users = Collections.emptyList();
-    private final List<EveAdminModels.PremiumUserItem> filteredUsers = new ArrayList<>();
-    private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
+    private final List<EveAdminRevenueModels.EnrichedSubscriberItem> subscribers = new ArrayList<>();
+    private final EveAdminUiChrome.AutoSyncController autoSync =
+            new EveAdminUiChrome.AutoSyncController(() -> reload(true));
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
-            new EveAdminUiChrome.TransitionRefreshGate(this::reload);
+            new EveAdminUiChrome.TransitionRefreshGate(() -> reload(true));
 
-    @Override
-    public boolean onFragmentCreate() {
-        return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate();
-    }
-
-    @Override
-    protected boolean useSimpleActionBar() {
-        return true;
-    }
-
-    @Override
-    protected boolean useFadeDrawableForActionBar() {
-        return false;
-    }
-
-    @Nullable
-    @Override
-    protected RecyclerListView getListViewForSimpleGlass() {
-        return listView;
-    }
-
-    @Override
-    public boolean isSupportEdgeToEdge() {
-        return true;
-    }
-
-    @Override
-    public boolean drawEdgeNavigationBar() {
-        return false;
-    }
+    @Override public boolean onFragmentCreate() { return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate(); }
+    @Override protected boolean useSimpleActionBar() { return true; }
+    @Override protected boolean useFadeDrawableForActionBar() { return false; }
+    @Nullable @Override protected RecyclerListView getListViewForSimpleGlass() { return listView; }
+    @Override public boolean isSupportEdgeToEdge() { return true; }
+    @Override public boolean drawEdgeNavigationBar() { return false; }
 
     @Override
     public boolean onBackPressed(boolean invoked) {
         if (simpleActionBar != null && simpleActionBar.isSearchFieldVisible()) {
-            if (invoked) {
-                simpleActionBar.closeSearchField();
-            }
+            if (invoked) simpleActionBar.closeSearchField();
             return false;
         }
         return super.onBackPressed(invoked);
@@ -129,31 +103,17 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
-
         chrome = EveAdminUiChrome.setup(
-                this,
-                context,
-                simpleActionBar,
-                getBaseSimpleGlass(),
-                glassEngine,
-                getResourceProvider(),
-                "Premium Subscribers",
-                "Loading...",
-                false,
-                this::fillItems,
-                this::onClick,
+                this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, getResourceProvider(),
+                "Premium Subscribers", "Loading...", false,
+                this::fillItems, this::onClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
-                        if (id == -1) {
-                            finishFragment();
-                        } else if (id == MENU_FILTER) {
-                            showFilterPicker();
-                        } else if (id == MENU_SORT) {
-                            showSortPicker();
-                        } else if (id == MENU_GRANT) {
-                            showGrantPremiumDialog();
-                        }
+                        if (id == -1) finishFragment();
+                        else if (id == MENU_FILTER) showFilterPicker();
+                        else if (id == MENU_SORT) showSortPicker();
+                        else if (id == MENU_GRANT) showGrantDialog(null);
                     }
                 },
                 null
@@ -165,23 +125,14 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
             searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider())
                     .setIsSearchField(true)
                     .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
-                        @Override
-                        public void onSearchExpand() {
-                            applyFilter("");
-                        }
-
-                        @Override
-                        public void onSearchCollapse() {
-                            applyFilter("");
-                        }
-
-                        @Override
-                        public void onTextChanged(EditText editText) {
+                        @Override public void onSearchExpand() {}
+                        @Override public void onSearchCollapse() { scheduleSearch(""); }
+                        @Override public void onTextChanged(EditText editText) {
                             String next = editText.getText() != null ? editText.getText().toString() : "";
-                            applyFilter(next);
+                            scheduleSearch(next);
                         }
                     });
-            searchItem.setSearchFieldHint("Search subscriber name or email");
+            searchItem.setSearchFieldHint("Phone, EV-ID, @username, name, or email");
             menu.addItem(MENU_FILTER, R.drawable.menu_tag_filter, getResourceProvider());
             menu.addItem(MENU_SORT, R.drawable.menu_sort_date, getResourceProvider());
             menu.addItem(MENU_GRANT, R.drawable.msg_add, getResourceProvider());
@@ -192,603 +143,401 @@ public class EveAdminPremiumUsersFragment extends BaseFragment {
         return chrome.rootView;
     }
 
-    @Override
-    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+    private void scheduleSearch(String query) {
+        String clean = query != null ? query.trim() : "";
+        if (clean.equals(searchQuery)) return;
+        searchQuery = clean;
+        if (pendingSearchRunnable != null) {
+            searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
+        }
+        pendingSearchRunnable = () -> reload(true);
+        searchDebounceHandler.postDelayed(pendingSearchRunnable, 300L);
+    }
+
+    @Override public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
         super.onTransitionAnimationEnd(isOpen, backward);
         initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
-    @Override
-    public void onResume() {
+    @Override public void onResume() {
         super.onResume();
-        autoSync.onResume();
+        if (!initialRefreshGate.isWaitingForInitialTransition()) autoSync.onResume();
     }
 
-    @Override
-    public void onPause() {
+    @Override public void onPause() {
         autoSync.onPause();
         super.onPause();
     }
 
-    @Override
-    public void onFragmentDestroy() {
+    @Override public void onFragmentDestroy() {
         destroyed = true;
+        if (pendingSearchRunnable != null) searchDebounceHandler.removeCallbacks(pendingSearchRunnable);
         initialRefreshGate.cancel();
         autoSync.destroy();
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
     }
 
-    private void reload() {
-        loading = users.isEmpty();
-        errorText = "";
-        if (loading) {
-            updateList();
+    private void reload(boolean reset) {
+        if (reset) {
+            loading = subscribers.isEmpty();
+            loadingMore = false;
+            nextCursor = null;
+            hasMore = false;
+        } else {
+            if (loadingMore || !hasMore || TextUtils.isEmpty(nextCursor)) return;
+            loadingMore = true;
         }
+        errorText = "";
+        updateList();
 
-        EveAdminRepository.ResultCallback<List<EveAdminModels.PremiumUserItem>> cb =
-                new EveAdminRepository.ResultCallback<List<EveAdminModels.PremiumUserItem>>() {
+        final String reqCursor = reset ? null : nextCursor;
+        final String reqStatus = statusFilter;
+        final String reqSort = sortMode;
+        final String reqQuery = searchQuery;
+
+        EveAdminRepository.ResultCallback<EveAdminRevenueModels.PaginatedSubscribersResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminRevenueModels.PaginatedSubscribersResult>() {
                     @Override
-                    public void onSuccess(List<EveAdminModels.PremiumUserItem> data) {
+                    public void onSuccess(EveAdminRevenueModels.PaginatedSubscribersResult page) {
                         if (destroyed) return;
                         loading = false;
+                        loadingMore = false;
                         errorText = "";
                         autoSync.markSynced();
-                        users = data != null ? data : Collections.emptyList();
-                        applyFilter(searchQuery);
+                        if (reset) subscribers.clear();
+                        if (page != null) {
+                            subscribers.addAll(page.items);
+                            nextCursor = page.nextCursor;
+                            hasMore = page.hasMore;
+                        }
+                        updateSubtitle();
+                        updateList();
                     }
 
                     @Override
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
                         loading = false;
+                        loadingMore = false;
                         autoSync.markSynced();
-                        errorText = message != null ? message : "Unable to load subscribers.";
-                        EveErrorReporter.reportAsyncFailure("EveAdminPremiumUsersFragment", "loadPremiumUsers", errorText, httpStatus);
-                        if (!users.isEmpty()) {
+                        errorText = !TextUtils.isEmpty(message) ? message : "Unable to load subscribers.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminPremiumUsersFragment", "reload", errorText, httpStatus);
+                        if (!subscribers.isEmpty()) {
                             BulletinFactory.of(EveAdminPremiumUsersFragment.this).createErrorBulletin(errorText).show();
                         }
                         updateSubtitle();
                         updateList();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.fetchPremiumUsers(token)));
-    }
-
-    private String classifyStatus(EveAdminModels.PremiumUserItem u, long nowMs) {
-        if ("REVOKED".equalsIgnoreCase(u.status)) return FILTER_REVOKED;
-        if (!u.active || "EXPIRED".equalsIgnoreCase(u.status)) return FILTER_EXPIRED;
-        if (!u.isLifetime && u.expiresAt > 0L && (u.expiresAt - nowMs) <= SEVEN_DAYS_MS && u.expiresAt > nowMs) {
-            return FILTER_EXPIRING;
-        }
-        return FILTER_ACTIVE;
-    }
-
-    private void applyFilter(String query) {
-        searchQuery = query != null ? query.trim() : "";
-        filteredUsers.clear();
-        String q = searchQuery.toLowerCase(Locale.US);
-        long now = System.currentTimeMillis();
-        for (EveAdminModels.PremiumUserItem u : users) {
-            String bucket = classifyStatus(u, now);
-            if (!FILTER_ALL.equals(statusFilter)) {
-                if (FILTER_ACTIVE.equals(statusFilter)) {
-                    if (!FILTER_ACTIVE.equals(bucket) && !FILTER_EXPIRING.equals(bucket)) continue;
-                } else if (!statusFilter.equals(bucket)) {
-                    continue;
-                }
-            }
-            if (q.isEmpty()
-                    || u.displayName.toLowerCase(Locale.US).contains(q)
-                    || u.email.toLowerCase(Locale.US).contains(q)
-                    || u.planName.toLowerCase(Locale.US).contains(q)) {
-                filteredUsers.add(u);
-            }
-        }
-        Collections.sort(filteredUsers, new Comparator<EveAdminModels.PremiumUserItem>() {
-            @Override
-            public int compare(EveAdminModels.PremiumUserItem a, EveAdminModels.PremiumUserItem b) {
-                if (SORT_NAME.equals(sortMode)) {
-                    String na = !TextUtils.isEmpty(a.displayName) ? a.displayName : a.email;
-                    String nb = !TextUtils.isEmpty(b.displayName) ? b.displayName : b.email;
-                    return na.compareToIgnoreCase(nb);
-                }
-                if (SORT_NEWEST.equals(sortMode)) {
-                    return Long.compare(b.activatedAt, a.activatedAt);
-                }
-                long ea = a.isLifetime ? Long.MAX_VALUE : (a.expiresAt > 0L ? a.expiresAt : 0L);
-                long eb = b.isLifetime ? Long.MAX_VALUE : (b.expiresAt > 0L ? b.expiresAt : 0L);
-                return Long.compare(ea, eb);
-            }
-        });
-        updateSubtitle();
-        updateList();
+        repo.runWithAdminToken(cb, token -> repo.postSuccess(cb,
+                repo.revenue.fetchSubscribersPage(token, PAGE_SIZE, reqStatus, reqSort, reqQuery, reqCursor)));
     }
 
     private void updateSubtitle() {
         if (simpleActionBar == null) return;
-        if (!errorText.isEmpty() && users.isEmpty()) {
-            simpleActionBar.setSubtitle("Unable to load");
-        } else {
-            simpleActionBar.setSubtitle(filteredUsers.size() + " • " + filterLabel(statusFilter) + " • " + sortLabel(sortMode));
-        }
+        String suffix = hasMore ? "+" : "";
+        simpleActionBar.setSubtitle(subscribers.size() + suffix + " • " + statusFilter.toLowerCase(Locale.US));
     }
 
     private void updateList() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
-        if (chrome != null) {
-            if (!loading && users.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Subscribers", errorText, this::reload);
-            } else {
-                chrome.hideEmptyState();
-            }
-        }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items);
-
-        if (!errorText.isEmpty()) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_RETRY,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
-                    "Retry Loading Subscribers",
-                    errorText,
-                    "Retry"));
-        }
-
-        if (loading && users.isEmpty()) {
-            for (int i = 0; i < 6; i++) {
-                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
-            }
-            return;
-        }
-
-        items.add(UItem.asHeader("Actions & Filter"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_GRANT_ACTION,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                 R.drawable.msg_gift_premium,
-                "Grant Premium",
-                "Assign active or lifetime Premium by email or user ID",
-                "Grant"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_FILTER_BAR,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.menu_tag_filter,
-                "Filter: " + filterLabel(statusFilter),
-                "Sorted by " + sortLabel(sortMode) + " • tap to switch filter",
-                String.valueOf(filteredUsers.size())));
-        items.add(UItem.asShadow(null));
+                "Grant Premium Access",
+                "Lookup by phone, EV-ID, @username, or email (Global or Exam)",
+                "Grant"
+        ));
+        items.add(UItem.asShadow("Filter: " + statusFilter + " • Sort: " + sortMode));
 
-        if (filteredUsers.isEmpty()) {
-            items.add(UItem.asHeader("Subscribers"));
-            items.add(UItem.asShadow(searchQuery.isEmpty()
-                    ? "No subscribers match the current filter."
-                    : "No matching subscribers found."));
+        if (!errorText.isEmpty()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_retry, "Retry Loading Subscribers", errorText, "Retry"));
+        }
+        if (loading && subscribers.isEmpty()) {
+            for (int i = 0; i < 6; i++) items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            return;
+        }
+        if (subscribers.isEmpty()) {
+            items.add(UItem.asShadow("No matching subscribers found."));
             return;
         }
 
-        items.add(UItem.asHeader("Subscribers (" + filteredUsers.size() + ")"));
-        long now = System.currentTimeMillis();
-        for (int i = 0; i < filteredUsers.size(); i++) {
-            EveAdminModels.PremiumUserItem u = filteredUsers.get(i);
-            String title = !TextUtils.isEmpty(u.displayName) ? u.displayName : (!TextUtils.isEmpty(u.email) ? u.email : u.userId);
-            String expiryText = formatExpiryLine(u, now);
-            StringBuilder sub = new StringBuilder();
-            if (!TextUtils.isEmpty(u.email)) sub.append(u.email);
-            if (!TextUtils.isEmpty(u.planName)) {
-                if (sub.length() > 0) sub.append(" • ");
-                sub.append(u.planName);
-            }
-            if (!expiryText.isEmpty()) {
-                if (sub.length() > 0) sub.append("\n");
-                sub.append(expiryText);
-            }
-
-            String bucket = classifyStatus(u, now);
-            String badgeLabel;
-            int badgeStyle;
-            if (FILTER_REVOKED.equals(bucket)) {
-                badgeLabel = "Revoked";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
-            } else if (FILTER_EXPIRED.equals(bucket)) {
-                badgeLabel = "Expired";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
-            } else if (FILTER_EXPIRING.equals(bucket)) {
-                badgeLabel = "Expiring";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_ORANGE;
-            } else {
-                badgeLabel = u.isLifetime ? "Lifetime" : "Active";
-                badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
-            }
-
-            String seed = !TextUtils.isEmpty(u.userId) ? u.userId : u.email;
-            EveAdminUiChrome.AvatarRowCell.Payload payload = new EveAdminUiChrome.AvatarRowCell.Payload(
-                    seed,
+        items.add(UItem.asHeader("Subscribers (" + subscribers.size() + (hasMore ? "+" : "") + ")"));
+        for (int i = 0; i < subscribers.size(); i++) {
+            EveAdminRevenueModels.EnrichedSubscriberItem sub = subscribers.get(i);
+            EveAdminModels.PremiumUserItem u = sub.base;
+            String title = !TextUtils.isEmpty(u.displayName) ? u.displayName : sub.bestIdentityLabel();
+            String expLabel = u.isLifetime
+                    ? "Lifetime"
+                    : (u.expiresAt > 0L ? EveAdminUiChrome.formatDateTime(u.expiresAt) : u.status);
+            String line2 = sub.bestIdentityLabel() + " • " + sub.grantBadgesSummary() + " • " + expLabel;
+            IconBackgroundColors iconColor = "REVOKED".equalsIgnoreCase(u.status)
+                    ? IconBackgroundColors.RED
+                    : (u.active ? IconBackgroundColors.GREEN : IconBackgroundColors.GRAY);
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    BASE_USER_ID + i,
+                    iconColor.top, iconColor.bottom,
+                    R.drawable.settings_account,
                     title,
-                    sub.toString(),
-                    "",
-                    badgeLabel,
-                    badgeStyle
-            );
-            items.add(EveAdminUiChrome.AvatarRowCell.Factory.of(BASE_USER_ID + i, u, payload));
+                    line2,
+                    u.active ? "ACTIVE" : u.status
+            ));
         }
-    }
-
-    private static String formatExpiryLine(EveAdminModels.PremiumUserItem u, long nowMs) {
-        if (u.isLifetime) return "Lifetime Access (never expires)";
-        if (u.expiresAt <= 0L) return "No expiry date recorded";
-        String dateStr = EveAdminUiChrome.formatDate(u.expiresAt);
-        long diffMs = u.expiresAt - nowMs;
-        if ("REVOKED".equalsIgnoreCase(u.status)) {
-            return "Revoked • had expiry " + dateStr;
+        if (hasMore) {
+            items.add(UItem.asButton(ID_LOAD_MORE, R.drawable.msg_retry, loadingMore ? "Loading more..." : "Load More Subscribers").accent());
         }
-        if (diffMs <= 0L) {
-            return "Expired " + dateStr;
-        }
-        long daysLeft = Math.max(1L, (diffMs + 86399_999L) / 86400_000L);
-        return "Expires " + dateStr + " (" + daysLeft + (daysLeft == 1 ? " day left)" : " days left)");
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        if (item == null) return;
         if (item.id == ID_RETRY) {
-            reload();
-            return;
+            reload(true);
+        } else if (item.id == ID_GRANT_ACTION) {
+            showGrantDialog(null);
+        } else if (item.id == ID_LOAD_MORE) {
+            reload(false);
+        } else {
+            int idx = item.id - BASE_USER_ID;
+            if (idx >= 0 && idx < subscribers.size()) {
+                showSubscriberActions(subscribers.get(idx));
+            }
         }
-        if (item.id == ID_GRANT_ACTION) {
-            showGrantPremiumDialog();
-            return;
-        }
-        if (item.id == ID_FILTER_BAR) {
-            showFilterPicker();
-            return;
-        }
-        if (item.id >= BASE_USER_ID && item.object instanceof EveAdminModels.PremiumUserItem) {
-            showSubscriberActions((EveAdminModels.PremiumUserItem) item.object);
-        }
+    }
+
+    private void showSubscriberActions(EveAdminRevenueModels.EnrichedSubscriberItem sub) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        CharSequence[] opts = new CharSequence[]{
+                "Open Student 360",
+                "Extend +30 Days",
+                "Extend Custom Days",
+                "Grant Additional Plan",
+                "Revoke Access"
+        };
+        new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle(sub.base.displayName + " (" + sub.bestIdentityLabel() + ")")
+                .setItems(opts, (d, which) -> {
+                    if (which == 0) {
+                        EveAdminModels.AdminStudentItem student = new EveAdminModels.AdminStudentItem(
+                                sub.base.userId,
+                                sub.eveId,
+                                sub.base.email,
+                                sub.base.displayName,
+                                "",
+                                0L,
+                                false,
+                                sub.username,
+                                sub.maskedPhone,
+                                "",
+                                sub.photoUrl,
+                                "",
+                                0L
+                        );
+                        EveAdminUiChrome.safePresentFragment(this, new EveAdminStudentDetailFragment(student, () -> reload(true)));
+                    } else if (which == 1) {
+                        extendUser(sub.base.userId, 30, "Admin +30d extension");
+                    } else if (which == 2) {
+                        showCustomExtendDialog(sub);
+                    } else if (which == 3) {
+                        showGrantDialog(sub);
+                    } else if (which == 4) {
+                        showRevokeDialog(sub);
+                    }
+                })
+                .show();
     }
 
     private void showFilterPicker() {
         Activity act = getParentActivity();
         if (act == null) return;
-        final CharSequence[] labels = new CharSequence[]{"All Subscribers", "Active", "Expiring Soon (<= 7d)", "Expired", "Revoked"};
-        final String[] values = new String[]{FILTER_ALL, FILTER_ACTIVE, FILTER_EXPIRING, FILTER_EXPIRED, FILTER_REVOKED};
-        final int[] icons = new int[]{R.drawable.msg_list, R.drawable.msg_select, R.drawable.msg_recent, R.drawable.msg_warning, R.drawable.msg_block};
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                "Filter Subscribers",
-                labels,
-                icons,
-                which -> {
-                    statusFilter = values[which];
-                    applyFilter(searchQuery);
-                });
+        final CharSequence[] labels = new CharSequence[]{"All", "Active", "Expiring <= 7d", "Expired", "Revoked"};
+        final String[] vals = new String[]{FILTER_ALL, FILTER_ACTIVE, FILTER_EXPIRING, FILTER_EXPIRED, FILTER_REVOKED};
+        new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Filter Subscribers")
+                .setItems(labels, (d, which) -> {
+                    statusFilter = vals[which];
+                    reload(true);
+                })
+                .show();
     }
 
     private void showSortPicker() {
         Activity act = getParentActivity();
         if (act == null) return;
-        final CharSequence[] labels = new CharSequence[]{"Expiry Soonest", "Newest Activated", "Name (A–Z)"};
-        final String[] values = new String[]{SORT_EXPIRY, SORT_NEWEST, SORT_NAME};
-        final int[] icons = new int[]{R.drawable.msg_calendar2, R.drawable.msg_recent, R.drawable.msg_list};
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                "Sort Subscribers",
-                labels,
-                icons,
-                which -> {
-                    sortMode = values[which];
-                    applyFilter(searchQuery);
-                });
+        final CharSequence[] labels = new CharSequence[]{"Expiry Date", "Newest Updated", "Name (A-Z)"};
+        final String[] vals = new String[]{SORT_EXPIRY, SORT_NEWEST, SORT_NAME};
+        new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Sort Subscribers")
+                .setItems(labels, (d, which) -> {
+                    sortMode = vals[which];
+                    reload(true);
+                })
+                .show();
     }
 
-    private void showGrantPremiumDialog() {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-
-        LinearLayout layout = new LinearLayout(activity);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(12), AndroidUtilities.dp(24), AndroidUtilities.dp(8));
-
-        EditTextBoldCursor targetInput = new EditTextBoldCursor(activity);
-        targetInput.setHint("Student email or user ID");
-        targetInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        targetInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        targetInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        targetInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        layout.addView(targetInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        EditTextBoldCursor daysInput = new EditTextBoldCursor(activity);
-        daysInput.setHint("Duration in days (1 - 3650)");
-        daysInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        daysInput.setText("30");
-        daysInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        daysInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        daysInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        layout.addView(daysInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        final AlertDialog[] grantHolder = new AlertDialog[1];
-        org.telegram.ui.Cells.TextSettingsCell lifetimeRow = new org.telegram.ui.Cells.TextSettingsCell(activity, rp);
-        lifetimeRow.setText("Or Grant Permanent Lifetime", false);
-        lifetimeRow.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        lifetimeRow.setBackground(Theme.getSelectorDrawable(false));
-        lifetimeRow.setOnClickListener(v -> {
-            String target = targetInput.getText() != null ? targetInput.getText().toString().trim() : "";
-            if (target.isEmpty()) {
-                BulletinFactory.of(this).createErrorBulletin("Enter student email or user ID.").show();
-                return;
-            }
-            if (grantHolder[0] != null) grantHolder[0].dismiss();
-            confirmLifetimeGrant(target);
-        });
-        layout.addView(lifetimeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
-        builder.setTitle("Grant Premium");
-        builder.setView(layout);
-        builder.setPositiveButton("Grant Days", (d, w) -> {
-            String target = targetInput.getText() != null ? targetInput.getText().toString().trim() : "";
-            int days = 0;
-            try {
-                days = Integer.parseInt(daysInput.getText().toString().trim());
-            } catch (Exception ignored) {
-            }
-            if (target.isEmpty()) {
-                BulletinFactory.of(this).createErrorBulletin("Enter student email or user ID.").show();
-                return;
-            }
-            if (days < 1 || days > 3650) {
-                BulletinFactory.of(this).createErrorBulletin("Enter valid duration (1 - 3650 days).").show();
-                return;
-            }
-            executeGrant(target, days, false);
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        AlertDialog grantDialog = builder.create();
-        grantHolder[0] = grantDialog;
-        grantDialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(targetInput));
-        showDialog(grantDialog);
-    }
-
-    private void confirmLifetimeGrant(String target) {
+    private void showCustomExtendDialog(EveAdminRevenueModels.EnrichedSubscriberItem sub) {
         Activity act = getParentActivity();
         if (act == null) return;
+        LinearLayout form = EveAdminDialogUi.makeFormContainer(act);
+        EditText daysEt = EveAdminDialogUi.addField(act, form, "Additional Days (1..3650)", "30", InputType.TYPE_CLASS_NUMBER, getResourceProvider());
+        EditText reasonEt = EveAdminDialogUi.addField(act, form, "Reason (optional)", "", InputType.TYPE_CLASS_TEXT, getResourceProvider());
         showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Confirm Lifetime Grant")
-                .setMessage("Grant permanent Lifetime Premium to " + target + "?")
-                .setPositiveButton("Grant Lifetime", (d, w) -> executeGrant(target, 0, true))
+                .setTitle("Extend " + sub.base.displayName)
+                .setView(form)
+                .setPositiveButton("Extend", (d, w) -> {
+                    int days = EveAdminDialogUi.parseIntBounded(daysEt, 0, 0, 3650);
+                    if (days < 1) {
+                        BulletinFactory.of(this).createErrorBulletin("Enter 1 to 3650 days.").show();
+                        return;
+                    }
+                    extendUser(sub.base.userId, days, EveAdminDialogUi.text(reasonEt));
+                })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create());
     }
 
-    private void executeGrant(String target, int days, boolean lifetime) {
+    private void extendUser(String userId, int days, String reason) {
+        String requestId = UUID.randomUUID().toString();
         EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
             @Override public void onSuccess(Void data) {
                 if (destroyed) return;
-                repo.invalidateCache();
                 BulletinFactory.of(EveAdminPremiumUsersFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, lifetime ? "Granted Lifetime Premium" : ("Granted +" + days + " days")).show();
-                reload();
+                        .createSimpleBulletin(R.raw.contact_check, "Extended by +" + days + " days").show();
+                reload(true);
             }
-
             @Override public void onError(String message, int httpStatus) {
-                if (destroyed) return;
-                BulletinFactory.of(EveAdminPremiumUsersFragment.this)
-                        .createErrorBulletin(message != null ? message : "Grant failed").show();
-            }
-        };
-        repo.runWithAdminToken(cb, token -> {
-            repo.grantPremium(token, target, "Admin Premium Access", days, lifetime);
-            repo.postSuccess(cb, null);
-        });
-    }
-
-    private void showSubscriberActions(EveAdminModels.PremiumUserItem user) {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        String name = !TextUtils.isEmpty(user.displayName) ? user.displayName : user.email;
-        String expirySummary = formatExpiryLine(user, System.currentTimeMillis());
-        List<String> options = new ArrayList<>();
-        List<Integer> iconList = new ArrayList<>();
-        List<Boolean> destructiveList = new ArrayList<>();
-        if (!user.isLifetime) {
-            options.add("Extend +30 Days");
-            iconList.add(R.drawable.msg_add);
-            destructiveList.add(false);
-            options.add("Extend Custom Days...");
-            iconList.add(R.drawable.msg_calendar2);
-            destructiveList.add(false);
-        }
-        options.add("Revoke Premium");
-        iconList.add(R.drawable.msg_delete);
-        destructiveList.add(true);
-
-        int[] icons = new int[iconList.size()];
-        boolean[] destructive = new boolean[destructiveList.size()];
-        for (int i = 0; i < iconList.size(); i++) {
-            icons[i] = iconList.get(i);
-            destructive[i] = destructiveList.get(i);
-        }
-        EveAdminDialogUi.showIconActionSheet(
-                this,
-                name + " (" + expirySummary + ")",
-                options.toArray(new CharSequence[0]),
-                icons,
-                destructive,
-                which -> {
-                    String opt = options.get(which);
-                    if ("Extend +30 Days".equals(opt)) {
-                        promptExtendDialog(user, 30, false);
-                    } else if ("Extend Custom Days...".equals(opt)) {
-                        promptExtendDialog(user, 30, true);
-                    } else if ("Revoke Premium".equals(opt)) {
-                        confirmRevokeMembership(user);
-                    }
-                });
-    }
-
-    private void promptExtendDialog(EveAdminModels.PremiumUserItem user, int defaultDays, boolean editableDays) {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        final String requestId = UUID.randomUUID().toString();
-
-        LinearLayout layout = new LinearLayout(activity);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(12), AndroidUtilities.dp(24), AndroidUtilities.dp(8));
-
-        TextView hint = new TextView(activity);
-        hint.setText((!TextUtils.isEmpty(user.email) ? user.email : user.displayName)
-                + "\nCurrent: " + formatExpiryLine(user, System.currentTimeMillis()));
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        hint.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
-        layout.addView(hint, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        EditTextBoldCursor daysInput = null;
-        if (editableDays) {
-            daysInput = new EditTextBoldCursor(activity);
-            daysInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-            daysInput.setHint("Days to add (1 - 3650)");
-            daysInput.setText(String.valueOf(defaultDays));
-            daysInput.setSelection(daysInput.getText().length());
-            daysInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-            daysInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-            daysInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-            layout.addView(daysInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-        }
-
-        EditTextBoldCursor reasonInput = new EditTextBoldCursor(activity);
-        reasonInput.setHint("Optional reason (logged in audit log)");
-        reasonInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        reasonInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        reasonInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        final EditTextBoldCursor finalDaysInput = daysInput;
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
-        builder.setTitle(editableDays ? "Extend Premium" : "Extend +" + defaultDays + " Days");
-        builder.setView(layout);
-        builder.setPositiveButton("Extend", (d, w) -> {
-            int days = defaultDays;
-            if (finalDaysInput != null) {
-                days = 0;
-                try {
-                    days = Integer.parseInt(finalDaysInput.getText().toString().trim());
-                } catch (Exception ignored) {
-                }
-            }
-            if (days < 1 || days > 3650) {
-                BulletinFactory.of(this).createErrorBulletin("Enter a valid day count (1 - 3650).").show();
-                return;
-            }
-            String reason = reasonInput.getText() != null ? reasonInput.getText().toString().trim() : "";
-            extendMembership(user, days, requestId, reason);
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
-        showDialog(dialog);
-    }
-
-    private void extendMembership(EveAdminModels.PremiumUserItem user, int days, String requestId, String reason) {
-        EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-            @Override
-            public void onSuccess(Void data) {
-                if (destroyed) return;
-                repo.invalidateCache();
-                BulletinFactory.of(EveAdminPremiumUsersFragment.this)
-                        .createSimpleBulletin(R.raw.contact_check, "Extended +" + days + " days").show();
-                reload();
-            }
-
-            @Override
-            public void onError(String message, int httpStatus) {
                 if (destroyed) return;
                 BulletinFactory.of(EveAdminPremiumUsersFragment.this)
                         .createErrorBulletin(message != null ? message : "Extend failed").show();
             }
         };
         repo.runWithAdminToken(cb, token -> {
-            repo.extendPremium(token, user.userId, days, requestId, reason);
+            repo.revenue.extendPremium(token, userId, days, requestId, reason, false, "", "");
             repo.postSuccess(cb, null);
         });
     }
 
-    private void confirmRevokeMembership(EveAdminModels.PremiumUserItem user) {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        String label = !TextUtils.isEmpty(user.displayName) ? user.displayName : user.email;
+    private void showRevokeDialog(EveAdminRevenueModels.EnrichedSubscriberItem sub) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        LinearLayout form = EveAdminDialogUi.makeFormContainer(act);
+        EditText reasonEt = EveAdminDialogUi.addField(act, form, "Mandatory Reason", "", InputType.TYPE_CLASS_TEXT, getResourceProvider());
+        TextCheckCell notifyCheck = new TextCheckCell(act, getResourceProvider());
+        notifyCheck.setTextAndCheck("Send Notification to Student", false, false);
+        notifyCheck.setOnClickListener(v -> notifyCheck.setChecked(!notifyCheck.isChecked()));
+        form.addView(notifyCheck);
 
-        LinearLayout layout = new LinearLayout(activity);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(12), AndroidUtilities.dp(24), AndroidUtilities.dp(8));
-
-        TextView msg = new TextView(activity);
-        msg.setText("Revoke active premium access for " + label + "?\nCurrent: " + formatExpiryLine(user, System.currentTimeMillis()));
-        msg.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        msg.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        layout.addView(msg, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        EditTextBoldCursor reasonInput = new EditTextBoldCursor(activity);
-        reasonInput.setHint("Optional reason (logged in audit log)");
-        reasonInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        reasonInput.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        reasonInput.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        reasonInput.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
-        layout.addView(reasonInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
-        builder.setTitle("Revoke Premium");
-        builder.setView(layout);
-        builder.setPositiveButton("Revoke", (d, w) -> {
-            String reason = reasonInput.getText() != null ? reasonInput.getText().toString().trim() : "";
-            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                @Override
-                public void onSuccess(Void data) {
-                    if (destroyed) return;
-                    repo.invalidateCache();
-                    BulletinFactory.of(EveAdminPremiumUsersFragment.this)
-                            .createSimpleBulletin(R.raw.info, "Premium access revoked").show();
-                    reload();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    BulletinFactory.of(EveAdminPremiumUsersFragment.this)
-                            .createErrorBulletin(message != null ? message : "Revoke failed").show();
-                }
-            };
-            repo.runWithAdminToken(cb, token -> {
-                repo.revokePremium(token, user.userId, reason);
-                repo.postSuccess(cb, null);
-            });
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
-        AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(reasonInput));
-        showDialog(dialog);
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Revoke Premium?")
+                .setMessage("Revoke access for " + sub.base.displayName + "?")
+                .setView(form)
+                .setPositiveButton("Revoke", (d, w) -> {
+                    String reason = EveAdminDialogUi.text(reasonEt);
+                    if (reason.isEmpty()) {
+                        BulletinFactory.of(this).createErrorBulletin("A reason is required to revoke access.").show();
+                        return;
+                    }
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminPremiumUsersFragment.this)
+                                    .createSimpleBulletin(R.raw.ic_delete, "Premium access revoked").show();
+                            reload(true);
+                        }
+                        @Override public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminPremiumUsersFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Revoke failed").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.revenue.revokePremium(token, sub.base.userId, reason, notifyCheck.isChecked(),
+                                "Premium Access Updated", "Your Premium access was revoked: " + reason);
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .makeRed(AlertDialog.BUTTON_POSITIVE)
+                .create());
     }
 
-    private static String filterLabel(String filter) {
-        if (FILTER_ACTIVE.equals(filter)) return "Active";
-        if (FILTER_EXPIRING.equals(filter)) return "Expiring Soon";
-        if (FILTER_EXPIRED.equals(filter)) return "Expired";
-        if (FILTER_REVOKED.equals(filter)) return "Revoked";
-        return "All";
-    }
+    private void showGrantDialog(@Nullable EveAdminRevenueModels.EnrichedSubscriberItem prefill) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        LinearLayout form = EveAdminDialogUi.makeFormContainer(act);
 
-    private static String sortLabel(String sort) {
-        if (SORT_NEWEST.equals(sort)) return "Newest";
-        if (SORT_NAME.equals(sort)) return "Name";
-        return "Expiry";
+        String prefillId = prefill != null
+                ? (!TextUtils.isEmpty(prefill.eveId) ? prefill.eveId : (!TextUtils.isEmpty(prefill.base.userId) ? prefill.base.userId : prefill.base.email))
+                : "";
+        EditText idEt = EveAdminDialogUi.addField(act, form, "Phone / EV-ID / @username / Email / UID", prefillId, InputType.TYPE_CLASS_TEXT, getResourceProvider());
+        EditText planIdEt = EveAdminDialogUi.addField(act, form, "Plan ID (optional, e.g. default)", "", InputType.TYPE_CLASS_TEXT, getResourceProvider());
+        EditText planNameEt = EveAdminDialogUi.addField(act, form, "Plan Name", "Admin Premium Access", InputType.TYPE_CLASS_TEXT, getResourceProvider());
+        EditText scopeEt = EveAdminDialogUi.addField(act, form, "Scope (GLOBAL or EXAM)", "GLOBAL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, getResourceProvider());
+        EditText examIdEt = EveAdminDialogUi.addField(act, form, "Exam ID (if EXAM scope)", "", InputType.TYPE_CLASS_TEXT, getResourceProvider());
+        EditText daysEt = EveAdminDialogUi.addField(act, form, "Duration Days (ignored if Lifetime)", "30", InputType.TYPE_CLASS_NUMBER, getResourceProvider());
+        EditText reasonEt = EveAdminDialogUi.addField(act, form, "Reason / Note", "", InputType.TYPE_CLASS_TEXT, getResourceProvider());
+
+        TextCheckCell lifeCheck = new TextCheckCell(act, getResourceProvider());
+        lifeCheck.setTextAndCheck("Lifetime Access (requires confirmation)", false, false);
+        lifeCheck.setOnClickListener(v -> lifeCheck.setChecked(!lifeCheck.isChecked()));
+        form.addView(lifeCheck);
+
+        TextCheckCell notifyCheck = new TextCheckCell(act, getResourceProvider());
+        notifyCheck.setTextAndCheck("Notify Student (in-app + push)", true, false);
+        notifyCheck.setOnClickListener(v -> notifyCheck.setChecked(!notifyCheck.isChecked()));
+        form.addView(notifyCheck);
+
+        showDialog(new AlertDialog.Builder(act, getResourceProvider())
+                .setTitle("Grant Premium Access")
+                .setView(EveAdminDialogUi.wrapScroll(act, form))
+                .setPositiveButton("Grant", (d, w) -> {
+                    String identifier = EveAdminDialogUi.text(idEt);
+                    String scope = "EXAM".equalsIgnoreCase(EveAdminDialogUi.text(scopeEt)) ? "EXAM" : "GLOBAL";
+                    String examId = "EXAM".equals(scope) ? EveAdminDialogUi.text(examIdEt) : "";
+                    boolean isLife = lifeCheck.isChecked();
+                    int days = isLife ? 0 : EveAdminDialogUi.parseIntBounded(daysEt, 30, 1, 3650);
+                    if (identifier.isEmpty()) {
+                        BulletinFactory.of(this).createErrorBulletin("Student identifier is required.").show();
+                        return;
+                    }
+                    if ("EXAM".equals(scope) && examId.isEmpty()) {
+                        BulletinFactory.of(this).createErrorBulletin("Exam ID is required for EXAM scope.").show();
+                        return;
+                    }
+                    String planId = EveAdminDialogUi.text(planIdEt);
+                    String planName = EveAdminDialogUi.textOr(planNameEt, "Admin Premium Access");
+                    String reason = EveAdminDialogUi.text(reasonEt);
+                    EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
+                        @Override public void onSuccess(Void data) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminPremiumUsersFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check, "Premium granted").show();
+                            reload(true);
+                        }
+                        @Override public void onError(String message, int httpStatus) {
+                            if (destroyed) return;
+                            BulletinFactory.of(EveAdminPremiumUsersFragment.this)
+                                    .createErrorBulletin(message != null ? message : "Grant failed").show();
+                        }
+                    };
+                    repo.runWithAdminToken(cb, token -> {
+                        repo.revenue.grantPremiumScoped(token, identifier, planId, planName, scope, examId,
+                                days, isLife, reason, notifyCheck.isChecked(),
+                                "Premium Unlocked", "Your " + planName + " access is now active.");
+                        repo.postSuccess(cb, null);
+                    });
+                })
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create());
     }
 }

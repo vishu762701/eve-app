@@ -857,6 +857,7 @@ public final class EveBackendClient {
         public final boolean maintenanceMode;
         public final String maintenanceMessage;
         public final boolean networkError;
+        public final String rawErrorBody;
 
         public BackendException(
                 int httpStatus,
@@ -864,7 +865,7 @@ public final class EveBackendClient {
                 String serverCode,
                 ErrorKind kind,
                 String message) {
-            this(httpStatus, endpoint, serverCode, kind, message, "");
+            this(httpStatus, endpoint, serverCode, kind, message, "", "");
         }
 
         public BackendException(
@@ -874,6 +875,17 @@ public final class EveBackendClient {
                 ErrorKind kind,
                 String message,
                 String maintenanceMessage) {
+            this(httpStatus, endpoint, serverCode, kind, message, maintenanceMessage, "");
+        }
+
+        public BackendException(
+                int httpStatus,
+                String endpoint,
+                String serverCode,
+                ErrorKind kind,
+                String message,
+                String maintenanceMessage,
+                String rawErrorBody) {
             super(message);
             this.httpStatus = httpStatus;
             this.endpoint = endpoint != null ? endpoint : "";
@@ -890,6 +902,7 @@ public final class EveBackendClient {
             this.networkError = this.kind == ErrorKind.NETWORK_OFFLINE
                     || this.kind == ErrorKind.NETWORK_TIMEOUT
                     || this.kind == ErrorKind.TLS_ERROR;
+            this.rawErrorBody = rawErrorBody != null ? rawErrorBody : "";
         }
 
         public String toSafeDiagnosticSummary() {
@@ -1664,13 +1677,13 @@ public final class EveBackendClient {
                 err = "Account suspended: " + suspensionReason;
             }
             throw new BackendException(403, path, serverCode.isEmpty() ? "FORBIDDEN" : serverCode,
-                    disabled ? ErrorKind.ACCOUNT_DISABLED : ErrorKind.UNAUTHORIZED, err);
+                    disabled ? ErrorKind.ACCOUNT_DISABLED : ErrorKind.UNAUTHORIZED, err, null, response.body);
         }
         if (response.statusCode >= 400 && response.statusCode < 500) {
             String err = parsed != null
                     ? optCleanString(parsed, "error", "Request rejected (" + response.statusCode + ").")
                     : "Request rejected (" + response.statusCode + ").";
-            throw new BackendException(response.statusCode, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, err);
+            throw new BackendException(response.statusCode, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, err, null, response.body);
         }
         if (response.statusCode == 503 && isMaintenance503Code(serverCode)) {
             throw handleMaintenance503(path, serverCode, parsed);

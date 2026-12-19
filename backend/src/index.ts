@@ -42,6 +42,7 @@ import { AuthUser, Env } from "./types";
 import { getAdminPermissions, verifyFirebaseIdToken } from "./auth";
 import { handleMcpRequest } from "./mcp/mcpHandler";
 import { mcpOAuthRoutes } from "./mcp/mcpOAuth";
+import { runPremiumExpiryReminders } from "./services/premiumExpiryCron";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
@@ -373,4 +374,7 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
+  scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(runPremiumExpiryReminders(env, event?.scheduledTime || Date.now()));
+  },
 };

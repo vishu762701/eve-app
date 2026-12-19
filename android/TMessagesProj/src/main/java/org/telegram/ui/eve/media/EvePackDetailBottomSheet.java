@@ -362,7 +362,7 @@ public class EvePackDetailBottomSheet extends BottomSheet {
         if (packSummary != null && packSummary.isLockedForUser && !org.telegram.ui.eve.admin.EveAdminConfig.hasEvePremiumAccess()) {
             dismiss();
             if (parentFragment != null) {
-                org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(parentFragment, new PremiumPreviewFragment("eve_pack_library"));
+                org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(parentFragment, new org.telegram.ui.eve.premium.EveMyPremiumFragment("media_pack", "", null));
             }
             return;
         }
@@ -408,7 +408,7 @@ public class EvePackDetailBottomSheet extends BottomSheet {
                 if ("EVE_PREMIUM_REQUIRED".equals(serverCode) || httpStatus == 403) {
                     dismiss();
                     if (parentFragment != null) {
-                        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(parentFragment, new PremiumPreviewFragment("eve_pack_library"));
+                        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(parentFragment, new org.telegram.ui.eve.premium.EveMyPremiumFragment("media_pack", "", null));
                     }
                     return;
                 }

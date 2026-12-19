@@ -46,7 +46,10 @@ public class EveAdminAttemptsBarChartView extends View implements Theme.Colorabl
     private final RectF barRect = new RectF();
 
     private final List<EveAdminModels.ExamAnalyticsItem> topItems = new ArrayList<>();
+    private final List<EveAdminRevenueModels.DailyRevenuePoint> revenuePoints = new ArrayList<>();
+    private boolean revenueMode = false;
     private String rangeLabel = "All Time";
+    private String chartTitle = "Exam Attempts Overview";
 
     public EveAdminAttemptsBarChartView(Context context, Theme.ResourcesProvider resourcesProvider) {
         super(context);
@@ -63,7 +66,10 @@ public class EveAdminAttemptsBarChartView extends View implements Theme.Colorabl
     }
 
     public void bind(List<EveAdminModels.ExamAnalyticsItem> items, String rangeLabel) {
+        this.revenueMode = false;
+        this.chartTitle = "Exam Attempts Overview";
         this.rangeLabel = !TextUtils.isEmpty(rangeLabel) ? rangeLabel : "All Time";
+        revenuePoints.clear();
         topItems.clear();
         if (items != null && !items.isEmpty()) {
             List<EveAdminModels.ExamAnalyticsItem> sorted = new ArrayList<>(items);
@@ -72,6 +78,19 @@ public class EveAdminAttemptsBarChartView extends View implements Theme.Colorabl
             for (int i = 0; i < limit; i++) {
                 topItems.add(sorted.get(i));
             }
+        }
+        invalidate();
+        requestLayout();
+    }
+
+    public void bindRevenue(List<EveAdminRevenueModels.DailyRevenuePoint> points, String subtitle) {
+        this.revenueMode = true;
+        this.chartTitle = "14-Day Revenue (IST)";
+        this.rangeLabel = !TextUtils.isEmpty(subtitle) ? subtitle : "Asia/Kolkata";
+        topItems.clear();
+        revenuePoints.clear();
+        if (points != null) {
+            revenuePoints.addAll(points);
         }
         invalidate();
         requestLayout();
@@ -115,7 +134,12 @@ public class EveAdminAttemptsBarChartView extends View implements Theme.Colorabl
         float left = cardRect.left + AndroidUtilities.dp(16);
         float right = cardRect.right - AndroidUtilities.dp(16);
         float titleY = cardRect.top + AndroidUtilities.dp(26);
-        canvas.drawText("Exam Attempts Overview", left, titleY, titlePaint);
+        canvas.drawText(chartTitle, left, titleY, titlePaint);
+
+        if (revenueMode) {
+            drawRevenueChart(canvas, left, right, titleY, cardRect.bottom);
+            return;
+        }
 
         int totalAttempts = 0;
         int maxAttempts = 1;
@@ -171,6 +195,67 @@ public class EveAdminAttemptsBarChartView extends View implements Theme.Colorabl
                 label = label.substring(0, maxChars - 1) + "…";
             }
             canvas.drawText(label, cx, chartBottom + AndroidUtilities.dp(15), labelPaint);
+        }
+    }
+
+    private void drawRevenueChart(Canvas canvas, float left, float right, float titleY, float cardBottom) {
+        double totalInr = 0.0;
+        int totalPaid = 0;
+        double maxInr = 1.0;
+        for (EveAdminRevenueModels.DailyRevenuePoint p : revenuePoints) {
+            double v = Math.max(0.0, p.revenueInr);
+            totalInr += v;
+            totalPaid += Math.max(0, p.paidOrders);
+            if (v > maxInr) maxInr = v;
+        }
+        float subY = titleY + AndroidUtilities.dp(17);
+        String subtitle = String.format(Locale.US, "\u20B9%.0f • %d paid • %s", totalInr, totalPaid, rangeLabel);
+        canvas.drawText(subtitle, left, subY, subPaint);
+
+        float chartTop = subY + AndroidUtilities.dp(22);
+        float chartBottom = cardBottom - AndroidUtilities.dp(28);
+        float chartHeight = Math.max(AndroidUtilities.dp(44), chartBottom - chartTop);
+        canvas.drawLine(left, chartBottom, right, chartBottom, gridPaint);
+        canvas.drawLine(left, chartTop + chartHeight * 0.5f, right, chartTop + chartHeight * 0.5f, gridPaint);
+
+        if (revenuePoints.isEmpty()) {
+            return;
+        }
+
+        int count = revenuePoints.size();
+        float slotWidth = Math.max(1f, (right - left) / count);
+        float barWidth = Math.max(AndroidUtilities.dp(6), Math.min(AndroidUtilities.dp(18), slotWidth * 0.62f));
+        float radius = AndroidUtilities.dp(4);
+
+        int primaryBarColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider);
+        int todayBarColor = Theme.getColor(Theme.key_color_green, resourcesProvider);
+        int emptyBarColor = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider), 0.25f);
+
+        for (int i = 0; i < count; i++) {
+            EveAdminRevenueModels.DailyRevenuePoint p = revenuePoints.get(i);
+            double val = Math.max(0.0, p.revenueInr);
+            float ratio = (float) (val / maxInr);
+            float barH = val <= 0.0 ? AndroidUtilities.dp(3) : Math.max(AndroidUtilities.dp(8), chartHeight * ratio);
+            barPaint.setColor(val <= 0.0 ? emptyBarColor : (i == count - 1 ? todayBarColor : primaryBarColor));
+
+            float cx = left + slotWidth * i + slotWidth * 0.5f;
+            float barLeft = cx - barWidth * 0.5f;
+            float barRight = cx + barWidth * 0.5f;
+            float barTop = chartBottom - barH;
+            barRect.set(barLeft, barTop, barRight, chartBottom);
+            canvas.drawRoundRect(barRect, radius, radius, barPaint);
+
+            if (val > 0.0 && (count <= 7 || val >= maxInr * 0.45 || i == count - 1)) {
+                String valLabel = val >= 1000.0
+                        ? String.format(Locale.US, "%.1fk", val / 1000.0)
+                        : String.format(Locale.US, "%.0f", val);
+                canvas.drawText(valLabel, cx, barTop - AndroidUtilities.dp(4), valuePaint);
+            }
+
+            if (i == 0 || i == count - 1 || i % 3 == 0) {
+                String dayLabel = p.date.length() >= 10 ? p.date.substring(8, 10) : p.date;
+                canvas.drawText(dayLabel, cx, chartBottom + AndroidUtilities.dp(15), labelPaint);
+            }
         }
     }
 

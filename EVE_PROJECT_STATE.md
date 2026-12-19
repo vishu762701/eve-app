@@ -1,10 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 6B COMPLETE: PREMIUM COMMERCIAL ENGINE — PLANS CRUD, ATOMIC COUPONS, SERVER GATES, PHONE-FIRST ADMIN APIs & IST SUMMARY.**
-Migrations `0062` + `0063` add `premium_coupons`, `premium_coupon_redemptions`, `premium_gates` (seeded `'default'`), `premium_expiry_notifications`, and summary/pagination indexes.
-`premiumCoupons.ts` adds 15/10m rate-limited validation, atomic reservation, and batch `RESERVED->REDEEMED`; `premiumGates.ts` returns `PREMIUM_REQUIRED`.
-`adminPremiumCatalog.ts`, `adminPremium.ts`, `premium.ts`, `attempts.ts`, `generatedTests.ts`, and `leaderboard.ts` add CRUD, IST 14-day summary, cursor pagination, refund, and Owner-only VPA guard.
+**PACK 6C COMPLETE: ADMIN PREMIUM UI, PLAY BILLING 8.0.0, MY PREMIUM & 3-STAGE EXPIRY CRON.**
+Rebuilt Admin Premium Hub (single `/summary`, inline IST chart, 6 rows, overflow cleanup) + Plans, Gates, Coupons, cursor-paginated Users & Orders + OrderDetail timeline/refund.
+Added `EvePlayBillingClient.java` (Billing `8.0.0`, server-verified via `/api/premium/play/verify`, zero raw token logs) & `EveMyPremiumFragment.java` (hides UPI/QR in `play_billing`).
+Backend adds `premiumExpiryCron.ts` (`7D`/`1D`/`EXPIRED`, atomic `INSERT OR IGNORE` dedup, push + in-app), `scheduled()` in `index.ts`, daily cron `"30 3 * * *"` in `wrangler.toml`.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,11 +14,17 @@ Migrations `0062` + `0063` add `premium_coupons`, `premium_coupon_redemptions`, 
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 6B: Premium Commercial Engine (Backend)** (current `main` batch):
+- **Pack 6C: Admin Premium UI, Play Billing 8.0.0, My Premium & Expiry Cron** (current `main` batch):
+  - Backend cron: `premiumExpiryCron.ts` (`7D`/`1D`/`EXPIRED`, `INSERT OR IGNORE` dedup, push+in-app), `index.ts` `scheduled()`, `wrangler.toml` `"30 3 * * *"`, `pack6c_expiry_cron.test.mjs`.
+  - Admin UI: Hub (single `/summary`, inline IST chart reusing `EveAdminAttemptsBarChartView`, overflow menu), Plans, Gates, Coupons, Config (Owner-only VPA UX + `checkoutMode`).
+  - Admin Lists: cursor-paginated Users & Payments (masked CSV, `OrderDetailFragment` events/refund/Student 360).
+  - Student Play Billing: `EvePlayBillingClient` (`billing:8.0.0`), `EvePremiumRepository`, `EveMyPremiumFragment`, entry points.
+  - `EveBackendClient.java`: preserves `rawErrorBody` on `403`/`4xx` for structured `PREMIUM_REQUIRED` paywall parsing.
+- **Pack 6B: Premium Commercial Engine (Backend)** (`821d3fce`, CI `50435003145`):
   - Migrations `0062` & `0063`: `premium_coupons`, `premium_coupon_redemptions`, `premium_gates` (`'default'`), `premium_expiry_notifications`, plus query indexes.
   - `premiumCoupons.ts` + `premiumSettlement.ts`: 15/10m rate-limited validate, single-statement atomic reserve, batch `RESERVED->REDEEMED` + `used_count++`, release on expiry/cancel.
   - `premiumGates.ts` + `attempts.ts` + `generatedTests.ts` + `leaderboard.ts`: gate precedence, active-session bypass, `isLockedByPremium`, explanation/rank/cutoff gates.
-  - `adminPremiumCatalog.ts` + `adminPremium.ts` + `premium.ts`: Plans/Coupons/Gates CRUD, `PLAN_INACTIVE` guard, IST 14-day `/summary` (excl. test/admin grants), cursor pagination, refund, Owner-only VPA.
+  - `adminPremiumCatalog.ts` + `adminPremium.ts` + `premium.ts`: CRUD, `PLAN_INACTIVE` guard, IST 14d `/summary`, cursor pagination, refund, Owner-only VPA.
   - Tests (`pack6b_commercial_engine.test.mjs`): `tsc --noEmit` clean, `545/545` backend tests passing locally.
 - **Pack 6A: Premium Security & Money Core (Backend)** (`f2e923a4`):
   - Migrations `0060` & `0061`: `premium_plans` (backfilled from `premium_config`), `premium_entitlement_grants` (`GLOBAL`/`EXAM`), `premium_settlements`, `premium_payment_events`.

@@ -357,15 +357,28 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
         items.add(UItem.asShadow("Benefits shown on student checkout come strictly from this list."));
 
         items.add(UItem.asHeader("UPI & QR Checkout"));
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot snap =
+                org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().getCachedSnapshot();
+        String mode = (snap != null && snap.plan != null) ? snap.plan.checkoutMode : "play_billing";
+        boolean isOwnerAccount = EveAdminConfig.isOwner(org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile());
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                901,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_info,
+                "Active Checkout Mode: " + mode,
+                "play_billing".equalsIgnoreCase(mode)
+                        ? "Google Play Billing is enforced for students. Legacy UPI/QR buttons stay hidden."
+                        : "Legacy UPI mode is active. Set PREMIUM_CHECKOUT_MODE=play_billing on Worker for Play Store.",
+                "play_billing".equalsIgnoreCase(mode) ? "Play" : "UPI"));
         items.add(UItem.asCheck(ID_ENABLE_QR, "Enable QR Code Payment").setChecked(qrEnabled));
         items.add(UItem.asCheck(ID_ENABLE_UPI, "Enable Direct UPI Intent").setChecked(upiEnabled));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_MERCHANT_VPA,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.settings_account,
-                "Merchant UPI VPA",
-                merchantVpa,
-                null));
+                "Merchant UPI VPA (Owner-only)",
+                merchantVpa + (isOwnerAccount ? "" : " • Read-only for non-Owner admins"),
+                isOwnerAccount ? "Owner" : "Locked"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_MERCHANT_NAME,
                 IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom,
@@ -461,6 +474,10 @@ public class EveAdminPremiumConfigFragment extends BaseFragment {
                 });
                 break;
             case ID_MERCHANT_VPA:
+                if (!EveAdminConfig.isOwner(org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile())) {
+                    BulletinFactory.of(this).createErrorBulletin("Only the Owner can change the Merchant UPI VPA.").show();
+                    break;
+                }
                 promptEditText("Merchant UPI VPA", merchantVpa, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, false, val -> {
                     if (!val.isEmpty()) merchantVpa = val;
                 });

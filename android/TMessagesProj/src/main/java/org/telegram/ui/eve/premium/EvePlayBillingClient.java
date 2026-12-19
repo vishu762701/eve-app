@@ -1,0 +1,344 @@
+package org.telegram.ui.eve.premium;
+
+import android.app.Activity;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.android.billingclient.api.BillingClient;
+import com.android.billingclient.api.BillingClientStateListener;
+import com.android.billingclient.api.BillingFlowParams;
+import com.android.billingclient.api.BillingResult;
+import com.android.billingclient.api.PendingPurchasesParams;
+import com.android.billingclient.api.ProductDetails;
+import com.android.billingclient.api.ProductDetailsResponseListener;
+import com.android.billingclient.api.Purchase;
+import com.android.billingclient.api.PurchasesResponseListener;
+import com.android.billingclient.api.PurchasesUpdatedListener;
+import com.android.billingclient.api.QueryProductDetailsParams;
+import com.android.billingclient.api.QueryProductDetailsResult;
+import com.android.billingclient.api.QueryPurchasesParams;
+
+import org.telegram.messenger.FileLog;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Pure Java 8 Google Play Billing 8.0.0 client for EVE Premium.
+ * Never activates entitlements locally without server-side POST /api/premium/play/verify confirmation,
+ * and never logs raw purchaseToken values.
+ */
+public final class EvePlayBillingClient implements PurchasesUpdatedListener {
+
+    public interface Listener {
+        void onProductsLoaded(Map<String, String> localizedPricesByProductId);
+        void onVerificationStarted(String productId);
+        void onPurchaseVerified(EvePremiumRepository.PlayVerifyResult result);
+        void onBillingPending(String message);
+        void onBillingError(String message);
+    }
+
+    private final Context appContext;
+    private final Listener listener;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Map<String, ProductDetails> productDetailsById = new HashMap<>();
+    private final Map<String, EvePremiumRepository.CatalogPlan> planByProductId = new HashMap<>();
+    private BillingClient billingClient;
+    private boolean connecting = false;
+    private boolean disposed = false;
+    private int reconnectAttempt = 0;
+
+    public EvePlayBillingClient(@NonNull Context context, @NonNull Listener listener) {
+        this.appContext = context.getApplicationContext();
+        this.listener = listener;
+        initBillingClient();
+    }
+
+    private void initBillingClient() {
+        PendingPurchasesParams pendingParams = PendingPurchasesParams.newBuilder()
+                .enableOneTimeProducts()
+                .enablePrepaidPlans()
+                .build();
+        billingClient = BillingClient.newBuilder(appContext)
+                .setListener(this)
+                .enablePendingPurchases(pendingParams)
+                .enableAutoServiceReconnection()
+                .build();
+    }
+
+    public void connectAndQuery(@NonNull List<EvePremiumRepository.CatalogPlan> catalogPlans) {
+        if (disposed || billingClient == null) return;
+        planByProductId.clear();
+        for (EvePremiumRepository.CatalogPlan p : catalogPlans) {
+            if (!p.googlePlayProductId.isEmpty()) {
+                planByProductId.put(p.googlePlayProductId, p);
+            }
+        }
+        if (billingClient.isReady()) {
+            queryAllProducts();
+            recoverPendingPurchases();
+            return;
+        }
+        if (connecting) return;
+        connecting = true;
+        billingClient.startConnection(new BillingClientStateListener() {
+            @Override
+            public void onBillingSetupFinished(@NonNull BillingResult billingResult) {
+                connecting = false;
+                if (disposed) return;
+                if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                    reconnectAttempt = 0;
+                    queryAllProducts();
+                    recoverPendingPurchases();
+                } else {
+                    FileLog.e("EvePlayBillingClient: setup failed code=" + billingResult.getResponseCode());
+                    postError("Google Play Billing unavailable (code " + billingResult.getResponseCode() + ").");
+                }
+            }
+
+            @Override
+            public void onBillingServiceDisconnected() {
+                connecting = false;
+                if (disposed || reconnectAttempt >= 3) return;
+                reconnectAttempt++;
+                long delayMs = reconnectAttempt * 2000L;
+                mainHandler.postDelayed(() -> {
+                    if (!disposed) {
+                        connectAndQuery(new ArrayList<>(planByProductId.values()));
+                    }
+                }, delayMs);
+            }
+        });
+    }
+
+    private void queryAllProducts() {
+        if (disposed || billingClient == null || !billingClient.isReady()) return;
+        List<QueryProductDetailsParams.Product> inappList = new ArrayList<>();
+        List<QueryProductDetailsParams.Product> subsList = new ArrayList<>();
+        for (EvePremiumRepository.CatalogPlan p : planByProductId.values()) {
+            QueryProductDetailsParams.Product prod = QueryProductDetailsParams.Product.newBuilder()
+                    .setProductId(p.googlePlayProductId)
+                    .setProductType(p.isSubscription() ? BillingClient.ProductType.SUBS : BillingClient.ProductType.INAPP)
+                    .build();
+            if (p.isSubscription()) subsList.add(prod);
+            else inappList.add(prod);
+        }
+        final Map<String, String> prices = new HashMap<>();
+        if (!inappList.isEmpty()) queryProductBatch(inappList, prices);
+        if (!subsList.isEmpty()) queryProductBatch(subsList, prices);
+    }
+
+    private void queryProductBatch(List<QueryProductDetailsParams.Product> batch, Map<String, String> prices) {
+        QueryProductDetailsParams params = QueryProductDetailsParams.newBuilder()
+                .setProductList(batch)
+                .build();
+        billingClient.queryProductDetailsAsync(params, new ProductDetailsResponseListener() {
+            @Override
+            public void onProductDetailsResponse(
+                    @NonNull BillingResult billingResult,
+                    @NonNull QueryProductDetailsResult result) {
+                if (disposed) return;
+                if (billingResult.getResponseCode() != BillingClient.BillingResponseCode.OK) {
+                    FileLog.e("EvePlayBillingClient: queryProducts failed code=" + billingResult.getResponseCode());
+                    return;
+                }
+                List<ProductDetails> detailsList = result.getProductDetailsList();
+                if (detailsList != null) {
+                    for (ProductDetails pd : detailsList) {
+                        productDetailsById.put(pd.getProductId(), pd);
+                        EvePremiumRepository.CatalogPlan plan = planByProductId.get(pd.getProductId());
+                        String price = resolveLocalizedPrice(pd, plan != null ? plan.googlePlayBasePlanId : "");
+                        if (price != null && !price.isEmpty()) {
+                            prices.put(pd.getProductId(), price);
+                        }
+                    }
+                }
+                final Map<String, String> snapshot = new HashMap<>(prices);
+                mainHandler.post(() -> {
+                    if (!disposed) listener.onProductsLoaded(snapshot);
+                });
+            }
+        });
+    }
+
+    @Nullable
+    private String resolveLocalizedPrice(ProductDetails pd, String targetBasePlanId) {
+        if (BillingClient.ProductType.INAPP.equals(pd.getProductType())) {
+            ProductDetails.OneTimePurchaseOfferDetails oneTime = pd.getOneTimePurchaseOfferDetails();
+            return oneTime != null ? oneTime.getFormattedPrice() : null;
+        }
+        List<ProductDetails.SubscriptionOfferDetails> offers = pd.getSubscriptionOfferDetails();
+        if (offers == null || offers.isEmpty()) return null;
+        ProductDetails.SubscriptionOfferDetails chosen = findMatchingSubOffer(offers, targetBasePlanId);
+        if (chosen == null) return null;
+        List<ProductDetails.PricingPhase> phases = chosen.getPricingPhases().getPricingPhaseList();
+        return phases.isEmpty() ? null : phases.get(phases.size() - 1).getFormattedPrice();
+    }
+
+    @Nullable
+    private ProductDetails.SubscriptionOfferDetails findMatchingSubOffer(
+            List<ProductDetails.SubscriptionOfferDetails> offers,
+            String basePlanId) {
+        if (basePlanId != null && !basePlanId.isEmpty()) {
+            for (ProductDetails.SubscriptionOfferDetails offer : offers) {
+                if (basePlanId.equals(offer.getBasePlanId())) {
+                    return offer;
+                }
+            }
+        }
+        return offers.get(0);
+    }
+
+    public boolean launchPurchase(
+            @NonNull Activity activity,
+            @NonNull EvePremiumRepository.CatalogPlan plan,
+            @NonNull String userId) {
+        if (disposed || billingClient == null || !billingClient.isReady()) {
+            postError("Google Play Store is connecting. Please try again.");
+            return false;
+        }
+        if (plan.googlePlayProductId.isEmpty()) {
+            postError("This plan is not yet linked to a Google Play product.");
+            return false;
+        }
+        ProductDetails details = productDetailsById.get(plan.googlePlayProductId);
+        if (details == null) {
+            postError("Product details are still loading from Google Play. Please retry in a moment.");
+            return false;
+        }
+        BillingFlowParams.ProductDetailsParams.Builder pdBuilder =
+                BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(details);
+        if (BillingClient.ProductType.SUBS.equals(details.getProductType())) {
+            List<ProductDetails.SubscriptionOfferDetails> offers = details.getSubscriptionOfferDetails();
+            if (offers == null || offers.isEmpty()) {
+                postError("No active subscription offer found in Google Play.");
+                return false;
+            }
+            ProductDetails.SubscriptionOfferDetails chosen = findMatchingSubOffer(offers, plan.googlePlayBasePlanId);
+            if (chosen == null) {
+                postError("Subscription base plan is unavailable.");
+                return false;
+            }
+            pdBuilder.setOfferToken(chosen.getOfferToken());
+        }
+
+        BillingFlowParams flowParams = BillingFlowParams.newBuilder()
+                .setProductDetailsParamsList(Collections.singletonList(pdBuilder.build()))
+                .setObfuscatedAccountId(userId)
+                .build();
+        BillingResult launchResult = billingClient.launchBillingFlow(activity, flowParams);
+        if (launchResult.getResponseCode() != BillingClient.BillingResponseCode.OK) {
+            postError("Could not start Google Play checkout (code " + launchResult.getResponseCode() + ").");
+            return false;
+        }
+        return true;
+    }
+
+    public void recoverPendingPurchases() {
+        if (disposed || billingClient == null || !billingClient.isReady()) return;
+        queryPurchasesForType(BillingClient.ProductType.INAPP);
+        queryPurchasesForType(BillingClient.ProductType.SUBS);
+    }
+
+    private void queryPurchasesForType(String productType) {
+        QueryPurchasesParams params = QueryPurchasesParams.newBuilder()
+                .setProductType(productType)
+                .build();
+        billingClient.queryPurchasesAsync(params, new PurchasesResponseListener() {
+            @Override
+            public void onQueryPurchasesResponse(@NonNull BillingResult billingResult, @NonNull List<Purchase> purchases) {
+                if (disposed || billingResult.getResponseCode() != BillingClient.BillingResponseCode.OK) return;
+                for (Purchase p : purchases) {
+                    if (p.getPurchaseState() == Purchase.PurchaseState.PURCHASED && !p.isAcknowledged()) {
+                        verifyWithServer(p, productType);
+                    }
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onPurchasesUpdated(@NonNull BillingResult billingResult, @Nullable List<Purchase> purchases) {
+        if (disposed) return;
+        int code = billingResult.getResponseCode();
+        if (code == BillingClient.BillingResponseCode.USER_CANCELED) {
+            return;
+        }
+        if (code != BillingClient.BillingResponseCode.OK || purchases == null) {
+            postError("Purchase did not complete (code " + code + ").");
+            return;
+        }
+        for (Purchase purchase : purchases) {
+            int state = purchase.getPurchaseState();
+            if (state == Purchase.PurchaseState.PENDING) {
+                mainHandler.post(() -> {
+                    if (!disposed) listener.onBillingPending("Payment is pending in Google Play. Your plan will unlock once confirmed.");
+                });
+            } else if (state == Purchase.PurchaseState.PURCHASED) {
+                List<String> products = purchase.getProducts();
+                String productId = (products != null && !products.isEmpty()) ? products.get(0) : "";
+                EvePremiumRepository.CatalogPlan plan = planByProductId.get(productId);
+                String kind = (plan != null && plan.isSubscription())
+                        ? BillingClient.ProductType.SUBS
+                        : BillingClient.ProductType.INAPP;
+                verifyWithServer(purchase, kind);
+            }
+        }
+    }
+
+    private void verifyWithServer(Purchase purchase, String productType) {
+        List<String> products = purchase.getProducts();
+        String productId = (products != null && !products.isEmpty()) ? products.get(0) : "";
+        if (productId.isEmpty()) {
+            postError("Purchase is missing product ID.");
+            return;
+        }
+        EvePremiumRepository.CatalogPlan plan = planByProductId.get(productId);
+        String kind = BillingClient.ProductType.SUBS.equals(productType) ? "subscription" : "product";
+        mainHandler.post(() -> {
+            if (!disposed) listener.onVerificationStarted(productId);
+        });
+        // Never log raw purchaseToken.
+        EvePremiumRepository.getInstance().verifyPlayPurchase(
+                productId,
+                purchase.getPurchaseToken(),
+                plan != null ? plan.googlePlayBasePlanId : "",
+                plan != null ? plan.id : "",
+                kind,
+                appContext.getPackageName(),
+                (result, error) -> {
+                    if (disposed) return;
+                    if (error != null || result == null) {
+                        listener.onBillingError(error != null ? error : "Purchase verification failed.");
+                    } else {
+                        listener.onPurchaseVerified(result);
+                    }
+                }
+        );
+    }
+
+    private void postError(String message) {
+        mainHandler.post(() -> {
+            if (!disposed) listener.onBillingError(message);
+        });
+    }
+
+    public void dispose() {
+        disposed = true;
+        mainHandler.removeCallbacksAndMessages(null);
+        if (billingClient != null) {
+            try {
+                billingClient.endConnection();
+            } catch (Throwable ignored) {
+            }
+            billingClient = null;
+        }
+    }
+}

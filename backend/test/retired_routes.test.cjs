@@ -72,6 +72,6 @@ test('retired legacy server-side AI endpoints return 410 Gone JSON', async () =>
   }
 });
 
-test('worker no longer exports scheduled cron handler', () => {
-  assert.equal(worker.scheduled, undefined);
+test('worker exports scheduled cron handler for Pack 6C premium expiry reminders', () => {
+  assert.equal(typeof worker.scheduled, 'function');
 });
