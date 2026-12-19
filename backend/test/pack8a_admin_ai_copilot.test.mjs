@@ -1,0 +1,530 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Hono } from "hono";
+import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.ts";
+import {
+  fetchOfficialUrlSafe,
+  isAllowlistedOfficialHost,
+  validateOfficialUrl,
+  PROMPT_VERSION,
+  PER_ADMIN_HOURLY_LIMIT,
+  MAX_PDF_BYTES,
+} from "../src/services/adminAiCopilot.ts";
+import { isolatedD1 } from "./support/sqliteD1.mjs";
+
+const OWNER_EMAIL = "owner@eve.test";
+const LIMITED_ADMIN_EMAIL = "mod@eve.test";
+const TEST_KEY = "test-gemini-secret-key-never-leak";
+
+function createHarness(db, actorState, envOverrides = {}, deps = {}) {
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    if (actorState.user) {
+      c.set("user", { ...actorState.user });
+    }
+    await next();
+  });
+  app.route("/api/admin/ai", createAdminAiCopilotRoutes(deps));
+
+  const env = {
+    DB: db,
+    OWNER_EMAILS: OWNER_EMAIL,
+    GEMINI_API_KEY: TEST_KEY,
+    GEMINI_MODEL: "gemini-2.5-flash",
+    ...envOverrides,
+  };
+  const req = (path, init = {}) =>
+    app.fetch(new Request(`https://example.test${path}`, init), env, {});
+  return { app, req };
+}
+
+function seedAdmins(sqlite, now) {
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(OWNER_EMAIL, now);
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(LIMITED_ADMIN_EMAIL, now);
+  sqlite
+    .prepare("INSERT INTO admin_rights (email, rights, custom_title, updated_at) VALUES (?, ?, ?, ?)")
+    .run(LIMITED_ADMIN_EMAIL, JSON.stringify(["moderate_feedback"]), "Moderator", now);
+}
+
+function geminiJsonResponse(obj, groundingUrls = []) {
+  return new Response(
+    JSON.stringify({
+      candidates: [
+        {
+          content: { parts: [{ text: JSON.stringify(obj) }] },
+          groundingMetadata:
+            groundingUrls.length > 0
+              ? { groundingChunks: groundingUrls.map((uri) => ({ web: { uri } })) }
+              : undefined,
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } }
+  );
+}
+
+function samplePdfBase64(extraBytes = 64) {
+  const header = new TextEncoder().encode("%PDF-1.4\n%Test Notification\n");
+  const buf = new Uint8Array(header.length + extraBytes);
+  buf.set(header, 0);
+  buf.fill(0x20, header.length);
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    bin += String.fromCharCode(...buf.subarray(i, Math.min(i + 0x8000, buf.length)));
+  }
+  return btoa(bin);
+}
+
+test("SSRF domain allowlist accepts official Indian exam hosts and rejects spoofs, http, private IPs, and unsafe redirects", async () => {
+  // Allowed hosts
+  for (const url of [
+    "https://rpsc.rajasthan.gov.in/syllabus",
+    "https://nta.ac.in/Download/Notice.pdf",
+    "https://ibps.in/",
+    "https://www.ibps.in/crp-po/",
+    "https://sbi.co.in/web/careers",
+    "https://rbi.org.in/",
+    "https://cbse.gov.in/",
+    "https://ctet.nic.in/",
+    "https://iitk.ac.in/gate",
+    "https://du.edu.in/admission",
+  ]) {
+    assert.doesNotThrow(() => validateOfficialUrl(url), `Should allow ${url}`);
+  }
+
+  // Rejected hosts / protocols / credentials / IPs
+  for (const bad of [
+    "https://rpsc.rajasthan.gov.in.evil.com/x",
+    "https://fakeibps.in/",
+    "http://rpsc.rajasthan.gov.in/syllabus",
+    "https://127.0.0.1/admin",
+    "https://169.254.169.254/latest/meta-data",
+    "https://10.0.0.1/internal",
+    "https://192.168.1.1/",
+    "https://[::1]/",
+    "https://localhost/test",
+    "https://user:pass@rpsc.rajasthan.gov.in/",
+    "https://gov.in/",
+    "https://rpsc.rajasthan.gov.in:8443/",
+  ]) {
+    assert.throws(() => validateOfficialUrl(bad), `Should reject ${bad}`);
+  }
+
+  assert.equal(isAllowlistedOfficialHost("rpsc.rajasthan.gov.in.evil.com"), false);
+  assert.equal(isAllowlistedOfficialHost("rpsc.rajasthan.gov.in"), true);
+
+  // Unsafe redirect hop to evil domain must be rejected
+  await assert.rejects(
+    () =>
+      fetchOfficialUrlSafe("https://rpsc.rajasthan.gov.in/start", async () =>
+        new Response(null, { status: 302, headers: { Location: "https://evil.example.com/phish" } })
+      ),
+    (err) => err.status === 400 && err.code === "DISALLOWED_DOMAIN"
+  );
+
+  // Redirect loop exceeding 3 hops must be rejected
+  await assert.rejects(
+    () =>
+      fetchOfficialUrlSafe("https://rpsc.rajasthan.gov.in/hop", async (url) =>
+        new Response(null, { status: 302, headers: { Location: `${url}1` } })
+      ),
+    (err) => err.status === 400 && err.code === "TOO_MANY_REDIRECTS"
+  );
+
+  // Safe redirect within allowlist succeeds
+  let calls = 0;
+  const okDoc = await fetchOfficialUrlSafe("https://rpsc.rajasthan.gov.in/a", async (url) => {
+    calls++;
+    if (calls === 1) {
+      return new Response(null, { status: 301, headers: { Location: "https://rssb.rajasthan.gov.in/b" } });
+    }
+    return new Response("<html><body>RPSC 2nd Grade Exam Pattern</body></html>", {
+      status: 200,
+      headers: { "Content-Type": "text/html" },
+    });
+  });
+  assert.equal(calls, 2);
+  assert.equal(okDoc.finalUrl, "https://rssb.rajasthan.gov.in/b");
+  assert.equal(okDoc.kind, "html");
+});
+
+test("RBAC returns 401 when unauthenticated and 403 when missing manage_exams permission", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = Date.now();
+  seedAdmins(sqlite, now);
+
+  // 401 unauthenticated
+  const unauth = createHarness(d1, { user: null });
+  const r401 = await unauth.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "UP Police SI" }),
+  });
+  assert.equal(r401.status, 401);
+
+  // 403 admin without manage_exams
+  const mod = createHarness(d1, { user: { uid: "u2", email: LIMITED_ADMIN_EMAIL, isAdmin: true } });
+  const r403 = await mod.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "UP Police SI" }),
+  });
+  assert.equal(r403.status, 403);
+});
+
+test("Exam lookup search verifies grounding, preserves rational fractions, keeps 5th option OFF (advisory only), zero cutoffs, duplicate check, cache hit/miss & audit log", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_000_000_000;
+  seedAdmins(sqlite, now);
+
+  // Existing exam to test duplicate warning
+  sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
+    .run("exam_existing_1", "RPSC 2nd Grade Teacher", "Teaching", 120, 100);
+
+  let geminiCalls = 0;
+  const mockFetch = async (_url, init) => {
+    geminiCalls++;
+    const reqBody = String(init?.body || "");
+    // Ensure admin email and API key are never placed inside prompt body
+    assert.equal(reqBody.includes(OWNER_EMAIL), false);
+    assert.equal(reqBody.includes(TEST_KEY), false);
+    assert.ok(reqBody.includes("DATA ONLY"));
+    return geminiJsonResponse(
+      {
+        officialName: "RPSC 2nd Grade Teacher",
+        conductingBoard: "Rajasthan Public Service Commission (RPSC)",
+        category: "Teaching",
+        isBundle: true,
+        subExams: [
+          {
+            examName: "RPSC 2nd Grade Paper I (GK)",
+            category: "Teaching",
+            questionCount: 100,
+            totalMarks: 200,
+            timeLimitMinutes: 120,
+            marksPerQuestion: "2",
+            negativeMarkFraction: "1/3",
+            sections: [{ name: "Rajasthan & World GK", questionCount: 100, marks: 200, timeMinutes: 120 }],
+          },
+          {
+            examName: "RPSC 2nd Grade Paper II (Subject)",
+            category: "Teaching",
+            questionCount: 150,
+            totalMarks: 300,
+            timeLimitMinutes: 150,
+            marksPerQuestion: "2",
+            negativeMarkFraction: "0.33", // Should normalize to exact "1/3"
+            sections: [],
+          },
+        ],
+        questionCount: 150,
+        totalMarks: 200,
+        timeLimitMinutes: 120,
+        marksPerQuestion: "4/3",
+        negativeMarkFraction: "1/3",
+        sections: [{ name: "General Knowledge", questionCount: 150, marks: 200, timeMinutes: 120 }],
+        officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
+        officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/syllabus",
+        sourceUrls: ["https://fake-model-link.com/ignore"],
+        cutoffs: { General: 250 }, // Must be stripped!
+        scannedOrGarbled: false,
+        officialYear: 2026,
+        advisoryFifthOption: { suggested: true, reason: "RPSC mandates 5th option E on OMR sheets." },
+      },
+      ["https://rpsc.rajasthan.gov.in/syllabus"]
+    );
+  };
+
+  const { req } = createHarness(
+    d1,
+    { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } },
+    {},
+    { fetchImpl: mockFetch, now: () => now }
+  );
+
+  // First call: cache miss -> calls Gemini
+  const res1 = await req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "RPSC 2nd Grade" }),
+  });
+  assert.equal(res1.status, 200);
+  const json1 = await res1.json();
+  assert.equal(json1.success, true);
+  assert.equal(geminiCalls, 1);
+  assert.equal(json1.data.cached, false);
+  assert.equal(json1.data.verificationStatus, "verified");
+  assert.deepEqual(json1.data.sourceUrls, ["https://rpsc.rajasthan.gov.in/syllabus"]);
+  assert.equal(json1.data.marksPerQuestion, "4/3");
+  assert.equal(json1.data.negativeMarkFraction, "1/3");
+  assert.equal(json1.data.subExams[1].negativeMarkFraction, "1/3");
+  assert.equal(json1.data.omrFifthOptionEnabled, false);
+  assert.equal(json1.data.advisoryFifthOption.suggested, true);
+  assert.equal("cutoffs" in json1.data, false);
+  assert.equal(json1.data.officialYear, 2026);
+  assert.deepEqual(json1.data.existingMatch, { id: "exam_existing_1", name: "RPSC 2nd Grade Teacher" });
+  assert.equal(json1.data.promptVersion, PROMPT_VERSION);
+  assert.equal(JSON.stringify(json1).includes(TEST_KEY), false);
+
+  // Ensure exams table was NOT mutated
+  const examCount = sqlite.prepare("SELECT COUNT(*) AS c FROM exams").get().c;
+  assert.equal(examCount, 1);
+
+  // Second call: cache hit -> zero extra Gemini calls
+  const res2 = await req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "  rpsc   2nd grade " }),
+  });
+  assert.equal(res2.status, 200);
+  const json2 = await res2.json();
+  assert.equal(json2.data.cached, true);
+  assert.equal(geminiCalls, 1);
+
+  // Audit log entries created for both attempts
+  const audits = sqlite
+    .prepare("SELECT action_type, metadata FROM admin_audit_log WHERE action_type = 'EXAM_AI_LOOKUP' ORDER BY timestamp ASC")
+    .all();
+  assert.equal(audits.length, 2);
+  assert.equal(JSON.parse(audits[0].metadata).cached, false);
+  assert.equal(JSON.parse(audits[1].metadata).cached, true);
+});
+
+test("Rate limit enforces exact 20/hr per admin (429 + Retry-After) and global daily cap", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_000_000_000;
+  seedAdmins(sqlite, now);
+
+  // Seed 20 calls in the last hour
+  const ins = sqlite.prepare(
+    "INSERT INTO ai_copilot_usage (id, admin_email, endpoint, mode, status, model_used, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  );
+  for (let i = 0; i < PER_ADMIN_HOURLY_LIMIT; i++) {
+    ins.run(`u-${i}`, OWNER_EMAIL, "/api/admin/ai/exam-lookup", "search", "ok", "gemini-2.5-flash", now - 60_000 + i * 1000);
+  }
+
+  const { req } = createHarness(
+    d1,
+    { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } },
+    {},
+    { fetchImpl: async () => assert.fail("Must not call Gemini when rate limited"), now: () => now }
+  );
+
+  const r429 = await req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "SSC CPO", forceRefresh: true }),
+  });
+  assert.equal(r429.status, 429);
+  assert.ok(Number(r429.headers.get("Retry-After")) >= 1);
+
+  // Global daily cap (using a second admin email with manage_exams)
+  const admin2 = "owner2@eve.test";
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(admin2, now);
+  const dailyHarness = createHarness(
+    d1,
+    { user: { uid: "u3", email: admin2, isAdmin: true } },
+    { OWNER_EMAILS: `${OWNER_EMAIL},${admin2}`, GEMINI_DAILY_CAP: "20" },
+    { fetchImpl: async () => assert.fail("Must not call Gemini over daily cap"), now: () => now }
+  );
+  const rDaily = await dailyHarness.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Bihar Daroga" }),
+  });
+  assert.equal(rDaily.status, 429);
+  const dj = await rDaily.json();
+  assert.equal(dj.code, "DAILY_QUOTA_EXCEEDED");
+});
+
+test("PDF validation enforces %PDF- magic bytes and 5 MB 413 cap; URL mode enforces 504 timeout and invalid AI schema returns 502", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_000_000_000;
+  seedAdmins(sqlite, now);
+
+  const baseActor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
+
+  // 1. Missing %PDF- magic bytes -> 400
+  const badMagic = createHarness(d1, baseActor, {}, { now: () => now });
+  const rMagic = await badMagic.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "pdf", pdfBase64: btoa("NOT A PDF FILE"), fileName: "fake.pdf" }),
+  });
+  assert.equal(rMagic.status, 400);
+
+  // 2. Oversized >5MB PDF -> 413
+  const bigBuf = new Uint8Array(MAX_PDF_BYTES + 128);
+  bigBuf.set(new TextEncoder().encode("%PDF-1.4\n"), 0);
+  let bigBin = "";
+  for (let i = 0; i < bigBuf.length; i += 0x8000) {
+    bigBin += String.fromCharCode(...bigBuf.subarray(i, Math.min(i + 0x8000, bigBuf.length)));
+  }
+  const r413 = await badMagic.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "pdf", pdfBase64: btoa(bigBin), fileName: "huge.pdf" }),
+  });
+  assert.equal(r413.status, 413);
+
+  // 3. Valid PDF -> unverified (no live grounding) & scannedOrGarbled preserved
+  const pdfOk = createHarness(
+    d1,
+    baseActor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async () =>
+        geminiJsonResponse({
+          officialName: "UP Police SI",
+          conductingBoard: "UPPRPB",
+          category: "Police & Defence",
+          questionCount: 160,
+          totalMarks: 400,
+          timeLimitMinutes: 120,
+          marksPerQuestion: "5/2",
+          negativeMarkFraction: "0",
+          scannedOrGarbled: true,
+          officialYear: null,
+          sourceUrls: ["https://uppbpb.gov.in/"],
+        }),
+    }
+  );
+  const rPdf = await pdfOk.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "pdf", pdfBase64: samplePdfBase64(), fileName: "upsi.pdf" }),
+  });
+  assert.equal(rPdf.status, 200);
+  const pdfJson = await rPdf.json();
+  assert.equal(pdfJson.data.verificationStatus, "unverified");
+  assert.equal(pdfJson.data.scannedOrGarbled, true);
+  assert.equal(pdfJson.data.marksPerQuestion, "5/2");
+  assert.equal(pdfJson.data.officialYear, null);
+
+  // 4. Official URL timeout -> 504
+  const timeoutHarness = createHarness(
+    d1,
+    baseActor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async () => {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      },
+    }
+  );
+  const r504 = await timeoutHarness.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "url", officialUrl: "https://ssc.gov.in/notice" }),
+  });
+  assert.equal(r504.status, 504);
+
+  // 5. Invalid AI JSON schema -> 502
+  const badSchemaHarness = createHarness(
+    d1,
+    baseActor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url) => {
+        if (String(url).startsWith("https://ssc.gov.in")) {
+          return new Response("<html><body>SSC CPO</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+        }
+        return geminiJsonResponse({ badField: true });
+      },
+    }
+  );
+  const r502 = await badSchemaHarness.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "url", officialUrl: "https://ssc.gov.in/cpo" }),
+  });
+  assert.equal(r502.status, 502);
+  const j502 = await r502.json();
+  assert.equal(j502.code, "AI_INVALID_OUTPUT");
+});
+
+test("Grounding unavailable on free Gemini key returns clean non-crash response; 2-step fallback works when schema+tool rejected", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_000_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
+
+  // 1. Grounding unavailable
+  const noGround = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async () =>
+        new Response("Search grounding is not supported on this key", { status: 403 }),
+    }
+  );
+  const rNoGround = await noGround.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "DSSSB PRT" }),
+  });
+  assert.equal(rNoGround.status, 200);
+  const jNoGround = await rNoGround.json();
+  assert.equal(jNoGround.data.groundingUnavailable, true);
+  assert.equal(jNoGround.data.verificationStatus, "unverified");
+
+  // 2. 2-step fallback (schema+tool rejected with 400 -> step1 grounded text -> step2 JSON)
+  let step = 0;
+  const twoStep = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async () => {
+        step++;
+        if (step === 1) {
+          return new Response("controlled generation responseMimeType is not supported with google_search tool", { status: 400 });
+        }
+        if (step === 2) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: { parts: [{ text: "DSSSB PRT has 200 questions, 200 marks, 120 minutes, 1/4 negative." }] },
+                  groundingMetadata: { groundingChunks: [{ web: { uri: "https://dsssb.delhi.gov.in/" } }] },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return geminiJsonResponse({
+          officialName: "DSSSB PRT",
+          conductingBoard: "DSSSB",
+          category: "Teaching",
+          questionCount: 200,
+          totalMarks: 200,
+          timeLimitMinutes: 120,
+          marksPerQuestion: "1",
+          negativeMarkFraction: "1/4",
+          officialYear: 2026,
+        });
+      },
+    }
+  );
+  const rTwo = await twoStep.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "DSSSB PRT", forceRefresh: true }),
+  });
+  assert.equal(rTwo.status, 200);
+  assert.equal(step, 3);
+  const jTwo = await rTwo.json();
+  assert.equal(jTwo.data.verificationStatus, "verified");
+  assert.equal(jTwo.data.negativeMarkFraction, "1/4");
+  assert.deepEqual(jTwo.data.sourceUrls, ["https://dsssb.delhi.gov.in/"]);
+});

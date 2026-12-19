@@ -13,6 +13,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -30,6 +31,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.browser.Browser;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -80,7 +82,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private static final int MENU_SAVE = 1;
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
+    private static final int REQ_PICK_AI_PDF = 6403;
     private static final int MAX_SYLLABUS_PDF_BYTES = 18 * 1024 * 1024;
+    private static final int MAX_AI_PDF_BYTES = 5 * 1024 * 1024;
 
     private static final int ID_PRESETS_CARD = 100;
     private static final int ID_BROWSE_PRESETS = 105;
@@ -190,6 +194,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Nullable private EveAdminModels.ExamPresetItem appliedPreset;
     private String selectedPresetSlug = "";
     private final List<EveAdminModels.PresetSubExamBlueprint> activeBundleSubExams = new ArrayList<>();
+    private boolean aiLookupInFlight = false;
+    @Nullable private AlertDialog aiProgressDialog;
 
     // Identity + Avatar
     private LinearLayout identityCard;
@@ -807,6 +813,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             handlePickedSyllabusUri(data.getData());
             return;
         }
+        if (requestCode == REQ_PICK_AI_PDF && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            handlePickedAiPdfUri(data.getData());
+            return;
+        }
         if (avatarPicker != null) {
             avatarPicker.onActivityResult(requestCode, resultCode, data);
         }
@@ -900,6 +910,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        dismissAiProgressDialog();
         if (nameInput != null) nameInput.onDestroy();
         if (avatarPicker != null) avatarPicker.destroy();
         super.onFragmentDestroy();
@@ -923,6 +934,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         presetsChipRow.setOrientation(LinearLayout.HORIZONTAL);
         scroll.addView(presetsChipRow);
         presetsCard.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        presetsCard.addView(buildAiLookupBar(context, rp, null), LayoutHelper.createLinear(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
         rebuildPresetChips();
     }
 
@@ -1085,6 +1098,488 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             String msg = "Applied " + preset.name + (activeBundleSubExams.isEmpty() ? "" : " (" + activeBundleSubExams.size() + " bundle sub-exams)");
             if (preset.isStale) {
                 msg += " — Note: Preset verified " + preset.verifiedOn + " (>12m stale)";
+            }
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
+        }
+    }
+
+    private LinearLayout buildAiLookupBar(Context context, Theme.ResourcesProvider rp, @Nullable Runnable dismissHostDialog) {
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int blueHeader = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
+
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+        box.setBackground(Theme.createRoundRectDrawable(dp(12), grayBg));
+
+        TextView title = new TextView(context);
+        title.setText("\u2728 AI Exam Lookup (Official Search / URL / PDF)");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        title.setTypeface(AndroidUtilities.bold());
+        title.setTextColor(blueHeader);
+        box.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
+        EditTextBoldCursor aiEt = new EditTextBoldCursor(context);
+        aiEt.setHint("Exam name (e.g. RPSC 2nd Grade) or official https:// URL");
+        aiEt.setSingleLine(true);
+        aiEt.setMaxLines(1);
+        aiEt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        aiEt.setTextColor(black);
+        aiEt.setHintTextColor(gray);
+        aiEt.setCursorColor(accent);
+        aiEt.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.getColor(Theme.key_windowBackgroundWhite, rp)));
+        aiEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.addView(aiEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        HorizontalScrollView actionsScroll = new HorizontalScrollView(context);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout btnRow = new LinearLayout(context);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView searchBtn = createAiActionChip(context, "Search with AI", accent, Theme.multAlpha(accent, 0.14f));
+        searchBtn.setOnClickListener(v -> {
+            String q = aiEt.getText() != null ? aiEt.getText().toString().trim() : "";
+            if (q.length() < 2) {
+                if (BulletinFactory.canShowBulletin(this)) {
+                    BulletinFactory.of(this).createErrorBulletin("Type an exam name (min 2 chars) to search with AI.").show();
+                }
+                return;
+            }
+            if (dismissHostDialog != null) dismissHostDialog.run();
+            JSONObject payload = new JSONObject();
+            try {
+                payload.put("mode", "search");
+                payload.put("query", q);
+            } catch (Exception ignored) {
+            }
+            runAiExamLookup(payload, "Searching official sources for \"" + q + "\"...");
+        });
+        btnRow.addView(searchBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+
+        TextView urlBtn = createAiActionChip(context, "Extract from URL", black, Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+        urlBtn.setOnClickListener(v -> {
+            String u = aiEt.getText() != null ? aiEt.getText().toString().trim() : "";
+            if (!u.toLowerCase(Locale.US).startsWith("https://")) {
+                if (BulletinFactory.canShowBulletin(this)) {
+                    BulletinFactory.of(this).createErrorBulletin("Paste an official https:// (.gov.in / .nic.in / board) URL.").show();
+                }
+                return;
+            }
+            if (dismissHostDialog != null) dismissHostDialog.run();
+            JSONObject payload = new JSONObject();
+            try {
+                payload.put("mode", "url");
+                payload.put("officialUrl", u);
+            } catch (Exception ignored) {
+            }
+            runAiExamLookup(payload, "Extracting pattern from official URL...");
+        });
+        btnRow.addView(urlBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+
+        TextView pdfBtn = createAiActionChip(context, "Extract from PDF", black, Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+        pdfBtn.setOnClickListener(v -> {
+            if (dismissHostDialog != null) dismissHostDialog.run();
+            launchAiPdfPicker();
+        });
+        btnRow.addView(pdfBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+        actionsScroll.addView(btnRow);
+        box.addView(actionsScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView hint = new TextView(context);
+        hint.setText("Review before applying \u00b7 Never auto-saves \u00b7 Zero cutoffs \u00b7 Option E stays OFF");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+        hint.setTextColor(gray);
+        box.addView(hint, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+        return box;
+    }
+
+    private TextView createAiActionChip(Context context, String label, int textColor, int bgColor) {
+        TextView chip = new TextView(context);
+        chip.setText(label);
+        chip.setSingleLine(true);
+        chip.setMaxLines(1);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        chip.setTypeface(AndroidUtilities.bold());
+        chip.setTextColor(textColor);
+        chip.setPadding(dp(11), dp(7), dp(11), dp(7));
+        chip.setBackground(Theme.createRoundRectDrawable(dp(8), bgColor));
+        return chip;
+    }
+
+    private void launchAiPdfPicker() {
+        Activity act = getParentActivity();
+        if (act == null || saving || aiLookupInFlight) return;
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        startActivityForResult(Intent.createChooser(intent, "Select Notification PDF (max 5 MB)"), REQ_PICK_AI_PDF);
+    }
+
+    private void handlePickedAiPdfUri(@NonNull Uri uri) {
+        Activity act = getParentActivity();
+        if (act == null) return;
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+            try {
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(act, uri, MAX_AI_PDF_BYTES);
+                String name = EveAdminExamPromptFragment.resolveFileName(act, uri);
+                if (bytes == null || bytes.length == 0) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 5 MB.").show();
+                        }
+                    });
+                    return;
+                }
+                if (bytes.length < 5
+                        || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-') {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("Selected file is not a valid PDF (%PDF- header missing).").show();
+                        }
+                    });
+                    return;
+                }
+                String base64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                String safeName = TextUtils.isEmpty(name) ? "notification.pdf" : name;
+                JSONObject payload = new JSONObject();
+                payload.put("mode", "pdf");
+                payload.put("pdfBase64", base64);
+                payload.put("fileName", safeName);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!destroyed) {
+                        runAiExamLookup(payload, "Extracting exam pattern from " + safeName + "...");
+                    }
+                });
+            } catch (Throwable t) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                        BulletinFactory.of(this).createErrorBulletin("Failed to read PDF: " + t.getMessage()).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void dismissAiProgressDialog() {
+        if (aiProgressDialog != null) {
+            try {
+                aiProgressDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            aiProgressDialog = null;
+        }
+    }
+
+    private void runAiExamLookup(@NonNull JSONObject payload, @NonNull String statusText) {
+        if (aiLookupInFlight) return;
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        aiLookupInFlight = true;
+        dismissAiProgressDialog();
+        aiProgressDialog = new AlertDialog(act, AlertDialog.ALERT_TYPE_SPINNER);
+        aiProgressDialog.setMessage(statusText);
+        aiProgressDialog.setCanCancel(false);
+        aiProgressDialog.show();
+
+        EveAdminRepository.ResultCallback<EveAdminModels.AiExamLookupResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AiExamLookupResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AiExamLookupResult result) {
+                        aiLookupInFlight = false;
+                        dismissAiProgressDialog();
+                        if (destroyed || result == null) return;
+                        showAiReviewDialog(result);
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        aiLookupInFlight = false;
+                        dismissAiProgressDialog();
+                        if (destroyed) return;
+                        String safeMsg = !TextUtils.isEmpty(message) ? message : "AI lookup failed. Please retry.";
+                        if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                            BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(safeMsg).show();
+                        }
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AiExamLookupResult res = repo.exams.lookupExamWithAi(token, payload);
+            repo.postSuccess(cb, res);
+        });
+    }
+
+    private void showAiReviewDialog(@NonNull EveAdminModels.AiExamLookupResult result) {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(act);
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18), dp(8), dp(18), dp(8));
+        scroll.addView(body);
+
+        // 1. Verification Status Chip
+        TextView verChip = new TextView(act);
+        verChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        verChip.setTypeface(AndroidUtilities.bold());
+        verChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        if (result.isVerified) {
+            verChip.setText("\u2713 Verified Official");
+            verChip.setTextColor(green);
+            verChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(green, 0.14f)));
+        } else {
+            verChip.setText("\u26a0 Unverified — Check Official Site");
+            verChip.setTextColor(orange);
+            verChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.14f)));
+        }
+        body.addView(verChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        if (!result.verificationWarning.isEmpty()) {
+            TextView warn = new TextView(act);
+            warn.setText(result.verificationWarning);
+            warn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            warn.setTextColor(orange);
+            body.addView(warn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+
+        if (result.groundingUnavailable) {
+            TextView msgTv = new TextView(act);
+            msgTv.setText(result.message.isEmpty()
+                    ? "Live search grounding is unavailable on this key. Paste an official URL or upload a notification PDF."
+                    : result.message);
+            msgTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            msgTv.setTextColor(black);
+            body.addView(msgTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        } else {
+            // 2. Duplicate warning banner
+            if (result.existingMatch != null && !result.existingMatch.name.isEmpty()) {
+                TextView dupBanner = new TextView(act);
+                dupBanner.setText("\u26a0 Exam already exists: \"" + result.existingMatch.name + "\" — update existing or create new?");
+                dupBanner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                dupBanner.setTypeface(AndroidUtilities.bold());
+                dupBanner.setTextColor(orange);
+                dupBanner.setPadding(dp(10), dp(8), dp(10), dp(8));
+                dupBanner.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.14f)));
+                body.addView(dupBanner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            }
+
+            // 3. Scanned/garbled PDF warning
+            if (result.scannedOrGarbled) {
+                TextView scanWarn = new TextView(act);
+                scanWarn.setText("\u26a0 Scanned or legacy-font PDF detected — verify marks & fractions carefully.");
+                scanWarn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                scanWarn.setTextColor(orange);
+                scanWarn.setPadding(dp(10), dp(7), dp(10), dp(7));
+                scanWarn.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.12f)));
+                body.addView(scanWarn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            }
+
+            // 4. Advisory 5th Option Chip (Option B: kept OFF by default!)
+            if (result.advisoryFifthOptionSuggested) {
+                String advText = "\u26a0 Board uses 5th option E (kept OFF by default)";
+                if (!result.advisoryFifthOptionReason.isEmpty()) {
+                    advText += "\n" + result.advisoryFifthOptionReason;
+                }
+                TextView advChip = new TextView(act);
+                advChip.setText(advText);
+                advChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                advChip.setTextColor(orange);
+                advChip.setPadding(dp(10), dp(8), dp(10), dp(8));
+                advChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.12f)));
+                body.addView(advChip, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+            }
+
+            // 5. Core summary card
+            LinearLayout card = new LinearLayout(act);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setBackground(Theme.createRoundRectDrawable(dp(10), grayBg));
+
+            TextView nameTv = new TextView(act);
+            nameTv.setText(result.officialName);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+            nameTv.setTypeface(AndroidUtilities.bold());
+            nameTv.setTextColor(black);
+            card.addView(nameTv);
+
+            String boardLine = (result.conductingBoard.isEmpty() ? "" : result.conductingBoard + " \u00b7 ") + result.category;
+            if (result.officialYear > 0) boardLine += " \u00b7 " + result.officialYear;
+            TextView boardTv = new TextView(act);
+            boardTv.setText(boardLine);
+            boardTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            boardTv.setTextColor(gray);
+            card.addView(boardTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 6));
+
+            String stats = result.questionCount + " Qs \u00b7 "
+                    + EveAdminModels.MarkingRules.formatCompactNumber(result.totalMarks) + " marks \u00b7 "
+                    + result.timeLimitMinutes + " min\n"
+                    + "Marking: +" + result.marksPerQuestion + " / -" + result.negativeMarkFraction
+                    + (result.isBundle && !result.subExams.isEmpty()
+                    ? "\nBundle: " + result.subExams.size() + " papers"
+                    : "\nSingle paper")
+                    + (result.sections.isEmpty() ? "" : " \u00b7 " + result.sections.size() + " sections");
+            TextView statsTv = new TextView(act);
+            statsTv.setText(stats);
+            statsTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            statsTv.setTextColor(black);
+            card.addView(statsTv);
+
+            if (result.isBundle && !result.subExams.isEmpty()) {
+                StringBuilder subSb = new StringBuilder();
+                for (int i = 0; i < result.subExams.size(); i++) {
+                    EveAdminModels.AiExamSubPaper sub = result.subExams.get(i);
+                    if (i > 0) subSb.append("\n");
+                    subSb.append("\u2022 ").append(sub.examName)
+                            .append(" (").append(sub.questionCount).append("Q, ")
+                            .append(EveAdminModels.MarkingRules.formatCompactNumber(sub.totalMarks)).append("m, ")
+                            .append(sub.timeLimitMinutes).append("m, +").append(sub.marksPerQuestion)
+                            .append("/-").append(sub.negativeMarkFraction).append(")");
+                }
+                TextView subTv = new TextView(act);
+                subTv.setText(subSb.toString());
+                subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                subTv.setTextColor(gray);
+                card.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+            }
+            body.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+            // 6. Clickable source URLs
+            if (!result.sourceUrls.isEmpty()) {
+                TextView srcHeader = new TextView(act);
+                srcHeader.setText("Source URLs (tap to open):");
+                srcHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                srcHeader.setTypeface(AndroidUtilities.bold());
+                srcHeader.setTextColor(gray);
+                body.addView(srcHeader, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+                for (String u : result.sourceUrls) {
+                    if (!u.startsWith("https://") && !u.startsWith("http://")) continue;
+                    TextView link = new TextView(act);
+                    link.setText(u);
+                    link.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                    link.setTextColor(accent);
+                    link.setPadding(0, dp(3), 0, dp(3));
+                    link.setOnClickListener(v -> Browser.openUrl(act, u));
+                    body.addView(link);
+                }
+            }
+        }
+
+        TextView meta = new TextView(act);
+        meta.setText("Cutoffs left blank by design \u00b7 Model: "
+                + (result.modelUsed.isEmpty() ? "gemini" : result.modelUsed)
+                + (result.cached ? " (cached)" : " (live)"));
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+        meta.setTextColor(gray);
+        body.addView(meta, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(act, rp)
+                .setTitle("AI Exam Review & Apply")
+                .setView(scroll)
+                .setNegativeButton("Close", null);
+        if (!result.groundingUnavailable && !result.officialName.isEmpty()) {
+            builder.setPositiveButton("1-Tap Apply to Form", (d, w) -> applyAiExamLookup(result));
+        }
+        builder.show();
+    }
+
+    public void applyAiExamLookup(@NonNull EveAdminModels.AiExamLookupResult result) {
+        appliedPreset = null;
+        selectedPresetSlug = "";
+        suppressDraftSave = true;
+        try {
+            if (nameInput != null && !result.officialName.isEmpty()) {
+                nameInput.setText(result.officialName);
+            }
+            if (categoryInput != null) {
+                categoryInput.setText(result.category);
+            } else {
+                initialCategory = result.category;
+            }
+            if (minutesInput != null) {
+                minutesInput.setText(String.valueOf(result.timeLimitMinutes));
+            }
+            if (countInput != null) {
+                countInput.setText(String.valueOf(result.questionCount));
+            }
+            if (totalMarksInput != null) {
+                totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(result.totalMarks));
+            }
+            String negTxt = !TextUtils.isEmpty(result.negativeMarkFraction) ? result.negativeMarkFraction : "0";
+            if (isPresetValue(NEG_PRESETS, negTxt)) {
+                customNegVisible = false;
+                selectedNeg = negTxt;
+                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+            } else {
+                customNegVisible = true;
+                if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
+                if (customNegInput != null) customNegInput.setText(negTxt);
+            }
+
+            // Strictly enforce Option B: omrFifthOptionEnabled ALWAYS starts false (advisory only)
+            omrFifthOptionEnabled = false;
+            if (omrToggleCell != null) omrToggleCell.setChecked(false);
+            if (omrContainer != null) omrContainer.setVisibility(View.GONE);
+
+            String targetUrl = !result.officialSyllabusUrl.isEmpty() ? result.officialSyllabusUrl : result.officialWebsiteUrl;
+            if (!targetUrl.isEmpty() && syllabusUrlInput != null) {
+                syllabusUrlInput.setText(targetUrl);
+                expandSyllabus = true;
+            }
+
+            sections.clear();
+            List<EveAdminModels.ExamSectionItem> mappedSections = result.toExamSections();
+            if (!mappedSections.isEmpty()) {
+                sections.addAll(mappedSections);
+                expandSections = true;
+            }
+
+            activeBundleSubExams.clear();
+            if (mode == MODE_CREATE_EXAM && result.isBundle && !result.subExams.isEmpty()) {
+                List<EveAdminModels.PresetSubExamBlueprint> blueprints = result.toPresetSubExamBlueprints();
+                int cap = Math.min(EveAdminExamEditorHelper.MAX_BUNDLE_SUB_EXAMS, blueprints.size());
+                for (int i = 0; i < cap; i++) {
+                    activeBundleSubExams.add(blueprints.get(i));
+                }
+            }
+
+            // Zero cutoffs by design
+            cutoffMode = "off";
+            expandCutoffs = false;
+            expandOfficialCutoffs = false;
+            initialOfficialYear = "";
+            if (officialYearInput != null) officialYearInput.setText("");
+            applyCutoffsToInputs(Collections.emptyMap(), manualCutoffInputs, true);
+            applyCutoffsToInputs(Collections.emptyMap(), officialCutoffInputs, true);
+        } finally {
+            suppressDraftSave = false;
+        }
+
+        Theme.ResourcesProvider rp = getResourceProvider();
+        rebuildPresetChips();
+        updateNegChipStyles(rp);
+        updateBlankChipStyles(rp);
+        clearCutoffErrors();
+        refreshAvatarPreview();
+        refreshCutoffSanityHint();
+        refreshLiveSummary();
+        updateList();
+        persistDraftSafely();
+
+        if (BulletinFactory.canShowBulletin(this)) {
+            String msg = "Applied " + result.officialName + " (not saved yet — review & tap Save)";
+            if (!activeBundleSubExams.isEmpty()) {
+                msg = "Applied " + result.officialName + " (" + activeBundleSubExams.size() + " papers) — review & tap Save";
             }
             BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
         }
@@ -2142,6 +2637,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         searchEt.setPadding(dp(12), dp(10), dp(12), dp(10));
         root.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
 
+        AlertDialog[] dialogRef = new AlertDialog[1];
+        root.addView(buildAiLookupBar(act, rp, () -> {
+            if (dialogRef[0] != null && dialogRef[0].isShowing()) {
+                dialogRef[0].dismiss();
+            }
+        }), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
         final String[] regionFilter = new String[] { "all" };
         LinearLayout filterRow = new LinearLayout(act);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2161,6 +2663,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 .setView(root)
                 .setNegativeButton("Close", null)
                 .create();
+        dialogRef[0] = dialog;
 
         Runnable render = () -> {
             itemsContainer.removeAllViews();

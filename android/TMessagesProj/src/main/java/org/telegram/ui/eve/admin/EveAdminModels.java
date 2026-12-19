@@ -1700,6 +1700,345 @@ public final class EveAdminModels {
         }
     }
 
+    public static final class AiExistingExamMatch {
+        public final String id;
+        public final String name;
+
+        public AiExistingExamMatch(String id, String name) {
+            this.id = id != null ? id.trim() : "";
+            this.name = name != null ? name.trim() : "";
+        }
+
+        @Nullable
+        public static AiExistingExamMatch fromJson(@Nullable JSONObject o) {
+            if (o == null) return null;
+            String id = EveAdminSystemModels.clean(o, "id", "");
+            String name = EveAdminSystemModels.clean(o, "name", "");
+            if (id.isEmpty() && name.isEmpty()) return null;
+            return new AiExistingExamMatch(id, name);
+        }
+    }
+
+    public static final class AiExamSection {
+        public final String name;
+        public final int questionCount;
+        public final double marks;
+        public final int timeMinutes;
+
+        public AiExamSection(String name, int questionCount, double marks, int timeMinutes) {
+            this.name = name != null ? name.trim() : "";
+            this.questionCount = Math.max(0, questionCount);
+            this.marks = marks > 0.0 && !Double.isNaN(marks) && !Double.isInfinite(marks) ? marks : 0.0;
+            this.timeMinutes = Math.max(0, timeMinutes);
+        }
+
+        public ExamSectionItem toExamSectionItem(int index) {
+            int mpqNum = 0;
+            int mpqDen = 1;
+            if (questionCount > 0 && marks > 0.0) {
+                int[] red = MarkingRules.reduceFraction((int) Math.round(marks * 100.0), questionCount * 100);
+                mpqNum = red[0];
+                mpqDen = red[1];
+            }
+            return new ExamSectionItem("ai_sec_" + (index + 1), name, questionCount, mpqNum, mpqDen, timeMinutes);
+        }
+
+        public static List<AiExamSection> parseList(@Nullable JSONArray arr) {
+            List<AiExamSection> out = new ArrayList<>();
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String name = EveAdminSystemModels.clean(o, "name", "");
+                if (name.isEmpty()) continue;
+                int qs = o.isNull("questionCount") ? 0 : o.optInt("questionCount", 0);
+                double marks = o.isNull("marks") ? 0.0 : o.optDouble("marks", 0.0);
+                int mins = o.isNull("timeMinutes") ? 0 : o.optInt("timeMinutes", 0);
+                out.add(new AiExamSection(name, qs, marks, mins));
+            }
+            return out;
+        }
+    }
+
+    public static final class AiExamSubPaper {
+        public final String examName;
+        public final String category;
+        public final int questionCount;
+        public final double totalMarks;
+        public final int timeLimitMinutes;
+        public final String marksPerQuestion;
+        public final int marksPerQuestionNum;
+        public final int marksPerQuestionDen;
+        public final String negativeMarkFraction;
+        public final int negativeMarkNum;
+        public final int negativeMarkDen;
+        public final List<AiExamSection> sections;
+
+        public AiExamSubPaper(
+                String examName,
+                String category,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                String marksPerQuestion,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                String negativeMarkFraction,
+                int negativeMarkNum,
+                int negativeMarkDen,
+                List<AiExamSection> sections) {
+            this.examName = examName != null ? examName.trim() : "";
+            this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+            this.questionCount = Math.max(1, questionCount);
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : this.questionCount;
+            this.timeLimitMinutes = Math.max(1, timeLimitMinutes);
+            this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
+            this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
+            this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
+            this.negativeMarkNum = Math.max(0, negativeMarkNum);
+            this.negativeMarkDen = Math.max(1, negativeMarkDen);
+            this.negativeMarkFraction = negativeMarkFraction != null && !negativeMarkFraction.trim().isEmpty() ? negativeMarkFraction.trim() : "0";
+            this.sections = sections != null ? Collections.unmodifiableList(new ArrayList<>(sections)) : Collections.emptyList();
+        }
+
+        public PresetSubExamBlueprint toBlueprint() {
+            // Strictly keep omrFifthOptionEnabled = false (advisory only)
+            MarkingRules mr = new MarkingRules(
+                    totalMarks,
+                    questionCount,
+                    marksPerQuestionNum,
+                    marksPerQuestionDen,
+                    negativeMarkNum,
+                    negativeMarkDen,
+                    negativeMarkFraction,
+                    false,
+                    0, 1, "0",
+                    0, 1, "0",
+                    10.0,
+                    0);
+            List<ExamSectionItem> convertedSections = new ArrayList<>();
+            for (int i = 0; i < sections.size(); i++) {
+                convertedSections.add(sections.get(i).toExamSectionItem(i));
+            }
+            return new PresetSubExamBlueprint(
+                    examName,
+                    category,
+                    timeLimitMinutes,
+                    questionCount,
+                    negativeMarkFraction,
+                    mr,
+                    convertedSections);
+        }
+
+        public static List<AiExamSubPaper> parseList(@Nullable JSONArray arr, String fallbackCat) {
+            List<AiExamSubPaper> out = new ArrayList<>();
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String name = EveAdminSystemModels.clean(o, "examName", "");
+                if (name.isEmpty()) continue;
+                int qs = Math.max(1, o.optInt("questionCount", 100));
+                double marks = o.optDouble("totalMarks", qs);
+                int mins = Math.max(1, o.optInt("timeLimitMinutes", 60));
+                String mpq = EveAdminSystemModels.clean(o, "marksPerQuestion", "1");
+                int[] mpqFrac = MarkingRules.parseRatio(mpq);
+                int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
+                int mpqDen = o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1]));
+                String neg = EveAdminSystemModels.clean(o, "negativeMarkFraction", "0");
+                int[] negFrac = MarkingRules.parseRatio(neg);
+                int negNum = o.optInt("negativeMarkNum", negFrac[0]);
+                int negDen = o.optInt("negativeMarkDen", Math.max(1, negFrac[1]));
+                out.add(new AiExamSubPaper(
+                        name,
+                        EveAdminSystemModels.clean(o, "category", fallbackCat),
+                        qs, marks, mins,
+                        mpq, Math.max(1, mpqNum), Math.max(1, mpqDen),
+                        neg, Math.max(0, negNum), Math.max(1, negDen),
+                        AiExamSection.parseList(o.optJSONArray("sections"))));
+            }
+            return out;
+        }
+    }
+
+    public static final class AiExamLookupResult {
+        public final String officialName;
+        public final String conductingBoard;
+        public final String category;
+        public final boolean isBundle;
+        public final List<AiExamSubPaper> subExams;
+        public final int questionCount;
+        public final double totalMarks;
+        public final int timeLimitMinutes;
+        public final String marksPerQuestion;
+        public final int marksPerQuestionNum;
+        public final int marksPerQuestionDen;
+        public final String negativeMarkFraction;
+        public final int negativeMarkNum;
+        public final int negativeMarkDen;
+        public final List<AiExamSection> sections;
+        public final String officialWebsiteUrl;
+        public final String officialSyllabusUrl;
+        public final List<String> sourceUrls;
+        public final boolean isVerified;
+        public final String verificationWarning;
+        public final boolean scannedOrGarbled;
+        public final int officialYear;
+        public final boolean advisoryFifthOptionSuggested;
+        public final String advisoryFifthOptionReason;
+        @Nullable public final AiExistingExamMatch existingMatch;
+        public final boolean groundingUnavailable;
+        public final String message;
+        public final String modelUsed;
+        public final String promptVersion;
+        public final boolean cached;
+        public final long fetchedAt;
+
+        public AiExamLookupResult(
+                String officialName,
+                String conductingBoard,
+                String category,
+                boolean isBundle,
+                List<AiExamSubPaper> subExams,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                String marksPerQuestion,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                String negativeMarkFraction,
+                int negativeMarkNum,
+                int negativeMarkDen,
+                List<AiExamSection> sections,
+                String officialWebsiteUrl,
+                String officialSyllabusUrl,
+                List<String> sourceUrls,
+                boolean isVerified,
+                String verificationWarning,
+                boolean scannedOrGarbled,
+                int officialYear,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                @Nullable AiExistingExamMatch existingMatch,
+                boolean groundingUnavailable,
+                String message,
+                String modelUsed,
+                String promptVersion,
+                boolean cached,
+                long fetchedAt) {
+            this.officialName = officialName != null ? officialName.trim() : "";
+            this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
+            this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+            this.isBundle = isBundle;
+            this.subExams = subExams != null ? Collections.unmodifiableList(new ArrayList<>(subExams)) : Collections.emptyList();
+            this.questionCount = Math.max(1, questionCount);
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : this.questionCount;
+            this.timeLimitMinutes = Math.max(1, timeLimitMinutes);
+            this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
+            this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
+            this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
+            this.negativeMarkFraction = negativeMarkFraction != null && !negativeMarkFraction.trim().isEmpty() ? negativeMarkFraction.trim() : "0";
+            this.negativeMarkNum = Math.max(0, negativeMarkNum);
+            this.negativeMarkDen = Math.max(1, negativeMarkDen);
+            this.sections = sections != null ? Collections.unmodifiableList(new ArrayList<>(sections)) : Collections.emptyList();
+            this.officialWebsiteUrl = officialWebsiteUrl != null ? officialWebsiteUrl.trim() : "";
+            this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+            this.sourceUrls = sourceUrls != null ? Collections.unmodifiableList(new ArrayList<>(sourceUrls)) : Collections.emptyList();
+            this.isVerified = isVerified;
+            this.verificationWarning = verificationWarning != null ? verificationWarning.trim() : "";
+            this.scannedOrGarbled = scannedOrGarbled;
+            this.officialYear = Math.max(0, officialYear);
+            this.advisoryFifthOptionSuggested = advisoryFifthOptionSuggested;
+            this.advisoryFifthOptionReason = advisoryFifthOptionReason != null ? advisoryFifthOptionReason.trim() : "";
+            this.existingMatch = existingMatch;
+            this.groundingUnavailable = groundingUnavailable;
+            this.message = message != null ? message.trim() : "";
+            this.modelUsed = modelUsed != null ? modelUsed.trim() : "";
+            this.promptVersion = promptVersion != null ? promptVersion.trim() : "";
+            this.cached = cached;
+            this.fetchedAt = fetchedAt;
+        }
+
+        public List<ExamSectionItem> toExamSections() {
+            List<ExamSectionItem> out = new ArrayList<>();
+            for (int i = 0; i < sections.size(); i++) {
+                out.add(sections.get(i).toExamSectionItem(i));
+            }
+            return out;
+        }
+
+        public List<PresetSubExamBlueprint> toPresetSubExamBlueprints() {
+            List<PresetSubExamBlueprint> out = new ArrayList<>();
+            for (AiExamSubPaper sub : subExams) {
+                if (sub != null && !sub.examName.isEmpty()) {
+                    out.add(sub.toBlueprint());
+                }
+            }
+            return out;
+        }
+
+        public static AiExamLookupResult fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new AiExamLookupResult("", "", "General", false, null, 100, 100, 120,
+                        "1", 1, 1, "0", 0, 1, null, "", "", null,
+                        false, "", false, 0, false, "", null, false, "", "", "", false, 0L);
+            }
+            String cat = EveAdminSystemModels.clean(o, "category", "General");
+            int qs = Math.max(1, o.optInt("questionCount", 100));
+            double marks = o.optDouble("totalMarks", qs);
+            int mins = Math.max(1, o.optInt("timeLimitMinutes", 120));
+            String mpq = EveAdminSystemModels.clean(o, "marksPerQuestion", "1");
+            int[] mpqFrac = MarkingRules.parseRatio(mpq);
+            int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
+            int mpqDen = o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1]));
+            String neg = EveAdminSystemModels.clean(o, "negativeMarkFraction", "0");
+            int[] negFrac = MarkingRules.parseRatio(neg);
+            int negNum = o.optInt("negativeMarkNum", negFrac[0]);
+            int negDen = o.optInt("negativeMarkDen", Math.max(1, negFrac[1]));
+            List<AiExamSubPaper> subs = AiExamSubPaper.parseList(o.optJSONArray("subExams"), cat);
+            List<AiExamSection> secs = AiExamSection.parseList(o.optJSONArray("sections"));
+            List<String> srcUrls = new ArrayList<>();
+            JSONArray urlArr = o.optJSONArray("sourceUrls");
+            if (urlArr != null) {
+                for (int i = 0; i < urlArr.length(); i++) {
+                    String u = urlArr.optString(i, "").trim();
+                    if (!u.isEmpty()) srcUrls.add(u);
+                }
+            }
+            JSONObject adv = o.optJSONObject("advisoryFifthOption");
+            boolean advSuggested = adv != null && adv.optBoolean("suggested", false);
+            String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
+            int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
+            String verStatus = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
+            return new AiExamLookupResult(
+                    EveAdminSystemModels.clean(o, "officialName", ""),
+                    EveAdminSystemModels.clean(o, "conductingBoard", ""),
+                    cat,
+                    o.optBoolean("isBundle", false) || !subs.isEmpty(),
+                    subs,
+                    qs, marks, mins,
+                    mpq, Math.max(1, mpqNum), Math.max(1, mpqDen),
+                    neg, Math.max(0, negNum), Math.max(1, negDen),
+                    secs,
+                    EveAdminSystemModels.clean(o, "officialWebsiteUrl", ""),
+                    EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
+                    srcUrls,
+                    "verified".equalsIgnoreCase(verStatus),
+                    EveAdminSystemModels.clean(o, "verificationWarning", ""),
+                    o.optBoolean("scannedOrGarbled", false),
+                    year,
+                    advSuggested,
+                    advReason,
+                    AiExistingExamMatch.fromJson(o.optJSONObject("existingMatch")),
+                    o.optBoolean("groundingUnavailable", false),
+                    EveAdminSystemModels.clean(o, "message", ""),
+                    EveAdminSystemModels.clean(o, "modelUsed", ""),
+                    EveAdminSystemModels.clean(o, "promptVersion", ""),
+                    o.optBoolean("cached", false),
+                    o.optLong("fetchedAt", 0L));
+        }
+    }
+
     public static final class AdminGeneratedTestItem {
         public final String id;
         public final String examId;

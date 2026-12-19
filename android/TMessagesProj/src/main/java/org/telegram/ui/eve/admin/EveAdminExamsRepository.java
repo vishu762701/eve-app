@@ -256,6 +256,22 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.ExamPresetItem.fromJson(data);
     }
 
+    /**
+     * Pack 8A: Server-side Admin AI Copilot exam lookup (search | url | pdf).
+     * Never mutates `exams` on the server; admin explicitly reviews & applies to the editor form.
+     */
+    public EveAdminModels.AiExamLookupResult lookupExamWithAi(
+            String token,
+            JSONObject payload) throws EveBackendClient.BackendException {
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/exam-lookup",
+                token,
+                payload != null ? payload : new JSONObject(),
+                45_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.AiExamLookupResult.fromJson(data);
+    }
+
     public JSONObject archiveExam(String token, String examId) throws EveBackendClient.BackendException {
         JSONObject root = core.client.postJsonRoot("/api/exams/" + EveAdminRepoCore.encode(examId) + "/archive", token, new JSONObject());
         core.invalidateExamAndTestCaches(examId);

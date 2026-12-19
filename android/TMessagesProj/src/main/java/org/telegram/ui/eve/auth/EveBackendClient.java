@@ -1413,6 +1413,80 @@ public final class EveBackendClient {
         return executeRootJsonRequest("POST", path, firebaseIdToken, body != null ? body.toString() : "{}");
     }
 
+    /**
+     * Executes a POST JSON request with an explicit read timeout (e.g. for server-side AI Copilot lookups
+     * that perform search grounding or inline PDF extraction beyond the default 15s read timeout).
+     */
+    public JSONObject postJsonRootWithTimeout(
+            String path,
+            String firebaseIdToken,
+            JSONObject body,
+            int readTimeoutMs) throws BackendException {
+        requireToken(firebaseIdToken, path);
+        int safeReadTimeout = Math.max(READ_TIMEOUT_MS, readTimeoutMs);
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + path);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(safeReadTimeout);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty(HEADER_EVE_CLIENT, EVE_CLIENT_VERSION);
+            conn.setRequestProperty("Authorization", "Bearer " + firebaseIdToken);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            byte[] bytes = (body != null ? body.toString() : "{}").getBytes(StandardCharsets.UTF_8);
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+                os.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String bodyText = UrlConnectionTransport.readStream(conn, stream);
+            if (code >= 200 && code < 300) {
+                return new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
+            }
+            JSONObject parsedErr = null;
+            try {
+                if (!bodyText.isEmpty()) parsedErr = new JSONObject(bodyText);
+            } catch (JSONException ignored) {
+            }
+            String serverCode = parsedErr != null ? optCleanString(parsedErr, "code", "") : "";
+            String errMsg = parsedErr != null ? optCleanString(parsedErr, "error", "") : "";
+            if (code == 401) {
+                throw new BackendException(401, path, serverCode.isEmpty() ? "AUTH_REQUIRED" : serverCode,
+                        ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg);
+            }
+            if (code == 503 && isMaintenance503Code(serverCode)) {
+                throw handleMaintenance503(path, serverCode, parsedErr);
+            }
+            if (errMsg.isEmpty()) {
+                errMsg = "Request failed (" + code + ").";
+            }
+            ErrorKind kind = code >= 500 ? ErrorKind.D1_OR_SERVER_ERROR : ErrorKind.CLIENT_BAD_REQUEST;
+            throw new BackendException(code, path, serverCode, kind, errMsg);
+        } catch (BackendException be) {
+            throw be;
+        } catch (java.net.SocketTimeoutException e) {
+            throw new BackendException(0, path, "NETWORK_TIMEOUT", ErrorKind.NETWORK_TIMEOUT,
+                    "AI lookup timed out. Please try again.");
+        } catch (IOException e) {
+            throw new BackendException(0, path, "NETWORK_IO_ERROR", ErrorKind.NETWORK_OFFLINE,
+                    e.getMessage() != null ? e.getMessage() : "Network error. Please retry.");
+        } catch (JSONException e) {
+            throw new BackendException(502, path, "INVALID_JSON", ErrorKind.INVALID_RESPONSE, "Invalid response from EVE Cloud.");
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
     public JSONObject getPublicJsonRoot(String path) throws BackendException {
         return executeRootJsonRequest("GET", path, null, null);
     }
