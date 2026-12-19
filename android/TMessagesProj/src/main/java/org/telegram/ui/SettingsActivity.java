@@ -953,8 +953,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
 
             case 11:
-                // EVE-SHIM: Open Pack 6C My Premium & Google Play Billing screen.
-                presentSettingFragment(new org.telegram.ui.eve.premium.EveMyPremiumFragment());
+                presentSettingFragment(new org.telegram.ui.eve.premium.EveMyPremiumFragment()); // EVE-SHIM: Pack 6C My Premium
                 break;
             case 12:
                 break;
