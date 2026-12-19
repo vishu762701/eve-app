@@ -17,7 +17,9 @@ import { requireAdmin, requireAnyPermission, requirePermission } from "../middle
 import { AuthUser, Env, ExamRow, GeneratedTestRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { AssetStorage } from "../storage";
-import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "../util/edgeCache";
+import { loadUserGrantRows, toGrantSummary } from "../services/premiumAccess";
+import { getPremiumGates } from "../services/premiumGates";
+import { matchPublicJsonCache, purgeEdgeCache, storePublicJsonCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
 import { isExamRowVisibleToStudents, loadVisibleExamIdSet } from "../util/publishMode";
 import { retiredAiEndpointResponse } from "../util/retiredAi";
@@ -41,9 +43,73 @@ generatedTestRoutes.get("/", async (c) => {
   // Admin membership alone must not disclose drafts or answer keys.
   const canManage = isStaff && (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_generated_tests") === true;
 
+  const publicCacheKey = examId
+    ? `https://eve-edge-cache.internal/api/generated-tests?examId=${encodeURIComponent(examId.trim())}`
+    : "https://eve-edge-cache.internal/api/generated-tests";
+
+  const attachStudentPremiumLocks = async (items: Array<Record<string, any>>) => {
+    if (isStaff || items.length === 0) return items;
+    const now = Date.now();
+    const gates = await getPremiumGates(db);
+    const examIds = Array.from(new Set(items.map((r) => String(r.examId || "").trim()).filter(Boolean)));
+    const examMetaMap = new Map<string, { accessRule: string; parentExamId: string }>();
+    if (examIds.length > 0) {
+      try {
+        const placeholders = examIds.map(() => "?").join(",");
+        const { results: examMetaRows } = await db
+          .prepare(
+            `SELECT id, COALESCE(access_rule, 'free') AS access_rule, COALESCE(parent_exam_id, '') AS parent_exam_id
+             FROM exams WHERE id IN (${placeholders})`
+          )
+          .bind(...examIds)
+          .all<{ id: string; access_rule: string; parent_exam_id: string }>();
+        for (const em of examMetaRows || []) {
+          examMetaMap.set(em.id, {
+            accessRule: String(em.access_rule || "free").trim().toLowerCase(),
+            parentExamId: String(em.parent_exam_id || "").trim(),
+          });
+        }
+      } catch {}
+    }
+
+    const grantRows = user?.uid ? await loadUserGrantRows(db, user.uid) : [];
+    const activeGrants = grantRows
+      .map((g) => toGrantSummary(g, now))
+      .filter((g) => g.effectiveStatus === "ACTIVE");
+    const hasGlobal = activeGrants.some((g) => g.scopeType === "GLOBAL");
+    const unlockedExamIds = new Set(
+      activeGrants.filter((g) => g.scopeType === "EXAM" && g.scopeExamId).map((g) => g.scopeExamId)
+    );
+
+    return items.map((item) => {
+      const eId = String(item.examId || "").trim();
+      const meta = examMetaMap.get(eId);
+      const hasExamGrant =
+        unlockedExamIds.has(eId) || (Boolean(meta?.parentExamId) && unlockedExamIds.has(meta!.parentExamId));
+      const hasAccess = hasGlobal || hasExamGrant;
+      let isLockedByPremium = false;
+      if (!hasAccess) {
+        const tk = String(item.testKind || "full").trim().toLowerCase();
+        if (meta?.accessRule === "premium") {
+          isLockedByPremium = true;
+        } else if (tk === "topic" && gates.lockTopicTests) {
+          isLockedByPremium = true;
+        } else if (tk === "pyq" && gates.lockPyqTests) {
+          isLockedByPremium = true;
+        }
+      }
+      return { ...item, isLockedByPremium };
+    });
+  };
+
   if (!isStaff) {
-    const cached = await matchStudentEdgeCache(c);
-    if (cached) return cached;
+    const cached = await matchPublicJsonCache<{ serverNow: number; data: Array<Record<string, any>> }>(c, publicCacheKey);
+    if (cached && Array.isArray(cached.data)) {
+      const personalized = await attachStudentPremiumLocks(cached.data);
+      c.header("Cache-Control", "no-store");
+      c.header("X-Eve-Edge-Cache", "HIT");
+      return c.json({ success: true, serverNow: cached.serverNow || Date.now(), data: personalized });
+    }
   }
 
   let query = "SELECT * FROM generated_tests";
@@ -169,7 +235,11 @@ generatedTestRoutes.get("/", async (c) => {
   });
 
   if (!isStaff) {
-    return await storeStudentEdgeCache(c, c.json({ success: true, serverNow, data: list }));
+    await storePublicJsonCache(c, publicCacheKey, { serverNow, data: list });
+    const personalized = await attachStudentPremiumLocks(list);
+    c.header("Cache-Control", "no-store");
+    c.header("X-Eve-Edge-Cache", "MISS");
+    return c.json({ success: true, serverNow, data: personalized });
   }
   return c.json({ success: true, serverNow, data: list });
 });

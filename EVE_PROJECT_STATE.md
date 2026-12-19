@@ -1,10 +1,10 @@
 # EVE Project State
 
 ## Current Work Position
-**PACK 6A COMPLETE: PREMIUM SECURITY & MONEY CORE — MULTI-GRANT ENTITLEMENTS, ATOMIC SETTLEMENT & GOOGLE PLAY BILLING BACKEND.**
-Migrations `0060` + `0061` add `premium_plans`, `premium_entitlement_grants`, `premium_settlements`, `premium_payment_events`, and `premium_orders` extensions with backfill.
-`premiumAccess.ts` adds `getPremiumAccess` (`GLOBAL`/`EXAM`), `isUserPremium` global delegation, and derived-cache sync; `premiumSettlement.ts` enforces atomic `db.batch` locks.
-`playBillingProvider.ts`, `premium.ts`, `adminPremium.ts`, `attempts.ts`, and `authMiddleware.ts` add Web Crypto Play verify (`/play/verify`), Pub/Sub RTDN (`/play/rtdn`), and `checkoutMode`.
+**PACK 6B COMPLETE: PREMIUM COMMERCIAL ENGINE — PLANS CRUD, ATOMIC COUPONS, SERVER GATES, PHONE-FIRST ADMIN APIs & IST SUMMARY.**
+Migrations `0062` + `0063` add `premium_coupons`, `premium_coupon_redemptions`, `premium_gates` (seeded `'default'`), `premium_expiry_notifications`, and summary/pagination indexes.
+`premiumCoupons.ts` adds 15/10m rate-limited validation, atomic reservation, and batch `RESERVED->REDEEMED`; `premiumGates.ts` returns `PREMIUM_REQUIRED`.
+`adminPremiumCatalog.ts`, `adminPremium.ts`, `premium.ts`, `attempts.ts`, `generatedTests.ts`, and `leaderboard.ts` add CRUD, IST 14-day summary, cursor pagination, refund, and Owner-only VPA guard.
 
 ## A. Project Identity
 - Repo: https://github.com/vishu762701/eve-app (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -14,7 +14,13 @@ Migrations `0060` + `0061` add `premium_plans`, `premium_entitlement_grants`, `p
 - Live Worker: https://eve-backend.anyqueairdrop.workers.dev.
 
 ## B. Recent Phases
-- **Pack 6A: Premium Security & Money Core (Backend)** (current `main` batch):
+- **Pack 6B: Premium Commercial Engine (Backend)** (current `main` batch):
+  - Migrations `0062` & `0063`: `premium_coupons`, `premium_coupon_redemptions`, `premium_gates` (`'default'`), `premium_expiry_notifications`, plus query indexes.
+  - `premiumCoupons.ts` + `premiumSettlement.ts`: 15/10m rate-limited validate, single-statement atomic reserve, batch `RESERVED->REDEEMED` + `used_count++`, release on expiry/cancel.
+  - `premiumGates.ts` + `attempts.ts` + `generatedTests.ts` + `leaderboard.ts`: gate precedence, active-session bypass, `isLockedByPremium`, explanation/rank/cutoff gates.
+  - `adminPremiumCatalog.ts` + `adminPremium.ts` + `premium.ts`: Plans/Coupons/Gates CRUD, `PLAN_INACTIVE` guard, IST 14-day `/summary` (excl. test/admin grants), cursor pagination, refund, Owner-only VPA.
+  - Tests (`pack6b_commercial_engine.test.mjs`): `tsc --noEmit` clean, `545/545` backend tests passing locally.
+- **Pack 6A: Premium Security & Money Core (Backend)** (`f2e923a4`):
   - Migrations `0060` & `0061`: `premium_plans` (backfilled from `premium_config`), `premium_entitlement_grants` (`GLOBAL`/`EXAM`), `premium_settlements`, `premium_payment_events`.
   - `premiumAccess.ts`: `getPremiumAccess(db, userId, examId, feature)` (`GLOBAL`/`EXAM` + parent exam), `isUserPremium` (`GLOBAL` only), `prepareDerivedGlobalCacheStatement`.
   - `premiumSettlement.ts`: `settlePremiumOrder` (Statement #1 `INSERT INTO premium_settlements`), scope-aware queuing, isolated `revokeOrderGrant`.

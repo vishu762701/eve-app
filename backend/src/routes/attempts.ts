@@ -17,6 +17,12 @@ import {
   resolveCanonicalMarkingRules,
 } from "../util/examScoring";
 import { getPremiumAccess } from "../services/premiumAccess";
+import {
+  buildPremiumRequiredPayload,
+  getPremiumGates,
+  PremiumGateFeature,
+  PremiumRequiredPayload,
+} from "../services/premiumGates";
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -82,12 +88,12 @@ export function parseGeneratedQuestionId(questionId: string): { testId: string; 
 
 const VALID_CORRECT_OPTIONS = new Set(["A", "B", "C", "D"]);
 const VALID_OMR_OPTIONS = new Set(["A", "B", "C", "D", "E"]);
-const BASE_FREE_ATTEMPT_LIMIT = 3;
 
 interface AttemptAllowanceState {
   isPremium: boolean;
   resetAfter: number;
   completedSinceReset: number;
+  baseFreeAttemptLimit: number;
   bonusRemaining: number;
   nextBonusId: string | null;
   allowed: boolean;
@@ -95,6 +101,8 @@ interface AttemptAllowanceState {
   denyStatus?: 403 | 409;
   denyCode?: string;
   denyError?: string;
+  denyFeature?: PremiumGateFeature;
+  denyPayload?: PremiumRequiredPayload;
 }
 
 async function evaluateStudentAttemptAllowance(
@@ -104,13 +112,19 @@ async function evaluateStudentAttemptAllowance(
   bypassLimits: boolean,
   accessRule: AccessRule = "free",
   freeMockLimit: number = 0,
-  sourceExamId: string = examId
+  sourceExamId: string = examId,
+  testKind: string = "full",
+  allowActiveSession: boolean = false
 ): Promise<AttemptAllowanceState> {
+  const gates = await getPremiumGates(db);
+  const baseFreeAttemptLimit = gates.freeAttemptsPerTest;
+
   if (bypassLimits) {
     return {
       isPremium: true,
       resetAfter: 0,
       completedSinceReset: 0,
+      baseFreeAttemptLimit,
       bonusRemaining: 0,
       nextBonusId: null,
       allowed: true,
@@ -124,6 +138,7 @@ async function evaluateStudentAttemptAllowance(
       isPremium: true,
       resetAfter: 0,
       completedSinceReset: 0,
+      baseFreeAttemptLimit,
       bonusRemaining: 0,
       nextBonusId: null,
       allowed: true,
@@ -184,18 +199,27 @@ async function evaluateStudentAttemptAllowance(
     nextBonusId = null;
   }
 
-  if (accessRule === "premium" && bonusRemaining <= 0) {
+  // Precedence step 4: Explicit exam-level access_rule / free_mock_limit
+  if (!allowActiveSession && accessRule === "premium" && bonusRemaining <= 0) {
+    const denyPayload = await buildPremiumRequiredPayload(db, {
+      feature: "exam",
+      examId: sourceExamId,
+      error: "This exam requires EVE Premium.",
+    });
     return {
       isPremium: false,
       resetAfter,
       completedSinceReset,
+      baseFreeAttemptLimit,
       bonusRemaining,
       nextBonusId,
       allowed: false,
       remainingBeforeSubmit: 0,
       denyStatus: 403,
       denyCode: "PREMIUM_REQUIRED",
-      denyError: "This exam requires EVE Premium.",
+      denyError: denyPayload.error,
+      denyFeature: "exam",
+      denyPayload,
     };
   }
 
@@ -210,31 +234,110 @@ async function evaluateStudentAttemptAllowance(
       .all<{ exam_id: string }>();
     const unlockedTests = new Set((unlockedRows || []).map((r) => String(r.exam_id || "")));
     const alreadyUnlockedThisTest = unlockedTests.has(examId);
-    if (!alreadyUnlockedThisTest && unlockedTests.size >= limit && bonusRemaining <= 0) {
+    if (!allowActiveSession && !alreadyUnlockedThisTest && unlockedTests.size >= limit && bonusRemaining <= 0) {
+      const denyPayload = await buildPremiumRequiredPayload(db, {
+        feature: "free_mock_limit",
+        examId: sourceExamId,
+        error: `Free limit reached (${limit} free mock${limit === 1 ? "" : "s"} used). Upgrade to Premium to unlock all tests.`,
+      });
       return {
         isPremium: false,
         resetAfter,
         completedSinceReset,
+        baseFreeAttemptLimit,
         bonusRemaining,
         nextBonusId,
         allowed: false,
         remainingBeforeSubmit: 0,
         denyStatus: 403,
-        denyCode: "FREE_MOCK_LIMIT_REACHED",
-        denyError: `Free limit reached (${limit} free mock${limit === 1 ? "" : "s"} used). Upgrade to Premium to unlock all tests.`,
+        denyCode: "PREMIUM_REQUIRED",
+        denyError: denyPayload.error,
+        denyFeature: "free_mock_limit",
+        denyPayload,
       };
     }
   }
 
-  const baseRemaining = Math.max(0, BASE_FREE_ATTEMPT_LIMIT - completedSinceReset);
+  // Precedence step 6: Global premium_gates (topic / pyq / free_attempts_per_test)
+  const normalizedKind = String(testKind || "full").trim().toLowerCase();
+  if (!allowActiveSession && normalizedKind === "topic" && gates.lockTopicTests && bonusRemaining <= 0) {
+    const denyPayload = await buildPremiumRequiredPayload(db, {
+      feature: "topic_tests",
+      examId: sourceExamId,
+      error: "Topic tests require EVE Premium.",
+    });
+    return {
+      isPremium: false,
+      resetAfter,
+      completedSinceReset,
+      baseFreeAttemptLimit,
+      bonusRemaining,
+      nextBonusId,
+      allowed: false,
+      remainingBeforeSubmit: 0,
+      denyStatus: 403,
+      denyCode: "PREMIUM_REQUIRED",
+      denyError: denyPayload.error,
+      denyFeature: "topic_tests",
+      denyPayload,
+    };
+  }
+  if (!allowActiveSession && normalizedKind === "pyq" && gates.lockPyqTests && bonusRemaining <= 0) {
+    const denyPayload = await buildPremiumRequiredPayload(db, {
+      feature: "pyq_tests",
+      examId: sourceExamId,
+      error: "PYQ tests require EVE Premium.",
+    });
+    return {
+      isPremium: false,
+      resetAfter,
+      completedSinceReset,
+      baseFreeAttemptLimit,
+      bonusRemaining,
+      nextBonusId,
+      allowed: false,
+      remainingBeforeSubmit: 0,
+      denyStatus: 403,
+      denyCode: "PREMIUM_REQUIRED",
+      denyError: denyPayload.error,
+      denyFeature: "pyq_tests",
+      denyPayload,
+    };
+  }
+
+  const baseRemaining = Math.max(0, baseFreeAttemptLimit - completedSinceReset);
   const remainingBeforeSubmit = baseRemaining + bonusRemaining;
+  if (!allowActiveSession && remainingBeforeSubmit <= 0 && baseFreeAttemptLimit === 0) {
+    const denyPayload = await buildPremiumRequiredPayload(db, {
+      feature: "exam",
+      examId: sourceExamId,
+      error: "Starting this test requires EVE Premium.",
+    });
+    return {
+      isPremium: false,
+      resetAfter,
+      completedSinceReset,
+      baseFreeAttemptLimit,
+      bonusRemaining,
+      nextBonusId,
+      allowed: false,
+      remainingBeforeSubmit: 0,
+      denyStatus: 403,
+      denyCode: "PREMIUM_REQUIRED",
+      denyError: denyPayload.error,
+      denyFeature: "exam",
+      denyPayload,
+    };
+  }
+
   return {
     isPremium: false,
     resetAfter,
     completedSinceReset,
+    baseFreeAttemptLimit,
     bonusRemaining,
     nextBonusId,
-    allowed: remainingBeforeSubmit > 0,
+    allowed: allowActiveSession ? true : remainingBeforeSubmit > 0,
     remainingBeforeSubmit,
   };
 }
@@ -300,19 +403,7 @@ attemptRoutes.post("/start", async (c) => {
     : "free";
   const freeMockLimit = Math.max(0, Number(examRow.free_mock_limit || 0));
 
-  // Enforce access rule & attempt limit (Premium, First-N-Free, or default 3 base attempts)
-  const allowance = await evaluateStudentAttemptAllowance(db, uid, examId, Boolean(user.isAdmin), accessRule, freeMockLimit, sourceExamId);
-  if (!allowance.allowed) {
-    return c.json(
-      {
-        success: false,
-        code: allowance.denyCode || "ATTEMPT_LIMIT_REACHED",
-        error: allowance.denyError || "You have reached the maximum limit of 3 attempts for this test.",
-      },
-      allowance.denyStatus || 409
-    );
-  }
-
+  // Precedence: (1) Exam publish & module enabled -> (2) Admin/Owner -> (3) Existing in-progress session -> (4..6) Premium gates
   const activeSession = await db.prepare("SELECT * FROM attempt_sessions WHERE id = ?").bind(`${uid}_${examId}`).first<AttemptSessionRow>();
   if (!user.isAdmin && !activeSession && !(await isExamRowVisibleToStudents(db, examRow))) {
     return c.json({ success: false, error: "Exam is not available" }, 403);
@@ -348,13 +439,53 @@ attemptRoutes.post("/start", async (c) => {
       .first<GeneratedTestRow>();
     if (directTest) {
       generatedTestRow = directTest;
+      sourceExamId = directTest.exam_id;
       generatedTestId = directTest.id;
     }
   }
 
-  const testKind = generatedTestRow
+  const startTestKind = generatedTestRow
     ? normalizeTestKind(generatedTestRow.test_kind, generatedTestRow.topic_id)
     : "full";
+
+  // Enforce access rule & attempt limit (module toggle checked right below for precedence #1)
+  if (!user.isAdmin && !activeSession) {
+    if (
+      (startTestKind === "full" && examRow.enable_full_tests === 0) ||
+      (startTestKind === "topic" && examRow.enable_topic_tests === 0) ||
+      (startTestKind === "pyq" && examRow.enable_pyq_tests === 0)
+    ) {
+      return c.json({ success: false, code: "MODULE_DISABLED", error: "This test module is disabled for this exam." }, 403);
+    }
+  }
+
+  // Enforce access rule & attempt limit (never interrupt an existing in-progress attempt session)
+  const allowance = await evaluateStudentAttemptAllowance(
+    db,
+    uid,
+    examId,
+    Boolean(user.isAdmin),
+    accessRule,
+    freeMockLimit,
+    sourceExamId,
+    startTestKind,
+    Boolean(activeSession)
+  );
+  if (!allowance.allowed) {
+    if (allowance.denyPayload) {
+      return c.json(allowance.denyPayload, allowance.denyStatus || 403);
+    }
+    return c.json(
+      {
+        success: false,
+        code: allowance.denyCode || "ATTEMPT_LIMIT_REACHED",
+        error: allowance.denyError || `You have reached the maximum limit of ${allowance.baseFreeAttemptLimit} attempts for this test.`,
+      },
+      allowance.denyStatus || 409
+    );
+  }
+
+  const testKind = startTestKind;
   const moduleEnabled =
     testKind === "pyq"
       ? examRow.enable_pyq_tests === undefined || Boolean(examRow.enable_pyq_tests)
@@ -677,6 +808,20 @@ attemptRoutes.post("/submit", async (c) => {
       const cachedRules = existing.marking_rules_snapshot_json
         ? safeJsonParseObject(existing.marking_rules_snapshot_json)
         : null;
+      const gatesForCached = user.isAdmin ? null : await getPremiumGates(db);
+      let cachedExplanationsLocked = false;
+      let cachedPaywall: PremiumRequiredPayload | undefined;
+      if (!user.isAdmin && gatesForCached?.lockExplanations) {
+        const cachedSourceExamId = parseAttemptKey(existing.exam_id).sourceExamId;
+        const cachedAccess = await getPremiumAccess(db, uid, cachedSourceExamId, "explanations");
+        if (!cachedAccess.hasAccess) {
+          cachedExplanationsLocked = true;
+          cachedPaywall = await buildPremiumRequiredPayload(db, {
+            feature: "explanations",
+            examId: cachedSourceExamId,
+          });
+        }
+      }
       return c.json({
         success: true,
         data: {
@@ -692,6 +837,8 @@ attemptRoutes.post("/submit", async (c) => {
           ...(cachedRules ? { markingRulesSnapshot: cachedRules } : {}),
           timeTakenSeconds: existing.time_taken_seconds || 0,
           counted: existing.counted !== undefined ? existing.counted : 1,
+          explanationsLocked: cachedExplanationsLocked,
+          ...(cachedPaywall ? { paywall: cachedPaywall } : {}),
           answers: (answers || []).map((a) => ({
             questionId: a.question_id,
             number: a.question_number,
@@ -700,13 +847,13 @@ attemptRoutes.post("/submit", async (c) => {
             selectedText: a.selected_text,
             correct: a.correct,
             correctText: a.correct_text,
-            explanation: a.explanation,
+            explanation: cachedExplanationsLocked ? "" : a.explanation,
             isBookmarked: Boolean(a.is_bookmarked),
             topic: a.topic,
             questionTextHi: a.question_text_hi,
             selectedTextHi: a.selected_text_hi,
             correctTextHi: a.correct_text_hi,
-            explanationHi: a.explanation_hi,
+            explanationHi: cachedExplanationsLocked ? "" : a.explanation_hi,
             timeTakenSeconds: a.time_taken_seconds || 0,
           })),
         },
@@ -744,7 +891,22 @@ attemptRoutes.post("/submit", async (c) => {
   const accessRule = resolveExamAccessRule(examRow);
   const freeMockLimit = Math.max(0, Number(examRow?.free_mock_limit || 0));
 
-  // Enforce access rule & attempt limit (Premium, First-N-Free, or default 3 base attempts)
+  const submitTestKindRow = generatedTestId
+    ? await db
+        .prepare("SELECT test_kind, topic_id FROM generated_tests WHERE id = ? LIMIT 1")
+        .bind(generatedTestId)
+        .first<{ test_kind?: string; topic_id?: string | null }>()
+        .catch(() => null)
+    : null;
+  const submitTestKind = submitTestKindRow
+    ? normalizeTestKind(submitTestKindRow.test_kind, submitTestKindRow.topic_id)
+    : body.pyqYear
+    ? "pyq"
+    : body.topic
+    ? "topic"
+    : "full";
+
+  // Enforce access rule & attempt limit (never block submission of an existing in-progress session)
   const submitAllowance = await evaluateStudentAttemptAllowance(
     db,
     uid,
@@ -752,14 +914,19 @@ attemptRoutes.post("/submit", async (c) => {
     Boolean(isPractice || user.isAdmin),
     accessRule,
     freeMockLimit,
-    sourceExamId
+    sourceExamId,
+    submitTestKind,
+    Boolean(session)
   );
   if (!submitAllowance.allowed) {
+    if (submitAllowance.denyPayload) {
+      return c.json(submitAllowance.denyPayload, submitAllowance.denyStatus || 403);
+    }
     return c.json(
       {
         success: false,
         code: submitAllowance.denyCode || "ATTEMPT_LIMIT_REACHED",
-        error: submitAllowance.denyError || "You have reached the maximum limit of 3 attempts for this test.",
+        error: submitAllowance.denyError || `You have reached the maximum limit of ${submitAllowance.baseFreeAttemptLimit} attempts for this test.`,
       },
       submitAllowance.denyStatus || 409
     );
@@ -1206,7 +1373,7 @@ attemptRoutes.post("/submit", async (c) => {
 
   // 1. Consume bonus attempt if beyond base limit and lock test ONLY when 0 attempts remain after this submission
   if (!isPractice && !user.isAdmin && !submitAllowance.isPremium) {
-    if ((accessRule !== "free" || submitAllowance.completedSinceReset >= BASE_FREE_ATTEMPT_LIMIT) && submitAllowance.nextBonusId) {
+    if ((accessRule !== "free" || submitAllowance.completedSinceReset >= submitAllowance.baseFreeAttemptLimit) && submitAllowance.nextBonusId) {
       batchStatements.push(
         db
           .prepare(
@@ -1415,6 +1582,22 @@ attemptRoutes.post("/submit", async (c) => {
 
   await purgeEdgeCache(c, ["/api/leaderboard"]);
 
+  let explanationsLocked = false;
+  let paywall: PremiumRequiredPayload | undefined;
+  if (!user.isAdmin) {
+    const submitGates = await getPremiumGates(db);
+    if (submitGates.lockExplanations) {
+      const expAccess = await getPremiumAccess(db, uid, sourceExamId, "explanations");
+      if (!expAccess.hasAccess) {
+        explanationsLocked = true;
+        paywall = await buildPremiumRequiredPayload(db, {
+          feature: "explanations",
+          examId: sourceExamId,
+        });
+      }
+    }
+  }
+
   return c.json({
     success: true,
     data: {
@@ -1436,7 +1619,11 @@ attemptRoutes.post("/submit", async (c) => {
       leaderboardEnabled: examRow?.enable_leaderboard === undefined ? true : Boolean(examRow.enable_leaderboard),
       timeTakenSeconds: attemptTimeTakenSeconds,
       counted,
-      answers: answersData,
+      explanationsLocked,
+      ...(paywall ? { paywall } : {}),
+      answers: explanationsLocked
+        ? answersData.map((a) => ({ ...a, explanation: "", explanationHi: "" }))
+        : answersData,
     },
   });
 });
@@ -1460,11 +1647,29 @@ attemptRoutes.get("/", async (c) => {
     .bind(user.uid)
     .all<AttemptAnswerRow>();
 
+  const listGates = user.isAdmin ? null : await getPremiumGates(db);
+  const explanationAccessCache = new Map<string, boolean>();
+  const isExamExpLocked = async (examKey: string): Promise<boolean> => {
+    if (user.isAdmin || !listGates?.lockExplanations) return false;
+    const baseExamId = parseAttemptKey(examKey).sourceExamId;
+    if (explanationAccessCache.has(baseExamId)) {
+      return !explanationAccessCache.get(baseExamId)!;
+    }
+    const acc = await getPremiumAccess(db, user.uid, baseExamId, "explanations");
+    explanationAccessCache.set(baseExamId, acc.hasAccess);
+    return !acc.hasAccess;
+  };
+  const attemptLockedMap = new Map<string, boolean>();
+  for (const a of attempts) {
+    attemptLockedMap.set(a.id, await isExamExpLocked(a.exam_id));
+  }
+
   const answersByAttempt = new Map<string, any[]>();
   for (const ans of allAnswers || []) {
     if (!answersByAttempt.has(ans.attempt_id)) {
       answersByAttempt.set(ans.attempt_id, []);
     }
+    const hideExp = attemptLockedMap.get(ans.attempt_id) === true;
     answersByAttempt.get(ans.attempt_id)!.push({
       questionId: ans.question_id || "",
       number: ans.question_number || 0,
@@ -1473,13 +1678,13 @@ attemptRoutes.get("/", async (c) => {
       selectedText: ans.selected_text || "",
       correct: ans.correct || "",
       correctText: ans.correct_text || "",
-      explanation: ans.explanation || "",
+      explanation: hideExp ? "" : ans.explanation || "",
       isBookmarked: Boolean(ans.is_bookmarked),
       topic: ans.topic || "",
       questionTextHi: ans.question_text_hi || "",
       selectedTextHi: ans.selected_text_hi || "",
       correctTextHi: ans.correct_text_hi || "",
-      explanationHi: ans.explanation_hi || "",
+      explanationHi: hideExp ? "" : ans.explanation_hi || "",
       timeTakenSeconds: ans.time_taken_seconds || 0,
       optionA: "",
       optionB: "",
@@ -1494,6 +1699,7 @@ attemptRoutes.get("/", async (c) => {
 
   const list = attempts.map((a) => {
     const snapshot = a.marking_rules_snapshot_json ? safeJsonParseObject(a.marking_rules_snapshot_json) : null;
+    const explanationsLocked = attemptLockedMap.get(a.id) === true;
     return {
       id: a.id,
       userId: a.user_id,
@@ -1513,6 +1719,7 @@ attemptRoutes.get("/", async (c) => {
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
       counted: a.counted !== undefined ? a.counted : 1,
+      explanationsLocked,
       answers: answersByAttempt.get(a.id) || [],
     };
   });
@@ -1529,9 +1736,11 @@ attemptRoutes.get("/locks", async (c) => {
     return c.json({ success: true, data: [] });
   }
 
+  const gates = await getPremiumGates(db);
+  const limit = Math.max(1, gates.freeAttemptsPerTest);
   const { results } = await db
-    .prepare("SELECT exam_id FROM attempts WHERE user_id = ? GROUP BY exam_id HAVING COUNT(*) >= 3")
-    .bind(user.uid)
+    .prepare("SELECT exam_id FROM attempts WHERE user_id = ? GROUP BY exam_id HAVING COUNT(*) >= ?")
+    .bind(user.uid, limit)
     .all<{ exam_id: string }>();
 
   const examIds = (results || []).map((r) => r.exam_id);
@@ -1559,8 +1768,9 @@ attemptRoutes.get("/locks/:examId", async (c) => {
     .bind(user.uid, examId)
     .first<{ count: number; lastTimestamp: number | null }>();
 
+  const gates = await getPremiumGates(db);
   const count = countRow ? countRow.count : 0;
-  const hasLock = count >= 3;
+  const hasLock = count >= Math.max(1, gates.freeAttemptsPerTest);
 
   return c.json({
     success: true,
@@ -1655,7 +1865,24 @@ attemptRoutes.get("/mistakes", async (c) => {
     .bind(user.uid, filter, filter, filter, limit)
     .all<any>();
 
-  return c.json({ success: true, data: results || [] });
+  const mistakeGates = user.isAdmin ? null : await getPremiumGates(db);
+  let mistakeRows = results || [];
+  if (!user.isAdmin && mistakeGates?.lockExplanations && mistakeRows.length > 0) {
+    const accessCache = new Map<string, boolean>();
+    const out: any[] = [];
+    for (const r of mistakeRows) {
+      const baseExamId = parseAttemptKey(String(r.examId || "")).sourceExamId;
+      let allowed = accessCache.get(baseExamId);
+      if (allowed === undefined) {
+        allowed = (await getPremiumAccess(db, user.uid, baseExamId, "explanations")).hasAccess;
+        accessCache.set(baseExamId, allowed);
+      }
+      out.push(allowed ? r : { ...r, explanation: "", explanationHi: "", explanationsLocked: true });
+    }
+    mistakeRows = out;
+  }
+
+  return c.json({ success: true, data: mistakeRows });
 });
 
 async function computeStreakStats(db: Env["DB"], userId: string, tzOffsetMinutes: number) {
@@ -1871,34 +2098,49 @@ attemptRoutes.get("/study-summary", async (c) => {
     .sort((a, b) => a.accuracyPercent - b.accuracyPercent || b.wrongCount - a.wrongCount || b.totalCount - a.totalCount)
     .slice(0, 12);
 
-  const wrongRevisionQueue = (wrongQueueRes.results || []).map((r) => ({
-    questionId: String(r.questionId || ""),
-    questionText: String(r.questionText || ""),
-    questionTextHi: String(r.questionTextHi || ""),
-    optionA: String(r.optionA || ""),
-    optionB: String(r.optionB || ""),
-    optionC: String(r.optionC || ""),
-    optionD: String(r.optionD || ""),
-    optionAHi: String(r.optionAHi || ""),
-    optionBHi: String(r.optionBHi || ""),
-    optionCHi: String(r.optionCHi || ""),
-    optionDHi: String(r.optionDHi || ""),
-    selected: String(r.selected || ""),
-    selectedText: String(r.selectedText || ""),
-    selectedTextHi: String(r.selectedTextHi || ""),
-    correct: String(r.correct || ""),
-    correctText: String(r.correctText || ""),
-    correctTextHi: String(r.correctTextHi || ""),
-    explanation: String(r.explanation || ""),
-    explanationHi: String(r.explanationHi || ""),
-    topic: String(r.topic || ""),
-    examId: String(r.examId || ""),
-    examName: String(r.examName || ""),
-    timestamp: Number(r.timestamp || 0),
-    isPyq: Boolean(r.isPyq),
-    pyqYear: Number(r.pyqYear || 0),
-    pyqPaper: String(r.pyqPaper || ""),
-  }));
+  const hubGates = user.isAdmin ? null : await getPremiumGates(db);
+  const hubAccessCache = new Map<string, boolean>();
+  const canSeeExpFor = async (examKey: string): Promise<boolean> => {
+    if (user.isAdmin || !hubGates?.lockExplanations) return true;
+    const baseExamId = parseAttemptKey(examKey).sourceExamId;
+    if (hubAccessCache.has(baseExamId)) return hubAccessCache.get(baseExamId)!;
+    const allowed = (await getPremiumAccess(db, user.uid, baseExamId, "explanations")).hasAccess;
+    hubAccessCache.set(baseExamId, allowed);
+    return allowed;
+  };
+  const wrongRevisionQueue: any[] = [];
+  for (const r of wrongQueueRes.results || []) {
+    const expAllowed = await canSeeExpFor(String(r.examId || ""));
+    wrongRevisionQueue.push({
+      questionId: String(r.questionId || ""),
+      questionText: String(r.questionText || ""),
+      questionTextHi: String(r.questionTextHi || ""),
+      optionA: String(r.optionA || ""),
+      optionB: String(r.optionB || ""),
+      optionC: String(r.optionC || ""),
+      optionD: String(r.optionD || ""),
+      optionAHi: String(r.optionAHi || ""),
+      optionBHi: String(r.optionBHi || ""),
+      optionCHi: String(r.optionCHi || ""),
+      optionDHi: String(r.optionDHi || ""),
+      selected: String(r.selected || ""),
+      selectedText: String(r.selectedText || ""),
+      selectedTextHi: String(r.selectedTextHi || ""),
+      correct: String(r.correct || ""),
+      correctText: String(r.correctText || ""),
+      correctTextHi: String(r.correctTextHi || ""),
+      explanation: expAllowed ? String(r.explanation || "") : "",
+      explanationHi: expAllowed ? String(r.explanationHi || "") : "",
+      ...(expAllowed ? {} : { explanationsLocked: true }),
+      topic: String(r.topic || ""),
+      examId: String(r.examId || ""),
+      examName: String(r.examName || ""),
+      timestamp: Number(r.timestamp || 0),
+      isPyq: Boolean(r.isPyq),
+      pyqYear: Number(r.pyqYear || 0),
+      pyqPaper: String(r.pyqPaper || ""),
+    });
+  }
 
   return c.json({
     success: true,

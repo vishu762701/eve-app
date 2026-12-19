@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
+import { checkRateLimit } from "../middleware/rateLimiter";
 import {
   defaultPlayBillingProvider,
   getConfiguredPlayPackageName,
@@ -16,6 +17,12 @@ import {
   getStudentPremiumStatusPayload,
   isUserPremium,
 } from "../services/premiumAccess";
+import {
+  evaluateCouponEligibility,
+  releaseCouponReservation,
+  reserveCouponAtomically,
+} from "../services/premiumCoupons";
+import { getPremiumGates } from "../services/premiumGates";
 import {
   GrantSource,
   revokeOrderGrant,
@@ -258,29 +265,42 @@ export function createPremiumRoutes(deps?: {
            ORDER BY sort_order ASC, created_at ASC`
         )
         .all<PremiumPlanRow>();
-      plans = (results || []).map((p) => ({
-        id: p.id,
-        slug: p.slug,
-        name: p.name,
-        description: p.description,
-        pricePaise: Number(p.price_paise || p.price_inr * 100),
-        compareAtPricePaise: p.compare_at_price_paise ?? null,
-        priceInr: Number(p.price_inr || Math.round((p.price_paise || 0) / 100)),
-        currency: p.currency || "INR",
-        durationDays: Number(p.duration_days || 30),
-        isLifetime: Boolean(p.is_lifetime),
-        validUntil: p.valid_until ?? null,
-        scopeType: p.scope_type || "GLOBAL",
-        scopeExamId: p.scope_exam_id || "",
-        googlePlayProductId: p.google_play_product_id || "",
-        googlePlayBasePlanId: p.google_play_base_plan_id || "",
-        badgeText: p.badge_text || "",
-        benefits: parseJsonSafe<string[]>(p.benefits_json, []),
-        sortOrder: Number(p.sort_order || 0),
-      }));
+      plans = (results || []).map((p) => {
+        const pricePaise = Number(p.price_paise || p.price_inr * 100);
+        const compareAt = p.compare_at_price_paise === null || p.compare_at_price_paise === undefined
+          ? null
+          : Number(p.compare_at_price_paise);
+        const discountPct =
+          compareAt !== null && compareAt > pricePaise && compareAt > 0
+            ? Math.round(((compareAt - pricePaise) * 100) / compareAt)
+            : 0;
+        return {
+          id: p.id,
+          slug: p.slug,
+          name: p.name,
+          description: p.description,
+          pricePaise,
+          compareAtPricePaise: compareAt,
+          priceInr: Number(p.price_inr || Math.round((p.price_paise || 0) / 100)),
+          discountPct,
+          currency: p.currency || "INR",
+          durationDays: Number(p.duration_days || 30),
+          isLifetime: Boolean(p.is_lifetime),
+          validUntil: p.valid_until ?? null,
+          scopeType: p.scope_type || "GLOBAL",
+          scopeExamId: p.scope_exam_id || "",
+          googlePlayProductId: p.google_play_product_id || "",
+          googlePlayBasePlanId: p.google_play_base_plan_id || "",
+          badgeText: p.badge_text || "",
+          benefits: parseJsonSafe<string[]>(p.benefits_json, []),
+          sortOrder: Number(p.sort_order || 0),
+        };
+      });
     } catch {
       plans = [];
     }
+
+    const gates = await getPremiumGates(db);
 
     return c.json({
       success: true,
@@ -300,6 +320,7 @@ export function createPremiumRoutes(deps?: {
         upiEnabled: checkoutMode === "legacy_upi" && Boolean(config.upi_enabled),
         sessionExpiryMinutes: config.session_expiry_minutes,
         plans,
+        gates,
       },
     });
   });
@@ -361,6 +382,77 @@ export function createPremiumRoutes(deps?: {
     }
   });
 
+  // POST /api/premium/coupons/validate - Rate-limited student coupon check
+  router.post("/coupons/validate", async (c) => {
+    const user = c.get("user");
+    if (!user || !user.uid) {
+      return c.json({ success: false, error: "Unauthorized" }, 401);
+    }
+
+    const db = c.env.DB;
+    const { limited, retryAfter } = await checkRateLimit(db, `uid:${user.uid}:coupon_validate`, 15, 600);
+    if (limited) {
+      c.header("Retry-After", String(retryAfter));
+      return c.json(
+        {
+          success: false,
+          code: "RATE_LIMITED",
+          error: "Too many coupon checks. Please wait before trying again.",
+        },
+        429
+      );
+    }
+
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ success: false, code: "INVALID_REQUEST", error: "JSON object body is required" }, 400);
+    }
+
+    const couponCode = typeof body.couponCode === "string" ? body.couponCode.trim() : typeof body.code === "string" ? body.code.trim() : "";
+    const planId = typeof body.planId === "string" && body.planId.trim() ? body.planId.trim() : "default";
+
+    let plan = await db
+      .prepare("SELECT * FROM premium_plans WHERE id = ? LIMIT 1")
+      .bind(planId)
+      .first<PremiumPlanRow>()
+      .catch(() => null);
+    let originalAmountPaise = 0;
+
+    if (plan) {
+      if (Number(plan.is_archived || 0) === 1 || Number(plan.is_active || 0) !== 1) {
+        return c.json({ success: false, code: "PLAN_INACTIVE", error: "Selected plan is inactive or archived." }, 400);
+      }
+      originalAmountPaise = Number(plan.price_paise || Number(plan.price_inr || 0) * 100);
+    } else if (planId === "default") {
+      const config = await getPremiumConfig(db);
+      if (!config.is_enabled) {
+        return c.json({ success: false, code: "PLAN_INACTIVE", error: "Selected plan is inactive." }, 400);
+      }
+      originalAmountPaise = Number(config.price_inr || 0) * 100;
+    } else {
+      return c.json({ success: false, code: "PLAN_NOT_FOUND", error: "Selected plan not found." }, 404);
+    }
+
+    const result = await evaluateCouponEligibility(db, {
+      code: couponCode,
+      userId: user.uid,
+      planId,
+      originalAmountPaise,
+    });
+
+    return c.json({
+      success: true,
+      data: {
+        valid: result.valid,
+        couponCode: result.couponCode,
+        discountPaise: result.discountPaise,
+        finalAmountPaise: result.finalAmountPaise,
+        originalAmountPaise: result.originalAmountPaise,
+        ...(result.valid ? {} : { code: result.code, error: result.error }),
+      },
+    });
+  });
+
   // POST /api/premium/play/verify - Server-side Google Play Billing purchase verification + atomic settlement
   router.post("/play/verify", async (c) => {
     const user = c.get("user");
@@ -405,27 +497,48 @@ export function createPremiumRoutes(deps?: {
 
     // Match against an active, non-archived catalog plan (never trust client price/scope/duration)
     let plan: PremiumPlanRow | null = null;
+    let foundInactivePlan = false;
     try {
+      if (requestedPlanId) {
+        const requestedRow = await db
+          .prepare("SELECT * FROM premium_plans WHERE id = ? LIMIT 1")
+          .bind(requestedPlanId)
+          .first<PremiumPlanRow>();
+        if (requestedRow && (Number(requestedRow.is_active || 0) !== 1 || Number(requestedRow.is_archived || 0) === 1)) {
+          foundInactivePlan = true;
+        }
+      }
       const { results } = await db
         .prepare(
           `SELECT * FROM premium_plans
            WHERE google_play_product_id = ?
-             AND is_active = 1
-             AND COALESCE(is_archived, 0) = 0
-           ORDER BY sort_order ASC, created_at ASC`
+           ORDER BY is_archived ASC, is_active DESC, sort_order ASC, created_at ASC`
         )
         .bind(productId)
         .all<PremiumPlanRow>();
-      const candidates = results || [];
+      const allCandidates = results || [];
+      const activeCandidates = allCandidates.filter(
+        (p) => Number(p.is_active || 0) === 1 && Number(p.is_archived || 0) === 0
+      );
       if (requestedPlanId) {
-        plan = candidates.find((p) => p.id === requestedPlanId) || null;
+        plan = activeCandidates.find((p) => p.id === requestedPlanId) || null;
       } else if (basePlanId) {
-        plan = candidates.find((p) => (p.google_play_base_plan_id || "") === basePlanId) || candidates[0] || null;
+        plan = activeCandidates.find((p) => (p.google_play_base_plan_id || "") === basePlanId) || activeCandidates[0] || null;
       } else {
-        plan = candidates[0] || null;
+        plan = activeCandidates[0] || null;
+      }
+      if (!plan && allCandidates.length > 0 && activeCandidates.length === 0) {
+        foundInactivePlan = true;
       }
     } catch {
       plan = null;
+    }
+
+    if (foundInactivePlan && !plan) {
+      return c.json(
+        { success: false, code: "PLAN_INACTIVE", error: "This premium plan is inactive or archived." },
+        400
+      );
     }
 
     if (!plan) {
@@ -981,48 +1094,145 @@ export function createPremiumRoutes(deps?: {
     const sessionDurationMs = (config.session_expiry_minutes || 10) * 60 * 1000;
     const expiresAt = now + sessionDurationMs;
 
+    const requestedPlanId = typeof body.planId === "string" && body.planId.trim() ? body.planId.trim() : "";
+    let planId = config.id;
+    let planName = config.plan_name;
+    let originalAmountPaise = Number(config.price_inr || 0) * 100;
+    let currency = config.currency || "INR";
+    let durationDays = Number(config.duration_days || 30);
+    let isLifetime = Number(config.is_lifetime || 0);
+    let googlePlayProductId = "";
+    let planSnapshot: Record<string, unknown> = {
+      id: config.id,
+      name: config.plan_name,
+      pricePaise: originalAmountPaise,
+      durationDays,
+      isLifetime: Boolean(isLifetime),
+      scopeType: "GLOBAL",
+      scopeExamId: "",
+    };
+
+    if (requestedPlanId) {
+      const planRow = await db
+        .prepare("SELECT * FROM premium_plans WHERE id = ? LIMIT 1")
+        .bind(requestedPlanId)
+        .first<PremiumPlanRow>()
+        .catch(() => null);
+      if (!planRow) {
+        return c.json({ success: false, code: "PLAN_NOT_FOUND", error: "Selected plan not found." }, 404);
+      }
+      if (Number(planRow.is_archived || 0) === 1 || Number(planRow.is_active || 0) !== 1) {
+        return c.json({ success: false, code: "PLAN_INACTIVE", error: "Selected plan is inactive or archived." }, 400);
+      }
+      planId = planRow.id;
+      planName = planRow.name;
+      originalAmountPaise = Number(planRow.price_paise || Number(planRow.price_inr || 0) * 100);
+      currency = planRow.currency || "INR";
+      durationDays = Number(planRow.duration_days || 30);
+      isLifetime = Number(planRow.is_lifetime || 0);
+      googlePlayProductId = planRow.google_play_product_id || "";
+      planSnapshot = {
+        id: planRow.id,
+        slug: planRow.slug,
+        name: planRow.name,
+        pricePaise: originalAmountPaise,
+        durationDays,
+        isLifetime: Boolean(isLifetime),
+        scopeType: planRow.scope_type || "GLOBAL",
+        scopeExamId: planRow.scope_exam_id || "",
+        googlePlayProductId,
+      };
+    }
+
     const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
     const orderId = `ORD_${now}_${randomSuffix}`;
 
+    const rawCouponCode =
+      typeof body.couponCode === "string" && body.couponCode.trim()
+        ? body.couponCode.trim()
+        : "";
+    let discountPaise = 0;
+    let finalAmountPaise = originalAmountPaise;
+    let appliedCouponCode = "";
+
+    if (rawCouponCode) {
+      const reservation = await reserveCouponAtomically(db, {
+        couponCode: rawCouponCode,
+        userId: user.uid,
+        orderId,
+        planId,
+        originalAmountPaise,
+        expiresAt,
+        now,
+      });
+      if (!reservation.reserved) {
+        return c.json(
+          {
+            success: false,
+            code: reservation.code || "COUPON_INVALID",
+            error: reservation.error || "Could not apply coupon code.",
+          },
+          400
+        );
+      }
+      discountPaise = reservation.discountPaise;
+      finalAmountPaise = reservation.finalAmountPaise;
+      appliedCouponCode = reservation.couponCode;
+    }
+
+    const finalAmountInr = Math.max(0, Number((finalAmountPaise / 100).toFixed(2)));
     const vpa = config.merchant_vpa || "evemocktest@upi";
     const merchantName = encodeURIComponent(config.merchant_name || "Eve Mock Test");
     const note = encodeURIComponent(`Eve Premium ${orderId}`);
-    const upiUri = `upi://pay?pa=${vpa}&pn=${merchantName}&am=${config.price_inr}&tr=${orderId}&tn=${note}&cu=INR`;
+    const upiUri = `upi://pay?pa=${vpa}&pn=${merchantName}&am=${finalAmountInr}&tr=${orderId}&tn=${note}&cu=INR`;
 
-    await db
-      .prepare(
-        `INSERT INTO premium_orders (
-           id, user_id, user_email, plan_id, plan_name, amount, currency,
-           duration_days, is_lifetime, payment_method, provider_order_id,
-           status, created_at, expires_at, paid_at, metadata_json, amount_paise, original_amount_paise
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, 0, ?, ?, ?)`
-      )
-      .bind(
-        orderId,
-        user.uid,
-        user.email || "",
-        config.id,
-        config.plan_name,
-        config.price_inr,
-        config.currency,
-        config.duration_days,
-        config.is_lifetime,
-        paymentMethod,
-        orderId,
-        now,
-        expiresAt,
-        JSON.stringify({ vpa, merchantName: config.merchant_name }),
-        config.price_inr * 100,
-        config.price_inr * 100
-      )
-      .run();
+    try {
+      await db
+        .prepare(
+          `INSERT INTO premium_orders (
+             id, user_id, user_email, plan_id, plan_name, amount, currency,
+             duration_days, is_lifetime, payment_method, provider_order_id,
+             status, created_at, expires_at, paid_at, metadata_json,
+             amount_paise, original_amount_paise, discount_paise, coupon_code,
+             plan_snapshot_json, google_play_product_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          orderId,
+          user.uid,
+          user.email || "",
+          planId,
+          planName,
+          finalAmountInr,
+          currency,
+          durationDays,
+          isLifetime,
+          paymentMethod,
+          orderId,
+          now,
+          expiresAt,
+          JSON.stringify({ vpa, merchantName: config.merchant_name }),
+          finalAmountPaise,
+          originalAmountPaise,
+          discountPaise,
+          appliedCouponCode,
+          JSON.stringify(planSnapshot),
+          googlePlayProductId
+        )
+        .run();
+    } catch (err) {
+      if (appliedCouponCode) {
+        await releaseCouponReservation(db, orderId, "RELEASED", now);
+      }
+      throw err;
+    }
 
     alertNewUpiOrder(c, {
       orderId,
       userEmail: user.email || "",
       userId: user.uid,
-      amount: config.price_inr,
-      planName: config.plan_name,
+      amount: finalAmountInr,
+      planName,
       paymentMethod,
     });
 
@@ -1030,11 +1240,16 @@ export function createPremiumRoutes(deps?: {
       success: true,
       data: {
         orderId,
-        planName: config.plan_name,
-        amount: config.price_inr,
-        currency: config.currency,
-        durationDays: config.duration_days,
-        isLifetime: Boolean(config.is_lifetime),
+        planId,
+        planName,
+        amount: finalAmountInr,
+        amountPaise: finalAmountPaise,
+        originalAmountPaise,
+        discountPaise,
+        couponCode: appliedCouponCode,
+        currency,
+        durationDays,
+        isLifetime: Boolean(isLifetime),
         paymentMethod,
         createdAt: now,
         expiresAt,
@@ -1073,6 +1288,7 @@ export function createPremiumRoutes(deps?: {
     if ((status === "CREATED" || status === "PENDING") && order.expires_at <= now) {
       status = "EXPIRED";
       await db.prepare("UPDATE premium_orders SET status = 'EXPIRED' WHERE id = ?").bind(orderId).run();
+      await releaseCouponReservation(db, orderId, "EXPIRED", now);
     }
 
     const adminAccess = await getAdminOrOwnerPremiumAccess(db, user, c.env);
@@ -1233,6 +1449,7 @@ export function createPremiumRoutes(deps?: {
         .prepare("UPDATE premium_orders SET status = ? WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')")
         .bind(targetStatus, orderId)
         .run();
+      await releaseCouponReservation(db, orderId, "RELEASED", now);
 
       const refreshed = await db
         .prepare("SELECT status FROM premium_orders WHERE id = ?")

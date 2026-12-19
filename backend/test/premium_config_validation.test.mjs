@@ -7,7 +7,7 @@ import { isolatedD1 } from './support/sqliteD1.mjs';
 
 const valid={isEnabled:true,planName:'EVE Premium',priceInr:199,currency:'INR',durationDays:30,
   isLifetime:false,description:'Mock test access',benefits:['Mock tests'],qrEnabled:true,upiEnabled:true,
-  sessionExpiryMinutes:10,merchantVpa:'fixture@bank',merchantName:'EVE'};
+  sessionExpiryMinutes:10,merchantVpa:'evemocktest@upi',merchantName:'EVE'};
 function fixture(t) {
   const {sqlite,d1}=isolatedD1();t.after(()=>sqlite.close());
   const email='premium-manager@example.test';

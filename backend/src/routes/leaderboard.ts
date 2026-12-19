@@ -12,6 +12,8 @@ import {
   safeStoredCutoffs,
   STANDARD_CUTOFF_CATEGORIES,
 } from "../util/examScoring";
+import { getPremiumAccess } from "../services/premiumAccess";
+import { buildPremiumRequiredPayload, getPremiumGates } from "../services/premiumGates";
 import {
   matchPublicJsonCache,
   matchStudentEdgeCache,
@@ -1339,6 +1341,48 @@ leaderboardRoutes.get("/", async (c) => {
       ? prevRankSelf - userRank.myRank
       : null;
 
+  const baseExamIdForGate = examId.includes("__") ? examId.split("__")[0] : examId;
+  const lbGates = user?.isAdmin ? null : await getPremiumGates(db);
+  let lbHasAccess = Boolean(user?.isAdmin);
+  if (!user?.isAdmin && (lbGates?.lockRankAnalytics || lbGates?.lockCutoffAnalytics)) {
+    const acc = await getPremiumAccess(db, user.uid, baseExamIdForGate, "rank_analytics");
+    lbHasAccess = acc.hasAccess;
+  }
+  const rankAnalyticsLocked = Boolean(!user?.isAdmin && lbGates?.lockRankAnalytics && !lbHasAccess);
+  const cutoffAnalyticsLocked = Boolean(!user?.isAdmin && lbGates?.lockCutoffAnalytics && !lbHasAccess);
+  const rankPaywall = rankAnalyticsLocked
+    ? await buildPremiumRequiredPayload(db, { feature: "rank_analytics", examId: baseExamIdForGate })
+    : undefined;
+  const cutoffPaywall = cutoffAnalyticsLocked
+    ? await buildPremiumRequiredPayload(db, { feature: "cutoff_analytics", examId: baseExamIdForGate })
+    : undefined;
+
+  const redactedPublicStats = cutoffAnalyticsLocked
+    ? {
+        ...publicPayload.publicStats,
+        cutoffs: {},
+        dynamicCutoffs: {},
+        manualCutoffs: {},
+        officialCutoffs: {},
+        smartAutoCutoffs: {},
+        cutoffAnalyticsLocked: true,
+        ...(cutoffPaywall ? { cutoffPaywall } : {}),
+      }
+    : { ...publicPayload.publicStats, cutoffAnalyticsLocked: false };
+
+  const redactedUserRank = rankAnalyticsLocked
+    ? {
+        ...userRank,
+        myRank: null,
+        percentile: null,
+        nextRankTargetRank: null,
+        nextRankGap: null,
+        aboveAverage: null,
+        rankAnalyticsLocked: true,
+        ...(rankPaywall ? { rankPaywall } : {}),
+      }
+    : { ...userRank, rankAnalyticsLocked: false };
+
   c.header("Cache-Control", "no-store");
   c.header("X-Eve-Edge-Cache", cacheStatus);
   return c.json({
@@ -1349,9 +1393,9 @@ leaderboardRoutes.get("/", async (c) => {
     data: publicPayload.data,
     theme: publicPayload.theme,
     stats: {
-      ...publicPayload.publicStats,
-      ...userRank,
-      myRankDelta,
+      ...redactedPublicStats,
+      ...redactedUserRank,
+      myRankDelta: rankAnalyticsLocked ? null : myRankDelta,
       selfPublicId,
     },
   });
@@ -1363,6 +1407,21 @@ leaderboardRoutes.get("/rank", async (c) => {
   const examId = c.req.query("examId") || "overall";
   const db = getReadDb(c.env.DB);
 
+  const baseExamId = examId.includes("__") ? examId.split("__")[0] : examId;
+  if (!user?.isAdmin) {
+    const rankGates = await getPremiumGates(db);
+    if (rankGates.lockRankAnalytics) {
+      const acc = await getPremiumAccess(db, user.uid, examId === "overall" ? undefined : baseExamId, "rank_analytics");
+      if (!acc.hasAccess) {
+        const paywall = await buildPremiumRequiredPayload(db, {
+          feature: "rank_analytics",
+          examId: examId === "overall" ? undefined : baseExamId,
+        });
+        return c.json(paywall, 403);
+      }
+    }
+  }
+
   if (examId === "overall") {
     const { myRank } = await resolveOverallUserRank(db, user.uid);
     return c.json({
@@ -1371,7 +1430,6 @@ leaderboardRoutes.get("/rank", async (c) => {
     });
   }
 
-  const baseExamId = examId.includes("__") ? examId.split("__")[0] : examId;
   if (baseExamId && !user?.isAdmin) {
     try {
       const lbRow = await db
@@ -1476,11 +1534,52 @@ leaderboardRoutes.get("/stats", async (c) => {
   const publicStats = buildExamPublicStatsBase(agg, cutoffScoreRows, examMeta);
   const userRank = await resolveExamUserRank(db, examId, user.uid, participants, myDoc);
 
+  const statsGates = user?.isAdmin ? null : await getPremiumGates(db);
+  let statsHasAccess = Boolean(user?.isAdmin);
+  if (!user?.isAdmin && (statsGates?.lockRankAnalytics || statsGates?.lockCutoffAnalytics)) {
+    const acc = await getPremiumAccess(db, user.uid, baseExamId, "rank_analytics");
+    statsHasAccess = acc.hasAccess;
+  }
+  const statsRankLocked = Boolean(!user?.isAdmin && statsGates?.lockRankAnalytics && !statsHasAccess);
+  const statsCutoffLocked = Boolean(!user?.isAdmin && statsGates?.lockCutoffAnalytics && !statsHasAccess);
+  const statsRankPaywall = statsRankLocked
+    ? await buildPremiumRequiredPayload(db, { feature: "rank_analytics", examId: baseExamId })
+    : undefined;
+  const statsCutoffPaywall = statsCutoffLocked
+    ? await buildPremiumRequiredPayload(db, { feature: "cutoff_analytics", examId: baseExamId })
+    : undefined;
+
+  const outPublicStats = statsCutoffLocked
+    ? {
+        ...publicStats,
+        cutoffs: {},
+        dynamicCutoffs: {},
+        manualCutoffs: {},
+        officialCutoffs: {},
+        smartAutoCutoffs: {},
+        cutoffAnalyticsLocked: true,
+        ...(statsCutoffPaywall ? { cutoffPaywall: statsCutoffPaywall } : {}),
+      }
+    : { ...publicStats, cutoffAnalyticsLocked: false };
+
+  const outUserRank = statsRankLocked
+    ? {
+        ...userRank,
+        myRank: null,
+        percentile: null,
+        nextRankTargetRank: null,
+        nextRankGap: null,
+        aboveAverage: null,
+        rankAnalyticsLocked: true,
+        ...(statsRankPaywall ? { rankPaywall: statsRankPaywall } : {}),
+      }
+    : { ...userRank, rankAnalyticsLocked: false };
+
   return c.json({
     success: true,
     data: {
-      ...publicStats,
-      ...userRank,
+      ...outPublicStats,
+      ...outUserRank,
     },
   });
 });

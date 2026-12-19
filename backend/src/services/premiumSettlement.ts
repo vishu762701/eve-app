@@ -14,6 +14,7 @@ import {
   toGrantSummary,
   PremiumGrantSummary,
 } from "./premiumAccess";
+import { prepareCouponSettlementStatements } from "./premiumCoupons";
 
 export type SettlementProvider = "PLAY_BILLING" | "ADMIN_GRANT" | "LEGACY_WEBHOOK";
 export type GrantSource = "PLAY_BILLING" | "PAYMENT" | "ADMIN_GRANTED" | "TRIAL";
@@ -373,6 +374,12 @@ export async function settlePremiumOrder(
         now
       )
   );
+
+  // STATEMENT #7: Settle any RESERVED coupon atomically in the same batch (RESERVED -> REDEEMED + used_count++)
+  const couponStmts = await prepareCouponSettlementStatements(db, input.orderId, now);
+  if (couponStmts.length > 0) {
+    batch.push(...couponStmts);
+  }
 
   if (input.extraStatements && input.extraStatements.length > 0) {
     batch.push(...input.extraStatements);

@@ -568,6 +568,61 @@ export interface PremiumPaymentEventRow {
   created_at: number;
 }
 
+export interface PremiumCouponRow {
+  id: string;
+  code: string;
+  description: string;
+  discount_type: "PERCENT" | "FLAT_PAISE";
+  discount_value: number;
+  max_discount_paise: number | null;
+  min_order_paise: number;
+  plan_ids_json: string;
+  starts_at: number;
+  expires_at: number | null;
+  max_uses: number | null;
+  per_user_limit: number;
+  used_count: number;
+  is_active: number;
+  is_archived: number;
+  created_at: number;
+  updated_at: number;
+  created_by: string;
+}
+
+export interface PremiumCouponRedemptionRow {
+  id: string;
+  coupon_id: string;
+  coupon_code: string;
+  user_id: string;
+  order_id: string;
+  status: "RESERVED" | "REDEEMED" | "RELEASED" | "EXPIRED";
+  discount_paise: number;
+  reserved_at: number;
+  expires_at: number;
+  redeemed_at: number | null;
+  released_at: number | null;
+}
+
+export interface PremiumGatesRow {
+  id: string;
+  free_attempts_per_test: number;
+  lock_topic_tests: number;
+  lock_pyq_tests: number;
+  lock_explanations: number;
+  lock_rank_analytics: number;
+  lock_cutoff_analytics: number;
+  updated_at: number;
+  updated_by: string;
+}
+
+export interface PremiumExpiryNotificationRow {
+  id: string;
+  grant_id: string;
+  user_id: string;
+  kind: "7D" | "1D" | "EXPIRED";
+  sent_at: number;
+}
+
 export interface QuestionReportRow {
   id: string;
   question_id: string;
