@@ -24762,7 +24762,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "70262a762e915061b0025676894e030d8c14b27ce2532c74bd54845302484229"
+      "eve_sha256": "046b4733873e8c09ace0f8e17ff0793066d9da795fc48be9f249a9833635a927"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminControlCenterActivity.java",

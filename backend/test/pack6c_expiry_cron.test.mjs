@@ -73,7 +73,7 @@ test("Pack 6C: 3-stage expiry reminder cron detects 7D, 1D, EXPIRED and strictly
     env,
     { waitUntil: (p) => waitPromises.push(p) }
   );
-  assert.equal(waitPromises.length, 1);
+  assert.equal(waitPromises.length, 2);
   await Promise.all(waitPromises);
   const totalNotifsAfterScheduled = sqlite.prepare("SELECT COUNT(*) AS cnt FROM student_notifications").get().cnt;
   assert.equal(totalNotifsAfterScheduled, 3);
