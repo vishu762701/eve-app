@@ -6,6 +6,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -24,6 +26,7 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -49,6 +52,7 @@ import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -58,6 +62,7 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.PhotoViewer;
 import org.telegram.ui.Cells.BaseCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ButtonBounce;
@@ -69,7 +74,16 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 
+import org.telegram.ui.eve.auth.EveBackendClient;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -190,6 +204,15 @@ public class EveTestPlayerFragment extends BaseFragment {
     private final Set<String> bookmarkedIds = new HashSet<>();
     private final Set<String> visitedIds = new HashSet<>();
     private final Map<String, Integer> perQuestionSeconds = new HashMap<>();
+    private final Map<String, Set<String>> eliminatedOptions = new HashMap<>();
+    private final Map<String, String> firstSelectedAnswers = new HashMap<>();
+    private final Map<String, EveExamModels.TutorCheckResult> tutorResults = new HashMap<>();
+    private final Set<String> tutorInFlight = new HashSet<>();
+    private static final ExecutorService DIAGRAM_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "EveDiagramLoader");
+        t.setDaemon(true);
+        return t;
+    });
 
     private List<EveExamModels.TestQuestion> allQuestions = new ArrayList<>();
     private List<Integer> filteredIndices = new ArrayList<>();
@@ -238,6 +261,8 @@ public class EveTestPlayerFragment extends BaseFragment {
     private boolean submitting = false;
     private boolean pendingOfflineSubmit = false;
     private boolean mistakeDrillMode = false;
+    private boolean tutorMode = false;
+    private boolean offlineAttemptMode = false;
     private String drillTitle = "";
     private final List<EveExamModels.MistakeDrillItem> drillItems = new ArrayList<>();
     private final Map<String, EveExamModels.MistakeDrillItem> drillItemById = new HashMap<>();
@@ -345,9 +370,18 @@ public class EveTestPlayerFragment extends BaseFragment {
             @Nullable EveExamModels.ExamSummary exam,
             @Nullable EveExamModels.GeneratedTestSummary test,
             boolean initialPreferHindi) {
+        this(exam, test, initialPreferHindi, false);
+    }
+
+    public EveTestPlayerFragment(
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable EveExamModels.GeneratedTestSummary test,
+            boolean initialPreferHindi,
+            boolean initialTutorMode) {
         this.exam = exam;
         this.test = test;
         this.preferHindi = (exam != null && exam.isHindiOnly()) ? true : initialPreferHindi;
+        this.tutorMode = initialTutorMode && test != null && (test.isTopicWise() || test.isPyq());
         this.attemptKey = EveExamModels.buildAttemptKey(
                 exam != null ? exam.id : (test != null ? test.examId : ""),
                 test != null ? test.id : ""
@@ -985,6 +1019,22 @@ public class EveTestPlayerFragment extends BaseFragment {
         statusMessageView.setVisibility(View.VISIBLE);
         statusMessageView.setText("Preparing live test session...");
 
+        boolean isOnlineNow = true;
+        try {
+            isOnlineNow = ApplicationLoader.isNetworkOnline();
+        } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: startup network check failed", ignored);
+        }
+        if (!isOnlineNow && EveExamRepository.getInstance().hasOfflineTest(attemptKey)) {
+            EveExamModels.StartAttemptResult offlineRes = EveExamRepository.getInstance().loadOfflineStartResult(attemptKey, sourceExamId, testId);
+            if (offlineRes != null && !offlineRes.questions.isEmpty()) {
+                offlineAttemptMode = true;
+                tutorMode = false;
+                applyOfflineOrOnlineStart(offlineRes, true);
+                return;
+            }
+        }
+
         EveExamRepository.getInstance().startOrResumeAttempt(attemptKey, sourceExamId, testId, draftAttemptId, (res, err) -> {
             if (destroyed || getParentActivity() == null) {
                 return;
@@ -998,6 +1048,15 @@ public class EveTestPlayerFragment extends BaseFragment {
                     return;
                 }
                 if (!guard.isEmpty()) {
+                    if (res == null && EveExamRepository.getInstance().hasOfflineTest(attemptKey)) {
+                        EveExamModels.StartAttemptResult offlineRes = EveExamRepository.getInstance().loadOfflineStartResult(attemptKey, sourceExamId, testId);
+                        if (offlineRes != null && !offlineRes.questions.isEmpty()) {
+                            offlineAttemptMode = true;
+                            tutorMode = false;
+                            applyOfflineOrOnlineStart(offlineRes, true);
+                            return;
+                        }
+                    }
                     boolean canRetry = res == null || !res.alreadySubmitted;
                     String title = (res != null && res.questions != null && res.questions.isEmpty())
                             ? "No Questions Available"
@@ -1099,9 +1158,65 @@ public class EveTestPlayerFragment extends BaseFragment {
         });
     }
 
+    private void applyOfflineOrOnlineStart(@NonNull EveExamModels.StartAttemptResult res, boolean fromOffline) {
+        clientAttemptId = res.clientAttemptId != null ? res.clientAttemptId : "";
+        allQuestions = new ArrayList<>(res.questions);
+        omrFifthOptionEnabled = res.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
+        disqualifyBlankPct = res.disqualifyBlankPct > 0.0
+                ? res.disqualifyBlankPct
+                : (exam != null ? exam.disqualifyBlankPct : 10.0);
+        blankPenaltyText = !TextUtils.isEmpty(res.blankPenaltyText) && !"0".equals(res.blankPenaltyText)
+                ? res.blankPenaltyText
+                : (exam != null ? exam.blankPenaltyText : "0");
+        activePlayerInstance = this;
+        timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
+        remainingSeconds = res.remainingSeconds > 0 ? res.remainingSeconds : timeLimitSeconds;
+        timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+        restoreDraftAnswers();
+        buildSections();
+        applySectionFilter("");
+        if (questionPagerAdapter != null) {
+            questionPagerAdapter.notifyDataSetChanged();
+        }
+        boolean anyHindi = false;
+        for (EveExamModels.TestQuestion q : allQuestions) {
+            if (q != null && q.hasHindiVariant()) {
+                anyHindi = true;
+                break;
+            }
+        }
+        if (langMenuItem != null) {
+            langMenuItem.setVisibility(anyHindi ? View.VISIBLE : View.GONE);
+            langMenuItem.setText(preferHindi ? "HI" : "EN");
+        }
+        loadingBar.setVisibility(View.GONE);
+        statusMessageView.setVisibility(View.GONE);
+        if (errorCard != null) errorCard.setVisibility(View.GONE);
+        contentContainer.setVisibility(View.VISIBLE);
+        if (fromOffline && offlineBanner != null) {
+            offlineBanner.setText("Offline Mode • Answers will auto-submit when online");
+            offlineBanner.setVisibility(View.VISIBLE);
+        }
+        EveExamModels.TestQuestion firstQ = currentQuestion();
+        if (firstQ != null) visitedIds.add(firstQ.id);
+        questionShownElapsedMs = SystemClock.elapsedRealtime();
+        syncPagerAndUiAfterJump(true);
+        if (timeLimitSeconds > 0) {
+            timerHandler.removeCallbacks(timerRunnable);
+            timerHandler.postDelayed(timerRunnable, 1000L);
+        }
+        if (fromOffline && BulletinFactory.canShowBulletin(this)) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Started offline from saved download.").show();
+        }
+    }
+
     private void openResultSafely(EveExamModels.AttemptResult attemptResult) {
         if (destroyed || getParentActivity() == null || attemptResult == null) {
             return;
+        }
+        if (!firstSelectedAnswers.isEmpty()) {
+            EveExamRepository.getInstance().saveFirstAnswerPicks(attemptResult.attemptId, firstSelectedAnswers);
+            EveExamRepository.getInstance().saveFirstAnswerPicks(attemptKey, firstSelectedAnswers);
         }
         try {
             org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(
@@ -1110,6 +1225,109 @@ public class EveTestPlayerFragment extends BaseFragment {
             FileLog.e("EveTestPlayerFragment openResultSafely error", t);
             showErrorCard("Unable to Open Result", "Please reopen the test to view your saved result.", true);
         }
+    }
+
+    private static File resolveCachedDiagramFile(@NonNull Context context, @NonNull String resolvedUrl) {
+        File dir = new File(context.getCacheDir(), "eve_diagrams");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return new File(dir, "diag_" + Integer.toHexString(resolvedUrl.hashCode()) + ".img");
+    }
+
+    private static @Nullable File downloadDiagramToCache(@NonNull Context context, @NonNull String resolvedUrl) {
+        File out = resolveCachedDiagramFile(context, resolvedUrl);
+        if (out.exists() && out.length() > 0L) {
+            return out;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(resolvedUrl).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setInstanceFollowRedirects(true);
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                return null;
+            }
+            File tmp = new File(out.getParentFile(), out.getName() + ".tmp");
+            try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    fos.write(buf, 0, r);
+                }
+            }
+            if (tmp.renameTo(out)) {
+                return out;
+            }
+            return tmp;
+        } catch (Throwable t) {
+            FileLog.e("EveTestPlayer: diagram fetch failed", t);
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static void bindDiagramImage(@Nullable BaseFragment fragment, @NonNull ImageView imageView, @Nullable String rawUrl) {
+        String resolved = EveBackendClient.resolveMediaUrl(rawUrl);
+        if (resolved.isEmpty()) {
+            imageView.setVisibility(View.GONE);
+            imageView.setImageDrawable(null);
+            imageView.setOnClickListener(null);
+            imageView.setTag(null);
+            return;
+        }
+        imageView.setVisibility(View.VISIBLE);
+        imageView.setTag(resolved);
+        imageView.setOnClickListener(v -> openDiagramInPhotoViewer(fragment, resolved));
+        Context ctx = imageView.getContext();
+        if (ctx == null) return;
+        DIAGRAM_EXECUTOR.execute(() -> {
+            File cached = downloadDiagramToCache(ctx, resolved);
+            if (cached == null) return;
+            Bitmap bmp = BitmapFactory.decodeFile(cached.getAbsolutePath());
+            if (bmp == null) return;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (resolved.equals(imageView.getTag())) {
+                    imageView.setImageBitmap(bmp);
+                }
+            });
+        });
+    }
+
+    public static void openDiagramInPhotoViewer(@Nullable BaseFragment fragment, @Nullable String rawUrl) {
+        if (fragment == null) return;
+        Activity act = fragment.getParentActivity();
+        if (act == null) return;
+        String resolved = EveBackendClient.resolveMediaUrl(rawUrl);
+        if (resolved.isEmpty()) return;
+        DIAGRAM_EXECUTOR.execute(() -> {
+            File cached = downloadDiagramToCache(act, resolved);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (cached == null || fragment.getParentActivity() == null) {
+                    if (BulletinFactory.canShowBulletin(fragment)) {
+                        BulletinFactory.of(fragment).createErrorBulletin("Unable to open diagram.").show();
+                    }
+                    return;
+                }
+                try {
+                    PhotoViewer.getInstance().setParentActivity(fragment);
+                    PhotoViewer.getInstance().openPhoto(
+                            null,
+                            ImageLocation.getForPath(cached.getAbsolutePath()),
+                            new PhotoViewer.EmptyPhotoViewerProvider() {
+                                @Override
+                                public boolean allowCaption() {
+                                    return false;
+                                }
+                            }
+                    );
+                } catch (Throwable t) {
+                    FileLog.e("EveTestPlayer: PhotoViewer openPhoto failed", t);
+                }
+            });
+        });
     }
 
     private void buildSections() {
@@ -1439,11 +1657,60 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void selectOptionForQuestion(String questionId, String letter) {
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
-        selectedAnswers.put(questionId, letter);
+        String upper = letter.trim().toUpperCase(Locale.US);
+        if (!firstSelectedAnswers.containsKey(questionId) && !"E".equals(upper)) {
+            firstSelectedAnswers.put(questionId, upper);
+        }
+        Set<String> elim = eliminatedOptions.get(questionId);
+        if (elim != null) {
+            elim.remove(upper);
+        }
+        selectedAnswers.put(questionId, upper);
         visitedIds.add(questionId);
         saveDraftAnswers();
         refreshVisiblePageInPlace(questionId, true);
         syncChromeForCurrentQuestion();
+        if (tutorMode && !mistakeDrillMode && !offlineAttemptMode && test != null && (test.isTopicWise() || test.isPyq()) && !"E".equals(upper)) {
+            triggerTutorCheck(questionId, upper);
+        }
+    }
+
+    private void toggleEliminateOption(String questionId, String letter, @Nullable View view) {
+        if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
+        String upper = letter.trim().toUpperCase(Locale.US);
+        if ("E".equals(upper)) return;
+        Set<String> elim = eliminatedOptions.get(questionId);
+        if (elim == null) {
+            elim = new HashSet<>();
+            eliminatedOptions.put(questionId, elim);
+        }
+        if (elim.contains(upper)) {
+            elim.remove(upper);
+        } else {
+            elim.add(upper);
+        }
+        if (view != null) {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+        saveDraftAnswers();
+        refreshVisiblePageInPlace(questionId, false);
+    }
+
+    private void triggerTutorCheck(@NonNull String questionId, @NonNull String selectedLetter) {
+        if (test == null || tutorInFlight.contains(questionId)) return;
+        tutorInFlight.add(questionId);
+        refreshVisiblePageInPlace(questionId, false);
+        EveExamRepository.getInstance().checkTutorAnswer(
+                attemptKey, test.id, questionId, selectedLetter, (res, err) -> {
+                    tutorInFlight.remove(questionId);
+                    if (destroyed) return;
+                    if (res != null) {
+                        tutorResults.put(questionId, res);
+                    } else if (!TextUtils.isEmpty(err) && BulletinFactory.canShowBulletin(EveTestPlayerFragment.this)) {
+                        BulletinFactory.of(EveTestPlayerFragment.this).createErrorBulletin(err).show();
+                    }
+                    refreshVisiblePageInPlace(questionId, false);
+                });
     }
 
     private void toggleReviewForCurrent() {
@@ -1947,6 +2214,9 @@ public class EveTestPlayerFragment extends BaseFragment {
         String examName = exam != null && !exam.examName.isEmpty() ? exam.examName : (test != null ? test.getDisplayTitle() : "Test");
         String category = exam != null ? exam.category : "General";
 
+        if (!firstSelectedAnswers.isEmpty()) {
+            EveExamRepository.getInstance().saveFirstAnswerPicks(attemptKey, firstSelectedAnswers);
+        }
         EveExamRepository.getInstance().submitAttempt(attemptKey, examName, category, clientAttemptId, answersArr, (result, err) -> {
             submitting = false;
             if (destroyed || getParentActivity() == null) return;
@@ -2126,6 +2396,20 @@ public class EveTestPlayerFragment extends BaseFragment {
                 times.put(entry.getKey(), entry.getValue());
             }
             root.put("times", times);
+            JSONObject firstPicksJson = new JSONObject();
+            for (Map.Entry<String, String> entry : firstSelectedAnswers.entrySet()) {
+                firstPicksJson.put(entry.getKey(), entry.getValue());
+            }
+            root.put("firstPicks", firstPicksJson);
+            JSONObject elimJson = new JSONObject();
+            for (Map.Entry<String, Set<String>> entry : eliminatedOptions.entrySet()) {
+                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    JSONArray ea = new JSONArray();
+                    for (String l : entry.getValue()) ea.put(l);
+                    elimJson.put(entry.getKey(), ea);
+                }
+            }
+            root.put("eliminated", elimJson);
 
             ApplicationLoader.applicationContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
                     .edit()
@@ -2191,6 +2475,33 @@ public class EveTestPlayerFragment extends BaseFragment {
                 for (int i = 0; i < names.length(); i++) {
                     String k = names.getString(i);
                     perQuestionSeconds.put(k, Math.max(0, times.optInt(k, 0)));
+                }
+            }
+            JSONObject firstPicksJson = root.optJSONObject("firstPicks");
+            if (firstPicksJson != null && firstPicksJson.names() != null) {
+                JSONArray names = firstPicksJson.names();
+                for (int i = 0; i < names.length(); i++) {
+                    String k = names.getString(i);
+                    String v = firstPicksJson.optString(k, "");
+                    if (!TextUtils.isEmpty(v) && !"null".equalsIgnoreCase(v)) {
+                        firstSelectedAnswers.put(k, v);
+                    }
+                }
+            }
+            JSONObject elimJson = root.optJSONObject("eliminated");
+            if (elimJson != null && elimJson.names() != null) {
+                JSONArray names = elimJson.names();
+                for (int i = 0; i < names.length(); i++) {
+                    String k = names.getString(i);
+                    JSONArray arr = elimJson.optJSONArray(k);
+                    if (arr != null) {
+                        Set<String> set = new HashSet<>();
+                        for (int j = 0; j < arr.length(); j++) {
+                            String l = arr.optString(j, "").trim().toUpperCase(Locale.US);
+                            if (!l.isEmpty() && !"E".equals(l)) set.add(l);
+                        }
+                        if (!set.isEmpty()) eliminatedOptions.put(k, set);
+                    }
                 }
             }
             int idx = root.optInt("currentQuestionIdx", 0);
@@ -2283,7 +2594,15 @@ public class EveTestPlayerFragment extends BaseFragment {
             questionHeadingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17.5f);
             questionHeadingView.setTypeface(AndroidUtilities.bold());
             questionHeadingView.setLineSpacing(dp(5), 1f);
-            pageContent.addView(questionHeadingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 18));
+            pageContent.addView(questionHeadingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+            ImageView questionImageView = new ImageView(context);
+            questionImageView.setAdjustViewBounds(true);
+            questionImageView.setMaxHeight(dp(260));
+            questionImageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            questionImageView.setVisibility(View.GONE);
+            questionImageView.setContentDescription("Question diagram (tap to zoom)");
+            pageContent.addView(questionImageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
 
             LinearLayout[] optionTiles = new LinearLayout[5];
             RadioButton[] optionRadios = new RadioButton[5];
@@ -2334,10 +2653,32 @@ public class EveTestPlayerFragment extends BaseFragment {
                 pageContent.addView(tile, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
             }
 
+            LinearLayout tutorBox = new LinearLayout(context);
+            tutorBox.setOrientation(LinearLayout.VERTICAL);
+            tutorBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+            tutorBox.setVisibility(View.GONE);
+            TextView tutorStatusTv = new TextView(context);
+            tutorStatusTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            tutorStatusTv.setTypeface(AndroidUtilities.bold());
+            tutorBox.addView(tutorStatusTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+            TextView tutorBodyTv = EveAnimatedEmojiHelper.createEmojiTextView(context);
+            tutorBodyTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+            tutorBodyTv.setLineSpacing(dp(3), 1f);
+            tutorBox.addView(tutorBodyTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+            ImageView tutorImageView = new ImageView(context);
+            tutorImageView.setAdjustViewBounds(true);
+            tutorImageView.setMaxHeight(dp(240));
+            tutorImageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            tutorImageView.setVisibility(View.GONE);
+            tutorImageView.setContentDescription("Explanation diagram (tap to zoom)");
+            tutorBox.addView(tutorImageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+            pageContent.addView(tutorBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 8));
+
             PageHolder holder = new PageHolder(
                     scrollView, timerIcon, perQuestionTimerView, topicView,
-                    bookmarkBtn, reportBtn, questionHeadingView,
-                    optionTiles, optionRadios, optionTexts);
+                    bookmarkBtn, reportBtn, questionHeadingView, questionImageView,
+                    optionTiles, optionRadios, optionTexts,
+                    tutorBox, tutorStatusTv, tutorBodyTv, tutorImageView);
 
             bookmarkBtn.setOnClickListener(v -> {
                 EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
@@ -2359,6 +2700,16 @@ public class EveTestPlayerFragment extends BaseFragment {
                         selectOptionForQuestion(bound.id, letter);
                     }
                 });
+                if (i < 4) {
+                    optionTiles[i].setOnLongClickListener(v -> {
+                        EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
+                        if (bound != null) {
+                            toggleEliminateOption(bound.id, letter, v);
+                            return true;
+                        }
+                        return false;
+                    });
+                }
             }
             return holder;
         }
@@ -2390,9 +2741,14 @@ public class EveTestPlayerFragment extends BaseFragment {
             final ImageView bookmarkBtn;
             final ImageView reportBtn;
             final TextView questionHeadingView;
+            final ImageView questionImageView;
             final LinearLayout[] optionTiles;
             final RadioButton[] optionRadios;
             final TextView[] optionTexts;
+            final LinearLayout tutorBox;
+            final TextView tutorStatusTv;
+            final TextView tutorBodyTv;
+            final ImageView tutorImageView;
 
             String boundQuestionId = "";
             int boundGlobalIdx = -1;
@@ -2405,9 +2761,14 @@ public class EveTestPlayerFragment extends BaseFragment {
                     ImageView bookmarkBtn,
                     ImageView reportBtn,
                     TextView questionHeadingView,
+                    ImageView questionImageView,
                     LinearLayout[] optionTiles,
                     RadioButton[] optionRadios,
-                    TextView[] optionTexts) {
+                    TextView[] optionTexts,
+                    LinearLayout tutorBox,
+                    TextView tutorStatusTv,
+                    TextView tutorBodyTv,
+                    ImageView tutorImageView) {
                 super(scrollView);
                 this.scrollView = scrollView;
                 this.timerIcon = timerIcon;
@@ -2416,9 +2777,14 @@ public class EveTestPlayerFragment extends BaseFragment {
                 this.bookmarkBtn = bookmarkBtn;
                 this.reportBtn = reportBtn;
                 this.questionHeadingView = questionHeadingView;
+                this.questionImageView = questionImageView;
                 this.optionTiles = optionTiles;
                 this.optionRadios = optionRadios;
                 this.optionTexts = optionTexts;
+                this.tutorBox = tutorBox;
+                this.tutorStatusTv = tutorStatusTv;
+                this.tutorBodyTv = tutorBodyTv;
+                this.tutorImageView = tutorImageView;
             }
 
             @Nullable
@@ -2475,6 +2841,7 @@ public class EveTestPlayerFragment extends BaseFragment {
 
                 questionHeadingView.setTextColor(black);
                 EveAnimatedEmojiHelper.bindText(questionHeadingView, "Q" + q.number + ". " + q.getQuestionText(preferHindi));
+                bindDiagramImage(EveTestPlayerFragment.this, questionImageView, q.imageUrl);
 
                 for (int i = 0; i < 4; i++) {
                     String letter = OPTION_LETTERS[i];
@@ -2521,20 +2888,70 @@ public class EveTestPlayerFragment extends BaseFragment {
                 bookmarkBtn.setContentDescription(LocaleController.getString(bookmarked ? R.string.EveBookmarked : R.string.EveBookmark));
 
                 String picked = selectedAnswers.get(q.id);
+                Set<String> elimSet = eliminatedOptions.get(q.id);
+                EveExamModels.TutorCheckResult tutorRes = tutorMode ? tutorResults.get(q.id) : null;
+                int redCol = Theme.getColor(Theme.key_color_red, rp);
                 int limit = omrFifthOptionEnabled && optionTiles.length > 4 ? 5 : 4;
                 for (int i = 0; i < limit; i++) {
                     String letter = OPTION_LETTERS_OMR[i];
                     boolean isPicked = letter.equalsIgnoreCase(picked);
+                    boolean isEliminated = i < 4 && !isPicked && elimSet != null && elimSet.contains(letter);
                     int activeCol = (i == 4) ? accent : selectionGreen;
-                    int fillColor = isPicked ? Theme.multAlpha(activeCol, 0.12f) : white;
-                    int strokeColor = isPicked ? activeCol : Theme.multAlpha(divider, 0.9f);
-                    int strokeWidth = isPicked ? Math.max(2, dp(1.8f)) : Math.max(1, dp(1f));
+                    boolean highlightCorrect = tutorRes != null && letter.equalsIgnoreCase(tutorRes.correctAnswer);
+                    boolean highlightWrong = tutorRes != null && isPicked && !tutorRes.isCorrect;
+                    if (highlightCorrect) {
+                        activeCol = selectionGreen;
+                    } else if (highlightWrong) {
+                        activeCol = redCol;
+                    }
+                    boolean tinted = isPicked || highlightCorrect;
+                    int fillColor = tinted ? Theme.multAlpha(activeCol, 0.12f) : white;
+                    int strokeColor = tinted ? activeCol : Theme.multAlpha(divider, 0.9f);
+                    int strokeWidth = tinted ? Math.max(2, dp(1.8f)) : Math.max(1, dp(1f));
                     optionTiles[i].setBackground(createRoundedBorderSelectorDrawable(
                             dp(12), fillColor, strokeColor, strokeWidth, selector));
 
                     optionRadios[i].setColor(grayText, activeCol);
                     optionRadios[i].setChecked(isPicked, animateRadio);
-                    optionTexts[i].setTextColor((i == 4 && !isPicked) ? grayText : black);
+                    optionTexts[i].setTextColor(highlightWrong ? redCol : (highlightCorrect ? selectionGreen : ((i == 4 && !isPicked) ? grayText : black)));
+                    int flags = optionTexts[i].getPaintFlags();
+                    if (isEliminated) {
+                        optionTexts[i].setPaintFlags(flags | Paint.STRIKE_THRU_TEXT_FLAG);
+                        optionTiles[i].setAlpha(0.45f);
+                    } else {
+                        optionTexts[i].setPaintFlags(flags & ~Paint.STRIKE_THRU_TEXT_FLAG);
+                        optionTiles[i].setAlpha(1.0f);
+                    }
+                }
+                if (tutorMode && tutorInFlight.contains(q.id)) {
+                    tutorBox.setVisibility(View.VISIBLE);
+                    tutorBox.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(accent, 0.10f)));
+                    tutorStatusTv.setTextColor(accent);
+                    tutorStatusTv.setText("Checking answer...");
+                    tutorBodyTv.setVisibility(View.GONE);
+                    tutorImageView.setVisibility(View.GONE);
+                } else if (tutorRes != null) {
+                    int tCol = tutorRes.isCorrect ? selectionGreen : redCol;
+                    tutorBox.setVisibility(View.VISIBLE);
+                    tutorBox.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(tCol, 0.10f)));
+                    tutorStatusTv.setTextColor(tCol);
+                    tutorStatusTv.setText(tutorRes.isCorrect
+                            ? "Correct! (" + tutorRes.correctAnswer + ")"
+                            : "Incorrect • Correct answer is " + tutorRes.correctAnswer);
+                    tutorBodyTv.setVisibility(View.VISIBLE);
+                    tutorBodyTv.setTextColor(black);
+                    if (tutorRes.explanationsLocked) {
+                        tutorBodyTv.setText("Detailed explanation is locked for free accounts. Upgrade to EVE Premium to unlock solutions.");
+                        tutorImageView.setVisibility(View.GONE);
+                    } else {
+                        String exp = tutorRes.getLocalizedExplanation(preferHindi);
+                        EveAnimatedEmojiHelper.bindText(tutorBodyTv, !exp.trim().isEmpty()
+                                ? exp
+                                : "No detailed explanation available for this question.");
+                        bindDiagramImage(EveTestPlayerFragment.this, tutorImageView, tutorRes.explanationImageUrl);
+                    }
+                } else {
+                    tutorBox.setVisibility(View.GONE);
                 }
             }
         }
