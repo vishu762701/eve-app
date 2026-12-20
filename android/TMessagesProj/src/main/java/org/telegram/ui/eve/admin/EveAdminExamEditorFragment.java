@@ -4204,7 +4204,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String wrongRaw = customNegVisible ? textOr(customNegInput, "0") : selectedNeg;
         String blankRaw = customBlankVisible ? textOr(customBlankInput, "0") : selectedBlank;
 
-        EveAdminModels.MarkingRules rules = EveAdminExamEditorHelper.buildMarkingRules(
+        EveAdminModels.MarkingRules rawRules = EveAdminExamEditorHelper.buildMarkingRules(
                 qCount,
                 textOr(totalMarksInput, String.valueOf(qCount)),
                 wrongRaw,
@@ -4213,10 +4213,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 blankRaw,
                 textOr(disqualifyPctInput, "10"),
                 textOr(extraMinutesInput, "0"));
-        if (!linkedOfficialName.isEmpty()) {
-            rules = rules.withOfficialCredentials(
-                    linkedOfficialName, linkedConductingBoard, true, linkedOfficialVerified);
-        }
+        final EveAdminModels.MarkingRules rules = !linkedOfficialName.isEmpty()
+                ? rawRules.withOfficialCredentials(
+                        linkedOfficialName, linkedConductingBoard, true, linkedOfficialVerified)
+                : rawRules;
 
         String category = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
         String syllabusUrl = textOr(syllabusUrlInput, "");
