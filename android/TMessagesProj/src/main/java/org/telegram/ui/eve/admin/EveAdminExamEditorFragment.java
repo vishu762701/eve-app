@@ -1045,6 +1045,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     public void applyExamPreset(@NonNull EveAdminModels.ExamPresetItem preset) {
         suppressDraftSave = true;
         suppressSuggestSearch = true;
+        suppressTimeSync = true;
         try {
             if (nameInput != null && TextUtils.isEmpty(EveAnimatedEmojiHelper.encode(nameInput.getText()).trim())) {
                 nameInput.setText(preset.name);
@@ -1076,6 +1077,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             }
 
             omrFifthOptionEnabled = mr.omrFifthOptionEnabled;
+            omrExtraMinutesValue = Math.max(0, Math.min(60, mr.extraMinutesForE));
+            baseTimeLimitMinutes = EveAdminExamEditorHelper.computeBaseTimeLimit(
+                    preset.timeLimitMinutes, omrExtraMinutesValue, omrFifthOptionEnabled);
             if (omrToggleCell != null) omrToggleCell.setChecked(omrFifthOptionEnabled);
             if (omrContainer != null) omrContainer.setVisibility(omrFifthOptionEnabled ? View.VISIBLE : View.GONE);
             if (isPresetValue(BLANK_PRESETS, mr.blankPenaltyText)) {
@@ -1091,7 +1095,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 disqualifyPctInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(mr.disqualifyBlankPct));
             }
             if (extraMinutesInput != null) {
-                extraMinutesInput.setText(String.valueOf(mr.extraMinutesForE));
+                extraMinutesInput.setText(String.valueOf(omrExtraMinutesValue));
             }
 
             selectedLanguage = preset.aiLanguage;
@@ -1139,9 +1143,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 applyCutoffsToInputs(preset.officialCutoffs, officialCutoffInputs, false);
             }
         } finally {
+            suppressTimeSync = false;
             suppressDraftSave = false;
             suppressSuggestSearch = false;
         }
+        updateOmrTimeBreakdownUi();
 
         Theme.ResourcesProvider rp = getResourceProvider();
         updateNegChipStyles(rp);
