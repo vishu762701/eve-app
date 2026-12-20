@@ -2,25 +2,48 @@
 
 Archived older mission summaries from `EVE_PROJECT_STATE.md` (preserving all SHAs and CI URLs).
 
+- **Pack 7B: Reported Questions Grouping, Push Outbox & Hub Cleanup** (`1e6bd8d3`, `9e187bfd`):
+  - Migration `0065_pack7b_reported_questions_inbox.sql`: `report_cycle_id`/dismiss fields, partial unique pending index on `(student_id, question_id)`, covering index, `notification_push_outbox` (reuses `student_notifications` from `0057`).
+  - Backend: `reportNotifications.ts`, `fcmPush.ts` (`sendSingleFcmPush` + conditional `UNREGISTERED` token clear), `reports.ts`, `eveMcpService.ts`, `index.ts`, `pack7b_reported_questions_inbox.test.mjs`.
+  - Android: rebuilt `EveAdminFlaggedReportsFragment` (`Pending|Fixed|Dismissed`), 3-reason dismiss picker in `EveAdminFlaggedQuestionFixFragment`, removed duplicate Hub revenue block.
+- **Pack 7A: Health, Hub Cleanup, Append-Only Recent Actions & CSV Hardening** (`efb417ca`..`9980391f`, CI [50445257584](https://github.com/vishu762701/eve-app/actions/runs/50445257584)):
+  - Migration `0064`: composite `(timestamp DESC, id DESC)` index + append-only `BEFORE UPDATE`/`DELETE` triggers on `admin_audit_log`.
+  - `monitoring.ts` + `fcmPush.ts`: 7 parallel checks (`worker`, `database`, `firebase_auth`, `media_vault`, `mcp`, `fcm`, `billing_cron`), `5s` timeout, `45s` cache.
+  - `reports.ts` + `telegramMiniApp.ts` + `miniapp/script.ts`: removed `DELETE` audit routes, locked `POST` (`403`), composite cursor, category filter, inline phone masking.
+  - `adminDashboard.ts`: Owner-only `type=students` CSV, `Masked Phone`, leading-whitespace formula neutralization.
+  - Android: `EveAdminSystemHealthFragment`, `EveAdminInsightsAndSystemFragment`, `EveAdminAuditLogFragment` (Recent Actions).
+- **Pack 6C: Admin Premium UI, Play Billing 8.0.0, My Premium & Expiry Cron** (`881d4234`..`b534fd9d`, CI [50439749379](https://github.com/vishu762701/eve-app/actions/runs/50439749379)):
+  - Backend cron: `premiumExpiryCron.ts` (`7D`/`1D`/`EXPIRED`), `index.ts` `scheduled()`, `wrangler.toml` `"30 3 * * *"`, `pack6c_expiry_cron.test.mjs`.
+  - Android Admin & Student: Hub (`/summary`, inline IST chart), Plans, Gates, Coupons, Config, cursor-paginated Users & Payments, `EvePlayBillingClient` (`billing:8.0.0`), `EveMyPremiumFragment`, `EveBackendClient.java` (`rawErrorBody`).
+- **Pack 6B: Premium Commercial Engine (Backend)** (`821d3fce`, CI [50435003145](https://github.com/vishu762701/eve-app/actions/runs/50435003145)):
+  - Migrations `0062` & `0063`: `premium_coupons`, `premium_coupon_redemptions`, `premium_gates` (`'default'`), `premium_expiry_notifications`.
+  - `premiumCoupons.ts`, `premiumSettlement.ts`, `premiumGates.ts`, `adminPremiumCatalog.ts`, `adminPremium.ts`, `premium.ts`, `pack6b_commercial_engine.test.mjs` (`545/545` backend tests).
+- **Pack 6A: Premium Security & Money Core (Backend)** (`f2e923a4`):
+  - Migrations `0060` & `0061`: `premium_plans`, `premium_entitlement_grants` (`GLOBAL`/`EXAM`), `premium_settlements`, `premium_payment_events`.
+  - `premiumAccess.ts`, `premiumSettlement.ts`, `playBillingProvider.ts`, `/api/premium/play/rtdn`, `pack6a_premium_core.test.mjs`.
+- **Pack 5B: Exam Detail De-Bloat, Resolved Difficulty, Inherited DP, Scoped Insights & Clean Review Queue** (`80d961c7`..`5db6d5b9`):
+  - Backend (`0059`, `difficultyEngine.ts`, `avatarInheritance.ts`, `analyticsScope.ts`), Android Admin (`EveAdminExamDetail*TabHelper`, `EvePack5BTest`).
+- **Pack 5A: Exams Directory, Full-Parity Exam Editor, Central Scoring & OMR 5th-Option** (`5db8d473`..`283cdf82`):
+  - Backend (`0058`, `examScoring.ts`, `examPresets.ts`, `adminExamPresets.ts`), Android (`EveAdminExamsFragment`, `Editor`, `Helper`, `Player`, `Result`, `Leaderboard`).
+- **Pack 4: Students Directory, Live Presence, Bulk Engine & Student 360** (`940cb895`..`0a433b1e`):
+  - Backend (`0057`, `adminUsers.ts`, `adminUsersBulk.ts`), Android (`EvePresenceManager`, `EveAdminStudentsFragment`, `Detail`, `AuditLog`).
+- **Pack 3: Banners, Promotions & Festival Wishes Engine** (`6d09306f`..`0873dea9`):
+  - Backend (`0056`, `banners.ts`, `sync.ts`), Android (`EveAdminBannersFragment`, `Editor`, `Crop`, `EveBannerCardRenderer`, `Carousel`, `PopupController`).
+- **Pack 2 & 2.1: Announcements/Quizzes, Leaderboard & Admin Roles** (`0055_pack2_announcements_leaderboard_roles.sql`).
+- **Pack 1: Admin Entry, Dashboard & Global Maintenance Hardening** (`352ccd55`..`586e543e`, CI [50122222384](https://github.com/vishu762701/eve-app/actions/runs/50122222384)):
+  - `EveHiddenAdminPortalFragment`, 4-row Config Hub, `/api/app-config` `no-store`, maintenance route allowlist, active test protection.
 - **Admin Dashboard & Exam Detail Cleanup** (prior `main` batch):
   - Backend (`adminDashboard.ts`): removed retired autopilot/cron fields from dashboard & export, added `officialSyllabusUrl`/`syllabusHash`/`syllabusCheckedAt`, `pendingReviewTests`, and `appStatus`.
-  - Control Center: dropped 2x2 KPI grid (`1010`), dead IDs, and redundant `loadLiveAppConfig()`; wired `pendingReviewTests`, `appStatus`, and direct search test routing.
-  - Exam Detail: removed autopilot remnants, collapsed 4-row Readiness to `ID_SETUP_READINESS`, trimmed `TAB_SYLLABUS` & PDF sheet, and enforced per-tab lazy loading.
+  - Control Center & Exam Detail: dropped 2x2 KPI grid (`1010`), wired `pendingReviewTests` & `appStatus`, collapsed 4-row Readiness to `ID_SETUP_READINESS`, trimmed `TAB_SYLLABUS`.
 - **Mission 2: Admin Exam Detail Reorganisation** (`b607ec08`..`b8ccd6ec`, fixed forward on `main`):
   - `EveAdminGeneratedTestsReviewFragment`: added `scopedExamId`/`scopedExamName` filtering (`filterTestsForExamScope`, `filterFailuresForExamScope`).
-  - `EveAdminExamDetailFragment`: 3 leaf tabs (`Tests` | `Syllabus` | `Settings`), top header + Status row with hide confirmation, Draft sub-exam badge, Telegram Readiness/Health cells, RBAC gating.
-  - Tests: updated `EveAdminPart2OverhaulTest`, `EveAdminChromeT7Test`, `EveAdminRbacHardeningTest`, `EveAdminLeaderboardThemeTest` (Settings tab + permissions + scope).
-  - Fixes: `ff106c46` (`49978619866`) `EveAdminExamDetailFragment.java:1694` (dupe switch); `b8ccd6ec` (`49979402821`) `EveAdminLeaderboardThemeTest.java:381`.
+  - `EveAdminExamDetailFragment`: 3 leaf tabs (`Tests` | `Syllabus` | `Settings`), top header + Status row, Draft badge, Readiness/Health cells, RBAC gating.
+  - Tests & Fixes: `ff106c46` (`49978619866`) `EveAdminExamDetailFragment.java:1694`; `b8ccd6ec` (`49979402821`) `EveAdminLeaderboardThemeTest.java:381`.
 - **Mission 1: Exam Visibility & Admin Exams Overhaul** (`e1234496`..`ec11312f`, CI [49970702774](https://github.com/vishu762701/eve-app/actions/runs/49970702774)):
-  - Backend: enforce non-staff visibility across exam/test/sync/attempts routes, fix `resolvePublishStatus("archived")`, fix `purgeEdgeCache` prefixes, add `exam_visibility.test.mjs`.
-  - Android Student & Admin: hide hidden/archived/draft & hidden-parent exams in catalog; 3 tabs (Live/Hidden/Archived), sub-exam parent labels, typed-name delete, bulk status report.
-  - Build Fix: SHA `4c2025c5` (CI `49964651287`) failed at `EveAdminChromeT7Test.java:632` (`moreMenuItem` null without `simpleActionBar`); fixed via `sabField.set(dirFrag, ...)` (`ec11312f`).
+  - Backend & Android visibility filtering, Live/Hidden/Archived tabs, typed-name delete; fix `4c2025c5` (`49964651287`) at `EveAdminChromeT7Test.java:632` -> `ec11312f`.
 - **Phase 3: Repo, Mini App & Deploy Workflow Cleanup** (prior `main` commit):
-  - Cleaned `.github/workflows/deploy-worker.yml` (removed retired external LLM secret syncs while keeping active Telegram/Webhook/Auth/MCP/D1 secrets).
-  - Cleaned `backend/src/miniapp/script.ts` (removed retired AI generate button, Gemini config selectors, and Gemini usage counters; kept Maintenance, Exam Prompt Studio, Bank Assemble, Review).
-  - Removed retired `generate-now` / `jobs/*/retry` rate-limiter branch in `backend/src/middleware/rateLimiter.ts` + updated `backend/test/part1_part2.test.mjs`; pruned stale `docs/` clutter.
+  - Cleaned `.github/workflows/deploy-worker.yml`, `backend/src/miniapp/script.ts`, `backend/src/middleware/rateLimiter.ts`, `backend/test/part1_part2.test.mjs`, and `docs/`.
 - **Phase 2: Android Admin AI/Autopilot/Usage Cleanup** (`90923d16`..`1e284a69`, CI [49567400492](https://github.com/vishu762701/eve-app/actions/runs/49567400492)):
-  - Deleted `EveAdminApiUsageFragment.java` and `EveAdminExamDiscoverFragment.java`; synced `PORT_MANIFEST.json`.
-  - Removed `TAB_AUTOPILOT`, auto-gen schedules, `AiFactorySubFragment`, AI probe/reformat/regenerate/topic auto-gen callers across Android Admin fragments, repos, and unit tests.
+  - Deleted `EveAdminApiUsageFragment.java` and `EveAdminExamDiscoverFragment.java`; synced `PORT_MANIFEST.json`; removed `TAB_AUTOPILOT` & legacy AI auto-gen callers.
 - **Phase 1: Backend Server-Side AI & Cron Retirement** (`9d902ac7`, CI [49548584448](https://github.com/vishu762701/eve-app/actions/runs/49548584448)):
-  - Removed `*/5 * * * *` cron trigger, external LLM HTTP clients, and AI env keys; preserved validation/dedupe helpers, D1 schema, `/mcp` + `/oauth/*`, and `410 Gone` stubs for legacy AI endpoints.
+  - Removed `*/5 * * * *` cron trigger, external LLM HTTP clients, and AI env keys; kept D1 schema, `/mcp` + `/oauth/*`, and `410 Gone` stubs.
