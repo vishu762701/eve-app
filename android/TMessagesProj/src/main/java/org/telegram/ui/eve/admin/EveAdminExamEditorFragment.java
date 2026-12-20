@@ -69,7 +69,6 @@ import java.util.Map;
  * Full-screen Telegram-native Exam & Sub-Exam Editor (Pack 5A Full Parity).
  * Supports Create Exam, Edit Exam, Create Sub-Exam (inheriting all parent defaults),
  * and Clone Exam with:
- * - Searchable Server-Driven India & Rajasthan Presets & 1-Tap Atomic Bundles
  * - Inline DP / Telegram Emoji Avatar picker (works during both Create and Edit)
  * - Exact Rational Marking + OMR 5th-Option Engine (omr_fifth_option_*) & Live Simulator
  * - Collapsible Sections Builder (optional), Syllabus PDF/URL/Outline, Optional Target Exam Date
@@ -93,8 +92,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private static final int MAX_SYLLABUS_PDF_BYTES = 18 * 1024 * 1024;
     private static final int MAX_AI_PDF_BYTES = 5 * 1024 * 1024;
 
-    private static final int ID_PRESETS_CARD = 100;
-    private static final int ID_BROWSE_PRESETS = 105;
     private static final int ID_CLEAR_BUNDLE = 106;
     private static final int ID_IDENTITY_CARD = 101;
     private static final int ID_PICK_AVATAR = 102;
@@ -193,13 +190,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Nullable private EveAdminUiChrome.DoneButtonHandle doneButton;
     @Nullable private EveTelegramAvatarPicker avatarPicker;
 
-    // Presets (Server-driven)
-    private List<EveAdminModels.ExamPresetItem> serverPresets = new ArrayList<>();
-    @Nullable private LinearLayout presetsCard;
-    @Nullable private LinearLayout presetsChipRow;
-    @Nullable private TextView presetsHeaderView;
-    @Nullable private EveAdminModels.ExamPresetItem appliedPreset;
-    private String selectedPresetSlug = "";
     private final List<EveAdminModels.PresetSubExamBlueprint> activeBundleSubExams = new ArrayList<>();
     private boolean aiLookupInFlight = false;
     @Nullable private AlertDialog aiProgressDialog;
@@ -739,40 +729,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         return chrome.rootView;
     }
 
-    private void loadCachedPresetsAndRefresh() {
-        try {
-            List<EveAdminModels.ExamPresetItem> cached = repo.exams.getCachedExamPresets();
-            if (cached != null && !cached.isEmpty()) {
-                serverPresets = new ArrayList<>(cached);
-                rebuildPresetChips();
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            if (!EveAdminConfig.isAdminAvailable()) return;
-            EveAdminRepository.ResultCallback<List<EveAdminModels.ExamPresetItem>> cb =
-                    new EveAdminRepository.ResultCallback<List<EveAdminModels.ExamPresetItem>>() {
-                        @Override
-                        public void onSuccess(List<EveAdminModels.ExamPresetItem> items) {
-                            if (destroyed || items == null) return;
-                            serverPresets = new ArrayList<>(items);
-                            rebuildPresetChips();
-                            updateList();
-                        }
-
-                        @Override
-                        public void onError(String message, int httpStatus) {
-                            // Keep cached presets silently if offline
-                        }
-                    };
-            repo.runWithAdminToken(cb, token -> {
-                List<EveAdminModels.ExamPresetItem> fetched = repo.exams.fetchExamPresets(token, null, null);
-                repo.postSuccess(cb, fetched);
-            });
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void handlePickedAvatar(
             @NonNull byte[] imageBytes,
             @NonNull String mimeType,
@@ -945,75 +901,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         super.onFragmentDestroy();
     }
 
-    private void buildPresetsCard(Context context, Theme.ResourcesProvider rp) {
-        presetsCard = new LinearLayout(context);
-        presetsCard.setOrientation(LinearLayout.VERTICAL);
-        presetsCard.setPadding(dp(16), dp(12), dp(16), dp(12));
-
-        presetsHeaderView = new TextView(context);
-        presetsHeaderView.setText("Server Exam Presets & Bundles (Rajasthan + India)");
-        presetsHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        presetsHeaderView.setTypeface(AndroidUtilities.bold());
-        presetsCard.addView(presetsHeaderView, LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-        HorizontalScrollView scroll = new HorizontalScrollView(context);
-        scroll.setHorizontalScrollBarEnabled(false);
-        presetsChipRow = new LinearLayout(context);
-        presetsChipRow.setOrientation(LinearLayout.HORIZONTAL);
-        scroll.addView(presetsChipRow);
-        presetsCard.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        presetsCard.addView(buildAiLookupBar(context, rp, null), LayoutHelper.createLinear(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 10, 0, 0));
-        rebuildPresetChips();
-    }
-
-    private void rebuildPresetChips() {
-        if (presetsChipRow == null) return;
-        Context context = presetsChipRow.getContext();
-        Theme.ResourcesProvider rp = getResourceProvider();
-        presetsChipRow.removeAllViews();
-        if (serverPresets.isEmpty()) {
-            TextView loadingChip = new TextView(context);
-            loadingChip.setText("Tap 'Browse Presets & Bundles' below to load Rajasthan + India templates");
-            loadingChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            loadingChip.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp));
-            presetsChipRow.addView(loadingChip);
-            return;
-        }
-        int limit = Math.min(8, serverPresets.size());
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int gray = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int orange = Theme.getColor(Theme.key_color_orange, rp);
-        for (int i = 0; i < limit; i++) {
-            final EveAdminModels.ExamPresetItem preset = serverPresets.get(i);
-            TextView chip = new TextView(context);
-            StringBuilder label = new StringBuilder();
-            if (!preset.avatarEmoji.isEmpty()) label.append(preset.avatarEmoji).append(" ");
-            label.append(preset.name);
-            if (preset.isBundle) label.append(" [Bundle]");
-            if (preset.isStale) label.append(" \u2022 Stale");
-            chip.setText(label.toString());
-            chip.setSingleLine(true);
-            chip.setMaxLines(1);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            chip.setTypeface(AndroidUtilities.bold());
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(13), dp(8), dp(13), dp(8));
-            boolean active = preset.slug.equals(selectedPresetSlug);
-            chip.setTextColor(active ? accent : (preset.isStale ? orange : black));
-            chip.setBackground(Theme.createRoundRectDrawable(
-                    dp(8), active ? Theme.multAlpha(accent, 0.16f) : gray));
-            chip.setOnClickListener(v -> applyExamPreset(preset));
-            presetsChipRow.addView(chip, LayoutHelper.createLinear(
-                    LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, i == limit - 1 ? 0 : 8, 0));
-        }
-    }
-
     public void applyExamPreset(@NonNull EveAdminModels.ExamPresetItem preset) {
-        appliedPreset = preset;
-        selectedPresetSlug = preset.slug;
         suppressDraftSave = true;
         suppressSuggestSearch = true;
         try {
@@ -1115,7 +1003,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
 
         Theme.ResourcesProvider rp = getResourceProvider();
-        rebuildPresetChips();
         updateNegChipStyles(rp);
         updateBlankChipStyles(rp);
         clearCutoffErrors();
@@ -1132,113 +1019,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             }
             BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
         }
-    }
-
-    private LinearLayout buildAiLookupBar(Context context, Theme.ResourcesProvider rp, @Nullable Runnable dismissHostDialog) {
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
-        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int blueHeader = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
-
-        LinearLayout box = new LinearLayout(context);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(12), dp(10), dp(12), dp(10));
-        box.setBackground(Theme.createRoundRectDrawable(dp(12), grayBg));
-
-        TextView title = new TextView(context);
-        title.setText("\u2728 AI Exam Lookup (Official Search / URL / PDF)");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        title.setTypeface(AndroidUtilities.bold());
-        title.setTextColor(blueHeader);
-        box.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
-
-        EditTextBoldCursor aiEt = new EditTextBoldCursor(context);
-        aiEt.setHint("Exam name (e.g. RPSC 2nd Grade) or official https:// URL");
-        aiEt.setSingleLine(true);
-        aiEt.setMaxLines(1);
-        aiEt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-        aiEt.setTextColor(black);
-        aiEt.setHintTextColor(gray);
-        aiEt.setCursorColor(accent);
-        aiEt.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.getColor(Theme.key_windowBackgroundWhite, rp)));
-        aiEt.setPadding(dp(10), dp(8), dp(10), dp(8));
-        box.addView(aiEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-        HorizontalScrollView actionsScroll = new HorizontalScrollView(context);
-        actionsScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout btnRow = new LinearLayout(context);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView searchBtn = createAiActionChip(context, "Search with AI", accent, Theme.multAlpha(accent, 0.14f));
-        searchBtn.setOnClickListener(v -> {
-            String q = aiEt.getText() != null ? aiEt.getText().toString().trim() : "";
-            if (q.length() < 2) {
-                if (BulletinFactory.canShowBulletin(this)) {
-                    BulletinFactory.of(this).createErrorBulletin("Type an exam name (min 2 chars) to search with AI.").show();
-                }
-                return;
-            }
-            if (dismissHostDialog != null) dismissHostDialog.run();
-            JSONObject payload = new JSONObject();
-            try {
-                payload.put("mode", "search");
-                payload.put("query", q);
-            } catch (Exception ignored) {
-            }
-            runAiExamLookup(payload, "Searching official sources for \"" + q + "\"...");
-        });
-        btnRow.addView(searchBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
-
-        TextView urlBtn = createAiActionChip(context, "Extract from URL", black, Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        urlBtn.setOnClickListener(v -> {
-            String u = aiEt.getText() != null ? aiEt.getText().toString().trim() : "";
-            if (!u.toLowerCase(Locale.US).startsWith("https://")) {
-                if (BulletinFactory.canShowBulletin(this)) {
-                    BulletinFactory.of(this).createErrorBulletin("Paste an official https:// (.gov.in / .nic.in / board) URL.").show();
-                }
-                return;
-            }
-            if (dismissHostDialog != null) dismissHostDialog.run();
-            JSONObject payload = new JSONObject();
-            try {
-                payload.put("mode", "url");
-                payload.put("officialUrl", u);
-            } catch (Exception ignored) {
-            }
-            runAiExamLookup(payload, "Extracting pattern from official URL...");
-        });
-        btnRow.addView(urlBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
-
-        TextView pdfBtn = createAiActionChip(context, "Extract from PDF", black, Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        pdfBtn.setOnClickListener(v -> {
-            if (dismissHostDialog != null) dismissHostDialog.run();
-            launchAiPdfPicker();
-        });
-        btnRow.addView(pdfBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-        actionsScroll.addView(btnRow);
-        box.addView(actionsScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        TextView hint = new TextView(context);
-        hint.setText("Review before applying \u00b7 Never auto-saves \u00b7 Zero cutoffs \u00b7 Option E stays OFF");
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
-        hint.setTextColor(gray);
-        box.addView(hint, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
-        return box;
-    }
-
-    private TextView createAiActionChip(Context context, String label, int textColor, int bgColor) {
-        TextView chip = new TextView(context);
-        chip.setText(label);
-        chip.setSingleLine(true);
-        chip.setMaxLines(1);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        chip.setTypeface(AndroidUtilities.bold());
-        chip.setTextColor(textColor);
-        chip.setPadding(dp(11), dp(7), dp(11), dp(7));
-        chip.setBackground(Theme.createRoundRectDrawable(dp(8), bgColor));
-        return chip;
     }
 
     private void launchAiPdfPicker() {
@@ -1525,8 +1305,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     public void applyAiExamLookup(@NonNull EveAdminModels.AiExamLookupResult result) {
-        appliedPreset = null;
-        selectedPresetSlug = "";
         suppressDraftSave = true;
         suppressSuggestSearch = true;
         try {
@@ -1599,7 +1377,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
 
         Theme.ResourcesProvider rp = getResourceProvider();
-        rebuildPresetChips();
         updateNegChipStyles(rp);
         updateBlankChipStyles(rp);
         clearCutoffErrors();
@@ -2161,8 +1938,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     public void applyExamSuggestion(@NonNull EveAdminModels.AiExamSuggestionItem item) {
         cancelPendingSuggest();
         hideSuggestionsUi();
-        appliedPreset = null;
-        selectedPresetSlug = "";
 
         suppressSuggestSearch = true;
         suppressDraftSave = true;
@@ -2904,7 +2679,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         for (OutlineTextContainerView o : officialCutoffOutlines.values()) if (o != null) o.updateColor();
 
         int blueHeader = Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp);
-        if (presetsHeaderView != null) presetsHeaderView.setTextColor(blueHeader);
         if (nameInput != null) {
             nameInput.setBackground(null);
             EditTextBoldCursor innerName = nameInput.getEditText();
@@ -2936,7 +2710,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (blankLabelView != null) blankLabelView.setTextColor(blueHeader);
         if (cutoffSanityHintView != null) cutoffSanityHintView.setTextColor(Theme.getColor(Theme.key_color_orange, rp));
 
-        rebuildPresetChips();
         updateNegChipStyles(rp);
         updateBlankChipStyles(rp);
         updateLiveSummaryColors(rp);
@@ -3181,13 +2954,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null || saving) return;
-        if (item.id == ID_BROWSE_PRESETS) {
-            openSearchablePresetsDialog();
-        } else if (item.id == ID_CLEAR_BUNDLE) {
+        if (item.id == ID_CLEAR_BUNDLE) {
             activeBundleSubExams.clear();
-            appliedPreset = null;
-            selectedPresetSlug = "";
-            rebuildPresetChips();
             updateList();
         } else if (item.id == ID_PICK_AVATAR) {
             openAvatarPicker();
@@ -3244,214 +3012,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }
-    }
-
-    private void openSearchablePresetsDialog() {
-        Activity act = getParentActivity();
-        if (act == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(8), dp(16), dp(4));
-
-        EditTextBoldCursor searchEt = new EditTextBoldCursor(act);
-        searchEt.setHint("Search RAS, REET, Patwari, SSC, UPSC, NEET...");
-        searchEt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
-        searchEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        searchEt.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));
-        searchEt.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
-        searchEt.setPadding(dp(12), dp(10), dp(12), dp(10));
-        root.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-        AlertDialog[] dialogRef = new AlertDialog[1];
-        root.addView(buildAiLookupBar(act, rp, () -> {
-            if (dialogRef[0] != null && dialogRef[0].isShowing()) {
-                dialogRef[0].dismiss();
-            }
-        }), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-        final String[] regionFilter = new String[] { "all" };
-        LinearLayout filterRow = new LinearLayout(act);
-        filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        final TextView[] regChips = new TextView[3];
-        final String[] regKeys = new String[] { "all", "rajasthan", "india" };
-        final String[] regLabels = new String[] { "All", "Rajasthan", "All India" };
-        root.addView(filterRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-
-        android.widget.ScrollView listScroll = new android.widget.ScrollView(act);
-        LinearLayout itemsContainer = new LinearLayout(act);
-        itemsContainer.setOrientation(LinearLayout.VERTICAL);
-        listScroll.addView(itemsContainer);
-        root.addView(listScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, dp(320)));
-
-        AlertDialog dialog = new AlertDialog.Builder(act, rp)
-                .setTitle("Exam Presets & 1-Tap Bundles")
-                .setView(root)
-                .setNegativeButton("Close", null)
-                .create();
-        dialogRef[0] = dialog;
-
-        Runnable render = () -> {
-            itemsContainer.removeAllViews();
-            String q = searchEt.getText() != null ? searchEt.getText().toString().trim().toLowerCase(Locale.US) : "";
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
-            int orange = Theme.getColor(Theme.key_color_orange, rp);
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-
-            int shown = 0;
-            for (EveAdminModels.ExamPresetItem p : serverPresets) {
-                if (!"all".equals(regionFilter[0]) && !regionFilter[0].equalsIgnoreCase(p.region)) continue;
-                if (!q.isEmpty()
-                        && !p.name.toLowerCase(Locale.US).contains(q)
-                        && !p.category.toLowerCase(Locale.US).contains(q)
-                        && !p.slug.toLowerCase(Locale.US).contains(q)) {
-                    continue;
-                }
-                shown++;
-                LinearLayout row = new LinearLayout(act);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(10), dp(10), dp(10), dp(10));
-                row.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
-
-                TextView t1 = new TextView(act);
-                t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-                t1.setTypeface(AndroidUtilities.bold());
-                t1.setTextColor(black);
-                t1.setText((p.avatarEmoji.isEmpty() ? "" : p.avatarEmoji + " ")
-                        + p.name
-                        + (p.isBundle ? "  [Bundle \u00b7 " + p.bundleSubExams.size() + " papers]" : ""));
-                row.addView(t1);
-
-                TextView t2 = new TextView(act);
-                t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-                t2.setTextColor(gray);
-                t2.setText(p.markingRules.formatSimulatorSummary() + " \u00b7 " + p.timeLimitMinutes + "m");
-                row.addView(t2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 2));
-
-                TextView t3 = new TextView(act);
-                t3.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-                t3.setTextColor(p.isStale ? orange : accent);
-                String verifiedText = p.verifiedOn.isEmpty() ? "Unverified date" : ("Verified " + p.verifiedOn);
-                t3.setText((p.isStale ? "\u26a0 Stale (>12m) \u00b7 " : "\u2713 ")
-                        + verifiedText
-                        + (p.officialSourceUrl.isEmpty() ? "" : " \u00b7 " + p.officialSourceUrl));
-                row.addView(t3);
-
-                row.setOnClickListener(v -> {
-                    dialog.dismiss();
-                    applyExamPreset(p);
-                });
-                row.setOnLongClickListener(v -> {
-                    openEditPresetMetadataDialog(p, () -> {
-                        dialog.dismiss();
-                        loadCachedPresetsAndRefresh();
-                    });
-                    return true;
-                });
-                itemsContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-            }
-            if (shown == 0) {
-                TextView empty = new TextView(act);
-                empty.setText(serverPresets.isEmpty()
-                        ? "Fetching presets from server... Check internet/admin login."
-                        : "No presets match your filter.");
-                empty.setTextColor(gray);
-                empty.setPadding(dp(8), dp(24), dp(8), dp(24));
-                empty.setGravity(Gravity.CENTER);
-                itemsContainer.addView(empty);
-            }
-        };
-
-        Runnable styleFilterChips = () -> {
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-            for (int i = 0; i < regChips.length; i++) {
-                TextView chip = regChips[i];
-                if (chip == null) continue;
-                boolean active = regKeys[i].equals(regionFilter[0]);
-                chip.setTextColor(active ? accent : black);
-                chip.setBackground(Theme.createRoundRectDrawable(dp(8), active ? Theme.multAlpha(accent, 0.16f) : grayBg));
-            }
-        };
-
-        for (int i = 0; i < regKeys.length; i++) {
-            final int idx = i;
-            TextView chip = createChipView(act, regLabels[i]);
-            chip.setOnClickListener(v -> {
-                regionFilter[0] = regKeys[idx];
-                styleFilterChips.run();
-                render.run();
-            });
-            regChips[i] = chip;
-            filterRow.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
-        }
-        styleFilterChips.run();
-        searchEt.addTextChangedListener(clearErrorWatcher(render));
-        render.run();
-        dialog.show();
-    }
-
-    private void openEditPresetMetadataDialog(@NonNull EveAdminModels.ExamPresetItem preset, @NonNull Runnable onDone) {
-        Activity act = getParentActivity();
-        if (act == null) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), dp(4));
-
-        EditTextBoldCursor urlEt = new EditTextBoldCursor(act);
-        urlEt.setHint("Official Source URL (https://...)");
-        urlEt.setText(preset.officialSourceUrl);
-        urlEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        box.addView(urlEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        EditTextBoldCursor dateEt = new EditTextBoldCursor(act);
-        dateEt.setHint("Verified On (YYYY-MM-DD)");
-        dateEt.setText(preset.verifiedOn);
-        dateEt.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        box.addView(dateEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        new AlertDialog.Builder(act, rp)
-                .setTitle("Verify Preset: " + preset.name)
-                .setView(box)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (d, w) -> {
-                    String nextUrl = urlEt.getText() != null ? urlEt.getText().toString().trim() : "";
-                    String nextDate = dateEt.getText() != null ? dateEt.getText().toString().trim() : "";
-                    EveAdminRepository.ResultCallback<EveAdminModels.ExamPresetItem> cb =
-                            new EveAdminRepository.ResultCallback<EveAdminModels.ExamPresetItem>() {
-                                @Override
-                                public void onSuccess(EveAdminModels.ExamPresetItem updated) {
-                                    if (destroyed) return;
-                                    onDone.run();
-                                    if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                                        BulletinFactory.of(EveAdminExamEditorFragment.this)
-                                                .createSimpleBulletin(R.raw.contact_check, "Preset metadata updated").show();
-                                    }
-                                }
-
-                                @Override
-                                public void onError(String message, int httpStatus) {
-                                    if (!destroyed && BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                                        BulletinFactory.of(EveAdminExamEditorFragment.this)
-                                                .createErrorBulletin(message != null ? message : "Failed to update preset").show();
-                                    }
-                                }
-                            };
-                    repo.runWithAdminToken(cb, token -> {
-                        JSONObject p = new JSONObject();
-                        try {
-                            p.put("officialSourceUrl", nextUrl);
-                            p.put("verifiedOn", nextDate);
-                        } catch (org.json.JSONException ignored) {
-                        }
-                        EveAdminModels.ExamPresetItem updated = repo.exams.saveExamPreset(token, preset.id, p);
-                        repo.postSuccess(cb, updated);
-                    });
-                })
-                .show();
     }
 
     private void openSectionEditorDialog(int editIndex) {
