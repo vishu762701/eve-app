@@ -359,7 +359,7 @@ public class EveStudentExamExecutionTest {
         // 3. ExamSummary cutoffs & syllabus parsing + Cutoff badge evaluation
         JSONArray cutCatalog = new JSONArray("[{"
                 + "\"id\":\"ex-cut\",\"examName\":\"UPSC Prelims\",\"publishMode\":\"live\","
-                + "\"syllabusUrl\":\"/api/exams/ex-cut/syllabus\",\"syllabusFileName\":\"upsc.pdf\","
+                + "\"syllabusUrl\":\"/api/exams/ex-cut/syllabus?k=tg%3A101%3ABQAC_upsc&v=1700000000000\",\"syllabusFileName\":\"upsc.pdf\","
                 + "\"cutoffs\":{\"General\":105,\"OBC\":98.5,\"SC\":88,\"ST\":82,\"EWS\":100}"
                 + "}]");
         List<EveExamModels.ExamSummary> parsedCatalog = EveExamRepository.parseExamCatalog(cutCatalog, null);

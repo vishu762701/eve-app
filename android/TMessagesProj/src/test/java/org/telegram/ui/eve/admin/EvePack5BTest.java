@@ -55,7 +55,9 @@ import java.util.Set;
                 EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
                 EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
                 EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
+                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
         }
 )
 public class EvePack5BTest {

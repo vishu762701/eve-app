@@ -694,7 +694,7 @@ public class EveAdminRbacHardeningTest {
 
         EveAdminModels.AdminExamItem leaf = new EveAdminModels.AdminExamItem(
                 "ex-leaf", "SSC CGL Tier 1", "SSC", 60, 100, "Test 1", "0.5", "live", "", "",
-                "cgl.pdf", "/api/exams/ex-leaf/syllabus", "");
+                "cgl.pdf", "/api/exams/ex-leaf/syllabus?k=tg%3A101%3ABQAC_cgl&v=1700000000000", "");
         EveAdminModels.AdminGeneratedTestItem pendingTest = new EveAdminModels.AdminGeneratedTestItem(
                 "gt-p1", "ex-leaf", "SSC CGL Tier 1", "Test 1", "Mock 1", "draft", 100, 1000L, "");
         EveAdminModels.AdminGeneratedTestItem otherPendingTest = new EveAdminModels.AdminGeneratedTestItem(

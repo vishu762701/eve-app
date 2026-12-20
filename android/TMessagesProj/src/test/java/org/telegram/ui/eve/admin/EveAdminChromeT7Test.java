@@ -719,7 +719,7 @@ public class EveAdminChromeT7Test {
                 "parent-1", "1st Grade", "Teaching", 180, 150, "Test 1", "1/3", "live", "");
         EveAdminModels.AdminExamItem subExam = new EveAdminModels.AdminExamItem(
                 "sub-1", "English", "Teaching", 180, 150, "Test 1", "1/3", "live", "", "parent-1",
-                "english.pdf", "/api/exams/sub-1/syllabus", "");
+                "english.pdf", "/api/exams/sub-1/syllabus?k=tg%3A101%3ABQAC_eng&v=1700000000000", "");
         EveAdminModels.AdminExamItem draftSubExam = new EveAdminModels.AdminExamItem(
                 "sub-draft", "Hindi Draft", "Teaching", 180, 150, "Test 1", "1/3", "draft", "", "parent-1",
                 "", "", "");

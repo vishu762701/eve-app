@@ -737,6 +737,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private void fillTabItems(int tabFilter, ArrayList<UItem> items, UniversalAdapter adapter) {
+        items.add(UItem.asSpace(dp(8)));
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
