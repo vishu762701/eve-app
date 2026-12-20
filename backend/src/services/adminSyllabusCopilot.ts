@@ -1374,3 +1374,100 @@ export async function applySyllabusTopicsUpsert(
     syllabusAttach: syllabusSummary,
   };
 }
+
+// ---------- Pack 10A: POST /api/admin/ai/syllabus-stage (Pre-Create PDF Staging) ----------
+
+export const stageSyllabusRequestSchema = z.object({
+  officialSyllabusUrl: z.string().trim().max(1000).optional().default(""),
+  officialWebsiteUrl: z.string().trim().max(1000).optional().default(""),
+  fileName: z.string().trim().max(180).optional().default(""),
+});
+
+export interface StageSyllabusResult {
+  staged: boolean;
+  syllabusUrl?: string;
+  syllabusFileName?: string;
+  officialSyllabusUrl?: string;
+  sizeBytes?: number;
+  sha256?: string;
+  reason?: string;
+}
+
+export async function stageOfficialSyllabusPdf(
+  env: Env,
+  _user: AuthUser,
+  rawBody: unknown,
+  deps?: CopilotDeps
+): Promise<StageSyllabusResult> {
+  const parsed = stageSyllabusRequestSchema.safeParse(rawBody && typeof rawBody === "object" ? rawBody : {});
+  if (!parsed.success) {
+    return { staged: false, reason: "Invalid syllabus staging request." };
+  }
+  const fetchImpl = deps?.fetchImpl ?? fetch;
+  const candidates = Array.from(
+    new Set(
+      [parsed.data.officialSyllabusUrl, parsed.data.officialWebsiteUrl]
+        .map((u) => sanitizeDisplayUrl(u))
+        .filter((u) => u && isAllowlistedOfficialUrl(u))
+    )
+  ).slice(0, 2);
+
+  if (candidates.length === 0) {
+    return { staged: false, reason: "No allowlisted official URL available for automatic PDF staging." };
+  }
+
+  let lastReason = "No valid official syllabus PDF could be reached.";
+  for (const candidateUrl of candidates) {
+    let fetched;
+    try {
+      fetched = await fetchOfficialUrlSafe(candidateUrl, fetchImpl, 8_000);
+    } catch (err: any) {
+      lastReason = err instanceof CopilotError ? err.message : "Could not fetch official syllabus URL.";
+      continue;
+    }
+
+    if (fetched.kind !== "pdf" || !fetched.pdfBase64) {
+      lastReason = "Official URL returned a web page, not a direct PDF.";
+      continue;
+    }
+
+    let validatedPdf;
+    try {
+      validatedPdf = await validatePdfBase64(fetched.pdfBase64);
+    } catch (err: any) {
+      lastReason = err instanceof CopilotError ? err.message : "Fetched file is not a valid PDF within 5 MB.";
+      continue;
+    }
+
+    const pdfBytes = validatedPdf.bytes;
+    if (pdfBytes.byteLength > MAX_PDF_BYTES) {
+      lastReason = "Official syllabus PDF exceeds the 5 MB limit.";
+      continue;
+    }
+
+    const preferredName = parsed.data.fileName ? safeSyllabusFileName(parsed.data.fileName) : "";
+    const resolvedName = preferredName || fileNameFromUrl(fetched.finalUrl) || "official-syllabus.pdf";
+
+    try {
+      const storage = new AssetStorage(env);
+      const path = `syllabi/${crypto.randomUUID()}.pdf`;
+      const buf = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
+      const storedLocation = await storage.uploadFile(path, buf, "application/pdf");
+      const storageRef = storedLocation.startsWith("tg:") ? storedLocation : path;
+      const stagedUrl =
+        `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storageRef)}&name=${encodeURIComponent(resolvedName)}`;
+      return {
+        staged: true,
+        syllabusUrl: stagedUrl,
+        syllabusFileName: resolvedName,
+        officialSyllabusUrl: fetched.finalUrl,
+        sizeBytes: pdfBytes.byteLength,
+        sha256: validatedPdf.sha256,
+      };
+    } catch {
+      return { staged: false, reason: "Failed to store staged PDF in Media Vault." };
+    }
+  }
+
+  return { staged: false, reason: lastReason };
+}

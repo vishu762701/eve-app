@@ -25,6 +25,9 @@ export interface CanonicalMarkingRules {
   blankPenaltyText: string;
   disqualifyBlankPct: number;
   extraMinutesForE: number;
+  officialName?: string;
+  conductingBoard?: string;
+  officialVerified?: boolean;
 }
 
 export interface ExamSectionRule {
@@ -378,6 +381,18 @@ export function resolveCanonicalMarkingRules(
       ? Math.round(rawExtraMin)
       : 0;
 
+  const rawOfficialName =
+    typeof (obj.officialName ?? obj.official_name) === "string"
+      ? String(obj.officialName ?? obj.official_name).trim().slice(0, 160)
+      : "";
+  const rawConductingBoard =
+    typeof (obj.conductingBoard ?? obj.conducting_board) === "string"
+      ? String(obj.conductingBoard ?? obj.conducting_board).trim().slice(0, 160)
+      : "";
+  const hasOfficialVerified =
+    obj.officialVerified !== undefined || obj.official_verified !== undefined;
+  const rawOfficialVerified = Boolean(obj.officialVerified ?? obj.official_verified);
+
   return {
     totalMarks,
     questionCount,
@@ -395,6 +410,9 @@ export function resolveCanonicalMarkingRules(
     blankPenaltyText: blank.text,
     disqualifyBlankPct,
     extraMinutesForE,
+    ...(rawOfficialName ? { officialName: rawOfficialName } : {}),
+    ...(rawConductingBoard ? { conductingBoard: rawConductingBoard } : {}),
+    ...(hasOfficialVerified ? { officialVerified: rawOfficialVerified } : {}),
   };
 }
 

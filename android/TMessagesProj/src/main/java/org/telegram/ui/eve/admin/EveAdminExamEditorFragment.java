@@ -330,6 +330,39 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String pendingSyllabusFileName = "";
     private boolean clearPendingSyllabus = false;
 
+    // Pack 10A: Locked official identity (separated from editable short display name)
+    private boolean linkedExamActive = false;
+    private String linkedOfficialName = "";
+    private String linkedConductingBoard = "";
+    private boolean linkedOfficialVerified = false;
+    @Nullable private LinearLayout linkedCredentialBar;
+    @Nullable private TextView linkedCredentialTextView;
+    @Nullable private TextView linkedCredentialSwitchBtn;
+
+    // Pack 10A: Option E auto extra-time tracking (OFF state excludes extra minutes)
+    private int baseTimeLimitMinutes = 60;
+    private int omrExtraMinutesValue = 10;
+    private boolean suppressTimeSync = false;
+    @Nullable private TextView omrTimeBreakdownView;
+
+    // Pack 10A: Pre-create official syllabus PDF auto-staging & instant auto-swap
+    private int stagedPdfSeq = 0;
+    private boolean stagingSyllabusBusy = false;
+    private String stagedSyllabusUrl = "";
+    private String stagedSyllabusFileName = "";
+    private String stagedOfficialSyllabusUrl = "";
+    private long stagedSyllabusSizeBytes = 0L;
+    private String stagedSyllabusSha256 = "";
+    private String stagedSyllabusStatusNote = "";
+    @Nullable private java.io.File cachedStagedPdfFile;
+    @Nullable private LinearLayout stagedPdfBar;
+    @Nullable private RadialProgressView stagedPdfSpinner;
+    @Nullable private TextView stagedPdfStatusView;
+    @Nullable private TextView stagedPdfViewBtn;
+    @Nullable private TextView stagedPdfRemoveBtn;
+    private boolean viewingStagedPdf = false;
+    private String lastAutoFilledName = "";
+
     private String avatarUrl = "";
     private String avatarEmoji = "";
     private int avatarColor = -1;
@@ -999,6 +1032,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     public void onFragmentDestroy() {
         destroyed = true;
         avatarDecodeSeq++;
+        stagedPdfSeq++;
+        cachedStagedPdfFile = null;
         cancelSaveTimeout();
         cancelPendingSuggest();
         dismissAiProgressDialog();
@@ -1412,26 +1447,79 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     public void applyAiExamLookup(@NonNull EveAdminModels.AiExamLookupResult result) {
+        String prevAutoName = lastAutoFilledName;
+        String currentDisplay = nameInput != null ? textOr(nameInput, "") : "";
+        boolean shouldSetShortName = !result.officialName.isEmpty()
+                && (currentDisplay.isEmpty()
+                    || currentDisplay.equals(prevAutoName)
+                    || currentDisplay.equals(result.officialName)
+                    || !linkedExamActive);
+
+        EveAdminExamEditorHelper.ResolvedBundleTotals bundleTotals =
+                EveAdminExamEditorHelper.resolveBundleTotalsForEditor(
+                        result.isBundle,
+                        result.questionCount,
+                        result.totalMarks,
+                        result.timeLimitMinutes,
+                        result.subExams);
+
         suppressDraftSave = true;
         suppressSuggestSearch = true;
+        suppressTimeSync = true;
         try {
-            if (nameInput != null && !result.officialName.isEmpty()) {
-                nameInput.setText(result.officialName);
+            if (mode == MODE_CREATE_EXAM && !result.officialName.isEmpty()) {
+                linkedExamActive = true;
+                linkedOfficialName = result.officialName;
+                linkedConductingBoard = result.conductingBoard;
+                linkedOfficialVerified = result.isVerified;
+            }
+            if (nameInput != null && shouldSetShortName) {
+                String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(result.officialName);
+                lastAutoFilledName = shortName;
+                nameInput.setText(shortName);
+                EditTextBoldCursor et = nameInput.getEditText();
+                if (et != null) et.setSelection(et.length());
             }
             if (categoryInput != null) {
                 categoryInput.setText(result.category);
             } else {
                 initialCategory = result.category;
             }
-            if (minutesInput != null) {
-                minutesInput.setText(String.valueOf(result.timeLimitMinutes));
+
+            // Pack 10A: Separate base duration from Option E extra time (OFF state excludes extra minutes)
+            baseTimeLimitMinutes = Math.max(1, Math.min(600,
+                    result.baseTimeLimitMinutes > 0 ? result.baseTimeLimitMinutes : bundleTotals.timeLimitMinutes));
+            if (result.omrFifthOptionExtraMinutes > 0) {
+                omrExtraMinutesValue = Math.min(60, result.omrFifthOptionExtraMinutes);
+            } else if (result.advisoryFifthOptionSuggested && omrExtraMinutesValue <= 0) {
+                omrExtraMinutesValue = 10;
             }
+            if (extraMinutesInput != null) {
+                extraMinutesInput.setText(String.valueOf(omrExtraMinutesValue));
+            }
+            omrFifthOptionEnabled = false;
+            if (omrToggleCell != null) omrToggleCell.setChecked(false);
+            if (omrContainer != null) omrContainer.setVisibility(View.GONE);
+            if (minutesInput != null) {
+                minutesInput.setText(String.valueOf(baseTimeLimitMinutes));
+            }
+
+            // Pack 10A: Never leave stale 25/25 defaults on bundle/unknown lookups
             if (countInput != null) {
-                countInput.setText(String.valueOf(result.questionCount));
+                if (bundleTotals.questionCount > 0) {
+                    countInput.setText(String.valueOf(bundleTotals.questionCount));
+                } else {
+                    countInput.setText("");
+                }
             }
             if (totalMarksInput != null) {
-                totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(result.totalMarks));
+                if (bundleTotals.totalMarks > 0.0) {
+                    totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(bundleTotals.totalMarks));
+                } else {
+                    totalMarksInput.setText("");
+                }
             }
+
             String negTxt = !TextUtils.isEmpty(result.negativeMarkFraction) ? result.negativeMarkFraction : "0";
             if (isPresetValue(NEG_PRESETS, negTxt)) {
                 customNegVisible = false;
@@ -1442,11 +1530,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
                 if (customNegInput != null) customNegInput.setText(negTxt);
             }
-
-            // Strictly enforce Option B: omrFifthOptionEnabled ALWAYS starts false (advisory only)
-            omrFifthOptionEnabled = false;
-            if (omrToggleCell != null) omrToggleCell.setChecked(false);
-            if (omrContainer != null) omrContainer.setVisibility(View.GONE);
 
             String targetUrl = !result.officialSyllabusUrl.isEmpty() ? result.officialSyllabusUrl : result.officialWebsiteUrl;
             if (!targetUrl.isEmpty() && syllabusUrlInput != null) {
@@ -1479,24 +1562,42 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             applyCutoffsToInputs(Collections.emptyMap(), manualCutoffInputs, true);
             applyCutoffsToInputs(Collections.emptyMap(), officialCutoffInputs, true);
         } finally {
+            suppressTimeSync = false;
             suppressDraftSave = false;
             suppressSuggestSearch = false;
         }
 
         Theme.ResourcesProvider rp = getResourceProvider();
+        updateLinkedCredentialBar();
+        updateOmrTimeBreakdownUi();
         updateNegChipStyles(rp);
         updateBlankChipStyles(rp);
         clearCutoffErrors();
+        syncDoneButtonState();
         refreshAvatarPreview();
         refreshCutoffSanityHint();
         refreshLiveSummary();
         updateList();
         persistDraftSafely();
 
+        // Pack 10A: Auto-stage official syllabus PDF immediately when creating a new exam
+        if (mode == MODE_CREATE_EXAM) {
+            String sylCandidate = !result.officialSyllabusUrl.isEmpty() ? result.officialSyllabusUrl : "";
+            String webCandidate = !result.officialWebsiteUrl.isEmpty() ? result.officialWebsiteUrl : "";
+            if (!sylCandidate.isEmpty() || !webCandidate.isEmpty()) {
+                boolean sameAsStaged = !stagedSyllabusUrl.isEmpty()
+                        && (sylCandidate.equals(stagedOfficialSyllabusUrl) || webCandidate.equals(stagedOfficialSyllabusUrl));
+                if (!sameAsStaged) {
+                    startStageOfficialSyllabusPdf(sylCandidate, webCandidate,
+                            EveAdminExamEditorHelper.suggestShortDisplayName(result.officialName));
+                }
+            }
+        }
+
         if (BulletinFactory.canShowBulletin(this)) {
-            String msg = "Applied " + result.officialName + " (not saved yet — review & tap Save)";
+            String msg = "Applied " + result.officialName + " (not saved yet \u2014 review & tap Save)";
             if (!activeBundleSubExams.isEmpty()) {
-                msg = "Applied " + result.officialName + " (" + activeBundleSubExams.size() + " papers) — review & tap Save";
+                msg = "Applied " + result.officialName + " (" + activeBundleSubExams.size() + " papers) \u2014 review & tap Save";
             }
             BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
         }
@@ -1593,7 +1694,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             suggestClearBtn.setVisibility(hasText ? View.VISIBLE : View.GONE);
                         }
                         syncNameFieldTrailingSpace();
-                        if (!suppressSuggestSearch) {
+                        if (!suppressSuggestSearch && !linkedExamActive) {
                             scheduleExamSuggest(s != null ? s.toString() : "");
                         }
                     }
@@ -1633,6 +1734,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 if (suggestClearBtn != null) {
                     suggestClearBtn.setVisibility(View.GONE);
                 }
+                clearLinkedOfficialExam(false);
                 syncNameFieldTrailingSpace();
             });
             nameOutline.addView(suggestClearBtn, LayoutHelper.createFrame(
@@ -1657,6 +1759,33 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 6));
 
         if (mode == MODE_CREATE_EXAM) {
+            linkedCredentialBar = new LinearLayout(context);
+            linkedCredentialBar.setOrientation(LinearLayout.HORIZONTAL);
+            linkedCredentialBar.setGravity(Gravity.CENTER_VERTICAL);
+            linkedCredentialBar.setPadding(dp(10), dp(7), dp(8), dp(7));
+            linkedCredentialBar.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp), 0.10f)));
+            linkedCredentialBar.setVisibility(View.GONE);
+
+            linkedCredentialTextView = new TextView(context);
+            linkedCredentialTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            linkedCredentialTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            linkedCredentialTextView.setMaxLines(2);
+            linkedCredentialTextView.setEllipsize(TextUtils.TruncateAt.END);
+            linkedCredentialBar.addView(linkedCredentialTextView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            linkedCredentialSwitchBtn = new TextView(context);
+            linkedCredentialSwitchBtn.setText("Switch \u00d7");
+            linkedCredentialSwitchBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            linkedCredentialSwitchBtn.setTypeface(AndroidUtilities.bold());
+            linkedCredentialSwitchBtn.setPadding(dp(10), dp(4), dp(8), dp(4));
+            linkedCredentialSwitchBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+            linkedCredentialSwitchBtn.setOnClickListener(v -> clearLinkedOfficialExam(true));
+            linkedCredentialBar.addView(linkedCredentialSwitchBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
+
+            identityCard.addView(linkedCredentialBar, LayoutHelper.createLinear(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+
             aiFillBannerContainer = new LinearLayout(context);
             aiFillBannerContainer.setOrientation(LinearLayout.VERTICAL);
             aiFillBannerContainer.setPadding(dp(12), dp(9), dp(10), dp(9));
@@ -2047,11 +2176,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cancelPendingSuggest();
         hideSuggestionsUi();
 
+        // Pack 10A: Instant auto-swap — immediately discard previous staged PDF before starting new lookup/staging
+        discardStagedSyllabusPdf(false);
+
         suppressSuggestSearch = true;
         suppressDraftSave = true;
+        suppressTimeSync = true;
         try {
+            if (mode == MODE_CREATE_EXAM && !item.officialName.isEmpty()) {
+                linkedExamActive = true;
+                linkedOfficialName = item.officialName;
+                linkedConductingBoard = item.conductingBoard;
+                linkedOfficialVerified = item.isVerified;
+            }
             if (nameInput != null && !item.officialName.isEmpty()) {
-                nameInput.setText(item.officialName);
+                String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(item.officialName);
+                lastAutoFilledName = shortName;
+                nameInput.setText(shortName);
                 EditTextBoldCursor et = nameInput.getEditText();
                 if (et != null) et.setSelection(et.length());
             }
@@ -2060,14 +2201,20 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             } else if (!item.category.isEmpty()) {
                 initialCategory = item.category;
             }
-            if (item.timeLimitMinutes > 0 && minutesInput != null) {
-                minutesInput.setText(String.valueOf(item.timeLimitMinutes));
+            if (item.timeLimitMinutes > 0) {
+                baseTimeLimitMinutes = item.timeLimitMinutes;
+                if (minutesInput != null) {
+                    minutesInput.setText(String.valueOf(baseTimeLimitMinutes));
+                }
             }
-            if (item.questionCount > 0 && countInput != null) {
-                countInput.setText(String.valueOf(item.questionCount));
+            // Pack 10A: Never leave stale 25/25 defaults when suggestion lacks totals (e.g. multi-paper bundles)
+            if (countInput != null) {
+                countInput.setText(item.questionCount > 0 ? String.valueOf(item.questionCount) : "");
             }
-            if (item.totalMarks > 0.0 && totalMarksInput != null) {
-                totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(item.totalMarks));
+            if (totalMarksInput != null) {
+                totalMarksInput.setText(item.totalMarks > 0.0
+                        ? EveAdminModels.MarkingRules.formatCompactNumber(item.totalMarks)
+                        : "");
             }
             if (!item.negativeMarkFraction.isEmpty()) {
                 if (isPresetValue(NEG_PRESETS, item.negativeMarkFraction)) {
@@ -2083,6 +2230,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
             // Strictly enforce Option B: omrFifthOptionEnabled ALWAYS starts false (advisory only)
             omrFifthOptionEnabled = false;
+            if (item.advisoryFifthOptionSuggested && omrExtraMinutesValue <= 0) {
+                omrExtraMinutesValue = 10;
+            }
             if (omrToggleCell != null) omrToggleCell.setChecked(false);
             if (omrContainer != null) omrContainer.setVisibility(View.GONE);
 
@@ -2100,11 +2250,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             applyCutoffsToInputs(Collections.emptyMap(), manualCutoffInputs, true);
             applyCutoffsToInputs(Collections.emptyMap(), officialCutoffInputs, true);
         } finally {
+            suppressTimeSync = false;
             suppressDraftSave = false;
             suppressSuggestSearch = false;
         }
 
         Theme.ResourcesProvider rp = getResourceProvider();
+        updateLinkedCredentialBar();
+        updateOmrTimeBreakdownUi();
         updateNegChipStyles(rp);
         updateBlankChipStyles(rp);
         clearCutoffErrors();
@@ -2116,7 +2269,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         persistDraftSafely();
 
         if (BulletinFactory.canShowBulletin(this)) {
-            String msg = "Filled " + item.officialName + " — review & tap Create";
+            String msg = "Filled " + item.officialName + " \u2014 review & tap Create";
             if (item.advisoryFifthOptionSuggested) {
                 msg += " (Option E kept OFF)";
             }
@@ -2125,6 +2278,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         // Show immediate dismissible banner while fetching complete official pattern / bundle details
         showAiFillBanner(item.conductingBoard, item.isVerified, null, item.advisoryFifthOptionSuggested);
+        if (mode == MODE_CREATE_EXAM && !item.officialWebsiteUrl.isEmpty()) {
+            startStageOfficialSyllabusPdf("", item.officialWebsiteUrl,
+                    EveAdminExamEditorHelper.suggestShortDisplayName(item.officialName));
+        }
         runAiExamLookupDirect(item);
     }
 
@@ -2182,6 +2339,290 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         });
     }
 
+    // ---------- Pack 10A Helpers: Locked Credentials, Option E Time Math & PDF Auto-Stage ----------
+
+    private void clearLinkedOfficialExam(boolean focusSearch) {
+        linkedExamActive = false;
+        linkedOfficialName = "";
+        linkedConductingBoard = "";
+        linkedOfficialVerified = false;
+        lastAutoFilledName = "";
+        discardStagedSyllabusPdf(true);
+        hideAiFillBanner();
+        updateLinkedCredentialBar();
+        if (focusSearch && nameInput != null) {
+            EditTextBoldCursor et = nameInput.getEditText();
+            if (et != null) {
+                et.requestFocus();
+                et.setSelection(et.length());
+            }
+        }
+    }
+
+    private void updateLinkedCredentialBar() {
+        if (linkedCredentialBar == null || linkedCredentialTextView == null) return;
+        if (!linkedExamActive || linkedOfficialName.isEmpty()) {
+            linkedCredentialBar.setVisibility(View.GONE);
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        String verLabel = linkedOfficialVerified ? "\u2713 Verified Official" : "Unverified";
+        StringBuilder sb = new StringBuilder();
+        sb.append(linkedOfficialName);
+        if (!linkedConductingBoard.isEmpty()) {
+            sb.append(" \u2022 ").append(linkedConductingBoard);
+        }
+        sb.append(" \u2022 ").append(verLabel);
+        linkedCredentialTextView.setText(sb.toString());
+        linkedCredentialTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        int accent = Theme.getColor(
+                linkedOfficialVerified ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_featuredStickers_addButton,
+                rp);
+        linkedCredentialBar.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.12f)));
+        if (linkedCredentialSwitchBtn != null) {
+            linkedCredentialSwitchBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        }
+        linkedCredentialBar.setVisibility(View.VISIBLE);
+    }
+
+    private void toggleOptionE(boolean enable) {
+        int currentTyped = parseBoundedPositive(textOr(minutesInput, ""), 0);
+        if (currentTyped > 0) {
+            baseTimeLimitMinutes = EveAdminExamEditorHelper.computeBaseTimeLimit(
+                    currentTyped, omrExtraMinutesValue, omrFifthOptionEnabled);
+        }
+        int parsedExtra = parseBoundedPositive(textOr(extraMinutesInput, ""), -1);
+        if (parsedExtra >= 0) {
+            omrExtraMinutesValue = Math.min(60, parsedExtra);
+        } else if (omrExtraMinutesValue <= 0) {
+            omrExtraMinutesValue = 10;
+        }
+        omrFifthOptionEnabled = enable;
+        if (omrToggleCell != null) {
+            omrToggleCell.setChecked(enable);
+        }
+        if (omrContainer != null) {
+            omrContainer.setVisibility(enable ? View.VISIBLE : View.GONE);
+        }
+        if (enable && extraMinutesInput != null && TextUtils.isEmpty(textOr(extraMinutesInput, ""))) {
+            suppressTimeSync = true;
+            try {
+                extraMinutesInput.setText(String.valueOf(omrExtraMinutesValue));
+            } finally {
+                suppressTimeSync = false;
+            }
+        }
+        syncMinutesInputFromBase();
+        refreshLiveSummary();
+        persistDraftSafely();
+    }
+
+    private void syncMinutesInputFromBase() {
+        int effective = EveAdminExamEditorHelper.computeEffectiveTimeLimit(
+                baseTimeLimitMinutes, omrExtraMinutesValue, omrFifthOptionEnabled);
+        if (minutesInput != null) {
+            suppressTimeSync = true;
+            try {
+                minutesInput.setText(String.valueOf(effective));
+                EditTextBoldCursor et = minutesInput.getEditText();
+                if (et != null && et.hasFocus()) {
+                    et.setSelection(et.length());
+                }
+            } finally {
+                suppressTimeSync = false;
+            }
+        }
+        updateOmrTimeBreakdownUi();
+    }
+
+    private void updateOmrTimeBreakdownUi() {
+        if (omrTimeBreakdownView == null) return;
+        String text = EveAdminExamEditorHelper.formatOptionETimeBreakdown(
+                baseTimeLimitMinutes, omrExtraMinutesValue, omrFifthOptionEnabled);
+        if (text.isEmpty()) {
+            omrTimeBreakdownView.setVisibility(View.GONE);
+        } else {
+            omrTimeBreakdownView.setText(text);
+            omrTimeBreakdownView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void discardStagedSyllabusPdf(boolean clearNote) {
+        stagedPdfSeq++;
+        stagingSyllabusBusy = false;
+        stagedSyllabusUrl = "";
+        stagedSyllabusFileName = "";
+        stagedOfficialSyllabusUrl = "";
+        stagedSyllabusSizeBytes = 0L;
+        stagedSyllabusSha256 = "";
+        cachedStagedPdfFile = null;
+        viewingStagedPdf = false;
+        if (clearNote) {
+            stagedSyllabusStatusNote = "";
+        } else {
+            stagedSyllabusStatusNote = "";
+        }
+        updateStagedPdfBarUi();
+    }
+
+    private void startStageOfficialSyllabusPdf(
+            @NonNull String officialSyllabusUrl,
+            @NonNull String officialWebsiteUrl,
+            @NonNull String preferredLabel) {
+        if (destroyed || mode != MODE_CREATE_EXAM) return;
+        final String sylUrl = officialSyllabusUrl.trim();
+        final String webUrl = officialWebsiteUrl.trim();
+        if (sylUrl.isEmpty() && webUrl.isEmpty()) return;
+
+        final int seq = ++stagedPdfSeq;
+        stagingSyllabusBusy = true;
+        stagedSyllabusUrl = "";
+        stagedSyllabusFileName = "";
+        stagedOfficialSyllabusUrl = !sylUrl.isEmpty() ? sylUrl : webUrl;
+        stagedSyllabusSizeBytes = 0L;
+        stagedSyllabusSha256 = "";
+        cachedStagedPdfFile = null;
+        stagedSyllabusStatusNote = "";
+        expandSyllabus = true;
+        updateStagedPdfBarUi();
+
+        final String safeFileName = preferredLabel.trim().isEmpty()
+                ? "official-syllabus.pdf"
+                : (preferredLabel.trim().toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "_") + "_syllabus.pdf");
+
+        EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.StagedSyllabusResult result) {
+                        if (destroyed || seq != stagedPdfSeq) return;
+                        stagingSyllabusBusy = false;
+                        if (result != null && result.staged && !result.syllabusUrl.isEmpty()) {
+                            stagedSyllabusUrl = result.syllabusUrl;
+                            stagedSyllabusFileName = !result.syllabusFileName.isEmpty() ? result.syllabusFileName : safeFileName;
+                            stagedOfficialSyllabusUrl = !result.officialSyllabusUrl.isEmpty()
+                                    ? result.officialSyllabusUrl : stagedOfficialSyllabusUrl;
+                            stagedSyllabusSizeBytes = result.sizeBytes;
+                            stagedSyllabusSha256 = result.sha256;
+                            stagedSyllabusStatusNote = "";
+                            expandSyllabus = true;
+                        } else {
+                            stagedSyllabusStatusNote = (result != null && !result.reason.isEmpty())
+                                    ? result.reason
+                                    : "Official syllabus PDF not directly reachable (you can upload manually later).";
+                        }
+                        updateStagedPdfBarUi();
+                        updateList();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed || seq != stagedPdfSeq) return;
+                        stagingSyllabusBusy = false;
+                        stagedSyllabusStatusNote = "Could not auto-stage PDF (exam creation still works).";
+                        updateStagedPdfBarUi();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.StagedSyllabusResult res =
+                    repo.exams.stageOfficialSyllabusPdf(token, sylUrl, webUrl, safeFileName);
+            repo.postSuccess(cb, res);
+        });
+    }
+
+    private void updateStagedPdfBarUi() {
+        if (stagedPdfBar == null || stagedPdfStatusView == null) return;
+        Theme.ResourcesProvider rp = getResourceProvider();
+        if (stagingSyllabusBusy) {
+            stagedPdfBar.setVisibility(View.VISIBLE);
+            if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.VISIBLE);
+            if (stagedPdfViewBtn != null) stagedPdfViewBtn.setVisibility(View.GONE);
+            if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.GONE);
+            stagedPdfStatusView.setText("Fetching official syllabus PDF...");
+            stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.10f)));
+            return;
+        }
+        if (!stagedSyllabusUrl.isEmpty()) {
+            stagedPdfBar.setVisibility(View.VISIBLE);
+            if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.GONE);
+            if (stagedPdfViewBtn != null) {
+                stagedPdfViewBtn.setVisibility(View.VISIBLE);
+                stagedPdfViewBtn.setText(viewingStagedPdf ? "Opening..." : "View");
+            }
+            if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.VISIBLE);
+            String sizeLabel = stagedSyllabusSizeBytes > 0L
+                    ? (" (" + AndroidUtilities.formatFileSize(stagedSyllabusSizeBytes) + ")")
+                    : "";
+            stagedPdfStatusView.setText("Official PDF ready: " + stagedSyllabusFileName + sizeLabel);
+            stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp), 0.12f)));
+            return;
+        }
+        if (!stagedSyllabusStatusNote.isEmpty()) {
+            stagedPdfBar.setVisibility(View.VISIBLE);
+            if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.GONE);
+            if (stagedPdfViewBtn != null) stagedPdfViewBtn.setVisibility(View.GONE);
+            if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.GONE);
+            stagedPdfStatusView.setText(stagedSyllabusStatusNote);
+            stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp));
+            stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+            return;
+        }
+        stagedPdfBar.setVisibility(View.GONE);
+    }
+
+    private void openStagedSyllabusInViewer() {
+        if (destroyed || viewingStagedPdf || stagedSyllabusUrl.isEmpty()) return;
+        if (cachedStagedPdfFile != null && cachedStagedPdfFile.exists() && cachedStagedPdfFile.length() > 0L) {
+            presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forCachedFile(
+                    cachedStagedPdfFile, stagedSyllabusFileName, stagedSyllabusFileName));
+            return;
+        }
+        final Context ctx = getParentActivity();
+        if (ctx == null) return;
+        final int seq = stagedPdfSeq;
+        final String targetUrl = stagedSyllabusUrl;
+        final String targetName = stagedSyllabusFileName;
+        viewingStagedPdf = true;
+        updateStagedPdfBarUi();
+        EveAdminRepository.ResultCallback<java.io.File> cb = new EveAdminRepository.ResultCallback<java.io.File>() {
+            @Override
+            public void onSuccess(java.io.File pdfFile) {
+                if (destroyed || seq != stagedPdfSeq) return;
+                viewingStagedPdf = false;
+                cachedStagedPdfFile = pdfFile;
+                updateStagedPdfBarUi();
+                if (pdfFile != null && pdfFile.exists()) {
+                    presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forCachedFile(
+                            pdfFile, targetName, targetName));
+                }
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (destroyed || seq != stagedPdfSeq) return;
+                viewingStagedPdf = false;
+                updateStagedPdfBarUi();
+                if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                    BulletinFactory.of(EveAdminExamEditorFragment.this)
+                            .createErrorBulletin(!TextUtils.isEmpty(message) ? message : "Unable to open staged PDF.")
+                            .show();
+                }
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            try {
+                java.io.File f = repo.exams.downloadStagedSyllabusToCache(ctx, token, targetUrl, targetName);
+                repo.postSuccess(cb, f);
+            } catch (Exception e) {
+                repo.postError(cb, e.getMessage() != null ? e.getMessage() : "PDF download failed.", 0);
+            }
+        });
+    }
+
     private void buildRulesCard(Context context, Theme.ResourcesProvider rp) {
         rulesCard = new LinearLayout(context);
         rulesCard.setOrientation(LinearLayout.VERTICAL);
@@ -2191,7 +2632,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         minutesOutline.setText("Time Limit (minutes, 1\u2013600)");
         minutesInput = createOutlinedEditText(
                 context, minutesOutline, initialMinutes, "60", InputType.TYPE_CLASS_NUMBER, rp);
+        baseTimeLimitMinutes = parseBoundedPositive(initialMinutes, 60);
+        int parsedInitExtra = parseBoundedPositive(initialExtraMinE, 0);
+        omrExtraMinutesValue = parsedInitExtra > 0 ? Math.min(60, parsedInitExtra) : 10;
+        if (omrFifthOptionEnabled && parsedInitExtra > 0) {
+            baseTimeLimitMinutes = EveAdminExamEditorHelper.computeBaseTimeLimit(
+                    baseTimeLimitMinutes, omrExtraMinutesValue, true);
+        }
         minutesInput.addTextChangedListener(clearErrorWatcher(() -> {
+            if (!suppressTimeSync) {
+                int typed = parseBoundedPositive(textOr(minutesInput, ""), 0);
+                if (typed > 0) {
+                    baseTimeLimitMinutes = EveAdminExamEditorHelper.computeBaseTimeLimit(
+                            typed, omrExtraMinutesValue, omrFifthOptionEnabled);
+                }
+                updateOmrTimeBreakdownUi();
+            }
             setFieldError(minutesOutline, minutesErrorView, "");
             refreshLiveSummary();
             persistDraftSafely();
@@ -2288,13 +2744,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         omrToggleCell = new org.telegram.ui.Cells.TextCheckCell(context, rp);
         omrToggleCell.setTextAndCheck("Enable Option E (OMR 5th Option)", omrFifthOptionEnabled, false);
         omrToggleCell.setOnClickListener(v -> {
-            omrFifthOptionEnabled = !omrFifthOptionEnabled;
-            omrToggleCell.setChecked(omrFifthOptionEnabled);
-            omrContainer.setVisibility(omrFifthOptionEnabled ? View.VISIBLE : View.GONE);
-            refreshLiveSummary();
-            persistDraftSafely();
+            toggleOptionE(!omrFifthOptionEnabled);
         });
-        rulesCard.addView(omrToggleCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -8, 0, -8, 4));
+        rulesCard.addView(omrToggleCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, -8, 0, -8, 2));
+
+        omrTimeBreakdownView = new TextView(context);
+        omrTimeBreakdownView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        omrTimeBreakdownView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        omrTimeBreakdownView.setVisibility(View.GONE);
+        rulesCard.addView(omrTimeBreakdownView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 6));
+        updateOmrTimeBreakdownUi();
 
         omrContainer = new LinearLayout(context);
         omrContainer.setOrientation(LinearLayout.VERTICAL);
@@ -2365,6 +2824,17 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         extraMinutesInput = createOutlinedEditText(
                 context, extraMinutesOutline, initialExtraMinE, "10", InputType.TYPE_CLASS_NUMBER, rp);
         extraMinutesInput.addTextChangedListener(clearErrorWatcher(() -> {
+            if (!suppressTimeSync) {
+                int parsed = parseBoundedPositive(textOr(extraMinutesInput, ""), -1);
+                if (parsed >= 0) {
+                    omrExtraMinutesValue = Math.min(60, parsed);
+                }
+                if (omrFifthOptionEnabled) {
+                    syncMinutesInputFromBase();
+                } else {
+                    updateOmrTimeBreakdownUi();
+                }
+            }
             setFieldError(extraMinutesOutline, omrErrorView, "");
             refreshLiveSummary();
             persistDraftSafely();
@@ -2401,6 +2871,53 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         syllabusCard = new LinearLayout(context);
         syllabusCard.setOrientation(LinearLayout.VERTICAL);
         syllabusCard.setPadding(dp(16), dp(12), dp(16), dp(14));
+
+        // Pack 10A: Inline official syllabus PDF auto-staging bar
+        stagedPdfBar = new LinearLayout(context);
+        stagedPdfBar.setOrientation(LinearLayout.HORIZONTAL);
+        stagedPdfBar.setGravity(Gravity.CENTER_VERTICAL);
+        stagedPdfBar.setPadding(dp(10), dp(8), dp(8), dp(8));
+        stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
+                dp(10), Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.10f)));
+        stagedPdfBar.setVisibility(View.GONE);
+
+        stagedPdfSpinner = new RadialProgressView(context, rp);
+        stagedPdfSpinner.setSize(dp(16));
+        stagedPdfSpinner.setProgressColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
+        stagedPdfSpinner.setVisibility(View.GONE);
+        stagedPdfBar.addView(stagedPdfSpinner, LayoutHelper.createLinear(20, 20, 0, 0, 8, 0));
+
+        stagedPdfStatusView = new TextView(context);
+        stagedPdfStatusView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.2f);
+        stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        stagedPdfStatusView.setMaxLines(2);
+        stagedPdfStatusView.setEllipsize(TextUtils.TruncateAt.END);
+        stagedPdfBar.addView(stagedPdfStatusView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+        stagedPdfViewBtn = new TextView(context);
+        stagedPdfViewBtn.setText("View");
+        stagedPdfViewBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        stagedPdfViewBtn.setTypeface(AndroidUtilities.bold());
+        stagedPdfViewBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        stagedPdfViewBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        stagedPdfViewBtn.setVisibility(View.GONE);
+        stagedPdfViewBtn.setOnClickListener(v -> openStagedSyllabusInViewer());
+        stagedPdfBar.addView(stagedPdfViewBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 4, 0, 0, 0));
+
+        stagedPdfRemoveBtn = new TextView(context);
+        stagedPdfRemoveBtn.setText("Remove");
+        stagedPdfRemoveBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        stagedPdfRemoveBtn.setTypeface(AndroidUtilities.bold());
+        stagedPdfRemoveBtn.setTextColor(Theme.getColor(Theme.key_text_RedBold, rp));
+        stagedPdfRemoveBtn.setPadding(dp(8), dp(4), dp(4), dp(4));
+        stagedPdfRemoveBtn.setVisibility(View.GONE);
+        stagedPdfRemoveBtn.setOnClickListener(v -> {
+            discardStagedSyllabusPdf(false);
+            persistDraftSafely();
+        });
+        stagedPdfBar.addView(stagedPdfRemoveBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 2, 0, 0, 0));
+        syllabusCard.addView(stagedPdfBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        updateStagedPdfBarUi();
 
         syllabusUrlOutline = new OutlineTextContainerView(context, rp);
         syllabusUrlOutline.setText("Official Syllabus URL (Optional)");
@@ -3650,7 +4167,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         // Option A Soft Publish Readiness Warning before saving Live without syllabus/live tests
         int existingLiveCount = (mode == MODE_EDIT_EXAM && existing != null) ? Math.max(0, existing.liveTestCount) : 0;
-        boolean hasPendingPdf = pendingSyllabusBytes != null || (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus);
+        boolean hasPendingPdf = pendingSyllabusBytes != null
+                || !stagedSyllabusUrl.isEmpty()
+                || (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus);
         String softWarning = EveAdminExamEditorHelper.buildSoftPublishWarning(
                 selectedPublishMode,
                 textOr(syllabusUrlInput, ""),
@@ -3693,6 +4212,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 blankRaw,
                 textOr(disqualifyPctInput, "10"),
                 textOr(extraMinutesInput, "0"));
+        if (!linkedOfficialName.isEmpty()) {
+            rules = rules.withOfficialCredentials(
+                    linkedOfficialName, linkedConductingBoard, true, linkedOfficialVerified);
+        }
 
         String category = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
         String syllabusUrl = textOr(syllabusUrlInput, "");
@@ -3727,6 +4250,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
                 cutoffMode, manualCutoffs, officialYear, officialCutoffs, minSample,
                 sections, activeBundleSubExams);
+        if (mode == MODE_CREATE_EXAM && !stagedSyllabusUrl.isEmpty() && pendingSyllabusBytes == null && !clearPendingSyllabus) {
+            EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
+                    payload,
+                    stagedSyllabusUrl,
+                    stagedSyllabusFileName,
+                    stagedSyllabusSizeBytes,
+                    stagedSyllabusSha256,
+                    !stagedOfficialSyllabusUrl.isEmpty() ? stagedOfficialSyllabusUrl : syllabusUrl);
+        }
 
         saving = true;
         if (doneButton != null) doneButton.setLoading(true);

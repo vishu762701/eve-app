@@ -18,7 +18,10 @@ import {
   commitSyllabusAttach,
   runSyllabusFetchPreview,
   runSyllabusTopicsPreview,
+  safeSyllabusFileName,
+  stageOfficialSyllabusPdf,
 } from "../../services/adminSyllabusCopilot";
+import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
 const MAX_REQUEST_BODY_BYTES = Math.ceil((MAX_PDF_BYTES * 4) / 3) + 64 * 1024;
@@ -100,6 +103,38 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Exam lookup");
     }
+  });
+
+  // Pack 10A: POST /api/admin/ai/syllabus-stage (Pre-create PDF staging — never blocks exam creation)
+  router.post("/syllabus-stage", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), parsed.body, deps);
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus staging");
+    }
+  });
+
+  // Pack 10A: GET /api/admin/ai/syllabus-stage/preview (Admin-only preview of staged PDF in Media Vault)
+  router.get("/syllabus-stage/preview", requirePermission("manage_exams"), async (c) => {
+    const keyParam = String(c.req.query("k") || "").trim();
+    if (
+      !keyParam ||
+      keyParam.length > 512 ||
+      keyParam.includes("..") ||
+      (!keyParam.startsWith("tg:") && !keyParam.startsWith("syllabi/"))
+    ) {
+      return adminError(c, 400, "INVALID_STORAGE_REF", "Invalid staged syllabus storage reference.");
+    }
+    const safeName = safeSyllabusFileName(c.req.query("name") || "official-syllabus.pdf").replace(/"/g, "");
+    return serveCachedStorageMedia(c, keyParam, {
+      notFoundMessage: "Staged syllabus PDF unavailable.",
+      fallbackContentType: "application/pdf",
+      contentDisposition: `inline; filename="${safeName}"`,
+    });
   });
 
   // Pack 8B: POST /api/admin/ai/syllabus-fetch (Preview Only — never mutates exams)

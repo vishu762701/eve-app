@@ -719,8 +719,15 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "avatarColor must be an integer between -1 and 30" }, 400);
   }
 
-  const syllabusUrl = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim().slice(0, 500);
+  const rawSyllabusUrlInput = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim().slice(0, 500);
   const syllabusFileName = String(body.syllabusFileName ?? body.syllabus_file_name ?? "").trim().slice(0, 180);
+  const rawSyllabusSizeBytes = Number(body.syllabusSizeBytes ?? body.syllabus_size_bytes ?? 0);
+  const syllabusSizeBytes =
+    Number.isFinite(rawSyllabusSizeBytes) && rawSyllabusSizeBytes >= 0 && rawSyllabusSizeBytes <= 5 * 1024 * 1024
+      ? Math.round(rawSyllabusSizeBytes)
+      : 0;
+  const rawSyllabusSha = String(body.syllabusHash ?? body.syllabus_hash ?? body.sha256 ?? "").trim().toLowerCase();
+  const stagedSyllabusSha = /^[a-f0-9]{64}$/.test(rawSyllabusSha) ? rawSyllabusSha : "";
 
   const accessRule = normalizeAccessRule(body.accessRule ?? body.access_rule, "free");
   if (!accessRule) {
@@ -1028,6 +1035,14 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   }
 
   const id = crypto.randomUUID();
+  const stagedRef = rawSyllabusUrlInput.startsWith("/api/admin/ai/syllabus-stage/preview?")
+    ? extractSyllabusStorageRef(rawSyllabusUrlInput)
+    : "";
+  const syllabusUploadedAt = stagedRef ? Date.now() : 0;
+  const syllabusUrl = stagedRef
+    ? `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(stagedRef)}&v=${syllabusUploadedAt}`
+    : rawSyllabusUrlInput;
+  const effectiveSyllabusHash = stagedSyllabusSha || initialSyllabusHash;
   const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
   const baseOrder = (maxOrder?.m ?? -1) + 1;
   const insertCols = [
@@ -1058,6 +1073,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ...(examCols.has("avatar_color") ? ["avatar_color"] : []),
     ...(examCols.has("syllabus_url") ? ["syllabus_url"] : []),
     ...(examCols.has("syllabus_file_name") ? ["syllabus_file_name"] : []),
+    ...(examCols.has("syllabus_size_bytes") && syllabusSizeBytes > 0 ? ["syllabus_size_bytes"] : []),
+    ...(examCols.has("syllabus_uploaded_at") && syllabusUploadedAt > 0 ? ["syllabus_uploaded_at"] : []),
     ...(examCols.has("easy_every_n_tests") ? ["easy_every_n_tests"] : []),
     ...(examCols.has("syllabus_outline") ? ["syllabus_outline"] : []),
     ...(examCols.has("official_syllabus_url") ? ["official_syllabus_url"] : []),
@@ -1105,10 +1122,12 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ...(examCols.has("avatar_color") ? [avatarColor] : []),
     ...(examCols.has("syllabus_url") ? [syllabusUrl] : []),
     ...(examCols.has("syllabus_file_name") ? [syllabusFileName] : []),
+    ...(examCols.has("syllabus_size_bytes") && syllabusSizeBytes > 0 ? [syllabusSizeBytes] : []),
+    ...(examCols.has("syllabus_uploaded_at") && syllabusUploadedAt > 0 ? [syllabusUploadedAt] : []),
     ...(examCols.has("easy_every_n_tests") ? [easyEveryNTests] : []),
     ...(examCols.has("syllabus_outline") ? [syllabusOutline] : []),
     ...(examCols.has("official_syllabus_url") ? [officialSyllabusUrl] : []),
-    ...(examCols.has("syllabus_hash") ? [initialSyllabusHash] : []),
+    ...(examCols.has("syllabus_hash") ? [effectiveSyllabusHash] : []),
     ...(examCols.has("access_rule") ? [accessRule] : []),
     ...(examCols.has("free_mock_limit") ? [freeMockLimit] : []),
     ...(examCols.has("target_exam_date") ? [targetExamDate] : []),
@@ -1243,6 +1262,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         avatarUrl,
         avatarEmoji,
         avatarColor: hasAvatarColor ? avatarColor : null,
+        syllabusUrl,
+        syllabusFileName,
+        syllabusSizeBytes,
+        syllabusUploadedAt,
         accessRule,
         freeMockLimit,
         targetExamDate,
@@ -1279,7 +1302,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         easyEveryNTests,
         syllabusOutline,
         officialSyllabusUrl,
-        syllabusHash: initialSyllabusHash,
+        syllabusHash: effectiveSyllabusHash,
         syllabusCheckedAt: 0,
         topicAutoGenScheduled,
       },
@@ -1371,13 +1394,25 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const hasMarkingRulesUpdate = body.markingRules !== undefined;
   let markingRulesJson = String(existing.marking_rules_json || "{}");
   if (hasMarkingRulesUpdate || body.negativeMarkingText !== undefined || body.questionCount !== undefined) {
+    const existingParsedRules = parseJsonObjectSafe(existing.marking_rules_json);
     const baseRules = hasMarkingRulesUpdate
       ? (body.markingRules && typeof body.markingRules === "object" && !Array.isArray(body.markingRules)
           ? { ...(body.markingRules as Record<string, unknown>) }
           : null)
-      : parseJsonObjectSafe(existing.marking_rules_json);
+      : existingParsedRules;
     if (!baseRules) {
       return c.json({ success: false, error: "markingRules must be a JSON object" }, 400);
+    }
+    if (hasMarkingRulesUpdate && existingParsedRules) {
+      if (baseRules.officialName === undefined && existingParsedRules.officialName) {
+        baseRules.officialName = existingParsedRules.officialName;
+      }
+      if (baseRules.conductingBoard === undefined && existingParsedRules.conductingBoard) {
+        baseRules.conductingBoard = existingParsedRules.conductingBoard;
+      }
+      if (baseRules.officialVerified === undefined && existingParsedRules.officialVerified !== undefined) {
+        baseRules.officialVerified = existingParsedRules.officialVerified;
+      }
     }
     if (body.negativeMarkingText !== undefined && baseRules.wrongPenalty === undefined && baseRules.wrongPenaltyNum === undefined) {
       baseRules.wrongPenalty = negText;

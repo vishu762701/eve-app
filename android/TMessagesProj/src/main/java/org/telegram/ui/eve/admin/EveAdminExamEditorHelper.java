@@ -495,6 +495,130 @@ public final class EveAdminExamEditorHelper {
         return payload;
     }
 
+    /**
+     * Pack 10A: Pure helper to shorten long 2-line official exam names for student-facing cards
+     * while preserving full official identity in locked credentials.
+     */
+    @NonNull
+    public static String suggestShortDisplayName(@Nullable String officialName) {
+        String s = officialName != null ? officialName.trim().replaceAll("\\s+", " ") : "";
+        if (s.length() <= 28) {
+            return s;
+        }
+        String shortened = s
+                .replaceAll("(?i)\\s+(recruitment|competitive|entrance|preliminary|examination|exam|test|combined)(\\s+(examination|exam|test))?$", "")
+                .replaceAll("(?i)\\s+recruitment\\s+examination$", "")
+                .replaceAll("(?i)\\s+examination$", "")
+                .replaceAll("(?i)^joint\\s+entrance\\s+examination\\s*\\(([^)]+)\\)$", "JEE $1")
+                .trim();
+        if (shortened.length() >= 4 && shortened.length() < s.length()) {
+            return shortened;
+        }
+        return s;
+    }
+
+    /** Pack 10A: Resolved bundle totals container (prevents stale 25/25 defaults). */
+    public static final class ResolvedBundleTotals {
+        public final int questionCount;
+        public final double totalMarks;
+        public final int timeLimitMinutes;
+        public final boolean totalsUnknown;
+
+        public ResolvedBundleTotals(int questionCount, double totalMarks, int timeLimitMinutes, boolean totalsUnknown) {
+            this.questionCount = Math.max(0, questionCount);
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : 0.0;
+            this.timeLimitMinutes = Math.max(1, timeLimitMinutes);
+            this.totalsUnknown = totalsUnknown;
+        }
+    }
+
+    /** Pack 10A: Sum multi-paper sub-exam totals cleanly when top-level totals are missing/stale. */
+    @NonNull
+    public static ResolvedBundleTotals resolveBundleTotalsForEditor(
+            boolean isBundle,
+            int topQuestionCount,
+            double topTotalMarks,
+            int topTimeMinutes,
+            @Nullable List<EveAdminModels.AiExamSubPaper> subExams) {
+        int q = Math.max(0, topQuestionCount);
+        double m = topTotalMarks > 0.0 ? topTotalMarks : 0.0;
+        int t = Math.max(1, topTimeMinutes > 0 ? topTimeMinutes : 60);
+        if (isBundle && subExams != null && !subExams.isEmpty()) {
+            int sumQs = 0;
+            double sumMarks = 0.0;
+            int sumMins = 0;
+            for (EveAdminModels.AiExamSubPaper p : subExams) {
+                if (p == null) continue;
+                sumQs += Math.max(0, p.questionCount);
+                sumMarks += Math.max(0.0, p.totalMarks);
+                sumMins += Math.max(0, p.timeLimitMinutes);
+            }
+            boolean staleTop = q <= 0 || m <= 0.0 || (q == 25 && Math.abs(m - 25.0) < 0.01 && sumQs > 25);
+            boolean timeMatchesBundle = t > 0 && sumMins > 0 && Math.abs(t - sumMins) <= 30;
+            if (staleTop || (subExams.size() >= 2 && sumQs > q && timeMatchesBundle)) {
+                int effQs = sumQs > 0 ? (sumQs <= 500 ? sumQs : subExams.get(0).questionCount) : 0;
+                double effMarks = sumMarks > 0.0 ? (sumQs <= 500 ? sumMarks : subExams.get(0).totalMarks) : 0.0;
+                int effMins = sumMins > 0 ? (sumQs <= 500 ? Math.min(600, sumMins) : subExams.get(0).timeLimitMinutes) : t;
+                return new ResolvedBundleTotals(effQs, effMarks, Math.max(1, effMins), effQs <= 0 || effMarks <= 0.0);
+            }
+        }
+        return new ResolvedBundleTotals(q, m, t, q <= 0 || m <= 0.0);
+    }
+
+    /** Pack 10A: Effective displayed time limit = base + extra (only when Option E is ON). */
+    public static int computeEffectiveTimeLimit(int baseMinutes, int extraMinutes, boolean optionEEnabled) {
+        int safeBase = Math.max(1, Math.min(600, baseMinutes));
+        int safeExtra = Math.max(0, Math.min(60, extraMinutes));
+        return Math.max(1, Math.min(600, optionEEnabled ? (safeBase + safeExtra) : safeBase));
+    }
+
+    /** Pack 10A: Recover base duration from a manually edited displayed duration. */
+    public static int computeBaseTimeLimit(int displayedMinutes, int extraMinutes, boolean optionEEnabled) {
+        int safeDisplayed = Math.max(1, Math.min(600, displayedMinutes));
+        int safeExtra = Math.max(0, Math.min(60, extraMinutes));
+        return Math.max(1, Math.min(600, optionEEnabled ? Math.max(1, safeDisplayed - safeExtra) : safeDisplayed));
+    }
+
+    /** Pack 10A: Live breakdown label for Option E auto extra-time. */
+    @NonNull
+    public static String formatOptionETimeBreakdown(int baseMinutes, int extraMinutes, boolean optionEEnabled) {
+        int safeBase = Math.max(1, baseMinutes);
+        int safeExtra = Math.max(0, Math.min(60, extraMinutes));
+        if (!optionEEnabled) {
+            return "";
+        }
+        int total = computeEffectiveTimeLimit(safeBase, safeExtra, true);
+        return safeBase + " min + " + safeExtra + " min Option E = " + total + " min";
+    }
+
+    /** Pack 10A: Attach staged official syllabus PDF metadata to create payload. */
+    public static void applyStagedSyllabusToPayload(
+            @NonNull JSONObject payload,
+            @Nullable String stagedSyllabusUrl,
+            @Nullable String stagedFileName,
+            long stagedSizeBytes,
+            @Nullable String stagedSha256,
+            @Nullable String officialSyllabusUrl) {
+        try {
+            if (stagedSyllabusUrl != null && !stagedSyllabusUrl.trim().isEmpty()) {
+                payload.put("syllabusUrl", stagedSyllabusUrl.trim());
+            }
+            if (stagedFileName != null && !stagedFileName.trim().isEmpty()) {
+                payload.put("syllabusFileName", stagedFileName.trim());
+            }
+            if (stagedSizeBytes > 0L) {
+                payload.put("syllabusSizeBytes", stagedSizeBytes);
+            }
+            if (stagedSha256 != null && stagedSha256.trim().length() == 64) {
+                payload.put("syllabusHash", stagedSha256.trim().toLowerCase(java.util.Locale.US));
+            }
+            if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
+                payload.put("officialSyllabusUrl", officialSyllabusUrl.trim());
+            }
+        } catch (JSONException ignored) {
+        }
+    }
+
     @NonNull
     public static String buildDraftKey(
             int mode,

@@ -293,6 +293,96 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.AiExamLookupResult.fromJson(data);
     }
 
+    /** Pack 10A: Stage official syllabus PDF in Media Vault before exam creation (never blocks create). */
+    public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdf(
+            String token,
+            @Nullable String officialSyllabusUrl,
+            @Nullable String officialWebsiteUrl,
+            @Nullable String preferredFileName) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
+                payload.put("officialSyllabusUrl", officialSyllabusUrl.trim());
+            }
+            if (officialWebsiteUrl != null && !officialWebsiteUrl.trim().isEmpty()) {
+                payload.put("officialWebsiteUrl", officialWebsiteUrl.trim());
+            }
+            if (preferredFileName != null && !preferredFileName.trim().isEmpty()) {
+                payload.put("fileName", preferredFileName.trim());
+            }
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-stage",
+                token,
+                payload,
+                20_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.StagedSyllabusResult.fromJson(data);
+    }
+
+    /** Pack 10A: Download staged PDF strictly into private cacheDir with %PDF- magic-byte check. */
+    public java.io.File downloadStagedSyllabusToCache(
+            android.content.Context context,
+            String token,
+            String syllabusUrl,
+            String fileName) throws Exception {
+        if (context == null || syllabusUrl == null || syllabusUrl.trim().isEmpty()) {
+            throw new IllegalArgumentException("Missing staged PDF URL.");
+        }
+        String raw = syllabusUrl.trim();
+        String fullUrl = raw.startsWith("http://") || raw.startsWith("https://")
+                ? raw
+                : (core.client.getBaseUrl() + (raw.startsWith("/") ? raw : "/" + raw));
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(fullUrl).openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout(15_000);
+        if (token != null && !token.trim().isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+        }
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            conn.disconnect();
+            throw new IllegalStateException("Staged PDF returned HTTP " + code);
+        }
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        try (java.io.InputStream is = conn.getInputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            int total = 0;
+            int maxBytes = 5 * 1024 * 1024;
+            while ((n = is.read(buf)) >= 0) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IllegalStateException("PDF exceeds 5 MB limit.");
+                }
+                baos.write(buf, 0, n);
+            }
+        } finally {
+            conn.disconnect();
+        }
+        byte[] bytes = baos.toByteArray();
+        if (bytes.length < 5
+                || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-') {
+            throw new IllegalStateException("Downloaded file is not a valid PDF.");
+        }
+        java.io.File dir = new java.io.File(context.getCacheDir(), "eve_staged_syllabus");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        String safeName = (fileName != null ? fileName.trim() : "official-syllabus.pdf")
+                .replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safeName.toLowerCase(java.util.Locale.US).endsWith(".pdf")) {
+            safeName += ".pdf";
+        }
+        java.io.File outFile = new java.io.File(dir, "staged_" + System.currentTimeMillis() + "_" + safeName);
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+            fos.write(bytes);
+        }
+        return outFile;
+    }
+
     /** Pack 8B: Preview official syllabus fetch (search | url | pdf). Never mutates `exams`. */
     public EveAdminModels.AiSyllabusFetchResult fetchOfficialSyllabusWithAi(
             String token,

@@ -1188,6 +1188,10 @@ public final class EveAdminModels {
         public final String blankPenaltyText;
         public final double disqualifyBlankPct;
         public final int extraMinutesForE;
+        public final String officialName;
+        public final String conductingBoard;
+        public final boolean hasOfficialVerified;
+        public final boolean officialVerified;
 
         public MarkingRules(
                 double totalMarks,
@@ -1206,6 +1210,38 @@ public final class EveAdminModels {
                 String blankPenaltyText,
                 double disqualifyBlankPct,
                 int extraMinutesForE) {
+            this(totalMarks, questionCount, marksPerQuestionNum, marksPerQuestionDen,
+                    wrongPenaltyNum, wrongPenaltyDen, wrongPenaltyText,
+                    omrFifthOptionEnabled, explicitEPenaltyNum, explicitEPenaltyDen, explicitEPenaltyText,
+                    blankPenaltyNum, blankPenaltyDen, blankPenaltyText, disqualifyBlankPct, extraMinutesForE,
+                    "", "", false, false);
+        }
+
+        public MarkingRules(
+                double totalMarks,
+                int questionCount,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                int wrongPenaltyNum,
+                int wrongPenaltyDen,
+                String wrongPenaltyText,
+                boolean omrFifthOptionEnabled,
+                int explicitEPenaltyNum,
+                int explicitEPenaltyDen,
+                String explicitEPenaltyText,
+                int blankPenaltyNum,
+                int blankPenaltyDen,
+                String blankPenaltyText,
+                double disqualifyBlankPct,
+                int extraMinutesForE,
+                @Nullable String officialName,
+                @Nullable String conductingBoard,
+                boolean hasOfficialVerified,
+                boolean officialVerified) {
+            this.officialName = officialName != null ? officialName.trim() : "";
+            this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
+            this.hasOfficialVerified = hasOfficialVerified;
+            this.officialVerified = officialVerified;
             this.questionCount = Math.max(1, questionCount);
             this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
             this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
@@ -1289,9 +1325,31 @@ public final class EveAdminModels {
                 obj.put("blankPenaltyText", blankPenaltyText);
                 obj.put("disqualifyBlankPct", disqualifyBlankPct);
                 obj.put("extraMinutesForE", extraMinutesForE);
+                if (!officialName.isEmpty()) {
+                    obj.put("officialName", officialName);
+                }
+                if (!conductingBoard.isEmpty()) {
+                    obj.put("conductingBoard", conductingBoard);
+                }
+                if (hasOfficialVerified) {
+                    obj.put("officialVerified", officialVerified);
+                }
             } catch (Exception ignored) {
             }
             return obj;
+        }
+
+        public MarkingRules withOfficialCredentials(
+                @Nullable String officialName,
+                @Nullable String conductingBoard,
+                boolean hasVerified,
+                boolean verified) {
+            return new MarkingRules(
+                    totalMarks, questionCount, marksPerQuestionNum, marksPerQuestionDen,
+                    wrongPenaltyNum, wrongPenaltyDen, wrongPenaltyText,
+                    omrFifthOptionEnabled, explicitEPenaltyNum, explicitEPenaltyDen, explicitEPenaltyText,
+                    blankPenaltyNum, blankPenaltyDen, blankPenaltyText, disqualifyBlankPct, extraMinutesForE,
+                    officialName, conductingBoard, hasVerified, verified);
         }
 
         public static MarkingRules resolve(int questionCount, @Nullable String negativeMarkingText) {
@@ -1353,12 +1411,17 @@ public final class EveAdminModels {
             }
             double disq = obj.optDouble("disqualifyBlankPct", 10.0);
             int extra = obj.optInt("extraMinutesForE", 0);
+            String offName = obj.optString("officialName", obj.optString("official_name", ""));
+            String board = obj.optString("conductingBoard", obj.optString("conducting_board", ""));
+            boolean hasVer = obj.has("officialVerified") || obj.has("official_verified");
+            boolean ver = obj.optBoolean("officialVerified", obj.optBoolean("official_verified", false));
             return new MarkingRules(
                     totalMarks, qCount, mpqNum, mpqDen,
                     wNum, wDen, wText, omr,
                     eNum, eDen, eText,
                     bNum, bDen, bText,
-                    disq, extra);
+                    disq, extra,
+                    offName, board, hasVer, ver);
         }
 
         public static int[] parseRatio(@Nullable String raw) {
@@ -1870,6 +1933,9 @@ public final class EveAdminModels {
         public final int questionCount;
         public final double totalMarks;
         public final int timeLimitMinutes;
+        public final int baseTimeLimitMinutes;
+        public final int omrFifthOptionExtraMinutes;
+        public final boolean totalsUnknown;
         public final String marksPerQuestion;
         public final int marksPerQuestionNum;
         public final int marksPerQuestionDen;
@@ -1881,6 +1947,7 @@ public final class EveAdminModels {
         public final String officialSyllabusUrl;
         public final List<String> sourceUrls;
         public final boolean isVerified;
+        public final boolean verifiedByLiveFetch;
         public final String verificationWarning;
         public final boolean scannedOrGarbled;
         public final int officialYear;
@@ -1926,14 +1993,64 @@ public final class EveAdminModels {
                 String promptVersion,
                 boolean cached,
                 long fetchedAt) {
+            this(officialName, conductingBoard, category, isBundle, subExams,
+                    questionCount, totalMarks, timeLimitMinutes, timeLimitMinutes,
+                    advisoryFifthOptionSuggested ? 10 : 0, false,
+                    marksPerQuestion, marksPerQuestionNum, marksPerQuestionDen,
+                    negativeMarkFraction, negativeMarkNum, negativeMarkDen,
+                    sections, officialWebsiteUrl, officialSyllabusUrl, sourceUrls,
+                    isVerified, false, verificationWarning, scannedOrGarbled, officialYear,
+                    advisoryFifthOptionSuggested, advisoryFifthOptionReason, existingMatch,
+                    groundingUnavailable, message, modelUsed, promptVersion, cached, fetchedAt);
+        }
+
+        public AiExamLookupResult(
+                String officialName,
+                String conductingBoard,
+                String category,
+                boolean isBundle,
+                List<AiExamSubPaper> subExams,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                int baseTimeLimitMinutes,
+                int omrFifthOptionExtraMinutes,
+                boolean totalsUnknown,
+                String marksPerQuestion,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                String negativeMarkFraction,
+                int negativeMarkNum,
+                int negativeMarkDen,
+                List<AiExamSection> sections,
+                String officialWebsiteUrl,
+                String officialSyllabusUrl,
+                List<String> sourceUrls,
+                boolean isVerified,
+                boolean verifiedByLiveFetch,
+                String verificationWarning,
+                boolean scannedOrGarbled,
+                int officialYear,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                @Nullable AiExistingExamMatch existingMatch,
+                boolean groundingUnavailable,
+                String message,
+                String modelUsed,
+                String promptVersion,
+                boolean cached,
+                long fetchedAt) {
             this.officialName = officialName != null ? officialName.trim() : "";
             this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
             this.isBundle = isBundle;
             this.subExams = subExams != null ? Collections.unmodifiableList(new ArrayList<>(subExams)) : Collections.emptyList();
-            this.questionCount = Math.max(1, questionCount);
-            this.totalMarks = totalMarks > 0.0 ? totalMarks : this.questionCount;
+            this.questionCount = Math.max(0, questionCount);
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : 0.0;
             this.timeLimitMinutes = Math.max(1, timeLimitMinutes);
+            this.baseTimeLimitMinutes = Math.max(1, baseTimeLimitMinutes > 0 ? baseTimeLimitMinutes : timeLimitMinutes);
+            this.omrFifthOptionExtraMinutes = Math.max(0, Math.min(60, omrFifthOptionExtraMinutes));
+            this.totalsUnknown = totalsUnknown || (this.questionCount <= 0 || this.totalMarks <= 0.0);
             this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
             this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
             this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
@@ -1945,6 +2062,7 @@ public final class EveAdminModels {
             this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
             this.sourceUrls = sourceUrls != null ? Collections.unmodifiableList(new ArrayList<>(sourceUrls)) : Collections.emptyList();
             this.isVerified = isVerified;
+            this.verifiedByLiveFetch = verifiedByLiveFetch;
             this.verificationWarning = verificationWarning != null ? verificationWarning.trim() : "";
             this.scannedOrGarbled = scannedOrGarbled;
             this.officialYear = Math.max(0, officialYear);
@@ -1984,9 +2102,11 @@ public final class EveAdminModels {
                         false, "", false, 0, false, "", null, false, "", "", "", false, 0L);
             }
             String cat = EveAdminSystemModels.clean(o, "category", "General");
-            int qs = Math.max(1, o.optInt("questionCount", 100));
-            double marks = o.optDouble("totalMarks", qs);
+            int qs = Math.max(0, o.optInt("questionCount", 0));
+            double marks = o.optDouble("totalMarks", qs > 0 ? qs : 0.0);
             int mins = Math.max(1, o.optInt("timeLimitMinutes", 120));
+            int baseMins = Math.max(1, o.optInt("baseTimeLimitMinutes", mins));
+            boolean totalsUnknown = o.optBoolean("totalsUnknown", qs <= 0 || marks <= 0.0);
             String mpq = EveAdminSystemModels.clean(o, "marksPerQuestion", "1");
             int[] mpqFrac = MarkingRules.parseRatio(mpq);
             int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
@@ -2008,15 +2128,19 @@ public final class EveAdminModels {
             JSONObject adv = o.optJSONObject("advisoryFifthOption");
             boolean advSuggested = adv != null && adv.optBoolean("suggested", false);
             String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
+            int extraMinE = o.has("omrFifthOptionExtraMinutes") && !o.isNull("omrFifthOptionExtraMinutes")
+                    ? Math.max(0, Math.min(60, o.optInt("omrFifthOptionExtraMinutes", advSuggested ? 10 : 0)))
+                    : (advSuggested ? 10 : 0);
             int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
             String verStatus = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
+            boolean verifiedLive = o.optBoolean("verifiedByLiveFetch", false);
             return new AiExamLookupResult(
                     EveAdminSystemModels.clean(o, "officialName", ""),
                     EveAdminSystemModels.clean(o, "conductingBoard", ""),
                     cat,
                     o.optBoolean("isBundle", false) || !subs.isEmpty(),
                     subs,
-                    qs, marks, mins,
+                    qs, marks, mins, baseMins, extraMinE, totalsUnknown,
                     mpq, Math.max(1, mpqNum), Math.max(1, mpqDen),
                     neg, Math.max(0, negNum), Math.max(1, negDen),
                     secs,
@@ -2024,6 +2148,7 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
                     srcUrls,
                     "verified".equalsIgnoreCase(verStatus),
+                    verifiedLive,
                     EveAdminSystemModels.clean(o, "verificationWarning", ""),
                     o.optBoolean("scannedOrGarbled", false),
                     year,
@@ -2036,6 +2161,48 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "promptVersion", ""),
                     o.optBoolean("cached", false),
                     o.optLong("fetchedAt", 0L));
+        }
+    }
+
+    /** Pack 10A: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
+    public static final class StagedSyllabusResult {
+        public final boolean staged;
+        public final String syllabusUrl;
+        public final String syllabusFileName;
+        public final String officialSyllabusUrl;
+        public final long sizeBytes;
+        public final String sha256;
+        public final String reason;
+
+        public StagedSyllabusResult(
+                boolean staged,
+                @Nullable String syllabusUrl,
+                @Nullable String syllabusFileName,
+                @Nullable String officialSyllabusUrl,
+                long sizeBytes,
+                @Nullable String sha256,
+                @Nullable String reason) {
+            this.staged = staged;
+            this.syllabusUrl = syllabusUrl != null ? syllabusUrl.trim() : "";
+            this.syllabusFileName = syllabusFileName != null ? syllabusFileName.trim() : "";
+            this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+            this.sizeBytes = Math.max(0L, sizeBytes);
+            this.sha256 = sha256 != null ? sha256.trim() : "";
+            this.reason = reason != null ? reason.trim() : "";
+        }
+
+        public static StagedSyllabusResult fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new StagedSyllabusResult(false, "", "", "", 0L, "", "No staging response.");
+            }
+            return new StagedSyllabusResult(
+                    o.optBoolean("staged", false),
+                    EveAdminSystemModels.clean(o, "syllabusUrl", ""),
+                    EveAdminSystemModels.clean(o, "syllabusFileName", ""),
+                    EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
+                    o.optLong("sizeBytes", 0L),
+                    EveAdminSystemModels.clean(o, "sha256", ""),
+                    EveAdminSystemModels.clean(o, "reason", ""));
         }
     }
 
