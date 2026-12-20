@@ -1448,7 +1448,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     public void applyAiExamLookup(@NonNull EveAdminModels.AiExamLookupResult result) {
         String prevAutoName = lastAutoFilledName;
-        String currentDisplay = nameInput != null ? textOr(nameInput, "") : "";
+        String currentDisplay = (nameInput != null && nameInput.getText() != null)
+                ? nameInput.getText().toString().trim()
+                : "";
         boolean shouldSetShortName = !result.officialName.isEmpty()
                 && (currentDisplay.isEmpty()
                     || currentDisplay.equals(prevAutoName)
@@ -2424,9 +2426,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             suppressTimeSync = true;
             try {
                 minutesInput.setText(String.valueOf(effective));
-                EditTextBoldCursor et = minutesInput.getEditText();
-                if (et != null && et.hasFocus()) {
-                    et.setSelection(et.length());
+                if (minutesInput.hasFocus()) {
+                    minutesInput.setSelection(minutesInput.length());
                 }
             } finally {
                 suppressTimeSync = false;

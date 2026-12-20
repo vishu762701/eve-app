@@ -197,7 +197,7 @@ public class EvePack10ANewExamOverhaulTest {
                     null, false, "", "gemini-2.5-flash", "pack10a-v1", false, 1000L);
             frag.applyAiExamLookup(jee);
 
-            EditText nameEt = getField(frag, "nameInput");
+            org.telegram.ui.Components.EditTextEmoji nameEt = getField(frag, "nameInput");
             EditText countEt = getField(frag, "countInput");
             EditText marksEt = getField(frag, "totalMarksInput");
             EditText minsEt = getField(frag, "minutesInput");
