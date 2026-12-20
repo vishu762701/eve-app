@@ -746,11 +746,22 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Method updateListM = EveAdminExamDetailFragment.class.getDeclaredMethod("updateList");
             updateListM.setAccessible(true);
             updateListM.invoke(parentNoDirect);
-            java.lang.reflect.Field parentTabsF = EveAdminExamDetailFragment.class.getDeclaredField("pinnedTabs");
-            parentTabsF.setAccessible(true);
-            EveAdminUiChrome.PinnedTabs parentTabs = (EveAdminUiChrome.PinnedTabs) parentTabsF.get(parentNoDirect);
-            assertNotNull(parentTabs);
-            assertEquals("Parent container must hide PinnedTabs", View.GONE, parentTabs.tabsContainer.getVisibility());
+            java.lang.reflect.Field parentTabsContainerF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
+            parentTabsContainerF.setAccessible(true);
+            View parentTabsContainer = (View) parentTabsContainerF.get(parentNoDirect);
+            java.lang.reflect.Field parentPagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
+            parentPagerF.setAccessible(true);
+            org.telegram.ui.Components.ViewPagerFixed parentPager =
+                    (org.telegram.ui.Components.ViewPagerFixed) parentPagerF.get(parentNoDirect);
+            java.lang.reflect.Field parentListF = EveAdminExamDetailFragment.class.getDeclaredField("listView");
+            parentListF.setAccessible(true);
+            View parentList = (View) parentListF.get(parentNoDirect);
+            assertNotNull(parentTabsContainer);
+            assertNotNull(parentPager);
+            assertNotNull(parentList);
+            assertEquals("Parent container must hide tabsContainer", View.GONE, parentTabsContainer.getVisibility());
+            assertEquals("Parent container must hide viewPager", View.GONE, parentPager.getVisibility());
+            assertEquals("Parent container must show listView", View.VISIBLE, parentList.getVisibility());
             assertTrue("Parent container shows Status row (117)", parentItems.stream().anyMatch(u -> u.id == 117));
             assertTrue("Parent container shows Add Sub-Exam (350)", parentItems.stream().anyMatch(u -> u.id == 350));
             assertTrue("Parent container shows Reorder Sub-Exams (351)", parentItems.stream().anyMatch(u -> u.id == 351));
@@ -785,22 +796,43 @@ public class EveAdminChromeT7Test {
             parentWithLegacy.onFragmentDestroy();
         }
 
-        // Leaf exam shows 3 PinnedTabs (Tests | Syllabus | Settings) and routes items per tab cleanly
+        // Leaf exam shows 3 ViewPagerFixed tabs (Tests | Syllabus | Settings) and routes items per tab cleanly
         EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
                 subExam, java.util.Collections.emptyList(), null, ownerProfile);
         try {
             leafFrag.createSimpleActionBar(context);
             assertNotNull(leafFrag.createView(context));
-            java.lang.reflect.Field leafTabsF = EveAdminExamDetailFragment.class.getDeclaredField("pinnedTabs");
-            leafTabsF.setAccessible(true);
-            EveAdminUiChrome.PinnedTabs leafTabs = (EveAdminUiChrome.PinnedTabs) leafTabsF.get(leafFrag);
-            assertNotNull(leafTabs);
-            assertEquals(View.VISIBLE, leafTabs.tabsContainer.getVisibility());
-            assertEquals(View.GONE, leafTabs.dividerView.getVisibility());
-            assertEquals(3, leafTabs.getTabCount());
-            assertEquals("Tests", leafTabs.getLabels()[0]);
-            assertEquals("Syllabus", leafTabs.getLabels()[1]);
-            assertEquals("Settings", leafTabs.getLabels()[2]);
+            java.lang.reflect.Field leafTabsContainerF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
+            leafTabsContainerF.setAccessible(true);
+            View leafTabsContainer = (View) leafTabsContainerF.get(leafFrag);
+            java.lang.reflect.Field leafTabsViewF = EveAdminExamDetailFragment.class.getDeclaredField("tabsView");
+            leafTabsViewF.setAccessible(true);
+            org.telegram.ui.Components.ViewPagerFixed.TabsView leafTabsView =
+                    (org.telegram.ui.Components.ViewPagerFixed.TabsView) leafTabsViewF.get(leafFrag);
+            java.lang.reflect.Field leafDividerF = EveAdminExamDetailFragment.class.getDeclaredField("tabsDividerView");
+            leafDividerF.setAccessible(true);
+            View leafDivider = (View) leafDividerF.get(leafFrag);
+            java.lang.reflect.Field leafPagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
+            leafPagerF.setAccessible(true);
+            org.telegram.ui.Components.ViewPagerFixed leafPager =
+                    (org.telegram.ui.Components.ViewPagerFixed) leafPagerF.get(leafFrag);
+            java.lang.reflect.Field leafListF = EveAdminExamDetailFragment.class.getDeclaredField("listView");
+            leafListF.setAccessible(true);
+            View leafList = (View) leafListF.get(leafFrag);
+            assertNotNull(leafTabsContainer);
+            assertNotNull(leafTabsView);
+            assertNotNull(leafDivider);
+            assertNotNull(leafPager);
+            assertNotNull(leafPager.adapter);
+            assertNotNull(leafList);
+            assertEquals(View.VISIBLE, leafTabsContainer.getVisibility());
+            assertEquals(View.VISIBLE, leafDivider.getVisibility());
+            assertEquals(View.VISIBLE, leafPager.getVisibility());
+            assertEquals(View.GONE, leafList.getVisibility());
+            assertEquals(3, leafPager.adapter.getItemCount());
+            assertEquals("Tests", leafPager.adapter.getItemTitle(0));
+            assertEquals("Syllabus", leafPager.adapter.getItemTitle(1));
+            assertEquals("Settings", leafPager.adapter.getItemTitle(2));
 
             java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
