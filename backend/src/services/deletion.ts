@@ -350,9 +350,3 @@ export async function cascadeDeleteRecord(
     syllabusPaths: [...syllabusPathSet],
   };
 }
-
-/** Backward-compatible alias executing atomic cascade deletion. */
-export async function deleteUnused(db: Env['DB'], id: string, kind: 'exam' | 'test', actor?: AuthUser): Promise<boolean> {
-  const res = await cascadeDeleteRecord(db, id, kind, actor);
-  return res.deleted;
-}

@@ -60,48 +60,6 @@ async function timingSafeSecretEqual(candidate: string, expected: string): Promi
   return diff === 0;
 }
 
-/**
- * Dedicated EVE_MCP_SECRET authentication.
- * Never reuses DIAGNOSTIC_KEY, never reads secrets from query parameters or tool arguments.
- */
-export async function verifyMcpSecret(
-  request: Request,
-  env: Env
-): Promise<{ ok: true } | { ok: false; status: 401 | 503; error: string }> {
-  const configuredSecret = typeof env.EVE_MCP_SECRET === "string" ? env.EVE_MCP_SECRET.trim() : "";
-  if (!configuredSecret) {
-    return {
-      ok: false,
-      status: 503,
-      error: "EVE MCP server is not configured.",
-    };
-  }
-
-  const authHeader = request.headers.get("Authorization") || "";
-  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-  const headerSecret = request.headers.get("X-Eve-Mcp-Secret") || "";
-  const provided = (bearerMatch ? bearerMatch[1] : headerSecret).trim();
-
-  if (!provided) {
-    return {
-      ok: false,
-      status: 401,
-      error: "Unauthorized: valid EVE MCP secret required.",
-    };
-  }
-
-  const matched = await timingSafeSecretEqual(provided, configuredSecret);
-  if (!matched) {
-    return {
-      ok: false,
-      status: 401,
-      error: "Unauthorized: invalid EVE MCP secret.",
-    };
-  }
-
-  return { ok: true };
-}
-
 export type McpAuthResult =
   | {
       ok: true;

@@ -27,7 +27,7 @@ import {
   VALID_AI_THINKING_LEVELS,
   validateGeminiModel,
 } from "../util/appConfig";
-import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
+import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { batchReadRows, getReadDb, parseAppConfigRow } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
 import { activateUserPremium } from "./premium";

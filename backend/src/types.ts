@@ -399,17 +399,6 @@ export interface AttemptSessionRow {
   marking_rules_snapshot_json?: string;
 }
 
-export interface AdminAnalyticsQuestionRow {
-  id: string;
-  exam_id: string;
-  question_id: string;
-  attempts: number;
-  correct: number;
-  wrong: number;
-  unattempted: number;
-  total_time_seconds: number;
-}
-
 export interface AppContentRow {
   id: string;
   title: string;
@@ -626,14 +615,6 @@ export interface PremiumGatesRow {
   updated_by: string;
 }
 
-export interface PremiumExpiryNotificationRow {
-  id: string;
-  grant_id: string;
-  user_id: string;
-  kind: "7D" | "1D" | "EXPIRED";
-  sent_at: number;
-}
-
 export interface QuestionReportRow {
   id: string;
   question_id: string;
@@ -720,15 +701,6 @@ export interface EmojiItemRow {
   thumbnail_sha256?: string;
   external_reference?: string;
   updated_at?: number;
-}
-
-export interface EmojiPlacementRow {
-  id: string;
-  slot_type: string; // 'exam_card' | 'category_header' | 'broadcast'
-  target_id: string;
-  item_id: string;
-  updated_by?: string;
-  updated_at: number;
 }
 
 export interface EmojiPlacementPublic {

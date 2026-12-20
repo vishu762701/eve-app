@@ -107,8 +107,6 @@ export async function recordAdminAction(
   return id;
 }
 
-export const AUDIT_LOG_SENTINEL_ACTION = "AUDIT_LOG_CLEARED";
-
 export const AUDIT_CATEGORY_PREDICATES: Record<string, string> = {
   exams:
     "(action_type LIKE 'EXAM_%' OR action_type LIKE 'SYLLABUS_%')",

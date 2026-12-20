@@ -1,4 +1,4 @@
-import { Context, Hono } from "hono";
+import { Hono } from "hono";
 import { AuthUser, Env } from "../types";
 
 export const typographyRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();

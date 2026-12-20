@@ -147,6 +147,3 @@ export function userRateLimit() {
     return next();
   };
 }
-
-// Backwards-compatibility export if needed
-export const rateLimit = (limit: number = 100, windowSeconds: number = 60) => ipRateLimit();

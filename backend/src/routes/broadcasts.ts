@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
-import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
+import { requirePermission } from "../middleware/authMiddleware";
 import { AssetStorage } from "../storage";
 import { AuthUser, EmojiPlacementPublic, Env, NotificationRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";

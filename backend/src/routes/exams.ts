@@ -5,10 +5,10 @@ import { cascadeDeleteRecord, deletionInfo } from '../services/deletion';
 // ============================================================================
 
 import { Hono } from "hono";
-import { requireAdmin, requirePermission } from "../middleware/authMiddleware";
+import { requirePermission } from "../middleware/authMiddleware";
 import { AssetStorage } from "../storage";
 import { AuthUser, EmojiPlacementPublic, Env, ExamRow } from "../types";
-import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
+import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,

@@ -191,15 +191,6 @@ export interface ExamSuggestResult {
   fetchedAt: number;
 }
 
-export interface ExamLookupRequest {
-  mode: CopilotLookupMode;
-  query?: string;
-  officialUrl?: string;
-  pdfBase64?: string;
-  fileName?: string;
-  forceRefresh?: boolean;
-}
-
 export interface CopilotDeps {
   fetchImpl?: typeof fetch;
   now?: () => number;

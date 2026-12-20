@@ -4,8 +4,7 @@
 
 import { Hono } from "hono";
 import { parseAndValidateQuestions } from "../util/questionValidation";
-import { getAdminPermissions } from "../auth";
-import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
+import { requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { checkRateLimit } from "../middleware/rateLimiter";
 import { alertFlaggedQuestion } from "../services/telegramAdminAlerts";
 import {

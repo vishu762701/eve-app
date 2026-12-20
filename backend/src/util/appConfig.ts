@@ -8,12 +8,6 @@ export const MAX_MAINTENANCE_MESSAGE_CHARS = 200;
 export const DEFAULT_ANNOUNCEMENT_CHANNEL_NAME = "Announcements";
 
 export const VALID_AI_PROVIDERS = ["gemini"] as const;
-export const GEMINI_MODEL_PRESETS = [
-  "gemini-3.8-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-3.1-flash-lite",
-] as const;
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 export const VALID_AI_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
 export const DEFAULT_AI_THINKING_LEVEL = "medium" as const;

@@ -60,7 +60,6 @@ function getUtcDayKey(nowMs: number): string {
 }
 
 export const CUTOFF_CATEGORIES = STANDARD_CUTOFF_CATEGORIES;
-export type CutoffCategory = string;
 
 const CATEGORY_PERCENTILE: Record<string, number> = {
   General: 0.75,
@@ -1141,7 +1140,7 @@ leaderboardRoutes.get("/", async (c) => {
       await storePublicJsonCache(c, publicCacheKey, publicPayload);
     }
 
-    const { myRank, totalParticipants, nextRankScoreGap, nextRankTargetRank, nextRankScore } = await resolveOverallUserRank(
+    const { myRank, nextRankScoreGap, nextRankTargetRank, nextRankScore } = await resolveOverallUserRank(
       db,
       user.uid,
       publicPayload.totalParticipants

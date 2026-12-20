@@ -13,7 +13,7 @@ import { parseExamSectionsSafe, validateTestPayloadWithReport } from "../util/di
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
 import { Hono } from "hono";
-import { requireAdmin, requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
+import { requireAnyPermission, requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, Env, ExamRow, GeneratedTestRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { AssetStorage } from "../storage";

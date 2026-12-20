@@ -9,8 +9,6 @@ import { checkRateLimit } from "../middleware/rateLimiter";
 import { AuthUser, Env } from "../types";
 
 export const MCP_OAUTH_SCOPES = ["mcp:exams.read", "mcp:tests.draft", "mcp:admin.write"] as const;
-export type McpOAuthScope = (typeof MCP_OAUTH_SCOPES)[number];
-export const DEFAULT_MCP_OAUTH_SCOPE = "mcp:exams.read mcp:tests.draft mcp:admin.write";
 
 const ACCESS_TOKEN_TTL_MS = 3600 * 1000; // 1 hour
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 3600 * 1000; // 30 days

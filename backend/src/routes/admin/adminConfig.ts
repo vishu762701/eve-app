@@ -4,7 +4,6 @@
 
 import { Context, Hono } from "hono";
 import { requireAnyPermission, requirePermission } from "../../middleware/authMiddleware";
-import { checkRateLimit } from "../../middleware/rateLimiter";
 import { AssetStorage } from "../../storage";
 import {
   DEFAULT_AI_TIMEOUT_MS,

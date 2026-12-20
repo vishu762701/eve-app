@@ -554,7 +554,6 @@ emojiRoutes.get("/assets/:id", async (c) => {
   const id = c.req.param("id");
   const variant = c.req.query("variant") || "";
   const telegramEnabled = await isGlobalTelegramEmojiEnabled(db);
-  const storage = new AssetStorage(c.env);
 
   if (variant === "pack_thumb") {
     const pack = await db.prepare("SELECT * FROM emoji_packs WHERE id = ?").bind(id).first<EmojiPackRow>();

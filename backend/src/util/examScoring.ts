@@ -592,31 +592,6 @@ export function normalizeCutoffCategoryKey(rawCategory: string | null | undefine
   return trimmed.slice(0, 40);
 }
 
-export function lookupCategoryCutoffValue(
-  cutoffs: Record<string, number> | null | undefined,
-  studentCategory: string | null | undefined
-): { key: string; value: number } | null {
-  if (!cutoffs) return null;
-  const entries = Object.entries(cutoffs);
-  if (entries.length === 0) return null;
-
-  const trimmed = String(studentCategory || "General").trim();
-  const normalized = normalizeCutoffCategoryKey(trimmed);
-
-  // 1. Exact match (case-insensitive)
-  for (const [k, v] of entries) {
-    if (k.toLowerCase() === trimmed.toLowerCase()) return { key: k, value: v };
-  }
-  // 2. Canonical match ("OBC (NCL)" <-> "OBC", "MBC (NCL)" <-> "MBC", etc.)
-  for (const [k, v] of entries) {
-    if (normalizeCutoffCategoryKey(k) === normalized) return { key: k, value: v };
-  }
-  // 3. Fallback to General or overall
-  if (typeof cutoffs.General === "number") return { key: "General", value: cutoffs.General };
-  if (typeof cutoffs.overall === "number") return { key: "overall", value: cutoffs.overall };
-  return null;
-}
-
 export interface ScoredQuestionAnswerInput {
   correctAnswer: string;
   selected: string;

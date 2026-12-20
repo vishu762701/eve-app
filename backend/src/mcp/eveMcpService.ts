@@ -30,7 +30,6 @@ import {
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
 import {
-  formatDifficultyLabel,
   loadExamPerformanceEvidence,
   normalizeExamDifficultyMode,
   normalizeResolvedDifficulty,
@@ -144,10 +143,6 @@ export function normalizeExamPublishMode(raw: unknown): string {
  */
 export function resolveSavedExamPrompt(exam: ExamRow): string {
   return String(exam.ai_prompt || exam.generation_prompt || "").trim();
-}
-
-export function resolveEffectiveExamPrompt(exam: ExamRow): string {
-  return resolveSavedExamPrompt(exam);
 }
 
 export function resolveEffectiveExamSyllabus(exam: ExamRow): string {

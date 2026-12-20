@@ -9,7 +9,7 @@ import { Hono } from "hono";
 import { parseAndValidateQuestions } from "../util/questionValidation";
 import { ALL_ADMIN_RIGHTS, AdminRight, getOwnerEmails, isOwnerEmail } from "../auth";
 import { renderMiniAppHtml } from "../miniapp/template";
-import { cascadeDeleteRecord, deletionInfo } from "../services/deletion";
+import { cascadeDeleteRecord } from "../services/deletion";
 import {
   assembleTestFromBank,
   InsufficientBankQuestionsError,

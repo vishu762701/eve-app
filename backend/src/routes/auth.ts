@@ -8,7 +8,6 @@ import { AssetStorage } from "../storage";
 import { AuthUser, Env, UserRow } from "../types";
 import {
   buildAvatarProxyUrl,
-  detectAvatarImage,
   extractStorageAvatarKey,
   parseAvatarUploadPayload,
 } from "../util/avatarMedia";

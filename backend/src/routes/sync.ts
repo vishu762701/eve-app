@@ -26,7 +26,7 @@ import { fetchBroadcastsPayload } from "./broadcasts";
 import { getActiveEmojiPlacements } from "./emoji";
 import { canViewExamPrompts, loadExamGroupedCounts, mapExamRow } from "./exams";
 import { filterVisibleExamsForStudents } from "../util/publishMode";
-import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
+import { resolveTestAvatar } from "../util/avatarInheritance";
 import { fetchPollsPayload } from "./polls";
 
 export const syncRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();

@@ -102,50 +102,6 @@ function buildPollResponse(
   };
 }
 
-async function getVoteCountsForPoll(
-  db: D1Database,
-  pollId: string,
-  optionsCount: number,
-  roomMsgId: number = 0
-): Promise<Record<string, number>> {
-  const counts: Record<string, number> = {};
-  for (let i = 0; i < optionsCount; i++) {
-    counts[String(i)] = 0;
-  }
-
-  let results: Array<{ option_index: number; vote_count: number }> = [];
-  if (roomMsgId > 0) {
-    try {
-      const roomRes = await db
-        .prepare(
-          "SELECT option_index, COUNT(*) as vote_count FROM eve_room_poll_votes WHERE room_id = 'announcements' AND msg_id = ? GROUP BY option_index"
-        )
-        .bind(roomMsgId)
-        .all<{ option_index: number; vote_count: number }>();
-      results = roomRes.results || [];
-    } catch {
-      results = [];
-    }
-  }
-  if (results.length === 0) {
-    const legacyRes = await db
-      .prepare("SELECT option_index, COUNT(*) as vote_count FROM poll_votes WHERE poll_id = ? GROUP BY option_index")
-      .bind(pollId)
-      .all<{ option_index: number; vote_count: number }>();
-    results = legacyRes.results || [];
-  }
-
-  for (const r of results || []) {
-    // Legacy invalid votes remain on disk for audit, never invent UI options.
-    const index = Number(r.option_index);
-    if (Number.isSafeInteger(index) && index >= 0 && index < optionsCount) {
-      counts[String(index)] = r.vote_count;
-    }
-  }
-
-  return counts;
-}
-
 export async function fetchPollsPayload(db: D1Database, user: AuthUser | undefined) {
   const isAdmin = user?.isAdmin === true;
   const [cols, hasRooms] = await Promise.all([
