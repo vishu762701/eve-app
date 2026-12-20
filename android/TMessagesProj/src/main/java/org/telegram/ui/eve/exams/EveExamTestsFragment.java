@@ -1151,6 +1151,9 @@ public class EveExamTestsFragment extends BaseFragment {
                 String topicLabel = !test.topicTitle.isEmpty() ? ("Topic: " + test.topicTitle) : "Topic-Wise";
                 rowSubtitle = rowSubtitle.isEmpty() ? topicLabel : (topicLabel + " \u2022 " + rowSubtitle);
             }
+            if (EveExamRepository.getInstance().hasOfflineTest(attemptKey)) {
+                rowSubtitle = rowSubtitle.isEmpty() ? "Downloaded" : (rowSubtitle + " \u2022 Downloaded");
+            }
             String rowAvatarUrl = !TextUtils.isEmpty(test.avatarUrl) ? test.avatarUrl : exam.avatarUrl;
             String rowAvatarEmoji = !TextUtils.isEmpty(test.avatarEmoji) ? test.avatarEmoji : exam.avatarEmoji;
             int rowAvatarColor = test.avatarColor >= 0 ? test.avatarColor : exam.avatarColor;
@@ -1272,7 +1275,7 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (!isExamAdmin() || item == null || item.id < BASE_TEST_ID) {
+        if (item == null || item.id < BASE_TEST_ID) {
             return false;
         }
         int idx = item.id - BASE_TEST_ID;
@@ -1289,19 +1292,53 @@ public class EveExamTestsFragment extends BaseFragment {
             return false;
         }
         final EveExamModels.GeneratedTestSummary target = selected;
-        final boolean isLive = target.isLive();
+        final String targetAttemptKey = exam != null ? EveExamModels.buildAttemptKey(exam.id, target.id) : target.id;
+        final boolean isDownloaded = EveExamRepository.getInstance().hasOfflineTest(targetAttemptKey);
         ItemOptions options = ItemOptions.makeOptions(this, view);
         options.add(
-                isLive ? R.drawable.msg_archive : R.drawable.msg_folders,
-                isLive ? "Move to Draft" : "Publish Live",
-                () -> toggleTestStatus(target, isLive ? "paused" : "live"));
-        options.add(
-                R.drawable.msg_delete,
-                "Delete Test",
-                true,
-                () -> confirmDeleteTest(target));
+                isDownloaded ? R.drawable.msg_delete : R.drawable.msg_download,
+                isDownloaded ? "Remove Offline Copy" : "Download for Offline",
+                () -> toggleOfflineDownload(target, targetAttemptKey));
+        if (isExamAdmin()) {
+            final boolean isLive = target.isLive();
+            options.add(
+                    isLive ? R.drawable.msg_archive : R.drawable.msg_folders,
+                    isLive ? "Move to Draft" : "Publish Live",
+                    () -> toggleTestStatus(target, isLive ? "paused" : "live"));
+            options.add(
+                    R.drawable.msg_delete,
+                    "Delete Test",
+                    true,
+                    () -> confirmDeleteTest(target));
+        }
         options.show();
         return true;
+    }
+
+    private void toggleOfflineDownload(@NonNull EveExamModels.GeneratedTestSummary target, @NonNull String attemptKey) {
+        if (destroyed) return;
+        EveExamRepository repo = EveExamRepository.getInstance();
+        if (repo.hasOfflineTest(attemptKey)) {
+            repo.removeOfflineTest(attemptKey);
+            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Offline copy removed").show();
+            return;
+        }
+        String srcExamId = exam != null ? exam.id : target.examId;
+        int fallbackMin = target.timeLimitMinutes > 0 ? target.timeLimitMinutes : (exam != null ? exam.timeLimitMinutes : 0);
+        boolean fallbackOmr = exam != null && exam.omrFifthOptionEnabled;
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Downloading test for offline...").show();
+        repo.downloadTestForOffline(attemptKey, srcExamId, target.id, fallbackMin, fallbackOmr, (qCount, err) -> {
+            if (destroyed) return;
+            if (qCount == null || !TextUtils.isEmpty(err)) {
+                BulletinFactory.of(EveExamTestsFragment.this)
+                        .createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Offline download failed.").show();
+                return;
+            }
+            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+            BulletinFactory.of(EveExamTestsFragment.this)
+                    .createSimpleBulletin(R.raw.contact_check, "Downloaded for offline (" + qCount + " Qs)").show();
+        });
     }
 
     private void openExamAdminDetail() {
@@ -1592,6 +1629,59 @@ public class EveExamTestsFragment extends BaseFragment {
             sheetContainer.addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
 
+        final boolean allowTutorMode = selected.isTopicWise() || selected.isPyq();
+        final boolean[] pickedTutor = new boolean[] { false };
+        if (allowTutorMode) {
+            LinearLayout modeRow = new LinearLayout(activity);
+            modeRow.setOrientation(LinearLayout.HORIZONTAL);
+            modeRow.setGravity(Gravity.CENTER_VERTICAL);
+            modeRow.setPadding(dp(20), dp(4), dp(20), dp(12));
+
+            TextView modeTitle = new TextView(activity);
+            modeTitle.setText("Mode");
+            modeTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            modeTitle.setTypeface(AndroidUtilities.bold());
+            modeTitle.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            modeRow.addView(modeTitle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            TextView timedChip = new TextView(activity);
+            TextView tutorChip = new TextView(activity);
+            timedChip.setText("Timed Test");
+            tutorChip.setText("Tutor Mode");
+            timedChip.setGravity(Gravity.CENTER);
+            tutorChip.setGravity(Gravity.CENTER);
+            timedChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            tutorChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            timedChip.setTypeface(AndroidUtilities.bold());
+            tutorChip.setTypeface(AndroidUtilities.bold());
+            timedChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            tutorChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+
+            Runnable syncModeChips = () -> {
+                boolean t = pickedTutor[0];
+                int activeBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+                int activeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+                int idleBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+                int idleFg = Theme.getColor(Theme.key_dialogTextBlack, rp);
+                timedChip.setBackground(Theme.createRoundRectDrawable(dp(10), t ? idleBg : activeBg));
+                timedChip.setTextColor(t ? idleFg : activeFg);
+                tutorChip.setBackground(Theme.createRoundRectDrawable(dp(10), t ? activeBg : idleBg));
+                tutorChip.setTextColor(t ? activeFg : idleFg);
+            };
+            syncModeChips.run();
+            timedChip.setOnClickListener(v -> {
+                pickedTutor[0] = false;
+                syncModeChips.run();
+            });
+            tutorChip.setOnClickListener(v -> {
+                pickedTutor[0] = true;
+                syncModeChips.run();
+            });
+            modeRow.addView(timedChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+            modeRow.addView(tutorChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+            sheetContainer.addView(modeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
         View divider = new View(activity);
         divider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
         sheetContainer.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 0, 0, 4));
@@ -1619,9 +1709,20 @@ public class EveExamTestsFragment extends BaseFragment {
             if (!hasActiveSession) {
                 repo.clearLocalDraft(attemptKey);
             }
-            EveAdminUiChrome.safePresentFragment(this, new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0])));
+            EveAdminUiChrome.safePresentFragment(this, new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0]), allowTutorMode && pickedTutor[0]));
         });
         sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        final boolean isDownloadedNow = repo.hasOfflineTest(attemptKey);
+        BottomSheet.BottomSheetCell offlineCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        offlineCell.setTextAndIcon(
+                isDownloadedNow ? "Remove Offline Copy" : "Download for Offline",
+                isDownloadedNow ? R.drawable.msg_delete : R.drawable.msg_download);
+        offlineCell.setOnClickListener(v -> {
+            sheet.dismiss();
+            toggleOfflineDownload(selected, attemptKey);
+        });
+        sheetContainer.addView(offlineCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
         if (exam == null || exam.enableLeaderboard) {
             BottomSheet.BottomSheetCell leaderboardCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
