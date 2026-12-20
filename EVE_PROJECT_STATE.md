@@ -5,7 +5,8 @@ Verified-at: d077d025
 ## Current Work Position
 **MISSION 12 COMPLETE (`f5f7650d`..`d077d025`) ON TOP OF `GOV-1` (`6a638644`, CI `50637313091` GREEN) & PACKS 1–11 (`9e851a3e`).**
 - `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
-- `MISSION 12` (`f5f7650d`..`d077d025`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
+- `MISSION 12` (`f5f7650d`..`d25e04d9`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
+- `MISSION 12` CI Fix: `d25e04d9` (run `50644620557`) failed at `EveAdminSystemHealthFragment.java:281` (`forceRefresh`); fixed via `false`.
 - Next planned engineering batch: **Pack 12** (known backlog items verified against `9e851a3e` below).
 
 ## A. Project Identity

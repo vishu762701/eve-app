@@ -278,7 +278,7 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
-            EveAdminModels.SystemHealthBundle bundle = repo.fetchSystemHealthBundle(token, forceRefresh);
+            EveAdminModels.SystemHealthBundle bundle = repo.fetchSystemHealthBundle(token, false);
             List<EveAdminModels.OperationTimelineEntry> timeline = Collections.emptyList();
             try {
                 timeline = repo.fetchOperationsTimeline(token, 50, "all");
