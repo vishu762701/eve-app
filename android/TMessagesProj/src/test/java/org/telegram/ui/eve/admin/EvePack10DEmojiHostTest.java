@@ -129,9 +129,11 @@ public class EvePack10DEmojiHostTest {
         // When popup IS actively showing, it is laid out on-screen at bottom slot
         popupShowing[0] = true;
         fakeEmojiView.setVisibility(View.VISIBLE);
+        host.requestLayout();
+        host.forceLayout();
         host.measure(wSpec, hSpec);
         host.layout(0, 0, 1080, 2000);
-        assertTrue("Active popup child must be laid out on-screen",
+        assertTrue("Active popup child must be laid out on-screen (top=" + fakeEmojiView.getTop() + ")",
                 fakeEmojiView.getTop() < 2000);
         assertTrue(host.isAnyPopupShowing());
 
