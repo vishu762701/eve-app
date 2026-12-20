@@ -32,6 +32,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -235,6 +236,7 @@ public class EveTestResultFragment extends BaseFragment {
                 return profile.category.trim();
             }
         } catch (Throwable ignored) {
+            FileLog.e("EveTestResult: profile category lookup failed", ignored);
         }
         return "General";
     }
@@ -354,6 +356,7 @@ public class EveTestResultFragment extends BaseFragment {
         try {
             historyList = EveExamRepository.getInstance().getCachedAttemptHistory();
         } catch (Throwable ignored) {
+            FileLog.e("EveTestResult: failed to load cached attempt history", ignored);
         }
         String srcExamId = resolveSourceExamId();
         if (!TextUtils.isEmpty(srcExamId)) {
@@ -363,6 +366,7 @@ public class EveTestResultFragment extends BaseFragment {
                     examTests = cachedTests;
                 }
             } catch (Throwable ignored) {
+                FileLog.e("EveTestResult: failed to load cached exam tests", ignored);
             }
         }
 
@@ -573,6 +577,7 @@ public class EveTestResultFragment extends BaseFragment {
         try {
             EveExamRepository.getInstance().setPreferredTestLanguage(preferHindi ? "hindi" : "english");
         } catch (Throwable ignored) {
+            FileLog.e("EveTestResult: failed to persist preferred test language", ignored);
         }
         updateListPreservingScroll();
         BulletinFactory.of(EveTestResultFragment.this)

@@ -797,6 +797,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         try {
             online = ApplicationLoader.isNetworkOnline();
         } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: network state check failed", ignored);
         }
         offlineBanner.setVisibility(online ? View.GONE : View.VISIBLE);
     }
@@ -1051,6 +1052,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                             preferHindi = true;
                         }
                     } catch (Throwable ignored) {
+                        FileLog.e("EveTestPlayer: failed to read saved attempt language", ignored);
                     }
                 }
                 if (langMenuItem != null) {
@@ -1333,6 +1335,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                         inlinePaletteView.scrollToPosition(fPos);
                     }
                 } catch (Throwable ignored) {
+                    FileLog.e("EveTestPlayer: palette scroll failed", ignored);
                 }
             }
         }
@@ -1381,6 +1384,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     return label;
                 }
             } catch (Throwable ignored) {
+                FileLog.e("EveTestPlayer: label lookup failed", ignored);
             }
         }
         return "Submit";
@@ -1420,6 +1424,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             EveExamRepository.getInstance().setAttemptLanguage(attemptKey, nextLang);
             EveExamRepository.getInstance().setPreferredTestLanguage(nextLang);
         } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: failed to persist test language", ignored);
         }
         if (langMenuItem != null) {
             langMenuItem.setText(preferHindi ? "HI" : "EN");
@@ -1935,6 +1940,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 obj.put("timeTakenSeconds", recorded != null ? recorded : 0);
                 answersArr.put(obj);
             } catch (Exception ignored) {
+                FileLog.e("EveTestPlayer: failed to serialize answer for submit", ignored);
             }
         }
 
@@ -2126,6 +2132,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     .putString(draftKey(), root.toString())
                     .apply();
         } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: failed to save attempt draft", ignored);
         }
     }
 
@@ -2197,6 +2204,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 savedFurthestGlobalIdx = Math.max(0, currentQuestionIdx);
             }
         } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: failed to restore attempt draft", ignored);
         }
     }
 
@@ -2204,6 +2212,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         try {
             EveExamRepository.getInstance().clearAttemptLanguage(attemptKey);
         } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: failed to clear attempt language", ignored);
         }
         try {
             if (ApplicationLoader.applicationContext == null) return;
@@ -2212,6 +2221,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     .remove(draftKey())
                     .apply();
         } catch (Throwable ignored) {
+            FileLog.e("EveTestPlayer: failed to remove attempt draft", ignored);
         }
     }
 

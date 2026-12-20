@@ -31,6 +31,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.browser.Browser;
@@ -1080,6 +1081,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             try {
                 aiProgressDialog.dismiss();
             } catch (Throwable ignored) {
+                FileLog.e("EveAdminExamEditor: failed to dismiss AI progress dialog", ignored);
             }
             aiProgressDialog = null;
         }
@@ -1769,6 +1771,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         payload.put("mode", "url");
                         payload.put("officialUrl", u);
                     } catch (Exception ignored) {
+                        FileLog.e("EveAdminExamEditor: failed to build URL extract payload", ignored);
                     }
                     runAiExamLookup(payload, "Extracting pattern from official URL...");
                 })
@@ -2632,6 +2635,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 else if ("SC".equalsIgnoreCase(cat)) sc = d;
                 else if ("ST".equalsIgnoreCase(cat)) st = d;
             } catch (NumberFormatException ignored) {
+                // Benign fallback: ignore non-numeric partial user input in cutoff sanity hint.
             }
         }
         if (gen != null && ((sc != null && gen < sc) || (st != null && gen < st))) {
@@ -3077,7 +3081,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     int sTime = 0;
                     String tRaw = timeEt.getText() != null ? timeEt.getText().toString().trim() : "";
                     if (!tRaw.isEmpty()) {
-                        try { sTime = Math.max(0, Integer.parseInt(tRaw)); } catch (NumberFormatException ignored) {}
+                        try { sTime = Math.max(0, Integer.parseInt(tRaw)); } catch (NumberFormatException ignored) { /* Benign fallback: treat non-numeric section time input as 0. */ }
                     }
                     String secId = existingSec != null && !existingSec.id.isEmpty() ? existingSec.id : ("sec_" + System.currentTimeMillis());
                     EveAdminModels.ExamSectionItem nextItem = new EveAdminModels.ExamSectionItem(
@@ -3157,6 +3161,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 String[] parts = targetExamDate.split("-");
                 cal.set(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]) - 1, Integer.parseInt(parts[2]));
             } catch (Exception ignored) {
+                FileLog.e("EveAdminExamEditor: invalid targetExamDate " + targetExamDate, ignored);
             }
         }
         DatePickerDialog dlg = new DatePickerDialog(
@@ -3346,6 +3351,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     sections);
             EveStorage.getInstance(UserConfig.selectedAccount).saveExamEditorDraft(currentDraftKey(), rawJson);
         } catch (Throwable ignored) {
+            FileLog.e("EveAdminExamEditor: failed to persist draft", ignored);
         }
     }
 
@@ -3354,6 +3360,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         try {
             EveStorage.getInstance(UserConfig.selectedAccount).clearExamEditorDraft(currentDraftKey());
         } catch (Throwable ignored) {
+            FileLog.e("EveAdminExamEditor: failed to clear draft", ignored);
         }
     }
 
@@ -3373,6 +3380,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     .setPositiveButton("Resume", (d, w) -> applyDraftJson(draft))
                     .show();
         } catch (Throwable ignored) {
+            FileLog.e("EveAdminExamEditor: failed to show draft restore dialog", ignored);
         }
     }
 
@@ -3779,6 +3787,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     map.put(categories[i], val);
                 }
             } catch (NumberFormatException ignored) {
+                // Benign fallback: skip non-numeric cutoff input.
             }
         }
         return map;
