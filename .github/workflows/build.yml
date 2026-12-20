@@ -29,6 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: eve-repo
+          fetch-depth: 0
 
       - name: Checkout pinned Telegram repository
         uses: actions/checkout@v4
@@ -49,6 +50,20 @@ jobs:
       - name: Run Telegram port integrity verifier
         run: |
           python3 eve-repo/.github/scripts/verify_telegram_port.py --repo-root eve-repo --upstream-root telegram-upstream
+
+      - name: Run agent governance verifier
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 eve-repo/.github/scripts/test_verify_agent_governance.py
+          BASE_ARG=""
+          CANDIDATE="${PR_BASE_SHA:-$BEFORE_SHA}"
+          if [ -n "$CANDIDATE" ] && [ "$CANDIDATE" != "0000000000000000000000000000000000000000" ] && git -C eve-repo cat-file -e "$CANDIDATE^{commit}" 2>/dev/null; then
+            BASE_ARG="--base $CANDIDATE"
+          fi
+          python3 eve-repo/.github/scripts/verify_agent_governance.py --repo-root eve-repo $BASE_ARG
 
   backend:
     runs-on: ubuntu-latest
