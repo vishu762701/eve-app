@@ -176,7 +176,7 @@ public class EvePack2HardeningTest {
         ArrayList<UItem> lbItems = new ArrayList<>();
         fillLb.invoke(preview, lbItems, null);
         assertTrue(lbItems.stream().anyMatch(u -> u.id == 1000)); // Starts directly at Rank #1 (BASE_ENTRY_ID + 0)
-        assertTrue(lbItems.stream().anyMatch(u -> u.id == 175));  // Period Tabs
+        assertFalse(lbItems.stream().anyMatch(u -> u.id == 175)); // Mid-screen Period Tabs removed in Pack 11 (top-right filter menu)
         preview.onFragmentDestroy();
 
         // Admin Roles: 2-line row uses actual customTitle badge + suspended badge

@@ -336,7 +336,7 @@ public final class EveExamModels {
         }
 
         public boolean hasSyllabus() {
-            return !syllabusUrl.trim().isEmpty() || !syllabusFileName.trim().isEmpty();
+            return EvePdfHelper.isValidStoredSyllabusPdfRef(syllabusUrl);
         }
 
         public Double getCutoffForCategory(String studentCategory) {

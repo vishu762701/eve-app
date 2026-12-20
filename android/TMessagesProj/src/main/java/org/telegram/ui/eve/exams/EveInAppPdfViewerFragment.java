@@ -32,20 +32,24 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.ActionBar;
-import org.telegram.ui.ActionBar.ActionBarMenu;
-import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.Components.StickerEmptyView;
 
 import java.io.File;
@@ -75,7 +79,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     private final String displayTitle;
     private final String suggestedFileName;
 
-    private FrameLayout rootLayout;
+    private SizeNotifierFrameLayout rootLayout;
     private FrameLayout zoomContainer;
     private RecyclerListView listView;
     private LinearLayoutManager layoutManager;
@@ -83,8 +87,11 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     private RadialProgressView loadingSpinner;
     private TextView loadingLabel;
     private StickerEmptyView errorEmptyView;
-    @Nullable private ActionBarMenuItem downloadItem;
-    @Nullable private ActionBarMenuItem shareItem;
+    @Nullable private SimpleActionBarMenuItem downloadItem;
+    @Nullable private SimpleActionBarMenuItem shareItem;
+    private int lastTopInsetPx = 0;
+    private int lastNavInsetPx = 0;
+    private int lastMeasuredBarHeightPx = 0;
 
     @Nullable private PdfRenderer pdfRenderer;
     @Nullable private ParcelFileDescriptor fileDescriptor;
@@ -150,10 +157,53 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     }
 
     @Override
+    protected boolean useSimpleActionBar() {
+        return true;
+    }
+
+    @Override
+    protected boolean useFadeDrawableForActionBar() {
+        return false;
+    }
+
+    @Nullable
+    @Override
+    protected RecyclerListView getListViewForSimpleGlass() {
+        return listView;
+    }
+
+    @Override
+    public boolean isSupportEdgeToEdge() {
+        return true;
+    }
+
+    @Override
+    public boolean drawEdgeNavigationBar() {
+        return false;
+    }
+
+    private void applyContentInsets() {
+        int effectiveTop = Math.max(lastTopInsetPx, AndroidUtilities.statusBarHeight);
+        int barH = lastMeasuredBarHeightPx > 0
+                ? lastMeasuredBarHeightPx
+                : (effectiveTop + ActionBar.getCurrentActionBarHeight());
+        int topContentPad = Math.max(effectiveTop + ActionBar.getCurrentActionBarHeight(), barH) + dp(8);
+        if (listView != null) {
+            listView.setPadding(dp(8), topContentPad, dp(8), lastNavInsetPx + dp(24));
+        }
+        if (loadingContainer != null) {
+            loadingContainer.setPadding(dp(24), topContentPad, dp(24), lastNavInsetPx + dp(24));
+        }
+        if (errorEmptyView != null) {
+            errorEmptyView.setPadding(0, topContentPad, 0, lastNavInsetPx);
+        }
+    }
+
+    @Override
     public View createView(Context context) {
         destroyed.set(false);
         setHasOwnBackground(true);
-        Theme.ResourcesProvider rp = getResourceProvider();
+        final Theme.ResourcesProvider rp = getResourceProvider();
 
         int maxMemBytes = (int) Math.min(20L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 8L);
         pageBitmapCache = new LruCache<Integer, Bitmap>(Math.max(4 * 1024 * 1024, maxMemBytes)) {
@@ -171,38 +221,32 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         int screenW = context.getResources().getDisplayMetrics().widthPixels;
         targetRenderWidthPx = Math.max(480, Math.min(MAX_RENDER_WIDTH_PX, screenW - dp(24)));
 
-        actionBar.setBackButtonImage(org.telegram.messenger.R.drawable.ic_ab_back);
-        actionBar.setAllowOverlayTitle(true);
-        actionBar.setTitle(displayTitle);
-        actionBar.setSubtitle("Loading...");
-        actionBar.setBackgroundColor(Theme.getColor(Theme.key_actionBarDefault, rp));
-        actionBar.setTitleColor(Theme.getColor(Theme.key_actionBarDefaultTitle, rp));
-        actionBar.setSubtitleColor(Theme.getColor(Theme.key_actionBarDefaultSubtitle, rp));
-        actionBar.setItemsColor(Theme.getColor(Theme.key_actionBarDefaultIcon, rp), false);
-        actionBar.setItemsBackgroundColor(Theme.getColor(Theme.key_actionBarDefaultSelector, rp), false);
-
-        ActionBarMenu menu = actionBar.createMenu();
-        shareItem = menu.addItem(MENU_SHARE, org.telegram.messenger.R.drawable.msg_share);
-        shareItem.setContentDescription("Share PDF");
-        shareItem.setVisibility(View.GONE);
-        downloadItem = menu.addItem(MENU_DOWNLOAD, org.telegram.messenger.R.drawable.msg_download);
-        downloadItem.setContentDescription("Download PDF to Phone");
-        downloadItem.setVisibility(View.GONE);
-
-        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+        rootLayout = new SizeNotifierFrameLayout(context) {
             @Override
-            public void onItemClick(int id) {
-                if (id == -1) {
-                    finishFragment();
-                } else if (id == MENU_DOWNLOAD) {
-                    triggerExplicitDownload();
-                } else if (id == MENU_SHARE) {
-                    triggerShare();
+            public void updateColors() {
+                super.updateColors();
+                setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
+                if (simpleActionBar != null) {
+                    simpleActionBar.updateColors();
+                }
+                if (loadingSpinner != null) {
+                    loadingSpinner.setProgressColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+                }
+                if (loadingLabel != null) {
+                    loadingLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+                }
+                if (errorEmptyView != null) {
+                    errorEmptyView.title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                    errorEmptyView.subtitle.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+                }
+                if (listView != null) {
+                    listView.invalidate();
                 }
             }
-        });
-
-        rootLayout = new FrameLayout(context);
+        };
+        rootLayout.setClickable(true);
+        rootLayout.setClipChildren(true);
+        rootLayout.setClipToPadding(true);
         rootLayout.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
 
         zoomContainer = new FrameLayout(context);
@@ -213,7 +257,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         layoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false);
         listView.setLayoutManager(layoutManager);
         listView.setClipToPadding(false);
-        listView.setPadding(dp(8), dp(10), dp(8), dp(24));
         listView.setAdapter(new PdfPagesAdapter());
         listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
@@ -230,7 +273,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         loadingContainer = new LinearLayout(context);
         loadingContainer.setOrientation(LinearLayout.VERTICAL);
         loadingContainer.setGravity(Gravity.CENTER);
-        loadingContainer.setPadding(dp(24), dp(24), dp(24), dp(24));
         loadingSpinner = new RadialProgressView(context, rp);
         loadingSpinner.setProgressColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
         loadingSpinner.setSize(dp(34));
@@ -247,6 +289,56 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         errorEmptyView = new StickerEmptyView(context, null, StickerEmptyView.STICKER_TYPE_NO_CONTACTS, rp);
         errorEmptyView.setVisibility(View.GONE);
         rootLayout.addView(errorEmptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        // Telegram 13.x Floating Liquid Glass Header (SimpleActionBar)
+        if (simpleActionBar != null) {
+            simpleActionBar.setBackButtonImage(org.telegram.messenger.R.drawable.ic_ab_back);
+            simpleActionBar.setTitle(displayTitle);
+            simpleActionBar.setSubtitle("Loading...");
+            simpleActionBar.setBackground(null);
+
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            shareItem = menu.addItem(MENU_SHARE, org.telegram.messenger.R.drawable.msg_share, rp);
+            shareItem.setContentDescription("Share PDF");
+            shareItem.setVisibility(View.GONE);
+            downloadItem = menu.addItem(MENU_DOWNLOAD, org.telegram.messenger.R.drawable.msg_download, rp);
+            downloadItem.setContentDescription("Download PDF to Phone");
+            downloadItem.setVisibility(View.GONE);
+
+            simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+                @Override
+                public void onItemClick(int id) {
+                    if (id == -1) {
+                        finishFragment();
+                    } else if (id == MENU_DOWNLOAD) {
+                        triggerExplicitDownload();
+                    } else if (id == MENU_SHARE) {
+                        triggerShare();
+                    }
+                }
+            });
+            AndroidUtilities.removeFromParent(simpleActionBar);
+            rootLayout.addView(
+                    simpleActionBar,
+                    LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
+            simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int h = bottom - top;
+                if (h > 0 && h != lastMeasuredBarHeightPx) {
+                    lastMeasuredBarHeightPx = h;
+                    applyContentInsets();
+                }
+            });
+        }
+
+        lastTopInsetPx = AndroidUtilities.statusBarHeight;
+        applyContentInsets();
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout, (v, insets) -> {
+            Insets sys = AndroidUtilities.getDefaultWindowInsets(insets, false);
+            lastTopInsetPx = Math.max(sys.top, AndroidUtilities.statusBarHeight);
+            lastNavInsetPx = Math.max(0, sys.bottom);
+            applyContentInsets();
+            return WindowInsetsCompat.CONSUMED;
+        });
 
         fragmentView = rootLayout;
         startLoadIfReady();
@@ -513,7 +605,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         if (errorEmptyView != null) errorEmptyView.setVisibility(View.GONE);
         if (downloadItem != null) downloadItem.setVisibility(View.GONE);
         if (shareItem != null) shareItem.setVisibility(View.GONE);
-        if (actionBar != null) actionBar.setSubtitle("Loading...");
+        if (simpleActionBar != null) simpleActionBar.setSubtitle("Loading...");
     }
 
     private void showErrorState(@NonNull String title, @NonNull String message, @Nullable Runnable onRetry) {
@@ -521,7 +613,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         if (zoomContainer != null) zoomContainer.setVisibility(View.GONE);
         if (downloadItem != null) downloadItem.setVisibility(View.GONE);
         if (shareItem != null) shareItem.setVisibility(View.GONE);
-        if (actionBar != null) actionBar.setSubtitle("Unavailable");
+        if (simpleActionBar != null) simpleActionBar.setSubtitle("Unavailable");
         if (errorEmptyView != null) {
             errorEmptyView.title.setText(title);
             errorEmptyView.subtitle.setText(message);
@@ -551,12 +643,12 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     }
 
     private void updatePageCounterSubtitle() {
-        if (actionBar == null || pageCount <= 0 || layoutManager == null) {
+        if (simpleActionBar == null || pageCount <= 0 || layoutManager == null) {
             return;
         }
         int first = layoutManager.findFirstVisibleItemPosition();
         int current = first >= 0 ? Math.min(pageCount, first + 1) : 1;
-        actionBar.setSubtitle(current + " / " + pageCount);
+        simpleActionBar.setSubtitle(current + " / " + pageCount);
     }
 
     private void triggerExplicitDownload() {

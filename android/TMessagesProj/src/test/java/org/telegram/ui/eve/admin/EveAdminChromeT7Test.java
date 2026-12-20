@@ -629,11 +629,13 @@ public class EveAdminChromeT7Test {
             sabField.setAccessible(true);
             sabField.set(dirFrag, dirFrag.createSimpleActionBar(context));
             assertNotNull(dirFrag.createView(context));
-            java.lang.reflect.Field tabsField = EveAdminExamsFragment.class.getDeclaredField("pinnedTabs");
+            java.lang.reflect.Field tabsField = EveAdminExamsFragment.class.getDeclaredField("pagerTabs");
             tabsField.setAccessible(true);
-            EveAdminUiChrome.PinnedTabs tabs = (EveAdminUiChrome.PinnedTabs) tabsField.get(dirFrag);
+            EveAdminUiChrome.PagerTabs tabs = (EveAdminUiChrome.PagerTabs) tabsField.get(dirFrag);
             assertNotNull(tabs);
-            assertEquals(View.GONE, tabs.dividerView.getVisibility());
+            assertNotNull(tabs.viewPager);
+            assertNotNull(tabs.tabsView);
+            assertEquals(View.VISIBLE, tabs.dividerView.getVisibility());
             assertEquals(3, tabs.getTabCount());
             assertEquals("Live", tabs.getLabels()[0]);
             assertEquals("Hidden", tabs.getLabels()[1]);

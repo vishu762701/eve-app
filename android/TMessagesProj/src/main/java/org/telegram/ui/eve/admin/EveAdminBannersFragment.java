@@ -58,7 +58,7 @@ public class EveAdminBannersFragment extends BaseFragment {
 
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    private EveAdminUiChrome.PagerTabs pagerTabs;
     private final EveAdminUiChrome.TransitionRefreshGate refreshGate = new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     private List<EveAdminModels.BannerItem> banners = new ArrayList<>();
@@ -125,30 +125,49 @@ public class EveAdminBannersFragment extends BaseFragment {
                     }
                 },
                 () -> {
-                    if (pinnedTabs != null) {
-                        pinnedTabs.updateColors();
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
                     }
                 }
         );
-        listView = chrome.listView;
-        listView.setReorderLongPressEnabled(true);
-        listView.listenReorder(this::handleBannerReorder);
-
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
                 context,
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
+                false,
+                Theme.key_windowBackgroundWhite,
                 new String[] { "All", "Home", "Popups", "Exams", "Wishes" },
                 activeTab,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    return onLongClick(item, view, pos, x, y);
+                },
                 tabIndex -> {
-                    if (tabIndex != null && tabIndex >= TAB_ALL && tabIndex <= TAB_WISHES && activeTab != tabIndex) {
+                    if (tabIndex != null && tabIndex >= TAB_ALL && tabIndex <= TAB_WISHES) {
                         activeTab = tabIndex;
+                        listView = pagerTabs.getActiveListView();
                         updateSubtitle();
                         applyFilter();
                     }
                 }
         );
+        listView = pagerTabs.getActiveListView();
+        for (int i = 0; i < pagerTabs.listViews.length; i++) {
+            UniversalRecyclerView lv = pagerTabs.listViews[i];
+            if (lv != null) {
+                lv.setReorderLongPressEnabled(i != TAB_WISHES);
+                lv.listenReorder(this::handleBannerReorder);
+            }
+        }
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -254,15 +273,25 @@ public class EveAdminBannersFragment extends BaseFragment {
     }
 
     private void applyFilter() {
-        if (listView == null || listView.adapter == null) return;
-        listView.adapter.update(true);
-        boolean allowReorder = activeTab != TAB_WISHES && !loading && !banners.isEmpty();
-        listView.allowReorder(allowReorder);
-        listView.setReorderLongPressEnabled(allowReorder);
+        if (pagerTabs == null) return;
+        listView = pagerTabs.getActiveListView();
+        pagerTabs.updateAll(true);
+        for (int i = 0; i < pagerTabs.listViews.length; i++) {
+            UniversalRecyclerView lv = pagerTabs.listViews[i];
+            if (lv != null) {
+                boolean allowReorder = i != TAB_WISHES && !loading && !banners.isEmpty();
+                lv.allowReorder(allowReorder);
+                lv.setReorderLongPressEnabled(allowReorder);
+            }
+        }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
+        fillTabItems(activeTab, items, adapter);
+    }
+
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
+        items.add(UItem.asSpace(dp(4)));
 
         items.add(UItem.asButton(ID_NEW_BANNER, R.drawable.msg_add, "Create Banner, Promo or Wish"));
         items.add(UItem.asShadow("Supports Home Carousel, Startup Popups & Wishes, Inside Exams, GIFs, Videos & Countdowns."));
@@ -290,24 +319,24 @@ public class EveAdminBannersFragment extends BaseFragment {
             return;
         }
 
-        List<EveAdminModels.BannerItem> visible = filterForTab(activeTab);
+        List<EveAdminModels.BannerItem> visible = filterForTab(tabIndex);
         if (visible.isEmpty()) {
             items.add(UItem.asHeader("Promotions"));
-            String emptyHint = activeTab == TAB_WISHES
+            String emptyHint = tabIndex == TAB_WISHES
                     ? "No Festival Wishes yet. Tap + above to create a Telegram sticker or emoji wish."
                     : "No banners in this tab yet. Tap Create above to launch one.";
             items.add(UItem.asShadow(emptyHint));
             return;
         }
 
-        if (activeTab == TAB_WISHES) {
+        if (tabIndex == TAB_WISHES) {
             items.add(UItem.asHeader("Festival Wishes (" + visible.size() + ")"));
             addBannerRows(items, visible, false);
             items.add(UItem.asShadow("Switch to Home, Popups, or Exams tab to drag-reorder priority within that placement."));
             return;
         }
 
-        if (activeTab == TAB_ALL) {
+        if (tabIndex == TAB_ALL) {
             addPlacementBucket(items, adapter, "Home Carousel", filterByPlacement(visible, EveAdminModels.BannerItem.PLACEMENT_HOME));
             addPlacementBucket(items, adapter, "Startup Popups & Wishes", filterByPlacement(visible, EveAdminModels.BannerItem.PLACEMENT_POPUP));
             addExamGroupedBuckets(items, adapter, filterByPlacement(visible, EveAdminModels.BannerItem.PLACEMENT_EXAM));
@@ -315,10 +344,10 @@ public class EveAdminBannersFragment extends BaseFragment {
             return;
         }
 
-        if (activeTab == TAB_EXAMS) {
+        if (tabIndex == TAB_EXAMS) {
             addExamGroupedBuckets(items, adapter, visible);
         } else {
-            String headerTitle = activeTab == TAB_POPUPS
+            String headerTitle = tabIndex == TAB_POPUPS
                     ? "Startup Popups & Wishes (" + visible.size() + ")"
                     : "Home Carousel (" + visible.size() + ")";
             addPlacementBucket(items, adapter, headerTitle, visible);

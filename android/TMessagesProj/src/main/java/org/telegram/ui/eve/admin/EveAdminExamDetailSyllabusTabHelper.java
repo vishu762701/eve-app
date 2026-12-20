@@ -34,7 +34,7 @@ final class EveAdminExamDetailSyllabusTabHelper {
             boolean canIngestSyllabus,
             boolean canTopics) {
         boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
-        boolean hasPdfFile = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasPdfFile = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
         boolean hasValidPdfSummary = hasPdfFile
                 && !TextUtils.isEmpty(syllabusSummaryText)
                 && !syllabusSummaryText.startsWith("No syllabus PDF attached");
@@ -65,14 +65,14 @@ final class EveAdminExamDetailSyllabusTabHelper {
                 syllabusSub = syllabusSummaryText;
                 syllabusBadge = "PDF \u2713";
             } else if (hasPdfFile) {
-                syllabusSub = !TextUtils.isEmpty(exam.syllabusUrl) ? exam.syllabusUrl.trim() : "Syllabus PDF attached";
+                syllabusSub = !TextUtils.isEmpty(exam.syllabusFileName) ? exam.syllabusFileName.trim() : "Syllabus PDF attached";
                 syllabusBadge = "PDF \u2713";
             } else if (hasOutline) {
                 String outline = exam.syllabusOutline.trim();
-                syllabusSub = "Outline: " + (outline.length() > 90 ? outline.substring(0, 87) + "..." : outline);
-                syllabusBadge = "Outline";
+                syllabusSub = "No PDF attached \u2022 Outline: " + (outline.length() > 75 ? outline.substring(0, 72) + "..." : outline);
+                syllabusBadge = "Upload";
             } else {
-                syllabusSub = "No syllabus PDF attached \u2014 tap to upload";
+                syllabusSub = "No PDF attached \u2014 fetch official PDF or upload";
                 syllabusBadge = "Upload";
             }
             syllabusRows.add(SettingsActivity.SettingCell.Factory.of(

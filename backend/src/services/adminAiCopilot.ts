@@ -489,6 +489,114 @@ export interface FetchedOfficialDocument {
   contentType: string;
   pdfBase64?: string;
   text?: string;
+  rawHtml?: string;
+}
+
+const IGNORED_LINK_EXT_RE = /\.(png|jpe?g|gif|svg|webp|ico|css|js|woff2?|ttf|eot|zip|rar|7z|mp3|mp4|webm|avi|docx?|xlsx?|pptx?)(\?|$|#)/i;
+const SYLLABUS_KEYWORD_RE = /\b(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content)\b/i;
+const NEGATIVE_LINK_RE = /\b(login|signin|sign-in|register|logout|forgot|tender|rti|contact|feedback|gallery|privacy|terms|disclaimer)\b/i;
+
+function decodeBasicHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#x2f;/gi, "/")
+    .replace(/&nbsp;/gi, " ");
+}
+
+/**
+ * Extracts and ranks candidate PDF links from an official HTML page.
+ * Strictly resolves relative links against baseUrl and enforces isAllowlistedOfficialUrl()
+ * so callers can safely fetch candidates via fetchOfficialUrlSafe().
+ */
+export function extractCandidatePdfUrlsFromHtml(
+  rawHtml: string,
+  baseUrl: string,
+  hintKeywords: string[] = []
+): string[] {
+  if (!rawHtml || !baseUrl) return [];
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(baseUrl);
+  } catch {
+    return [];
+  }
+
+  const normHints = hintKeywords
+    .flatMap((h) => String(h || "").toLowerCase().split(/[^a-z0-9]+/))
+    .filter((tok) => tok.length >= 3 && !["pdf", "official", "syllabus", "exam", "the", "and", "for"].includes(tok));
+  const uniqueHints = Array.from(new Set(normHints));
+
+  const anchorRe = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>([\s\S]*?)<\/a>/gi;
+  const bestScores = new Map<string, number>();
+
+  let match: RegExpExecArray | null;
+  while ((match = anchorRe.exec(rawHtml)) !== null) {
+    const rawHref = decodeBasicHtmlEntities((match[1] ?? match[2] ?? match[3] ?? "").trim());
+    if (!rawHref) continue;
+    const lowerHref = rawHref.toLowerCase();
+    if (
+      lowerHref.startsWith("#") ||
+      lowerHref.startsWith("javascript:") ||
+      lowerHref.startsWith("mailto:") ||
+      lowerHref.startsWith("tel:") ||
+      lowerHref.startsWith("data:")
+    ) {
+      continue;
+    }
+
+    let resolved: URL;
+    try {
+      resolved = new URL(rawHref, parsedBase);
+    } catch {
+      continue;
+    }
+    if (resolved.protocol !== "https:" && resolved.protocol !== "http:") continue;
+    resolved.hash = "";
+    const candidateUrl = resolved.toString();
+    if (!isAllowlistedOfficialUrl(candidateUrl)) continue;
+    if (IGNORED_LINK_EXT_RE.test(resolved.pathname + resolved.search)) continue;
+
+    const anchorText = decodeBasicHtmlEntities(String(match[4] || "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    const hrefLower = candidateUrl.toLowerCase();
+    const combined = `${hrefLower} ${anchorText}`;
+
+    const isDirectPdf =
+      /\.pdf(\?|$)/i.test(resolved.pathname) ||
+      /\.pdf(\b|&|$)/i.test(resolved.search) ||
+      /[?&](file|doc|document|download)=[^&]*\.pdf/i.test(resolved.search);
+    const hasPdfSignalInText =
+      /\bpdf\b/.test(anchorText) && (SYLLABUS_KEYWORD_RE.test(combined) || /\bdownload\b/.test(combined));
+    if (!isDirectPdf && !hasPdfSignalInText) continue;
+
+    let score = isDirectPdf ? 100 : 40;
+    if (SYLLABUS_KEYWORD_RE.test(hrefLower)) score += 60;
+    if (SYLLABUS_KEYWORD_RE.test(anchorText)) score += 50;
+    if (/\b(download|document|notification|advt|advertisement|scheme)\b/.test(combined)) score += 15;
+    if (resolved.hostname.toLowerCase() === parsedBase.hostname.toLowerCase()) score += 10;
+    if (NEGATIVE_LINK_RE.test(combined) && !SYLLABUS_KEYWORD_RE.test(combined)) score -= 45;
+
+    for (const tok of uniqueHints) {
+      if (combined.includes(tok)) score += 25;
+    }
+
+    if (score < 50) continue;
+    const prev = bestScores.get(candidateUrl);
+    if (prev === undefined || score > prev) {
+      bestScores.set(candidateUrl, score);
+    }
+  }
+
+  return Array.from(bestScores.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
+    .slice(0, 5)
+    .map(([url]) => url);
 }
 
 export async function fetchOfficialUrlSafe(
@@ -593,6 +701,7 @@ export async function fetchOfficialUrlSafe(
       sha256,
       contentType: contentType || "text/html",
       text: cleaned,
+      rawHtml: rawText.slice(0, 250_000),
     };
   } finally {
     clearTimeout(timer);

@@ -96,6 +96,51 @@ public final class EvePdfHelper {
     }
 
     /**
+     * Pure Java check that a {@code syllabus_url} value points to a real stored PDF vault reference
+     * ({@code tg:...}, {@code r2://...}, {@code syllabi/...}, or a {@code /syllabus} proxy/preview URL
+     * carrying a valid {@code k=}/{@code ref=} vault key). Strictly rejects bare HTML webpage URLs.
+     */
+    public static boolean isValidStoredSyllabusPdfRef(@Nullable String rawUrl) {
+        if (rawUrl == null) {
+            return false;
+        }
+        String value = rawUrl.trim();
+        if (value.isEmpty()) {
+            return false;
+        }
+        String lower = value.toLowerCase(Locale.US);
+        if (lower.startsWith("tg:") || lower.startsWith("r2://")) {
+            return value.length() > 5;
+        }
+        if (lower.startsWith("syllabi/") && !lower.contains("://")) {
+            return value.length() > 8;
+        }
+        int qIdx = value.indexOf('?');
+        if (qIdx >= 0 && lower.contains("/syllabus")) {
+            String query = value.substring(qIdx + 1);
+            String[] parts = query.split("&");
+            for (String part : parts) {
+                int eq = part.indexOf('=');
+                if (eq <= 0) continue;
+                String k = part.substring(0, eq).toLowerCase(Locale.US);
+                if (!"k".equals(k) && !"ref".equals(k)) continue;
+                String v = part.substring(eq + 1);
+                String decoded;
+                try {
+                    decoded = java.net.URLDecoder.decode(v, "UTF-8").trim().toLowerCase(Locale.US);
+                } catch (Throwable ignored) {
+                    decoded = v.trim().toLowerCase(Locale.US);
+                }
+                if ((decoded.startsWith("tg:") && decoded.length() > 3)
+                        || (decoded.startsWith("syllabi/") && decoded.length() > 8)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Validates that the byte buffer begins with the standard PDF magic header {@code %PDF-}.
      */
     public static boolean hasPdfMagicBytes(@Nullable byte[] bytes) {
@@ -177,6 +222,9 @@ public final class EvePdfHelper {
             @Nullable String examName,
             @Nullable String syllabusUrl,
             @Nullable String syllabusFileName) throws Exception {
+        if (!TextUtils.isEmpty(syllabusUrl) && !isValidStoredSyllabusPdfRef(syllabusUrl)) {
+            throw new IllegalStateException("No valid syllabus PDF is attached to this exam.");
+        }
         String pathOrUrl = !TextUtils.isEmpty(syllabusUrl)
                 ? syllabusUrl.trim()
                 : ("/api/exams/" + (examId != null ? examId.trim() : "") + "/syllabus");

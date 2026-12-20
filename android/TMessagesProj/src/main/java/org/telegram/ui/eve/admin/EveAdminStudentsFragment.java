@@ -56,7 +56,7 @@ import java.util.UUID;
 
 /**
  * Pack 4 Students Directory:
- *  - Official Telegram PinnedTabs (All | Online | Premium | Suspended)
+ *  - Official Telegram ViewPagerFixed + TabsView (All | Online | Premium | Suspended)
  *  - Keyset cursor pagination + indexed search (400ms debounce)
  *  - Filter bottom sheet (Indian+Rajasthan Category, PwD, 5 Smart Segments) + Sort picker
  *  - Live 15s visible-ID presence polling (no fake 5m last_active heuristic, no 5s full-list reload)
@@ -115,7 +115,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
 
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    private EveAdminUiChrome.PagerTabs pagerTabs;
     private ActionBarMenuItem searchItem;
     private SimpleActionBarMenuItem filterItem;
     private SimpleActionBarMenuItem bulkPremItem;
@@ -322,59 +322,68 @@ public class EveAdminStudentsFragment extends BaseFragment {
                     }
                 },
                 () -> {
-                    if (pinnedTabs != null) {
-                        pinnedTabs.updateColors();
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
                     }
                 }
         );
 
-        listView = chrome.listView;
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
                 context,
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
+                false,
+                Theme.key_windowBackgroundWhite,
                 buildTabLabels(),
                 currentTabIdx,
-                idx -> {
-                    if (idx == currentTabIdx) return;
-                    currentTabIdx = idx;
-                    if (pinnedTabs != null) {
-                        pinnedTabs.selectTab(currentTabIdx, true);
+                (tabIdx, items, adapter) -> fillTabItems(tabIdx, items, adapter),
+                (tabIdx, item, view, pos, x, y) -> {
+                    currentTabIdx = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                (tabIdx, item, view, pos, x, y) -> {
+                    currentTabIdx = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    if (item != null && item.object instanceof EveAdminModels.AdminStudentItem) {
+                        EveAdminModels.AdminStudentItem st = (EveAdminModels.AdminStudentItem) item.object;
+                        if (!actionModeActive) {
+                            enterActionMode(st);
+                        } else {
+                            toggleStudentSelection(st.id);
+                        }
+                        return true;
                     }
+                    return false;
+                },
+                idx -> {
+                    if (idx == null || idx == currentTabIdx) return;
+                    currentTabIdx = idx;
+                    listView = pagerTabs.getActiveListView();
                     loadPage(true);
                 }
         );
+        listView = pagerTabs.getActiveListView();
 
-        listView.setOnItemLongClickListener((view, position) -> {
-            if (listView == null || listView.adapter == null) return false;
-            UItem item = listView.adapter.getItem(position);
-            if (item != null && item.object instanceof EveAdminModels.AdminStudentItem) {
-                EveAdminModels.AdminStudentItem st = (EveAdminModels.AdminStudentItem) item.object;
-                if (!actionModeActive) {
-                    enterActionMode(st);
-                } else {
-                    toggleStudentSelection(st.id);
+        for (UniversalRecyclerView lv : pagerTabs.listViews) {
+            if (lv == null) continue;
+            lv.addOnScrollListener(new RecyclerView.OnScrollListener() {
+                @Override
+                public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                    if (dy <= 0 || loading || loadingMore || !hasMore) return;
+                    LinearLayoutManager lm = recyclerView.getLayoutManager() instanceof LinearLayoutManager
+                            ? (LinearLayoutManager) recyclerView.getLayoutManager() : null;
+                    if (lm == null) return;
+                    int totalItems = lm.getItemCount();
+                    int lastVisible = lm.findLastVisibleItemPosition();
+                    if (totalItems > 0 && lastVisible >= totalItems - 5) {
+                        loadPage(false);
+                    }
                 }
-                return true;
-            }
-            return false;
-        });
-
-        listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
-            @Override
-            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
-                if (dy <= 0 || loading || loadingMore || !hasMore) return;
-                LinearLayoutManager lm = recyclerView.getLayoutManager() instanceof LinearLayoutManager
-                        ? (LinearLayoutManager) recyclerView.getLayoutManager() : null;
-                if (lm == null) return;
-                int totalItems = lm.getItemCount();
-                int lastVisible = lm.findLastVisibleItemPosition();
-                if (totalItems > 0 && lastVisible >= totalItems - 5) {
-                    loadPage(false);
-                }
-            }
-        });
+            });
+        }
 
         fragmentView = chrome.rootView;
         updateHeader();
@@ -446,8 +455,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
                             nextCursor = data.nextCursor;
                             hasMore = data.hasMore;
                         }
-                        if (pinnedTabs != null) {
-                            pinnedTabs.setTabs(buildTabLabels(), currentTabIdx);
+                        if (pagerTabs != null) {
+                            pagerTabs.setTabs(buildTabLabels(), currentTabIdx);
                         }
                         updateHeader();
                         updateList();
@@ -526,8 +535,8 @@ public class EveAdminStudentsFragment extends BaseFragment {
                     onlineCount = data.onlineCount;
                     premiumCount = data.premiumCount;
                     suspendedCount = data.bannedCount;
-                    if (pinnedTabs != null) {
-                        pinnedTabs.setTabs(buildTabLabels(), currentTabIdx);
+                    if (pagerTabs != null) {
+                        pagerTabs.setTabs(buildTabLabels(), currentTabIdx);
                     }
                     updateHeader();
                     changed = true;
@@ -616,8 +625,18 @@ public class EveAdminStudentsFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
+        fillTabItems(currentTabIdx, items, adapter);
+    }
 
+    private void fillTabItems(int tabIdx, ArrayList<UItem> items, UniversalAdapter adapter) {
+        if (tabIdx != currentTabIdx) {
+            if (loading && students.isEmpty()) {
+                for (int i = 0; i < 6; i++) {
+                    items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+                }
+            }
+            return;
+        }
         if (countActiveFilters() > 0) {
             StringBuilder activeSummary = new StringBuilder();
             if (!TextUtils.isEmpty(selectedSegment)) {
@@ -744,14 +763,15 @@ public class EveAdminStudentsFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
-        }
-        if (chrome != null) {
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
             if (!loading && students.isEmpty() && !TextUtils.isEmpty(errorText)) {
-                chrome.showErrorState("Couldn't Load Students", errorText, () -> loadPage(true));
+                pagerTabs.showEmptyState(currentTabIdx, "Couldn't Load Students", errorText,
+                        StickerEmptyView.STICKER_TYPE_NO_CONTACTS, "Retry", () -> loadPage(true));
             } else if (!loading && students.isEmpty()) {
-                chrome.showEmptyState(
+                pagerTabs.showEmptyState(
+                        currentTabIdx,
                         "No Matching Students",
                         countActiveFilters() > 0 || !searchQuery.isEmpty()
                                 ? "Try clearing your search or category/segment filters."
@@ -765,7 +785,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
                             loadPage(true);
                         } : null);
             } else {
-                chrome.hideEmptyState();
+                pagerTabs.hideEmptyState(currentTabIdx);
             }
         }
     }

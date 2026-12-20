@@ -1111,149 +1111,492 @@ public final class EveAdminUiChrome {
 
     public static final int TABS_BAR_HEIGHT_DP = 44;
 
-    public static final class PinnedTabs {
+    public interface TabItemsFiller {
+        void fillItems(int tabIndex, @NonNull ArrayList<UItem> items, @NonNull UniversalAdapter adapter);
+    }
+
+    public interface TabItemClickListener {
+        void onClick(int tabIndex, @NonNull UItem item, @NonNull View view, int position, float x, float y);
+    }
+
+    public interface TabItemLongClickListener {
+        boolean onLongClick(int tabIndex, @NonNull UItem item, @NonNull View view, int position, float x, float y);
+    }
+
+    /**
+     * Unified upstream Telegram {@link ViewPagerFixed} + {@link ViewPagerFixed.TabsView}
+     * ({@code selectorType = 3} sliding underline indicator) controller with:
+     * - Dedicated per-tab {@link UniversalRecyclerView} pages for true horizontal swipe.
+     * - Dedicated per-tab upstream {@link StickerEmptyView} placeholders.
+     * - Opaque header + tab strip backdrop so scrolled rows never bleed behind the Back button.
+     * - Deterministic frame-0 layout margins to eliminate transition flash/jump.
+     */
+    public static final class PagerTabs {
+        public final ViewPagerFixed viewPager;
         public final FrameLayout tabsContainer;
         public final ViewPagerFixed.TabsView tabsView;
         public final View dividerView;
+        public final FrameLayout[] pageContainers;
+        public final UniversalRecyclerView[] listViews;
+        @Nullable private final StickerEmptyView[] emptyViews;
         @Nullable private final Theme.ResourcesProvider rp;
+        private final Chrome chrome;
         private String[] labels;
+        private int activeTab;
+        private int lastBarBottomPx;
+        private int lastNavInsetPx;
+        private final int pageBgColorKey;
+        private final Utilities.Callback<Integer> onTabSelected;
 
-        PinnedTabs(FrameLayout tabsContainer, ViewPagerFixed.TabsView tabsView, View dividerView,
-                   @Nullable Theme.ResourcesProvider rp, String[] labels) {
+        PagerTabs(
+                @NonNull Chrome chrome,
+                @NonNull ViewPagerFixed viewPager,
+                @NonNull FrameLayout tabsContainer,
+                @NonNull ViewPagerFixed.TabsView tabsView,
+                @NonNull View dividerView,
+                @NonNull FrameLayout[] pageContainers,
+                @NonNull UniversalRecyclerView[] listViews,
+                @Nullable Theme.ResourcesProvider rp,
+                int pageBgColorKey,
+                @NonNull String[] labels,
+                int initialTab,
+                int initialBarBottomPx,
+                @NonNull Utilities.Callback<Integer> onTabSelected) {
+            this.chrome = chrome;
+            this.viewPager = viewPager;
             this.tabsContainer = tabsContainer;
             this.tabsView = tabsView;
             this.dividerView = dividerView;
+            this.pageContainers = pageContainers;
+            this.listViews = listViews;
+            this.emptyViews = new StickerEmptyView[listViews.length];
             this.rp = rp;
-            this.labels = labels != null ? labels.clone() : new String[0];
+            this.pageBgColorKey = pageBgColorKey;
+            this.labels = labels.clone();
+            this.activeTab = Math.max(0, Math.min(Math.max(0, labels.length - 1), initialTab));
+            this.lastBarBottomPx = initialBarBottomPx;
+            this.onTabSelected = onTabSelected;
         }
 
         public int getTabCount() {
             return labels.length;
         }
 
+        public int getActiveTab() {
+            return activeTab;
+        }
+
         public String[] getLabels() {
             return labels.clone();
         }
 
-        public void selectTab(int index, boolean animated) {
-            int count = labels.length;
-            if (index < 0 || index >= count) {
-                return;
+        @NonNull
+        public UniversalRecyclerView getActiveListView() {
+            if (activeTab >= 0 && activeTab < listViews.length && listViews[activeTab] != null) {
+                return listViews[activeTab];
             }
-            tabsView.selectTab(index, index, animated ? 1.0f : 0f);
+            return listViews[0];
         }
 
-        public void setTabs(String[] newLabels, int selectedIndex) {
-            if (newLabels == null) {
+        @Nullable
+        public UniversalRecyclerView getListView(int tabIndex) {
+            return (tabIndex >= 0 && tabIndex < listViews.length) ? listViews[tabIndex] : null;
+        }
+
+        void handlePageSelected(int position) {
+            if (position < 0 || position >= labels.length) {
+                return;
+            }
+            if (activeTab != position) {
+                activeTab = position;
+                onTabSelected.run(position);
+            }
+        }
+
+        public void selectTab(int index, boolean animated) {
+            if (index < 0 || index >= labels.length) {
+                return;
+            }
+            if (animated) {
+                viewPager.scrollToPosition(index);
+            } else {
+                viewPager.setPosition(index);
+            }
+            handlePageSelected(index);
+        }
+
+        public void setTabs(@NonNull String[] newLabels, int selectedIndex) {
+            if (newLabels.length != labels.length) {
                 return;
             }
             if (!java.util.Arrays.equals(labels, newLabels)) {
                 labels = newLabels.clone();
-                tabsView.tabMarginDp = labels.length >= 3 ? 10 : 16;
+                tabsView.tabMarginDp = labels.length >= 4 ? 10 : 12;
                 tabsView.removeTabs();
                 for (int i = 0; i < labels.length; i++) {
                     tabsView.addTab(i, labels[i]);
                 }
                 tabsView.finishAddingTabs();
+                int clamped = Math.max(0, Math.min(labels.length - 1, selectedIndex));
+                tabsView.selectTab(clamped, clamped, 0f);
             }
-            selectTab(selectedIndex, false);
+            if (selectedIndex >= 0 && selectedIndex < labels.length && selectedIndex != activeTab) {
+                selectTab(selectedIndex, false);
+            }
+        }
+
+        public void updateAll(boolean animated) {
+            for (int i = 0; i < listViews.length; i++) {
+                UniversalRecyclerView lv = listViews[i];
+                if (lv != null && lv.adapter != null) {
+                    lv.adapter.update(animated && i == activeTab);
+                }
+            }
+        }
+
+        public void updateTab(int tabIndex, boolean animated) {
+            UniversalRecyclerView lv = getListView(tabIndex);
+            if (lv != null && lv.adapter != null) {
+                lv.adapter.update(animated && tabIndex == activeTab);
+            }
+        }
+
+        public void showEmptyState(
+                int tabIndex,
+                @NonNull String titleText,
+                @NonNull String subtitleText,
+                int stickerType,
+                @Nullable String buttonText,
+                @Nullable Runnable onAction) {
+            if (tabIndex < 0 || tabIndex >= pageContainers.length || emptyViews == null) {
+                return;
+            }
+            StickerEmptyView emptyView = emptyViews[tabIndex];
+            if (emptyView == null) {
+                emptyView = new StickerEmptyView(pageContainers[tabIndex].getContext(), null, stickerType, rp);
+                emptyView.setVisibility(View.GONE);
+                emptyView.setPadding(0, dp(12), 0, lastNavInsetPx);
+                pageContainers[tabIndex].addView(
+                        emptyView,
+                        LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
+                emptyViews[tabIndex] = emptyView;
+            }
+            emptyView.title.setText(titleText);
+            emptyView.subtitle.setText(subtitleText);
+            if (!TextUtils.isEmpty(buttonText) && onAction != null) {
+                emptyView.button.setText(buttonText, false);
+                emptyView.button.setVisibility(View.VISIBLE);
+                emptyView.button.setOnClickListener(v -> onAction.run());
+            } else {
+                emptyView.button.setVisibility(View.GONE);
+                emptyView.button.setOnClickListener(null);
+            }
+            emptyView.showProgress(false, false);
+            emptyView.setVisibility(View.VISIBLE, false);
+            if (listViews[tabIndex] != null) {
+                listViews[tabIndex].setVisibility(View.GONE);
+            }
+        }
+
+        public void hideEmptyState(int tabIndex) {
+            if (tabIndex < 0 || tabIndex >= pageContainers.length || emptyViews == null) {
+                return;
+            }
+            StickerEmptyView emptyView = emptyViews[tabIndex];
+            if (emptyView != null && emptyView.getVisibility() != View.GONE) {
+                emptyView.setVisibility(View.GONE, false);
+            }
+            if (listViews[tabIndex] != null && listViews[tabIndex].getVisibility() != View.VISIBLE) {
+                listViews[tabIndex].setVisibility(View.VISIBLE);
+            }
+        }
+
+        public void applyTopMargin(int barBottomPx) {
+            int safeTop = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
+            if (safeTop == lastBarBottomPx) {
+                return;
+            }
+            lastBarBottomPx = safeTop;
+            setViewHeightSafe(chrome.actionBarFadeView, safeTop);
+            if (tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
+                if (lp.topMargin != safeTop) {
+                    lp.topMargin = safeTop;
+                    if (!tabsContainer.isInLayout()) {
+                        tabsContainer.setLayoutParams(lp);
+                    } else {
+                        tabsContainer.requestLayout();
+                    }
+                }
+            }
+            if (viewPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                int pagerTop = safeTop + dp(TABS_BAR_HEIGHT_DP);
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) viewPager.getLayoutParams();
+                if (lp.topMargin != pagerTop) {
+                    lp.topMargin = pagerTop;
+                    if (!viewPager.isInLayout()) {
+                        viewPager.setLayoutParams(lp);
+                    } else {
+                        viewPager.requestLayout();
+                    }
+                }
+            }
+        }
+
+        public void applyBottomInset(int navInsetPx) {
+            int safeBottom = Math.max(0, navInsetPx);
+            if (safeBottom == lastNavInsetPx) {
+                return;
+            }
+            lastNavInsetPx = safeBottom;
+            for (int i = 0; i < listViews.length; i++) {
+                UniversalRecyclerView lv = listViews[i];
+                if (lv != null) {
+                    lv.setPadding(lv.getPaddingLeft(), 0, lv.getPaddingRight(), safeBottom);
+                }
+                if (emptyViews != null && emptyViews[i] != null) {
+                    emptyViews[i].setPadding(0, dp(12), 0, safeBottom);
+                }
+            }
         }
 
         public void updateColors() {
-            tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            int headerBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+            int pageBg = Theme.getColor(pageBgColorKey, rp);
+            chrome.actionBarFadeView.setBackgroundColor(ColorUtils.setAlphaComponent(headerBg, 255));
+            tabsContainer.setBackgroundColor(headerBg);
             dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
             tabsView.setColors(
                     Theme.key_windowBackgroundWhiteBlueText,
                     Theme.key_windowBackgroundWhiteBlueText,
                     Theme.key_windowBackgroundWhiteGrayText,
                     Theme.key_listSelector,
-                    Theme.key_windowBackgroundWhite
-            );
+                    Theme.key_windowBackgroundWhite);
             tabsView.updateColors();
+            for (int i = 0; i < listViews.length; i++) {
+                if (pageContainers[i] != null) {
+                    pageContainers[i].setBackgroundColor(pageBg);
+                }
+                if (listViews[i] != null) {
+                    listViews[i].setBackgroundColor(pageBg);
+                    listViews[i].invalidate();
+                }
+                if (emptyViews != null && emptyViews[i] != null) {
+                    emptyViews[i].title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                    emptyViews[i].subtitle.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+                }
+            }
         }
     }
 
-    public static PinnedTabs attachPinnedTabs(
+    public static PagerTabs attachViewPagerTabs(
+            @NonNull BaseFragment fragment,
             @NonNull Context context,
             @NonNull Chrome chrome,
             @Nullable SimpleActionBar simpleActionBar,
             @Nullable Theme.ResourcesProvider rp,
+            boolean useSections,
+            int pageBgColorKey,
             @NonNull String[] labels,
             int initialTab,
-            @NonNull Utilities.Callback<Integer> onTabSelected
-    ) {
+            @NonNull TabItemsFiller fillItems,
+            @Nullable TabItemClickListener onClick,
+            @Nullable TabItemLongClickListener onLongClick,
+            @NonNull Utilities.Callback<Integer> onTabSelected) {
+        final int count = labels.length;
+        final int safeInitial = Math.max(0, Math.min(Math.max(0, count - 1), initialTab));
+        final int initialBarBottom = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+
+        // Solid opaque backdrop behind top bar + hide unused single listView so zero bleed behind Back button
+        chrome.rootView.setClipChildren(true);
+        chrome.rootView.setClipToPadding(true);
+        chrome.listView.setVisibility(View.GONE);
+        chrome.actionBarFadeView.setBackgroundColor(
+                ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundWhite, rp), 255));
+        setViewHeightSafe(chrome.actionBarFadeView, initialBarBottom);
+
+        final int pageBg = Theme.getColor(pageBgColorKey, rp);
+        final FrameLayout[] pageContainers = new FrameLayout[count];
+        final UniversalRecyclerView[] listViews = new UniversalRecyclerView[count];
+
+        for (int i = 0; i < count; i++) {
+            final int tabIdx = i;
+            FrameLayout page = new FrameLayout(context);
+            page.setClipChildren(true);
+            page.setClipToPadding(true);
+            page.setBackgroundColor(pageBg);
+
+            UniversalRecyclerView pageList = new UniversalRecyclerView(
+                    context,
+                    fragment.getCurrentAccount(),
+                    fragment.getClassGuid(),
+                    (items, adapter) -> fillItems.fillItems(tabIdx, items, adapter),
+                    onClick != null ? (item, view, pos, x, y) -> onClick.onClick(tabIdx, item, view, pos, x, y) : null,
+                    onLongClick != null ? (item, view, pos, x, y) -> onLongClick.onLongClick(tabIdx, item, view, pos, x, y) : null,
+                    rp);
+            if (useSections) {
+                pageList.setCaptureSectionsDecoratorAllowed(true);
+                if (pageList.adapter != null) {
+                    pageList.adapter.setApplyBackground(false);
+                    pageList.adapter.setHideAllDividers(true);
+                }
+                pageList.setSections();
+                pageList.setSectionsDrawBackground(true);
+            } else {
+                pageList.setCaptureSectionsDecoratorAllowed(false);
+                if (pageList.adapter != null) {
+                    pageList.adapter.setApplyBackground(true);
+                    pageList.adapter.setHideAllDividers(false);
+                }
+                pageList.addItemDecoration(new EdgeListDividerDecoration(rp));
+            }
+            pageList.setClipToPadding(true);
+            pageList.setPadding(0, 0, 0, Math.max(0, chrome.navigationBarHeight));
+            pageList.setBackgroundColor(pageBg);
+            configureSmoothItemAnimator(pageList);
+
+            page.addView(pageList, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
+            pageContainers[i] = page;
+            listViews[i] = pageList;
+        }
+
+        final PagerTabs[] holder = new PagerTabs[1];
+        ViewPagerFixed viewPager = new ViewPagerFixed(context, rp) {
+            @Override
+            protected void onTabPageSelected(int position) {
+                if (holder[0] != null) {
+                    holder[0].handlePageSelected(position);
+                }
+            }
+
+            @Override
+            protected void onTabScrollEnd(int position) {
+                if (holder[0] != null) {
+                    holder[0].handlePageSelected(position);
+                }
+            }
+        };
+        viewPager.setClipChildren(true);
+        viewPager.setClipToPadding(true);
+        viewPager.setAdapter(new ViewPagerFixed.Adapter() {
+            @Override
+            public int getItemCount() {
+                return count;
+            }
+
+            @Override
+            public int getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public int getItemViewType(int position) {
+                return position;
+            }
+
+            @Override
+            public boolean hasStableId() {
+                return true;
+            }
+
+            @Override
+            public CharSequence getItemTitle(int position) {
+                if (holder[0] != null) {
+                    String[] cur = holder[0].labels;
+                    if (position >= 0 && position < cur.length) {
+                        return cur[position];
+                    }
+                }
+                return (position >= 0 && position < labels.length) ? labels[position] : "";
+            }
+
+            @Override
+            public View createView(int viewType) {
+                if (viewType >= 0 && viewType < pageContainers.length && pageContainers[viewType] != null) {
+                    AndroidUtilities.removeFromParent(pageContainers[viewType]);
+                    return pageContainers[viewType];
+                }
+                return pageContainers[0];
+            }
+
+            @Override
+            public void bindView(View view, int position, int viewType) {
+                if (position >= 0 && position < listViews.length && listViews[position] != null
+                        && listViews[position].adapter != null) {
+                    listViews[position].adapter.update(false);
+                }
+            }
+        });
+
         FrameLayout tabsContainer = new FrameLayout(context);
         tabsContainer.setClickable(true);
         tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
 
-        ViewPagerFixed.TabsView tabsView = new ViewPagerFixed.TabsView(
-                context, true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE, rp);
-        tabsView.tabMarginDp = labels.length >= 3 ? 10 : 16;
+        // Selector type 3 = upstream Telegram animated sliding underline indicator
+        ViewPagerFixed.TabsView tabsView = viewPager.createTabsView(true, 3);
+        tabsView.tabMarginDp = count >= 4 ? 10 : 12;
         tabsView.setColors(
                 Theme.key_windowBackgroundWhiteBlueText,
                 Theme.key_windowBackgroundWhiteBlueText,
                 Theme.key_windowBackgroundWhiteGrayText,
                 Theme.key_listSelector,
-                Theme.key_windowBackgroundWhite
-        );
-        for (int i = 0; i < labels.length; i++) {
-            tabsView.addTab(i, labels[i]);
-        }
-        tabsView.finishAddingTabs();
-        if (initialTab >= 0 && initialTab < labels.length) {
-            tabsView.selectTab(initialTab, initialTab, 0f);
-        }
-        tabsView.setDelegate(new ViewPagerFixed.TabsView.TabsViewDelegate() {
-            @Override
-            public void onPageSelected(int page, boolean forward) {
-                onTabSelected.run(page);
-            }
-        });
+                Theme.key_windowBackgroundWhite);
         tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        View tabsDividerView = new View(context);
-        tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-        tabsDividerView.setVisibility(View.GONE);
-        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
+        View dividerView = new View(context);
+        dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        tabsContainer.addView(dividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
 
-        FrameLayout.LayoutParams lp = LayoutHelper.createFrame(
-                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP, 0, 0, 0, 0);
-        int topMargin = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
-        if (simpleActionBar != null) {
-            int barBottom = simpleActionBar.getBottom() > 0
-                    ? simpleActionBar.getBottom()
-                    : simpleActionBar.getMeasuredHeight();
-            if (barBottom > 0) {
-                topMargin = barBottom;
-            }
+        int insertIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
+        if (insertIdx < 0) {
+            insertIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
         }
-        lp.topMargin = topMargin;
-        int insertIdx = simpleActionBar != null
-                ? chrome.rootView.indexOfChild(simpleActionBar)
-                : chrome.rootView.getChildCount();
         if (insertIdx < 0) {
             insertIdx = chrome.rootView.getChildCount();
         }
-        chrome.rootView.addView(tabsContainer, insertIdx, lp);
-        chrome.setExtraTopInsetPx(dp(TABS_BAR_HEIGHT_DP));
+
+        FrameLayout.LayoutParams pagerLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        pagerLp.topMargin = initialBarBottom + dp(TABS_BAR_HEIGHT_DP);
+        chrome.rootView.addView(viewPager, insertIdx, pagerLp);
+
+        FrameLayout.LayoutParams tabsLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP);
+        tabsLp.topMargin = initialBarBottom;
+        chrome.rootView.addView(tabsContainer, insertIdx + 1, tabsLp);
+
+        PagerTabs pagerTabs = new PagerTabs(
+                chrome, viewPager, tabsContainer, tabsView, dividerView,
+                pageContainers, listViews, rp, pageBgColorKey, labels,
+                safeInitial, initialBarBottom, onTabSelected);
+        holder[0] = pagerTabs;
+
+        if (safeInitial > 0) {
+            viewPager.setPosition(safeInitial);
+        }
 
         if (simpleActionBar != null) {
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), bottom);
-                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tabsContainer.getLayoutParams();
-                if (mlp != null && mlp.topMargin != topY) {
-                    mlp.topMargin = topY;
-                    tabsContainer.post(() -> {
-                        if (tabsContainer.getParent() != null) {
-                            tabsContainer.requestLayout();
-                        }
-                    });
+                if (bottom > 0) {
+                    pagerTabs.applyTopMargin(bottom);
                 }
             });
         }
+        chrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            androidx.core.graphics.Insets navInsets = null;
+            androidx.core.view.WindowInsetsCompat rootInsets = androidx.core.view.ViewCompat.getRootWindowInsets(v);
+            if (rootInsets != null) {
+                navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
+            }
+            if (navInsets != null) {
+                pagerTabs.applyBottomInset(Math.max(0, navInsets.bottom));
+            }
+        });
 
-        return new PinnedTabs(tabsContainer, tabsView, tabsDividerView, rp, labels);
+        return pagerTabs;
     }
+
+    // Legacy PinnedTabs / attachPinnedTabs retired in Pack 11 in favor of PagerTabs / attachViewPagerTabs.
 
     /**
      * Checks whether the current signed-in user has the given admin right based on cached snapshot

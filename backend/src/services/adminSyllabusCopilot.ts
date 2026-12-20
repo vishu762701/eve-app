@@ -15,6 +15,7 @@ import {
   CopilotError,
   enforceQuotaOrThrow,
   executeGeminiWithFailover,
+  extractCandidatePdfUrlsFromHtml,
   extractGeminiText,
   extractGroundingUrls,
   fetchOfficialUrlSafe,
@@ -635,7 +636,11 @@ export async function runSyllabusFetchPreview(
           fetchedAt: nowMs,
         };
       }
-      const fetched = await fetchOfficialUrlSafe(found.url, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
+      let fetched = await fetchOfficialUrlSafe(found.url, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
+      if (fetched.kind === "html") {
+        const discoveredPdf = await tryDiscoverPdfFromHtml(fetched, [exam.exam_name], fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
+        if (discoveredPdf) fetched = discoveredPdf;
+      }
       officialSyllabusUrl = fetched.finalUrl;
       contentKind = fetched.kind;
       syllabusHash = fetched.sha256;
@@ -649,7 +654,11 @@ export async function runSyllabusFetchPreview(
         ? { kind: "pdf", pdfBase64: fetched.pdfBase64!, label: fetched.finalUrl }
         : { kind: "html", text: fetched.text!, label: fetched.finalUrl };
     } else if (req.mode === "url") {
-      const fetched = await fetchOfficialUrlSafe(validatedUrl, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
+      let fetched = await fetchOfficialUrlSafe(validatedUrl, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
+      if (fetched.kind === "html") {
+        const discoveredPdf = await tryDiscoverPdfFromHtml(fetched, [exam.exam_name, req.fileName || ""], fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
+        if (discoveredPdf) fetched = discoveredPdf;
+      }
       officialSyllabusUrl = fetched.finalUrl;
       contentKind = fetched.kind;
       syllabusHash = fetched.sha256;
@@ -1393,6 +1402,28 @@ export interface StageSyllabusResult {
   reason?: string;
 }
 
+async function tryDiscoverPdfFromHtml(
+  htmlDoc: { kind: "pdf" | "html"; finalUrl: string; rawHtml?: string },
+  hintKeywords: string[],
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+) {
+  if (htmlDoc.kind !== "html" || !htmlDoc.rawHtml) return null;
+  const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 3);
+  for (const pdfUrl of pdfLinks) {
+    try {
+      const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, timeoutMs);
+      if (candidate.kind !== "pdf" || !candidate.pdfBase64) continue;
+      const validated = await validatePdfBase64(candidate.pdfBase64);
+      if (validated.bytes.byteLength > MAX_PDF_BYTES) continue;
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export async function stageOfficialSyllabusPdf(
   env: Env,
   _user: AuthUser,
@@ -1427,7 +1458,22 @@ export async function stageOfficialSyllabusPdf(
     }
 
     if (fetched.kind !== "pdf" || !fetched.pdfBase64) {
-      lastReason = "Official URL returned a web page, not a direct PDF.";
+      const discoveredPdf = await tryDiscoverPdfFromHtml(
+        fetched,
+        [parsed.data.fileName, candidateUrl],
+        fetchImpl,
+        8_000
+      );
+      if (discoveredPdf && discoveredPdf.kind === "pdf" && discoveredPdf.pdfBase64) {
+        fetched = discoveredPdf;
+      } else {
+        lastReason = "Official URL returned a web page with no reachable syllabus PDF (<= 5 MB).";
+        continue;
+      }
+    }
+
+    if (!fetched.pdfBase64) {
+      lastReason = "Official URL did not return a valid PDF payload.";
       continue;
     }
 

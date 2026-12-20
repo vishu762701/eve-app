@@ -70,7 +70,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
 
     private static final int ID_RETRY = 101;
     private static final int ID_CHANNEL_HEADER = 102;
-    private static final int ID_TAB_BAR = 103;
     private static final int ID_NEW_QUIZ = 104;
     private static final int BASE_ITEM_ID = 1000;
     private static final int BASE_QUIZ_ID = 5000;
@@ -87,8 +86,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private final List<EveAdminModels.PollItem> filteredPolls = new ArrayList<>();
     private final HashSet<String> selectedIds = new HashSet<>();
     private final HashSet<String> expandedQuizIds = new HashSet<>();
-    private LinearLayout tabBarView;
-    private TextView[] tabPills;
+    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
     private int activeTab = TAB_POSTS;
     private String searchQuery = "";
     private boolean loading = true;
@@ -259,13 +257,47 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         }
                     }
                 },
-                null
+                () -> {
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
+                    }
+                }
         );
-        listView = chrome.listView;
         if (!canSendBroadcasts() && canModerateQuizzes()) {
             activeTab = TAB_QUIZZES;
         }
-        tabBarView = buildTabStripView(context, getResourceProvider());
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                false,
+                Theme.key_windowBackgroundWhite,
+                buildTabLabels(),
+                activeTab,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    return onLongClick(item, view, pos, x, y);
+                },
+                tabIdx -> {
+                    if (tabIdx == null || tabIdx < TAB_POSTS || tabIdx > TAB_SCHEDULED) return;
+                    if (activeTab != tabIdx) {
+                        activeTab = tabIdx;
+                        clearMultiSelect();
+                        applyFilter();
+                    }
+                    listView = pagerTabs.getActiveListView();
+                }
+        );
+        listView = pagerTabs.getActiveListView();
         applyFilter();
 
         final boolean allowSendBroadcasts = canSendBroadcasts();
@@ -381,9 +413,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             errorText = "Permission required: Send Announcements or Moderate Feedback.";
             updateSubtitle();
             updateList();
-            if (chrome != null) {
-                chrome.showErrorState("Permission Required", errorText, this::reload);
-            }
             return;
         }
 
@@ -419,16 +448,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         }
                         updateSubtitle();
                         updateList();
-                        if (chrome != null) {
-                            if (!loading && broadcasts.isEmpty() && polls.isEmpty() && appConfig == null && !errorText.isEmpty()) {
-                                chrome.showErrorState(
-                                        forbidden ? "Permission Required" : "Couldn't Load Announcements",
-                                        forbidden ? "Your admin role does not include permission to manage announcements." : errorText,
-                                        EveAdminBroadcastsFragment.this::reload);
-                            } else {
-                                chrome.hideEmptyState();
-                            }
-                        }
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
@@ -466,45 +485,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         }
     }
 
-    private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
-        }
-    }
-
-    private LinearLayout buildTabStripView(Context context, @Nullable Theme.ResourcesProvider rp) {
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(16), dp(8), dp(16), dp(8));
-        tabPills = new TextView[3];
-        String[] labels = new String[] { "Posts", "Quizzes", "Scheduled" };
-        for (int i = 0; i < 3; i++) {
-            final int tabIdx = i;
-            TextView pill = new TextView(context);
-            pill.setText(labels[i]);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-            pill.setTypeface(AndroidUtilities.bold());
-            pill.setGravity(Gravity.CENTER);
-            pill.setPadding(dp(12), dp(8), dp(12), dp(8));
-            pill.setOnClickListener(v -> {
-                if (tabIdx == TAB_POSTS && !canSendBroadcasts()) return;
-                if (tabIdx == TAB_QUIZZES && !canModerateQuizzes()) return;
-                if (tabIdx == TAB_SCHEDULED && !canSendBroadcasts()) return;
-                if (activeTab != tabIdx) {
-                    activeTab = tabIdx;
-                    clearMultiSelect();
-                    applyFilter();
-                }
-            });
-            row.addView(pill, LayoutHelper.createLinear(0, 36, 1f, i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0));
-            tabPills[i] = pill;
-        }
-        refreshTabStripColors(rp);
-        return row;
-    }
-
-    private void refreshTabStripColors(@Nullable Theme.ResourcesProvider rp) {
-        if (tabPills == null) return;
+    private String[] buildTabLabels() {
         int sentCount = 0;
         int schedCount = 0;
         for (EveAdminModels.BroadcastItem b : broadcasts) {
@@ -512,41 +493,111 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             if (b.isScheduled()) schedCount++;
             else if (!b.isCancelled()) sentCount++;
         }
-        String[] labels = new String[] {
+        return new String[] {
                 "Posts" + (sentCount > 0 ? " (" + sentCount + ")" : ""),
                 "Quizzes" + (!polls.isEmpty() ? " (" + polls.size() + ")" : ""),
                 "Scheduled" + (schedCount > 0 ? " (" + schedCount + ")" : "")
         };
-        int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int selectedText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-        int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int mutedBg = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.10f);
-        for (int i = 0; i < tabPills.length; i++) {
-            TextView pill = tabPills[i];
-            if (pill == null) continue;
-            boolean sel = activeTab == i;
-            boolean enabled = (i == TAB_QUIZZES) ? canModerateQuizzes() : canSendBroadcasts();
-            pill.setVisibility(enabled ? View.VISIBLE : View.GONE);
-            pill.setText(labels[i]);
-            pill.setTextColor(sel ? selectedText : normalText);
-            pill.setBackground(Theme.createRoundRectDrawable(dp(18), sel ? blue : mutedBg));
+    }
+
+    private List<EveAdminModels.BroadcastItem> getBroadcastsForTab(int tabIdx) {
+        List<EveAdminModels.BroadcastItem> out = new ArrayList<>();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        for (EveAdminModels.BroadcastItem b : broadcasts) {
+            if (b == null) continue;
+            if (tabIdx == TAB_SCHEDULED && !b.isScheduled()) continue;
+            if (tabIdx == TAB_POSTS && b.isScheduled()) continue;
+            String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.title).toLowerCase(Locale.US);
+            String plainMsg = EveAnimatedEmojiHelper.stripMarkupToPlainText(b.message).toLowerCase(Locale.US);
+            String sender = b.sentBy != null ? b.sentBy.toLowerCase(Locale.US) : "";
+            if (q.isEmpty() || plainTitle.contains(q) || plainMsg.contains(q) || sender.contains(q)) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    private void updateList() {
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.setTabs(buildTabLabels(), activeTab);
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
+            updateEmptyStates();
+        }
+    }
+
+    private void updateEmptyStates() {
+        if (pagerTabs == null) return;
+        boolean allowBroadcasts = canSendBroadcasts();
+        boolean allowQuizzes = canModerateQuizzes();
+        for (int tab = TAB_POSTS; tab <= TAB_SCHEDULED; tab++) {
+            if (!loading && broadcasts.isEmpty() && polls.isEmpty() && appConfig == null && !errorText.isEmpty()) {
+                pagerTabs.showEmptyState(tab,
+                        forbidden ? "Permission Required" : "Couldn't Load Announcements",
+                        errorText,
+                        org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                        "Retry",
+                        this::reload);
+                continue;
+            }
+            if (loading && broadcasts.isEmpty() && polls.isEmpty()) {
+                pagerTabs.hideEmptyState(tab);
+                continue;
+            }
+            if (tab == TAB_QUIZZES) {
+                if (!allowQuizzes) {
+                    pagerTabs.showEmptyState(tab, "Permission Required",
+                            "Your admin role cannot manage quizzes.",
+                            org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS, null, null);
+                } else if (filteredPolls.isEmpty()) {
+                    pagerTabs.showEmptyState(tab,
+                            searchQuery.trim().isEmpty() ? "No Quizzes Yet" : "No Matching Quizzes",
+                            searchQuery.trim().isEmpty()
+                                    ? "Tap + above to publish a Telegram-style quiz."
+                                    : "No quizzes match \"" + searchQuery.trim() + "\".",
+                            searchQuery.trim().isEmpty()
+                                    ? org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS
+                                    : org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_SEARCH,
+                            searchQuery.trim().isEmpty() ? "New Quiz" : null,
+                            searchQuery.trim().isEmpty() ? this::openCreateQuiz : null);
+                } else {
+                    pagerTabs.hideEmptyState(tab);
+                }
+            } else {
+                if (!allowBroadcasts) {
+                    pagerTabs.showEmptyState(tab, "Permission Required",
+                            "Your admin role cannot manage announcements.",
+                            org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS, null, null);
+                } else if (getBroadcastsForTab(tab).isEmpty()) {
+                    pagerTabs.showEmptyState(tab,
+                            tab == TAB_SCHEDULED ? "No Scheduled Posts" : "No Posts Sent Yet",
+                            searchQuery.trim().isEmpty()
+                                    ? (tab == TAB_SCHEDULED
+                                            ? "Scheduled announcements will appear here."
+                                            : "Tap + above to publish your first announcement.")
+                                    : "No announcements match \"" + searchQuery.trim() + "\".",
+                            searchQuery.trim().isEmpty()
+                                    ? org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS
+                                    : org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_SEARCH,
+                            null,
+                            null);
+                } else {
+                    pagerTabs.hideEmptyState(tab);
+                }
+            }
         }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        fillTabItems(activeTab, items, adapter);
+    }
+
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
         boolean allowBroadcasts = canSendBroadcasts();
         boolean allowQuizzes = canModerateQuizzes();
-        if (!loading && broadcasts.isEmpty() && polls.isEmpty() && appConfig == null && !errorText.isEmpty() && chrome != null) {
-            chrome.showErrorState(
-                    forbidden ? "Permission Required" : "Couldn't Load Announcements",
-                    errorText,
-                    this::reload);
-        } else if (chrome != null) {
-            chrome.hideEmptyState();
-        }
-        EveAdminUiChrome.addTopSpace(items);
+        items.add(UItem.asSpace(dp(8)));
 
-        if (allowBroadcasts) {
+        if (allowBroadcasts && tabIndex == TAB_POSTS) {
             String chName = appConfig != null && !TextUtils.isEmpty(appConfig.announcementChannelName)
                     ? appConfig.announcementChannelName : "Announcements";
             String chAvatar = appConfig != null ? appConfig.announcementChannelAvatarUrl : "";
@@ -589,11 +640,6 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     "Retry"));
         }
 
-        if (tabBarView != null) {
-            refreshTabStripColors(getResourceProvider());
-            items.add(UItem.asCustom(ID_TAB_BAR, tabBarView));
-        }
-
         if (loading && broadcasts.isEmpty() && polls.isEmpty()) {
             for (int i = 0; i < 6; i++) {
                 items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
@@ -601,7 +647,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
 
-        if (activeTab == TAB_QUIZZES && allowQuizzes) {
+        if (tabIndex == TAB_QUIZZES && allowQuizzes) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_NEW_QUIZ,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
@@ -609,13 +655,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     "New Quiz",
                     "Create Telegram-style quiz in Announcements (500-char explanation)",
                     null));
-            items.add(UItem.asHeader("Quizzes (" + filteredPolls.size() + ")"));
             if (filteredPolls.isEmpty()) {
-                items.add(UItem.asShadow(searchQuery.trim().isEmpty()
-                        ? "No quizzes yet. Tap New Quiz above to publish one."
-                        : "No quizzes match \"" + searchQuery.trim() + "\"."));
                 return;
             }
+            items.add(UItem.asHeader("Quizzes (" + filteredPolls.size() + ")"));
             for (int i = 0; i < filteredPolls.size(); i++) {
                 EveAdminModels.PollItem p = filteredPolls.get(i);
                 EvePollModel model = EvePollModel.fromAdminItem(p);
@@ -661,22 +704,17 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
 
-        String tabHeader = activeTab == TAB_SCHEDULED ? "Scheduled (" + filteredBroadcasts.size() + ")" : "Posts (" + filteredBroadcasts.size() + ")";
-        items.add(UItem.asHeader(tabHeader));
-        if (filteredBroadcasts.isEmpty()) {
-            items.add(UItem.asShadow(forbidden
-                    ? "Permission required to view announcements."
-                    : (searchQuery.trim().isEmpty()
-                        ? (activeTab == TAB_SCHEDULED
-                            ? "No scheduled announcements."
-                            : "No posts sent yet. Tap + to publish to Announcements.")
-                        : "No announcements match \"" + searchQuery.trim() + "\".")));
+        List<EveAdminModels.BroadcastItem> tabBroadcasts =
+                (tabIndex == activeTab) ? filteredBroadcasts : getBroadcastsForTab(tabIndex);
+        if (tabBroadcasts.isEmpty()) {
             return;
         }
+        String tabHeader = tabIndex == TAB_SCHEDULED ? "Scheduled (" + tabBroadcasts.size() + ")" : "Posts (" + tabBroadcasts.size() + ")";
+        items.add(UItem.asHeader(tabHeader));
 
         long nowMs = System.currentTimeMillis();
-        for (int i = 0; i < filteredBroadcasts.size(); i++) {
-            EveAdminModels.BroadcastItem b = filteredBroadcasts.get(i);
+        for (int i = 0; i < tabBroadcasts.size(); i++) {
+            EveAdminModels.BroadcastItem b = tabBroadcasts.get(i);
             boolean selected = selectedIds.contains(b.id);
             boolean activePinned = b.isPinned && (b.pinnedUntil <= 0L || b.pinnedUntil > nowMs);
             String rawTitle = !TextUtils.isEmpty(b.title)

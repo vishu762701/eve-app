@@ -437,7 +437,15 @@ public final class EveAdminExamEditorHelper {
             if (generationPrompt != null) {
                 payload.put("generationPrompt", generationPrompt.trim());
             }
-            payload.put("syllabusUrl", syllabusUrl != null ? syllabusUrl.trim() : "");
+            String trimmedSyllabusInput = syllabusUrl != null ? syllabusUrl.trim() : "";
+            if (org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(trimmedSyllabusInput)) {
+                payload.put("syllabusUrl", trimmedSyllabusInput);
+            } else {
+                payload.put("syllabusUrl", "");
+                if (!trimmedSyllabusInput.isEmpty()) {
+                    payload.put("officialSyllabusUrl", trimmedSyllabusInput);
+                }
+            }
             payload.put("syllabusOutline", syllabusOutline != null ? syllabusOutline.trim() : "");
             payload.put("targetExamDate", targetExamDate != null ? targetExamDate.trim() : "");
 

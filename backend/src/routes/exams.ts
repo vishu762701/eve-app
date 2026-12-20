@@ -402,8 +402,8 @@ export function mapExamRow(
     autoGenCount: Math.max(1, Math.min(10, Number(row.auto_gen_count ?? 1) || 1)),
     timezone: row.timezone,
     testNumber: row.test_number,
-    syllabusUrl: row.syllabus_url || "",
-    syllabusFileName: row.syllabus_file_name || "",
+    syllabusUrl: isValidStoredSyllabusRef(String(row.syllabus_url || "")) ? String(row.syllabus_url || "").trim() : "",
+    syllabusFileName: isValidStoredSyllabusRef(String(row.syllabus_url || "")) ? (row.syllabus_file_name || "") : "",
     syllabusSizeBytes: Number(row.syllabus_size_bytes || 0),
     syllabusUploadedAt: resolveSyllabusUploadedAt(row),
     ...(includeAdminPrompts
@@ -670,8 +670,18 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (syllabusText.length > 10_000) {
     return c.json({ success: false, error: "syllabus cannot exceed 10000 characters" }, 400);
   }
-  const officialUrlCheck = validateOfficialSyllabusUrl(body.officialSyllabusUrl ?? body.official_syllabus_url);
-  if (!officialUrlCheck.valid) {
+  const rawSyllabusUrlInput = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim().slice(0, 500);
+  const officialUrlRaw = body.officialSyllabusUrl ?? body.official_syllabus_url;
+  const fallbackOfficialUrl =
+    (officialUrlRaw === undefined || String(officialUrlRaw || "").trim() === "") &&
+    rawSyllabusUrlInput !== "" &&
+    !isValidStoredSyllabusRef(rawSyllabusUrlInput) &&
+    !rawSyllabusUrlInput.startsWith("/api/admin/ai/syllabus-stage/preview?")
+      ? rawSyllabusUrlInput
+      : undefined;
+  const resolvedOfficialInput = fallbackOfficialUrl !== undefined ? fallbackOfficialUrl : officialUrlRaw;
+  const officialUrlCheck = validateOfficialSyllabusUrl(resolvedOfficialInput);
+  if (fallbackOfficialUrl === undefined && !officialUrlCheck.valid) {
     return c.json({ success: false, error: officialUrlCheck.error || "Invalid officialSyllabusUrl" }, 400);
   }
   const officialSyllabusUrl = officialUrlCheck.url;
@@ -719,7 +729,6 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "avatarColor must be an integer between -1 and 30" }, 400);
   }
 
-  const rawSyllabusUrlInput = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim().slice(0, 500);
   const syllabusFileName = String(body.syllabusFileName ?? body.syllabus_file_name ?? "").trim().slice(0, 180);
   const rawSyllabusSizeBytes = Number(body.syllabusSizeBytes ?? body.syllabus_size_bytes ?? 0);
   const syllabusSizeBytes =
@@ -1038,10 +1047,13 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const stagedRef = rawSyllabusUrlInput.startsWith("/api/admin/ai/syllabus-stage/preview?")
     ? extractSyllabusStorageRef(rawSyllabusUrlInput)
     : "";
+  const directVaultRef = !stagedRef && isValidStoredSyllabusRef(rawSyllabusUrlInput)
+    ? rawSyllabusUrlInput
+    : "";
   const syllabusUploadedAt = stagedRef ? Date.now() : 0;
   const syllabusUrl = stagedRef
     ? `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(stagedRef)}&v=${syllabusUploadedAt}`
-    : rawSyllabusUrlInput;
+    : directVaultRef;
   const effectiveSyllabusHash = stagedSyllabusSha || initialSyllabusHash;
   const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
   const baseOrder = (maxOrder?.m ?? -1) + 1;
@@ -1586,7 +1598,22 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const syllabusCheckedAt = officialUrlChanged && !syllabusContentUpdated
     ? 0
     : Number(existing.syllabus_checked_at || 0);
-  const syllabusUrl = body.syllabusUrl !== undefined ? String(body.syllabusUrl).trim() : (existing.syllabus_url || "");
+  const hasSyllabusUrlUpdate = body.syllabusUrl !== undefined;
+  const incomingPutSyllabusUrl = hasSyllabusUrlUpdate ? String(body.syllabusUrl ?? "").trim() : "";
+  const putStagedRef = incomingPutSyllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?")
+    ? extractSyllabusStorageRef(incomingPutSyllabusUrl)
+    : "";
+  const putSyllabusIsClear = hasSyllabusUrlUpdate && incomingPutSyllabusUrl === "";
+  const putSyllabusIsValidVault =
+    hasSyllabusUrlUpdate && (putStagedRef !== "" || isValidStoredSyllabusRef(incomingPutSyllabusUrl));
+  const shouldWriteSyllabusUrl = putSyllabusIsClear || putSyllabusIsValidVault;
+  const syllabusUrl = putSyllabusIsClear
+    ? ""
+    : putStagedRef
+      ? `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(putStagedRef)}&v=${Date.now()}`
+      : putSyllabusIsValidVault
+        ? incomingPutSyllabusUrl
+        : (existing.syllabus_url || "");
   const syllabusFileName = body.syllabusFileName !== undefined ? String(body.syllabusFileName).trim() : (existing.syllabus_file_name || "");
   const hasPromptUpdate = body.generationPrompt !== undefined || body.aiPrompt !== undefined;
   let generationPrompt = String(existing.generation_prompt || "");
@@ -1738,7 +1765,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     (syllabusContentUpdated || officialUrlChanged) && examCols.has("syllabus_hash")
   );
   add("syllabus_checked_at", syllabusCheckedAt, officialUrlChanged && examCols.has("syllabus_checked_at"));
-  add("syllabus_url", syllabusUrl, body.syllabusUrl !== undefined);
+  add("syllabus_url", syllabusUrl, shouldWriteSyllabusUrl);
   add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
   add("generation_prompt", generationPrompt, hasPromptUpdate);
   add("ai_prompt", aiPrompt, hasPromptUpdate && examCols.has("ai_prompt"));
@@ -2256,6 +2283,7 @@ function extractSyllabusStorageRef(rawUrl: string): string {
   if (!value) return "";
   if (value.startsWith("tg:")) return value;
   if (value.startsWith("r2://")) return value.slice("r2://".length).replace(/^\/+/, "");
+  if (value.startsWith("syllabi/") && !value.includes("://")) return value;
   if (value.includes("/syllabus")) {
     try {
       const parsed = new URL(value, "https://eve.local");
@@ -2266,6 +2294,15 @@ function extractSyllabusStorageRef(rawUrl: string): string {
     } catch {}
   }
   return "";
+}
+
+export function isValidStoredSyllabusRef(rawUrl: string): boolean {
+  const value = String(rawUrl || "").trim();
+  if (!value) return false;
+  if (value.startsWith("/api/admin/ai/syllabus-stage/preview?")) {
+    return extractSyllabusStorageRef(value) !== "";
+  }
+  return extractSyllabusStorageRef(value) !== "";
 }
 
 // GET /api/exams/:id/syllabus - Public cached proxy for exam syllabus PDF

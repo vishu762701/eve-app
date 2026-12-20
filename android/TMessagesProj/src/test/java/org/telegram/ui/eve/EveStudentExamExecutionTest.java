@@ -905,11 +905,11 @@ public class EveStudentExamExecutionTest {
         assertFalse(EveLeaderboardFragment.isInspectionInteractive(true, false));
         assertTrue(EveLeaderboardFragment.isInspectionInteractive(true, true));
 
-        assertEquals("1st", EveLeaderboardFragment.formatRankBadge(1));
-        assertEquals("2nd", EveLeaderboardFragment.formatRankBadge(2));
-        assertEquals("3rd", EveLeaderboardFragment.formatRankBadge(3));
-        assertEquals("#4", EveLeaderboardFragment.formatRankBadge(4));
-        assertEquals("#12", EveLeaderboardFragment.formatRankBadge(12));
+        assertEquals("", EveLeaderboardFragment.formatRankBadge(1));
+        assertEquals("", EveLeaderboardFragment.formatRankBadge(2));
+        assertEquals("", EveLeaderboardFragment.formatRankBadge(3));
+        assertEquals("4", EveLeaderboardFragment.formatRankBadge(4));
+        assertEquals("12", EveLeaderboardFragment.formatRankBadge(12));
 
         assertEquals("85", EveLeaderboardFragment.formatScore(85.0));
         assertEquals("85.5", EveLeaderboardFragment.formatScore(85.5));

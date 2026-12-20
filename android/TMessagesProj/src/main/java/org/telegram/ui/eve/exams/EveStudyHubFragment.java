@@ -88,7 +88,7 @@ public class EveStudyHubFragment extends BaseFragment {
     private static final int BASE_MISTAKE_ID = 4000;
 
     private UniversalRecyclerView listView;
-    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
     private SimpleActionBarMenuItem langMenuItem;
 
     private int currentTab = TAB_MISTAKES;
@@ -185,26 +185,38 @@ public class EveStudyHubFragment extends BaseFragment {
                         }
                     }
                 },
-                null
+                () -> {
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
+                    }
+                }
         );
-        listView = chrome.listView;
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
                 context,
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
+                true,
+                Theme.key_windowBackgroundGray,
                 new String[] { "Mistake Notebook", "Bookmarks" },
                 currentTab,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    currentTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                null,
                 page -> {
-                    if (page != null && (page == TAB_MISTAKES || page == TAB_BOOKMARKS) && currentTab != page) {
+                    if (page != null && (page == TAB_MISTAKES || page == TAB_BOOKMARKS)) {
                         currentTab = page;
-                        updateList();
-                        if (listView != null) {
-                            listView.scrollToPosition(0);
-                        }
+                        listView = pagerTabs.getActiveListView();
+                        updateEmptyStates();
                     }
                 }
         );
+        listView = pagerTabs.getActiveListView();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -342,16 +354,50 @@ public class EveStudyHubFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
+            updateEmptyStates();
+        }
+    }
+
+    private void updateEmptyStates() {
+        if (pagerTabs == null) return;
+        List<EveExamModels.MistakeItem> mItems = mistakeData != null && mistakeData.items != null
+                ? mistakeData.items : Collections.emptyList();
+        int masteredCnt = mistakeData != null ? mistakeData.masteredCount : 0;
+        if (!loadingMistakes && TextUtils.isEmpty(mistakesError) && mItems.isEmpty() && masteredCnt == 0) {
+            pagerTabs.showEmptyState(
+                    TAB_MISTAKES,
+                    "No Mistakes Yet",
+                    "Wrong or skipped questions from mock tests appear here for focused revision.",
+                    org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    null,
+                    null);
+        } else {
+            pagerTabs.hideEmptyState(TAB_MISTAKES);
+        }
+        if (!loadingBookmarks && TextUtils.isEmpty(bookmarksError) && bookmarks.isEmpty()) {
+            pagerTabs.showEmptyState(
+                    TAB_BOOKMARKS,
+                    "No Bookmarks Yet",
+                    "Bookmark any tricky question during review to revise it here anytime.",
+                    org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    null,
+                    null);
+        } else {
+            pagerTabs.hideEmptyState(TAB_BOOKMARKS);
         }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        fillTabItems(currentTab, items, adapter);
+    }
+
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
         if (items == null) return;
-        EveAdminUiChrome.addTopSpace(items);
-        items.add(UItem.asSpace(dp(TABS_BAR_HEIGHT_DP)));
-        if (currentTab == TAB_MISTAKES) {
+        items.add(UItem.asSpace(dp(8)));
+        if (tabIndex == TAB_MISTAKES) {
             fillMistakeNotebookTab(items);
         } else {
             fillBookmarksTab(items);

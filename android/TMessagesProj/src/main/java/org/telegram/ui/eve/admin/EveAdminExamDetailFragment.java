@@ -2072,7 +2072,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         Activity act = getParentActivity();
         if (act == null || exam == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
-        boolean hasSyllabus = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasSyllabus = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
         String plainExamName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName);
 
         LinearLayout container = new LinearLayout(act);

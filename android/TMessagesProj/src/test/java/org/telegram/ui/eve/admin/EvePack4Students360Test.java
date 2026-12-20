@@ -310,15 +310,17 @@ public class EvePack4Students360Test {
 
         Context ctx = ApplicationProvider.getApplicationContext();
 
-        // Students Fragment: native PinnedTabs (All | Online | Premium | Suspended) + masked phone fallback
+        // Students Fragment: native ViewPagerFixed + TabsView (All | Online | Premium | Suspended) + masked phone fallback
         EveAdminStudentsFragment listFrag = new EveAdminStudentsFragment();
         listFrag.createSimpleActionBar(ctx);
         listFrag.createView(ctx);
 
-        Field pinnedField = EveAdminStudentsFragment.class.getDeclaredField("pinnedTabs");
-        pinnedField.setAccessible(true);
-        EveAdminUiChrome.PinnedTabs tabs = (EveAdminUiChrome.PinnedTabs) pinnedField.get(listFrag);
+        Field pagerField = EveAdminStudentsFragment.class.getDeclaredField("pagerTabs");
+        pagerField.setAccessible(true);
+        EveAdminUiChrome.PagerTabs tabs = (EveAdminUiChrome.PagerTabs) pagerField.get(listFrag);
         assertNotNull(tabs);
+        assertNotNull(tabs.viewPager);
+        assertNotNull(tabs.tabsView);
         assertEquals(4, tabs.getTabCount());
         assertTrue(tabs.getLabels()[0].startsWith("All "));
         assertTrue(tabs.getLabels()[1].startsWith("Online "));

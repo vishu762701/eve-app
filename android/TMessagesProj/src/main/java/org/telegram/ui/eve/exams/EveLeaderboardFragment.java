@@ -12,10 +12,10 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
 import android.os.PowerManager;
-import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -24,7 +24,6 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.graphics.ColorUtils;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -33,13 +32,17 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
@@ -73,9 +76,12 @@ public class EveLeaderboardFragment extends BaseFragment {
     private static final String PERIOD_WEEKLY = "weekly";
     private static final String PERIOD_MONTHLY = "monthly";
 
+    private static final int MENU_FILTER = 10;
+    private static final int HERO_VISUAL_SIZE_DP = 172;
+    private static final int HERO_EMOJI_SIZE_DP = 132;
+
     private static final int ID_RETRY = 100;
     private static final int ID_HERO_HEADER = 150;
-    private static final int ID_PERIOD_TABS = 175;
     private static final int ID_RANK_SUMMARY = 200;
     private static final int BASE_ENTRY_ID = 1000;
 
@@ -87,8 +93,7 @@ public class EveLeaderboardFragment extends BaseFragment {
     private final boolean previewShowRankDelta;
 
     private UniversalRecyclerView listView;
-    private LinearLayout periodTabBar;
-    private TextView[] periodTabPills;
+    @Nullable private SimpleActionBarMenuItem filterMenuItem;
     private LinearLayout stickyYourRankBar;
     private View stickyTopDivider;
     private TextView stickyRankTitle;
@@ -228,6 +233,8 @@ public class EveLeaderboardFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
+                        } else if (id == MENU_FILTER) {
+                            showPeriodFilterPopup();
                         }
                     }
                 },
@@ -237,7 +244,13 @@ public class EveLeaderboardFragment extends BaseFragment {
         listView.setDisableHighlightState(!isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable()) && bundle != null);
         attachVisibleAnimationLifecycle(listView);
 
-        periodTabBar = buildPeriodTabStrip(context, getResourceProvider());
+        if (simpleActionBar != null) {
+            SimpleActionBarMenu menu = simpleActionBar.createMenu();
+            filterMenuItem = menu.addItem(MENU_FILTER, R.drawable.msg_calendar2, getResourceProvider());
+            filterMenuItem.setContentDescription("Filter leaderboard period");
+        }
+        updateHeaderSubtitle();
+
         stickyYourRankBar = buildStickyYourRankBar(context, getResourceProvider());
         chrome.rootView.addView(
                 stickyYourRankBar,
@@ -344,7 +357,6 @@ public class EveLeaderboardFragment extends BaseFragment {
     }
 
     private void onThemeColorsUpdated() {
-        refreshPeriodTabColors(getResourceProvider());
         updateStickyYourRankBar();
         if (listView != null && listView.adapter != null) {
             listView.adapter.notifyDataSetChanged();
@@ -471,33 +483,39 @@ public class EveLeaderboardFragment extends BaseFragment {
                 && Objects.equals(a.stats.nextRankScoreGap, b.stats.nextRankScoreGap);
     }
 
-    private LinearLayout buildPeriodTabStrip(Context context, Theme.ResourcesProvider rp) {
-        LinearLayout row = new LinearLayout(context);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(16), dp(6), dp(16), dp(8));
-        periodTabPills = new TextView[3];
-        String[] labels = new String[]{ "All-Time", "Weekly", "Monthly" };
-        String[] keys = new String[]{ PERIOD_ALL_TIME, PERIOD_WEEKLY, PERIOD_MONTHLY };
-        for (int i = 0; i < 3; i++) {
-            final String periodKey = keys[i];
-            TextView pill = new TextView(context);
-            pill.setText(labels[i]);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
-            pill.setTypeface(AndroidUtilities.bold());
-            pill.setGravity(Gravity.CENTER);
-            pill.setPadding(dp(10), dp(8), dp(10), dp(8));
-            pill.setOnClickListener(v -> switchPeriod(periodKey));
-            row.addView(pill, LayoutHelper.createLinear(0, 36, 1f, i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0));
-            periodTabPills[i] = pill;
+    private void updateHeaderSubtitle() {
+        if (simpleActionBar == null) return;
+        String suffix = "";
+        if (PERIOD_WEEKLY.equals(activePeriod)) {
+            suffix = " \u2022 Weekly";
+        } else if (PERIOD_MONTHLY.equals(activePeriod)) {
+            suffix = " \u2022 Monthly";
         }
-        refreshPeriodTabColors(rp);
-        return row;
+        simpleActionBar.setSubtitle(titleText + suffix);
+    }
+
+    private void showPeriodFilterPopup() {
+        if (destroyed || filterMenuItem == null) return;
+        ItemOptions opts = ItemOptions.makeOptions(this, filterMenuItem);
+        opts.add(
+                PERIOD_ALL_TIME.equals(activePeriod) ? R.drawable.ic_ab_done : 0,
+                "All-Time",
+                () -> switchPeriod(PERIOD_ALL_TIME));
+        opts.add(
+                PERIOD_WEEKLY.equals(activePeriod) ? R.drawable.ic_ab_done : 0,
+                "Weekly",
+                () -> switchPeriod(PERIOD_WEEKLY));
+        opts.add(
+                PERIOD_MONTHLY.equals(activePeriod) ? R.drawable.ic_ab_done : 0,
+                "Monthly",
+                () -> switchPeriod(PERIOD_MONTHLY));
+        opts.show();
     }
 
     private void switchPeriod(@NonNull String nextPeriod) {
         if (TextUtils.equals(activePeriod, nextPeriod)) return;
         activePeriod = nextPeriod;
-        refreshPeriodTabColors(getResourceProvider());
+        updateHeaderSubtitle();
         if (syntheticPreviewMode) {
             bundle = buildSyntheticPreviewBundle(activePeriod);
             loading = false;
@@ -510,22 +528,6 @@ public class EveLeaderboardFragment extends BaseFragment {
         loading = cached == null;
         updateList();
         loadData(false);
-    }
-
-    private void refreshPeriodTabColors(@Nullable Theme.ResourcesProvider rp) {
-        if (periodTabPills == null) return;
-        String[] keys = new String[]{ PERIOD_ALL_TIME, PERIOD_WEEKLY, PERIOD_MONTHLY };
-        int blue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int selectedText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-        int normalText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int mutedBg = Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp), 0.10f);
-        for (int i = 0; i < periodTabPills.length; i++) {
-            TextView pill = periodTabPills[i];
-            if (pill == null) continue;
-            boolean sel = TextUtils.equals(activePeriod, keys[i]);
-            pill.setTextColor(sel ? selectedText : normalText);
-            pill.setBackground(Theme.createRoundRectDrawable(dp(18), sel ? blue : mutedBg));
-        }
     }
 
     private LinearLayout buildStickyYourRankBar(Context context, Theme.ResourcesProvider rp) {
@@ -674,11 +676,6 @@ public class EveLeaderboardFragment extends BaseFragment {
                 activeTheme,
                 bundle != null ? bundle.stats : null));
 
-        if (periodTabBar != null) {
-            refreshPeriodTabColors(getResourceProvider());
-            items.add(UItem.asCustom(ID_PERIOD_TABS, periodTabBar));
-        }
-
         if (loading && bundle == null) {
             for (int i = 0; i < 6; i++) {
                 items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
@@ -797,10 +794,8 @@ public class EveLeaderboardFragment extends BaseFragment {
     }
 
     public static String formatRankBadge(int rank) {
-        if (rank == 1) return "1st";
-        if (rank == 2) return "2nd";
-        if (rank == 3) return "3rd";
-        return "#" + Math.max(1, rank);
+        if (rank <= 3) return "";
+        return String.valueOf(rank);
     }
 
     private static void disableTouchFeedback(View v) {
@@ -809,21 +804,6 @@ public class EveLeaderboardFragment extends BaseFragment {
         v.setFocusable(false);
         v.setLongClickable(false);
         v.setSoundEffectsEnabled(false);
-    }
-
-    private static int resolveMedalColor(int rankIndexZeroBased, Theme.ResourcesProvider rp) {
-        int yellow = Theme.getColor(Theme.key_color_yellow, rp);
-        int orange = Theme.getColor(Theme.key_color_orange, rp);
-        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int lightBlue = Theme.getColor(Theme.key_color_lightblue, rp);
-        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
-        if (rankIndexZeroBased == 0) {
-            return ColorUtils.blendARGB(yellow, orange, 0.35f);
-        }
-        if (rankIndexZeroBased == 1) {
-            return ColorUtils.blendARGB(gray, lightBlue, 0.25f);
-        }
-        return ColorUtils.blendARGB(orange, red, 0.30f);
     }
 
     private static final class HeroHeaderPayload {
@@ -846,22 +826,19 @@ public class EveLeaderboardFragment extends BaseFragment {
 
     private static final class HeroHeaderViews {
         final Theme.ResourcesProvider rp;
+        final FrameLayout heroBox;
         final BackupImageView heroAnimView;
         final AnimatedEmojiSpan.TextViewEmojis heroEmojiView;
-        final AnimatedEmojiSpan.TextViewEmojis heroTitleView;
-        final TextView heroSubtitleView;
 
         HeroHeaderViews(
                 Theme.ResourcesProvider rp,
+                FrameLayout heroBox,
                 BackupImageView heroAnimView,
-                AnimatedEmojiSpan.TextViewEmojis heroEmojiView,
-                AnimatedEmojiSpan.TextViewEmojis heroTitleView,
-                TextView heroSubtitleView) {
+                AnimatedEmojiSpan.TextViewEmojis heroEmojiView) {
             this.rp = rp;
+            this.heroBox = heroBox;
             this.heroAnimView = heroAnimView;
             this.heroEmojiView = heroEmojiView;
-            this.heroTitleView = heroTitleView;
-            this.heroSubtitleView = heroSubtitleView;
         }
     }
 
@@ -880,44 +857,58 @@ public class EveLeaderboardFragment extends BaseFragment {
             LinearLayout root = new LinearLayout(context);
             root.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             root.setTag(RecyclerListView.TAG_NOT_SECTION);
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            root.setGravity(Gravity.CENTER_VERTICAL);
-            root.setPadding(dp(16), dp(12), dp(16), dp(8));
-            disableTouchFeedback(root);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setGravity(Gravity.CENTER_HORIZONTAL);
+            root.setPadding(dp(16), dp(12), dp(16), dp(16));
 
             FrameLayout heroBox = new FrameLayout(context);
-            disableTouchFeedback(heroBox);
+            heroBox.setSoundEffectsEnabled(false);
             BackupImageView heroAnimView = new BackupImageView(context);
+            heroAnimView.setAspectFit(true);
             heroAnimView.setRoundRadius(0);
             heroAnimView.setClipToOutline(false);
             disableTouchFeedback(heroAnimView);
-            heroBox.addView(heroAnimView, LayoutHelper.createFrame(54, 54, Gravity.CENTER));
+            heroBox.addView(heroAnimView, LayoutHelper.createFrame(HERO_VISUAL_SIZE_DP, HERO_VISUAL_SIZE_DP, Gravity.CENTER));
 
             AnimatedEmojiSpan.TextViewEmojis heroEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
+            heroEmojiView.setCacheType(org.telegram.ui.Components.AnimatedEmojiDrawable.CACHE_TYPE_EVE_VISUAL_HD);
+            heroEmojiView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, HERO_EMOJI_SIZE_DP);
             heroEmojiView.setGravity(Gravity.CENTER);
             disableTouchFeedback(heroEmojiView);
             heroBox.addView(heroEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-            root.addView(heroBox, LayoutHelper.createLinear(56, 56, 0, 0, 12, 0));
 
-            LinearLayout textCol = new LinearLayout(context);
-            textCol.setOrientation(LinearLayout.VERTICAL);
-            disableTouchFeedback(textCol);
+            heroBox.setOnClickListener(v -> {
+                try {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                } catch (Throwable ignored) {
+                }
+                v.animate().cancel();
+                v.animate()
+                        .scaleX(0.92f)
+                        .scaleY(0.92f)
+                        .setDuration(90L)
+                        .setInterpolator(CubicBezierInterpolator.EASE_OUT)
+                        .withEndAction(() -> v.animate()
+                                .scaleX(1.04f)
+                                .scaleY(1.04f)
+                                .setDuration(140L)
+                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                                .withEndAction(() -> v.animate()
+                                        .scaleX(1.0f)
+                                        .scaleY(1.0f)
+                                        .setDuration(120L)
+                                        .setInterpolator(CubicBezierInterpolator.DEFAULT)
+                                        .start())
+                                .start())
+                        .start();
+                if (heroAnimView.getImageReceiver() != null) {
+                    heroAnimView.getImageReceiver().startAnimation();
+                }
+                EveAdminAvatarChrome.pauseAnimatedVisual(heroAnimView, false);
+            });
 
-            AnimatedEmojiSpan.TextViewEmojis heroTitleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            heroTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-            heroTitleView.setTypeface(AndroidUtilities.bold());
-            heroTitleView.setSingleLine(true);
-            heroTitleView.setEllipsize(TextUtils.TruncateAt.END);
-            disableTouchFeedback(heroTitleView);
-            textCol.addView(heroTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            TextView heroSubtitleView = new TextView(context);
-            heroSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            disableTouchFeedback(heroSubtitleView);
-            textCol.addView(heroSubtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-
-            root.addView(textCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-            heroBox.setTag(new HeroHeaderViews(rp, heroAnimView, heroEmojiView, heroTitleView, heroSubtitleView));
+            root.addView(heroBox, LayoutHelper.createLinear(HERO_VISUAL_SIZE_DP, HERO_VISUAL_SIZE_DP, Gravity.CENTER_HORIZONTAL));
+            heroBox.setTag(new HeroHeaderViews(rp, heroBox, heroAnimView, heroEmojiView));
             return root;
         }
 
@@ -935,23 +926,6 @@ public class EveLeaderboardFragment extends BaseFragment {
             Theme.ResourcesProvider rp = views.rp;
 
             root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-            views.heroTitleView.setTextColor(black);
-            views.heroSubtitleView.setTextColor(gray);
-
-            EveAnimatedEmojiHelper.bindText(views.heroTitleView, p.titleText);
-            StringBuilder sub = new StringBuilder();
-            if (p.stats != null && p.stats.participants > 0) {
-                sub.append(p.stats.participants).append(p.stats.participants == 1 ? " participant" : " participants");
-                sub.append(" \u2022 Top ").append(formatScore(p.stats.topperScore));
-                if (p.stats.averageScore > 0) {
-                    sub.append(" \u2022 Avg ").append(formatScore(p.stats.averageScore));
-                }
-            } else {
-                sub.append("All-Time, Weekly & Monthly mock test rankings");
-            }
-            views.heroSubtitleView.setText(sub.toString());
 
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(
                     views.heroAnimView,
@@ -959,8 +933,8 @@ public class EveLeaderboardFragment extends BaseFragment {
                     "lb_hero_" + p.examId,
                     p.theme.heroIcon,
                     "\uD83C\uDFC6",
-                    54,
-                    38,
+                    HERO_VISUAL_SIZE_DP,
+                    HERO_EMOJI_SIZE_DP,
                     rp
             );
             EveAdminAvatarChrome.pauseAnimatedVisual(views.heroAnimView, isBatterySaverOrLowPerf(root.getContext()));
@@ -1251,28 +1225,31 @@ public class EveLeaderboardFragment extends BaseFragment {
         rankBadge.setTypeface(AndroidUtilities.bold());
         disableTouchFeedback(rankBadge);
 
-        // Circular Student DP + fallback initials AvatarDrawable + Top-3 animated medal icon overlay
+        // Clean full-size avatar slot:
+        // - Ranks 1-3: ONLY full-size Admin-configured animated sticker/emoji/DP (no initials circle behind it)
+        // - Ranks 4+: Student's profile DP (BackupImageView + AvatarDrawable)
         FrameLayout avatarContainer = new FrameLayout(context);
         disableTouchFeedback(avatarContainer);
         BackupImageView dpImageView = new BackupImageView(context);
-        dpImageView.setRoundRadius(dp(20));
+        dpImageView.setRoundRadius(dp(22));
         disableTouchFeedback(dpImageView);
         AvatarDrawable dpFallbackDrawable = new AvatarDrawable();
-        avatarContainer.addView(dpImageView, LayoutHelper.createFrame(40, 40, Gravity.TOP | Gravity.LEFT));
+        avatarContainer.addView(dpImageView, LayoutHelper.createFrame(44, 44, Gravity.CENTER));
 
         FrameLayout medalBadgeBox = new FrameLayout(context);
         medalBadgeBox.setVisibility(View.GONE);
         disableTouchFeedback(medalBadgeBox);
         BackupImageView medalAnimView = new BackupImageView(context);
+        medalAnimView.setAspectFit(true);
         medalAnimView.setRoundRadius(0);
         medalAnimView.setClipToOutline(false);
         disableTouchFeedback(medalAnimView);
-        medalBadgeBox.addView(medalAnimView, LayoutHelper.createFrame(22, 22, Gravity.CENTER));
+        medalBadgeBox.addView(medalAnimView, LayoutHelper.createFrame(44, 44, Gravity.CENTER));
         AnimatedEmojiSpan.TextViewEmojis medalEmojiView = EveAnimatedEmojiHelper.createEmojiTextView(context);
         medalEmojiView.setGravity(Gravity.CENTER);
         disableTouchFeedback(medalEmojiView);
         medalBadgeBox.addView(medalEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
-        avatarContainer.addView(medalBadgeBox, LayoutHelper.createFrame(24, 24, Gravity.BOTTOM | Gravity.RIGHT));
+        avatarContainer.addView(medalBadgeBox, LayoutHelper.createFrame(44, 44, Gravity.CENTER));
 
         LinearLayout col = new LinearLayout(context);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1358,20 +1335,25 @@ public class EveLeaderboardFragment extends BaseFragment {
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int green = Theme.getColor(Theme.key_color_green, rp);
         int red = Theme.getColor(Theme.key_text_RedRegular, rp);
-        int medalColor = rank <= 3 ? resolveMedalColor(rank - 1, rp) : gray;
+        int surface = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
 
-        views.rankBadge.setText(formatRankBadge(rank));
-        views.nameView.setText(entry.displayName);
+        // Zero-rainbow Telegram surface
+        root.setBackgroundColor(surface);
+        views.selfChip.setVisibility(View.GONE);
 
-        // Deterministic circular fallback avatar when user DP is absent
-        long avatarSeed = !TextUtils.isEmpty(entry.publicId) ? Math.abs((long) entry.publicId.hashCode()) : rank;
-        views.dpFallbackDrawable.setInfo(avatarSeed, entry.displayName, null);
-        views.dpImageView.setImage(null, null, views.dpFallbackDrawable, entry);
+        // Current user renders cleanly as "You" directly
+        views.nameView.setText(isSelf ? "You" : entry.displayName);
+        views.nameView.setTextColor(black);
 
-        // Overlay custom Top-3 animated icon cleanly on/beside circular DP
         if (rank <= 3) {
+            // Top 3: NO left text/box badge, ONLY full-size admin-configured DP/animated sticker/emoji
+            views.rankBadge.setText("");
+            views.rankBadge.setVisibility(View.INVISIBLE);
+            views.rankBadge.setBackground(null);
+
+            views.dpImageView.setVisibility(View.GONE);
             views.medalBadgeBox.setVisibility(View.VISIBLE);
-            views.medalBadgeBox.setBackground(Theme.createCircleDrawable(dp(24), Theme.getColor(Theme.key_windowBackgroundWhite, rp)));
+            views.medalBadgeBox.setBackground(null);
             String fallbackMedal = rank == 1 ? "\uD83E\uDD47" : (rank == 2 ? "\uD83E\uDD48" : "\uD83E\uDD49");
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(
                     views.medalAnimView,
@@ -1379,14 +1361,25 @@ public class EveLeaderboardFragment extends BaseFragment {
                     "lb_row_r" + rank + "_" + entry.examId,
                     p.topSlotIcon,
                     fallbackMedal,
-                    22,
-                    16,
+                    44,
+                    32,
                     rp
             );
             EveAdminAvatarChrome.pauseAnimatedVisual(views.medalAnimView, p.lowPerfOrBatterySaver);
         } else {
+            // Ranks 4+: plain number (no "#", no pill box) + student's profile DP
+            views.rankBadge.setVisibility(View.VISIBLE);
+            views.rankBadge.setText(formatRankBadge(rank));
+            views.rankBadge.setTextColor(gray);
+            views.rankBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+            views.rankBadge.setBackground(null);
+
             views.medalBadgeBox.setVisibility(View.GONE);
             EveAdminAvatarChrome.detachAnimatedVisual(views.medalAnimView);
+            views.dpImageView.setVisibility(View.VISIBLE);
+            long avatarSeed = !TextUtils.isEmpty(entry.publicId) ? Math.abs((long) entry.publicId.hashCode()) : rank;
+            views.dpFallbackDrawable.setInfo(avatarSeed, isSelf ? "You" : entry.displayName, null);
+            views.dpImageView.setImage(null, null, views.dpFallbackDrawable, entry);
         }
 
         if (p.showRankDelta && entry.rankDelta != null && entry.rankDelta != 0) {
@@ -1395,48 +1388,29 @@ public class EveLeaderboardFragment extends BaseFragment {
             views.deltaBadge.setVisibility(View.VISIBLE);
             views.deltaBadge.setText((gained ? "\u25B2 +" : "\u25BC ") + Math.abs(entry.rankDelta));
             views.deltaBadge.setTextColor(dColor);
-            views.deltaBadge.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(dColor, 0.14f)));
+            views.deltaBadge.setBackground(null);
         } else {
             views.deltaBadge.setVisibility(View.GONE);
         }
 
-        SpannableStringBuilder sub = new SpannableStringBuilder();
-        if (!TextUtils.isEmpty(entry.examName)) {
-            sub.append(EveAnimatedEmojiHelper.decode(entry.examName, views.subView.getPaint().getFontMetricsInt()));
-        }
-        if (entry.accuracy >= 60) {
-            if (sub.length() > 0) sub.append(" \u2022 ");
-            sub.append(String.valueOf(entry.accuracy)).append("% accuracy");
+        // Concise metrics only — no repeated exam/preview title prefix
+        StringBuilder sub = new StringBuilder();
+        if (entry.accuracy > 0) {
+            sub.append(entry.accuracy).append("% accuracy");
         }
         if (entry.timeTakenSeconds > 0) {
             if (sub.length() > 0) sub.append(" \u2022 ");
-            sub.append(String.valueOf(entry.timeTakenSeconds / 60)).append("m ").append(String.valueOf(entry.timeTakenSeconds % 60)).append("s");
+            sub.append(entry.timeTakenSeconds / 60).append("m ").append(entry.timeTakenSeconds % 60).append("s");
         }
-        views.subView.setText(sub);
-        views.subView.setVisibility(sub.length() == 0 ? View.GONE : View.VISIBLE);
-        views.scorePill.setText(entry.total > 0 ? (formatScore(entry.score) + " / " + entry.total) : (formatScore(entry.score) + " pts"));
-
-        if (isSelf) {
-            root.setBackgroundColor(Theme.multAlpha(accent, 0.08f));
-            views.selfChip.setVisibility(View.VISIBLE);
-            views.selfChip.setTextColor(accent);
-            views.selfChip.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(accent, 0.14f)));
-        } else if (rank <= 3) {
-            root.setBackgroundColor(Theme.multAlpha(medalColor, 0.05f));
-            views.selfChip.setVisibility(View.GONE);
-        } else {
-            root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-            views.selfChip.setVisibility(View.GONE);
-        }
-
-        views.rankBadge.setTextColor(rank <= 3 ? medalColor : gray);
-        views.rankBadge.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(medalColor, rank <= 3 ? 0.18f : 0.08f)));
-
-        views.nameView.setTextColor(black);
+        views.subView.setText(sub.toString());
         views.subView.setTextColor(gray);
-        int pillColor = rank == 1 ? medalColor : accent;
-        views.scorePill.setTextColor(pillColor);
-        views.scorePill.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(pillColor, 0.12f)));
+        views.subView.setVisibility(sub.length() == 0 ? View.GONE : View.VISIBLE);
+
+        // Clean right-side score (no boxed rainbow pill)
+        views.scorePill.setText(entry.total > 0 ? (formatScore(entry.score) + " / " + entry.total) : (formatScore(entry.score) + " pts"));
+        views.scorePill.setTextColor(isSelf ? accent : black);
+        views.scorePill.setBackground(null);
+        views.scorePill.setPadding(0, 0, 0, 0);
     }
 
     private static boolean rankPayloadsEqual(UItem a, UItem b) {

@@ -204,7 +204,7 @@ public class EveTestResultFragment extends BaseFragment {
 
     private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
-    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
     @Nullable private SimpleActionBarMenuItem langMenuItem;
 
     private boolean preferHindi = safeIsHindiSelected();
@@ -324,24 +324,31 @@ public class EveTestResultFragment extends BaseFragment {
                 },
                 this::onThemeColorsUpdated
         );
-        listView = chrome.listView;
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
                 context,
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
+                true,
+                Theme.key_windowBackgroundGray,
                 new String[] { "Overview", "Review", "Leaderboard" },
                 currentTab,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    currentTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                null,
                 page -> {
-                    if (page != null && page >= TAB_OVERVIEW && page <= TAB_LEADERBOARD && currentTab != page) {
+                    if (page != null && page >= TAB_OVERVIEW && page <= TAB_LEADERBOARD) {
                         currentTab = page;
-                        updateList();
-                        if (listView != null) {
-                            listView.scrollToPosition(0);
-                        }
+                        listView = pagerTabs.getActiveListView();
                     }
                 }
         );
+        listView = pagerTabs.getActiveListView();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
@@ -386,11 +393,9 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void onThemeColorsUpdated() {
-        if (pinnedTabs != null) {
-            pinnedTabs.updateColors();
-        }
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.notifyDataSetChanged();
+        if (pagerTabs != null) {
+            pagerTabs.updateColors();
+            pagerTabs.updateAll(false);
         }
     }
 
@@ -533,8 +538,9 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -730,17 +736,20 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items);
-        items.add(UItem.asSpace(dp(TABS_BAR_HEIGHT_DP)));
+        fillTabItems(currentTab, items, adapter);
+    }
+
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
+        items.add(UItem.asSpace(dp(8)));
 
         if (result == null) {
             items.add(UItem.asShadow("Result unavailable."));
             return;
         }
 
-        if (currentTab == TAB_OVERVIEW) {
+        if (tabIndex == TAB_OVERVIEW) {
             fillOverviewTab(items);
-        } else if (currentTab == TAB_REVIEW) {
+        } else if (tabIndex == TAB_REVIEW) {
             fillReviewTab(items);
         } else {
             fillLeaderboardTab(items);
@@ -1823,8 +1832,8 @@ public class EveTestResultFragment extends BaseFragment {
         currentTab = TAB_REVIEW;
         currentFilter = filterId;
         topicFilter = "";
-        if (pinnedTabs != null) {
-            pinnedTabs.selectTab(TAB_REVIEW, true);
+        if (pagerTabs != null) {
+            pagerTabs.selectTab(TAB_REVIEW, true);
         }
         updateList();
         if (listView != null) {
@@ -1836,8 +1845,8 @@ public class EveTestResultFragment extends BaseFragment {
         currentTab = TAB_REVIEW;
         currentFilter = FILTER_ALL;
         topicFilter = topic.trim();
-        if (pinnedTabs != null) {
-            pinnedTabs.selectTab(TAB_REVIEW, true);
+        if (pagerTabs != null) {
+            pagerTabs.selectTab(TAB_REVIEW, true);
         }
         updateList();
         if (listView != null) {

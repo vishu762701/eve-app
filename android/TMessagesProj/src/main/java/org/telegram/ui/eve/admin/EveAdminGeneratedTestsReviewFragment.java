@@ -73,7 +73,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     @Nullable private final String scopedExamName;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
     @Nullable private ActionBarMenuItem searchItem;
     @Nullable private ActionBarMenuSubItem approveAllCleanSubItem;
     @Nullable private ActionBarMenuSubItem genHistorySubItem;
@@ -255,27 +255,42 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                     }
                 },
                 () -> {
-                    if (pinnedTabs != null) {
-                        pinnedTabs.updateColors();
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
                     }
                 }
         );
-        listView = chrome.listView;
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
                 context,
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
+                true,
+                Theme.key_windowBackgroundGray,
                 buildTabLabels(),
                 activeTab,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    return onLongClick(item, view, pos, x, y);
+                },
                 tab -> {
-                    if (tab != null && tab >= 0 && tab <= 2 && activeTab != tab) {
-                        clearMultiSelect();
+                    if (tab != null && tab >= 0 && tab <= 2) {
+                        if (activeTab != tab) clearMultiSelect();
                         activeTab = tab;
+                        listView = pagerTabs.getActiveListView();
                         applyFilter();
                     }
                 }
         );
+        listView = pagerTabs.getActiveListView();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
@@ -465,22 +480,62 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             boolean hasAny = !allTests.isEmpty() || !failedEntries.isEmpty();
             searchItem.setVisibility(hasAny ? View.VISIBLE : View.GONE);
         }
-        if (pinnedTabs != null) {
-            pinnedTabs.setTabs(buildTabLabels(), activeTab);
+        if (pagerTabs != null) {
+            pagerTabs.setTabs(buildTabLabels(), activeTab);
         }
         EveAdminUiChrome.setHeaderTitleAndSubtitle(simpleActionBar, "Test Review Queue", buildHeaderSubtitle());
         updateList();
     }
 
-    private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+    private List<EveAdminModels.AdminGeneratedTestItem> getVisibleTestsForTab(int tabIndex) {
+        List<EveAdminModels.AdminGeneratedTestItem> out = new ArrayList<>();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        List<EveAdminModels.AdminGeneratedTestItem> src =
+                tabIndex == TAB_APPROVED ? approvedTests : (tabIndex == TAB_REJECTED ? rejectedTests : pendingTests);
+        for (EveAdminModels.AdminGeneratedTestItem t : src) {
+            String plainTitle = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.title).toLowerCase(Locale.US);
+            String plainExam = EveAnimatedEmojiHelper.stripMarkupToPlainText(t.examName).toLowerCase(Locale.US);
+            String prov = t.providerDisplayLabel().toLowerCase(Locale.US);
+            if (q.isEmpty() || plainTitle.contains(q) || plainExam.contains(q)
+                    || t.testNumber.toLowerCase(Locale.US).contains(q) || prov.contains(q)) {
+                out.add(t);
+            }
         }
-        if (chrome != null) {
-            if (!loading && allTests.isEmpty() && failedEntries.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Review Queue", errorText, this::reload);
-            } else {
-                chrome.hideEmptyState();
+        return out;
+    }
+
+    private void updateList() {
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
+            for (int tab = 0; tab < 3; tab++) {
+                if (!loading && allTests.isEmpty() && failedEntries.isEmpty() && !errorText.isEmpty()) {
+                    pagerTabs.showEmptyState(tab, "Couldn't Load Review Queue", errorText,
+                            org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS, "Retry", this::reload);
+                } else if (!loading && getVisibleTestsForTab(tab).isEmpty()) {
+                    String title;
+                    String sub;
+                    int stickerType = org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS;
+                    if (!searchQuery.trim().isEmpty()) {
+                        title = "No Matching Tests";
+                        sub = "No tests matched \"" + searchQuery.trim() + "\".";
+                        stickerType = org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_SEARCH;
+                    } else if (tab == TAB_PENDING) {
+                        title = "All Caught Up";
+                        sub = !TextUtils.isEmpty(scopedExamId)
+                                ? "Nothing is waiting for review in this exam."
+                                : "Nothing is waiting for review.";
+                    } else if (tab == TAB_APPROVED) {
+                        title = "No Approved Tests";
+                        sub = "No approved live tests yet.";
+                    } else {
+                        title = "No Rejected Tests";
+                        sub = "No rejected tests right now.";
+                    }
+                    pagerTabs.showEmptyState(tab, title, sub, stickerType, null, null);
+                } else {
+                    pagerTabs.hideEmptyState(tab);
+                }
             }
         }
     }
@@ -513,10 +568,12 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        syncOverflowLabels();
-        EveAdminUiChrome.addTopSpace(items);
+        fillTabItems(activeTab, items, adapter);
+    }
 
-        items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
+        syncOverflowLabels();
+        items.add(UItem.asSpace(dp(8)));
 
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -536,7 +593,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             return;
         }
 
-        if (activeTab == TAB_PENDING) {
+        if (tabIndex == TAB_PENDING) {
             int cleanPending = countCleanPendingTests();
             if (cleanPending > 0) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
@@ -550,25 +607,14 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             }
         }
 
-        if (visibleTests.isEmpty()) {
-            String emptyMsg;
-            if (!searchQuery.trim().isEmpty()) {
-                emptyMsg = "No tests matched \"" + searchQuery.trim() + "\".";
-            } else if (activeTab == TAB_PENDING) {
-                emptyMsg = !TextUtils.isEmpty(scopedExamId)
-                        ? "Nothing is waiting for review in this exam."
-                        : "Nothing is waiting for review.";
-            } else if (activeTab == TAB_APPROVED) {
-                emptyMsg = "No approved live tests yet.";
-            } else {
-                emptyMsg = "No rejected tests.";
-            }
-            items.add(UItem.asShadow(emptyMsg));
+        List<EveAdminModels.AdminGeneratedTestItem> tabTests =
+                (tabIndex == activeTab) ? visibleTests : getVisibleTestsForTab(tabIndex);
+        if (tabTests.isEmpty()) {
             return;
         }
 
-        for (int i = 0; i < visibleTests.size(); i++) {
-            EveAdminModels.AdminGeneratedTestItem t = visibleTests.get(i);
+        for (int i = 0; i < tabTests.size(); i++) {
+            EveAdminModels.AdminGeneratedTestItem t = tabTests.get(i);
             boolean selected = selectedIds.contains(t.id);
             String badge;
             int badgeStyle;

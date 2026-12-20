@@ -61,7 +61,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private final EveAdminModels.AdminProfile profile;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
 
     private int activeTab = TAB_CRASHES;
     private boolean showResolved = false;
@@ -149,27 +149,42 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                     }
                 },
                 () -> {
-                    if (pinnedTabs != null) {
-                        pinnedTabs.updateColors();
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
                     }
                 }
         );
-        listView = chrome.listView;
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
                 context,
                 chrome,
                 simpleActionBar,
                 getResourceProvider(),
+                true,
+                Theme.key_windowBackgroundGray,
                 buildTabLabels(),
                 activeTab,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                (tabIdx, item, view, pos, x, y) -> {
+                    activeTab = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    return onLongClick(item, view, pos, x, y);
+                },
                 tabIdx -> {
-                    if (tabIdx != null && tabIdx >= 0 && tabIdx <= 2 && activeTab != tabIdx) {
+                    if (tabIdx != null && tabIdx >= 0 && tabIdx <= 2) {
                         activeTab = tabIdx;
+                        listView = pagerTabs.getActiveListView();
                         updateSubtitle();
-                        updateList();
+                        updateEmptyStates();
                     }
                 }
         );
+        listView = pagerTabs.getActiveListView();
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search crashes or errors", getResourceProvider(), q -> {
@@ -265,8 +280,8 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     }
 
     private void updateTabLabels() {
-        if (pinnedTabs != null) {
-            pinnedTabs.setTabs(buildTabLabels(), activeTab);
+        if (pagerTabs != null) {
+            pagerTabs.setTabs(buildTabLabels(), activeTab);
         }
     }
 
@@ -286,14 +301,60 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
+            updateEmptyStates();
         }
-        if (chrome != null) {
+    }
+
+    private void updateEmptyStates() {
+        if (pagerTabs == null) return;
+        for (int tab = 0; tab < 3; tab++) {
             if (!loading && crashes.isEmpty() && allEvents.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Monitoring Data", errorText, this::reload);
+                pagerTabs.showEmptyState(tab, "Couldn't Load Monitoring Data", errorText,
+                        org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS, "Retry", this::reload);
+                continue;
+            }
+            if (loading && crashes.isEmpty() && allEvents.isEmpty()) {
+                pagerTabs.hideEmptyState(tab);
+                continue;
+            }
+            if (tab == TAB_CRASHES) {
+                List<EveAdminModels.CrashSignatureItem> vis = getFilteredCrashes();
+                if (vis.isEmpty()) {
+                    pagerTabs.showEmptyState(
+                            tab,
+                            showResolved ? "No Resolved Crashes" : "Zero Active Crashes",
+                            !searchQuery.trim().isEmpty()
+                                    ? "No crash signatures match \"" + searchQuery.trim() + "\"."
+                                    : (showResolved
+                                            ? "No resolved crash signatures recorded."
+                                            : "All reported crash signatures are resolved."),
+                            org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_SEARCH,
+                            showResolved ? "Show Open Crashes" : "Show Resolved Crashes",
+                            () -> {
+                                showResolved = !showResolved;
+                                reload();
+                            });
+                } else {
+                    pagerTabs.hideEmptyState(tab);
+                }
             } else {
-                chrome.hideEmptyState();
+                List<EveAdminModels.SecurityEventItem> evs = getTabEvents(tab);
+                if (evs.isEmpty()) {
+                    pagerTabs.showEmptyState(
+                            tab,
+                            tab == TAB_SECURITY ? "No Security Alerts" : "No App or API Errors",
+                            tab == TAB_SECURITY
+                                    ? "No unauthorized admin probes or rate-limit alerts recorded."
+                                    : "No failed submissions or generation errors recorded.",
+                            org.telegram.ui.Components.StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                            null,
+                            null);
+                } else {
+                    pagerTabs.hideEmptyState(tab);
+                }
             }
         }
     }
@@ -314,8 +375,12 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     }
 
     private List<EveAdminModels.SecurityEventItem> getTabEvents() {
+        return getTabEvents(activeTab);
+    }
+
+    private List<EveAdminModels.SecurityEventItem> getTabEvents(int tabIndex) {
         List<EveAdminModels.SecurityEventItem> out = new ArrayList<>();
-        boolean wantSecurity = activeTab == TAB_SECURITY;
+        boolean wantSecurity = tabIndex == TAB_SECURITY;
         String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
         for (EveAdminModels.SecurityEventItem e : allEvents) {
             if (e.isSecurityAlert() == wantSecurity) {
@@ -331,9 +396,11 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items);
+        fillTabItems(activeTab, items, adapter);
+    }
 
-        items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
+        items.add(UItem.asSpace(dp(8)));
 
         if (!errorText.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
@@ -353,22 +420,17 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             return;
         }
 
-        if (activeTab == TAB_CRASHES) {
+        if (tabIndex == TAB_CRASHES) {
             UItem resolvedToggle = UItem.asCheck(ID_TOGGLE_RESOLVED, "Show Resolved Crashes");
             resolvedToggle.checked = showResolved;
             items.add(resolvedToggle);
             items.add(UItem.asShadow(null));
 
             List<EveAdminModels.CrashSignatureItem> visibleCrashes = getFilteredCrashes();
-            items.add(UItem.asHeader(showResolved ? "Resolved Crash Signatures" : "Active Crash Queue"));
             if (visibleCrashes.isEmpty()) {
-                items.add(UItem.asShadow(!searchQuery.trim().isEmpty()
-                        ? "No crash signatures matching \"" + searchQuery.trim() + "\"."
-                        : (showResolved
-                                ? "No resolved crash signatures recorded."
-                                : "Zero active crashes! All reported crash signatures are resolved.")));
                 return;
             }
+            items.add(UItem.asHeader(showResolved ? "Resolved Crash Signatures" : "Active Crash Queue"));
             for (int i = 0; i < visibleCrashes.size(); i++) {
                 EveAdminModels.CrashSignatureItem c = visibleCrashes.get(i);
                 String title = !TextUtils.isEmpty(c.plainEnglishSummary)
@@ -389,14 +451,11 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             return;
         }
 
-        List<EveAdminModels.SecurityEventItem> tabEvents = getTabEvents();
-        items.add(UItem.asHeader(activeTab == TAB_SECURITY ? "Security & Access Alerts" : "App & Backend API Errors"));
+        List<EveAdminModels.SecurityEventItem> tabEvents = getTabEvents(tabIndex);
         if (tabEvents.isEmpty()) {
-            items.add(UItem.asShadow(activeTab == TAB_SECURITY
-                    ? "No unauthorized admin probes or rate-limit alerts recorded."
-                    : "No failed submissions or generation errors recorded."));
             return;
         }
+        items.add(UItem.asHeader(tabIndex == TAB_SECURITY ? "Security & Access Alerts" : "App & Backend API Errors"));
         for (int i = 0; i < tabEvents.size(); i++) {
             EveAdminModels.SecurityEventItem ev = tabEvents.get(i);
             IconBackgroundColors bg;

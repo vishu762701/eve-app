@@ -451,7 +451,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
             avatarEmoji = seed.avatarEmoji != null ? seed.avatarEmoji : "";
             avatarColor = seed.avatarColor;
-            initialSyllabusUrl = seed.syllabusUrl != null ? seed.syllabusUrl : "";
+            initialSyllabusUrl = seed.officialSyllabusUrl != null ? seed.officialSyllabusUrl : "";
             initialSyllabusOutline = seed.syllabusOutline != null ? seed.syllabusOutline : "";
             targetExamDate = seed.targetExamDate != null ? seed.targetExamDate : "";
             accessRule = !TextUtils.isEmpty(seed.accessRule) ? seed.accessRule : "free";
