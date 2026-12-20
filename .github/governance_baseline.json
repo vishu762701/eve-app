@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "seeded_from_sha": "9e851a3e",
+  "ui_bans": {
+    "kotlin_files": 0,
+    "xml_setContentView": 0,
+    "xml_r_layout": 0,
+    "xml_layout_inflater": 0,
+    "xml_binding": 0,
+    "compose": 0,
+    "material": 0,
+    "appcompat_constraint": 0,
+    "widget_checkbox": 0,
+    "widget_switch": 0,
+    "widget_radiobutton": 0,
+    "widget_button": 0,
+    "widget_spinner": 0,
+    "widget_seekbar": 0,
+    "widget_progressbar": 0,
+    "widget_listview": 0,
+    "widget_toast": 3,
+    "menu_refresh": 6,
+    "color_parse_color": 0,
+    "hardcoded_hex_color": 2,
+    "gradient_drawable": 0
+  },
+  "todo_dead": 0,
+  "storage": {
+    "shared_preferences_count": 50
+  },
+  "upstream_protect": {
+    "messages_storage_sha256": "c0f8db9308d8952d5b7e017ae6a336553191a67a067dc46835f2d95b3630478b"
+  },
+  "secrets": {
+    "allowlisted_counts": {
+      "android/TMessagesProj/config/debug/AndroidManifest.xml": {
+        "google_api_key": 1
+      },
+      "android/TMessagesProj/config/debug/AndroidManifest_SDK23.xml": {
+        "google_api_key": 1
+      },
+      "android/TMessagesProj/config/release/AndroidManifest.xml": {
+        "google_api_key": 1
+      },
+      "android/TMessagesProj/config/release/AndroidManifest_SDK23.xml": {
+        "google_api_key": 1
+      },
+      "android/TMessagesProj/google-services.json": {
+        "google_api_key": 1
+      },
+      "android/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java": {
+        "google_api_key": 1
+      },
+      "android/TMessagesProj_App/google-services.json": {
+        "google_api_key": 1
+      },
+      "backend/test/eve_mcp_oauth21.test.mjs": {
+        "google_api_key": 4
+      },
+      "backend/wrangler.toml": {
+        "google_api_key": 1
+      }
+    }
+  }
+}

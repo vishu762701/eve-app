@@ -1,0 +1,9 @@
+# EVE Custom UI Allowlist
+#
+# Every custom View / ViewGroup / UI class in android/TMessagesProj/src/main/java/org/telegram/ui/eve/
+# requires either:
+#   1. Explicit `OWNER-CUSTOM-UI: <screen> — <reason>` authorization in the mission prompt, OR
+#   2. Proven zero-hit search over org/telegram/ui/** AND an entry in this file.
+#
+# Format (one entry per line, # for comments):
+# <relative-path-or-class> | <owner-or-zero-hit-proof> | <reason>
