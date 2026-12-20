@@ -1450,11 +1450,11 @@ public class EveTestResultFragment extends BaseFragment {
         String pctVal;
         if (r.percentileReady && r.percentile != null && r.peerCount >= 10) {
             double topPct = Math.max(0.1, Math.round((100.0 - r.percentile) * 10.0) / 10.0);
-            pctVal = String.format(Locale.US, "Top %.1f%% \u2022 %.1fth Percentile (%d students)",
+            pctVal = String.format(Locale.US, "Top %.1f%% \u2022 %.1f%%ile (%d students)",
                     topPct, r.percentile, r.peerCount);
         } else if (stats != null && stats.myPercentile != null && stats.participants >= 10) {
             double topPct = Math.max(0.1, Math.round((100.0 - stats.myPercentile) * 10.0) / 10.0);
-            pctVal = String.format(Locale.US, "Top %.1f%% \u2022 %.1fth Percentile (%d students)",
+            pctVal = String.format(Locale.US, "Top %.1f%% \u2022 %.1f%%ile (%d students)",
                     topPct, stats.myPercentile, stats.participants);
         } else {
             pctVal = "Early attempt \u2022 Percentile unlocks at 10+ students";
