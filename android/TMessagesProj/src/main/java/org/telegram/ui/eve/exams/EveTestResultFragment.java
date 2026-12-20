@@ -99,7 +99,9 @@ public class EveTestResultFragment extends BaseFragment {
 
     private static final int ID_REVIEW_PALETTE = 200;
     private static final int ID_REVIEW_FILTERS = 210;
+    private static final int ID_ANSWER_CHANGES_CARD = 146;
     private static final int ID_TOGGLE_LANG_ROW = 220;
+    private static final int ID_TOGGLE_HIDE_ANSWERS_ROW = 221;
 
     private static final int ID_LB_HERO = 300;
     private static final int ID_LB_ACTIONS = 310;
@@ -218,6 +220,8 @@ public class EveTestResultFragment extends BaseFragment {
     private List<EveExamModels.GeneratedTestSummary> examTests = Collections.emptyList();
     private boolean destroyed = false;
     private final Set<String> expandedExplanations = new HashSet<>();
+    private boolean hideAnswersInReview = false;
+    private final Set<String> revealedInReview = new HashSet<>();
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
             new EveAdminUiChrome.TransitionRefreshGate(this::loadRankBanner);
 
@@ -792,6 +796,36 @@ public class EveTestResultFragment extends BaseFragment {
         }));
         items.add(UItem.asShadow(null));
 
+        // 3b. Answer-Change Insight (shown only when at least 1 answer was changed during attempt)
+        final EveExamModels.AnswerChangeSummary changeSummary = EveExamModels.AnswerChangeSummary.compute(
+                result.answers,
+                EveExamRepository.getInstance().loadFirstAnswerPicks(result.attemptId, attemptKey));
+        if (changeSummary.totalChanged() > 0) {
+            items.add(ResultCardFactory.of(ID_ANSWER_CHANGES_CARD, new CardBinder() {
+                @Override
+                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                    Context ctx = root.getContext();
+                    root.setPadding(dp(16), dp(12), dp(16), dp(12));
+                    TextView title = new TextView(ctx);
+                    title.setText("Answer Changes (" + changeSummary.totalChanged() + ")");
+                    title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+                    title.setTypeface(AndroidUtilities.bold());
+                    title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, rp));
+                    root.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+                    TextView line = new TextView(ctx);
+                    line.setText(changeSummary.formatLine());
+                    line.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+                    line.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+                    root.addView(line, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                }
+                @Override
+                public String key() {
+                    return "ov_changes_" + changeSummary.rightToWrong + "_" + changeSummary.wrongToRight + "_" + changeSummary.wrongToWrong;
+                }
+            }));
+            items.add(UItem.asShadow(null));
+        }
+
         // 4. Cutoff Verdict Card (Interactive Category Picker)
         final CutoffEvaluation cutoffEval = resolveCutoffEvaluationForCategory(selectedCutoffCategory);
         final Double requiredCutoff = resolveRequiredCutoffValue(selectedCutoffCategory);
@@ -982,6 +1016,11 @@ public class EveTestResultFragment extends BaseFragment {
                     preferHindi ? "Solution Language: Hindi (Tap for EN)" : "Solution Language: English (Tap for HI)"));
         }
 
+        items.add(UItem.asButton(
+                ID_TOGGLE_HIDE_ANSWERS_ROW,
+                R.drawable.msg_secret,
+                hideAnswersInReview ? "Answers Hidden (Tap to Show All)" : "Hide Answers (Re-Solve Mode)"));
+
         final int avgSecondsPerQ = (!answers.isEmpty() && result.timeTakenSeconds > 0)
                 ? Math.max(1, Math.round(result.timeTakenSeconds / (float) answers.size()))
                 : computeAverageQuestionTime(answers);
@@ -1025,22 +1064,28 @@ public class EveTestResultFragment extends BaseFragment {
             if (currentFilter == FILTER_SLOW_CORRECT && !reviewTimeInsights.isSlowCorrect(ans)) continue;
             addedCount++;
             final String expKey = !TextUtils.isEmpty(ans.questionId) ? ans.questionId : ("q_" + i);
-            final boolean expExpanded = expandedExplanations.contains(expKey);
+            final boolean isHidden = hideAnswersInReview && !revealedInReview.contains(expKey);
+            final boolean expExpanded = !isHidden && expandedExplanations.contains(expKey);
             final boolean hi = preferHindi;
 
             items.add(ResultCardFactory.of(BASE_ANSWER_ID + i, new CardBinder() {
                 @Override
                 public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
                     bindAnswerReviewCard(
+                            EveTestResultFragment.this,
                             root,
                             rp,
                             ans,
                             hi,
                             expExpanded,
+                            isHidden,
                             avgSecondsPerQ,
                             v -> {
                                 focusedReviewIndex = qIndex;
-                                if (expandedExplanations.contains(expKey)) {
+                                if (isHidden) {
+                                    revealedInReview.add(expKey);
+                                    expandedExplanations.add(expKey);
+                                } else if (expandedExplanations.contains(expKey)) {
                                     expandedExplanations.remove(expKey);
                                 } else {
                                     expandedExplanations.add(expKey);
@@ -1054,7 +1099,7 @@ public class EveTestResultFragment extends BaseFragment {
 
                 @Override
                 public String key() {
-                    return "ans_" + expKey + "_" + hi + "_" + expExpanded + "_" + ans.isBookmarked;
+                    return "ans_" + expKey + "_" + hi + "_" + expExpanded + "_" + isHidden + "_" + ans.isBookmarked;
                 }
             }));
         }
@@ -1157,6 +1202,10 @@ public class EveTestResultFragment extends BaseFragment {
         if (item == null) return;
         if (item.id == ID_TOGGLE_LANG_ROW) {
             toggleResultLanguage();
+        } else if (item.id == ID_TOGGLE_HIDE_ANSWERS_ROW) {
+            hideAnswersInReview = !hideAnswersInReview;
+            revealedInReview.clear();
+            updateListPreservingScroll();
         }
     }
 
@@ -2095,11 +2144,13 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private static void bindAnswerReviewCard(
+            @Nullable BaseFragment hostFragment,
             LinearLayout root,
             Theme.ResourcesProvider rp,
             EveExamModels.AttemptAnswerReview ans,
             boolean hi,
             boolean expanded,
+            boolean hideAnswer,
             int avgSecondsPerQ,
             View.OnClickListener onToggleExp,
             ReviewCallback onBookmark,
@@ -2121,7 +2172,11 @@ public class EveTestResultFragment extends BaseFragment {
         String statusIcon;
         String statusLabel;
         int statusColor;
-        if (ans.isUnattempted()) {
+        if (hideAnswer) {
+            statusIcon = "?";
+            statusLabel = "Hidden";
+            statusColor = gray;
+        } else if (ans.isUnattempted()) {
             statusIcon = "\u2013";
             statusLabel = LocaleController.getString(R.string.EveUnattempted);
             statusColor = gray;
@@ -2194,11 +2249,21 @@ public class EveTestResultFragment extends BaseFragment {
         EveAnimatedEmojiHelper.bindText(qText, ans.getLocalizedQuestion(hi));
         root.addView(qText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
+        if (!ans.imageUrl.isEmpty()) {
+            ImageView qImg = new ImageView(ctx);
+            qImg.setAdjustViewBounds(true);
+            qImg.setMaxHeight(dp(240));
+            qImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            qImg.setContentDescription("Question diagram (tap to zoom)");
+            EveTestPlayerFragment.bindDiagramImage(hostFragment, qImg, ans.imageUrl);
+            root.addView(qImg, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        }
+
         // 4-Option (A / B / C / D) Rows
         for (int i = 0; i < OPTION_LETTERS.length; i++) {
             String letter = OPTION_LETTERS[i];
-            boolean isCorrectOpt = letter.equalsIgnoreCase(ans.correct);
-            boolean isWrongSelected = !ans.isUnattempted() && !ans.isCorrect() && letter.equalsIgnoreCase(ans.selected);
+            boolean isCorrectOpt = !hideAnswer && letter.equalsIgnoreCase(ans.correct);
+            boolean isWrongSelected = !hideAnswer && !ans.isUnattempted() && !ans.isCorrect() && letter.equalsIgnoreCase(ans.selected);
 
             String optionBody = "";
             if (isCorrectOpt) {
@@ -2269,7 +2334,7 @@ public class EveTestResultFragment extends BaseFragment {
         expToggleBtn.setTypeface(AndroidUtilities.bold());
         expToggleBtn.setTextColor(blueText);
         expToggleBtn.setPadding(0, dp(6), 0, dp(4));
-        expToggleBtn.setText(expanded ? "Hide Solution \u25B2" : "View Solution \u25BC");
+        expToggleBtn.setText(hideAnswer ? "Reveal Answer" : (expanded ? "Hide Solution \u25B2" : "View Solution \u25BC"));
         expToggleBtn.setOnClickListener(onToggleExp);
         root.addView(expToggleBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
@@ -2327,6 +2392,16 @@ public class EveTestResultFragment extends BaseFragment {
                     ? explanation
                     : "Detailed explanation is not available for this question.");
             solBox.addView(expBody, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 8));
+
+            if (!ans.explanationImageUrl.isEmpty()) {
+                ImageView expImg = new ImageView(ctx);
+                expImg.setAdjustViewBounds(true);
+                expImg.setMaxHeight(dp(220));
+                expImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                expImg.setContentDescription("Explanation diagram (tap to zoom)");
+                EveTestPlayerFragment.bindDiagramImage(hostFragment, expImg, ans.explanationImageUrl);
+                solBox.addView(expImg, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 8));
+            }
 
             TextView reportInside = new TextView(ctx);
             reportInside.setText("Report an issue with this question");
