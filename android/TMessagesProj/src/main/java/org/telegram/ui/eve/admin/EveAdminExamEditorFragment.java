@@ -27,7 +27,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
@@ -120,7 +119,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private static final int ID_MOD_PYQ = 412;
     private static final int ID_MOD_LEADERBOARD = 413;
 
-    private static final int ID_CUTOFFS_TOGGLE = 500;
     private static final int ID_CUTOFF_MODE = 501;
     private static final int ID_CUTOFF_CARD = 502;
     private static final int ID_CUTOFF_ADD_CAT = 503;

@@ -1,6 +1,5 @@
 package org.telegram.ui.eve.exams;
 
-import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
@@ -31,7 +30,6 @@ import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
-import org.telegram.ui.eve.auth.EveTelegramSessionManager;
 
 import java.util.ArrayList;
 import java.util.Collections;

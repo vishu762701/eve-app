@@ -1292,14 +1292,6 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
     }
 
-    private void resetSwitchButton() {
-        switchingAccount = false;
-        if (switchAccountButton != null) {
-            switchAccountButton.setText("Switch Account");
-            switchAccountButton.setEnabled(true);
-        }
-    }
-
     public static boolean shouldShowSwitchAccountButton() {
         if (EveAdminConfig.isAdminAvailable() || EveAdminConfig.isAdminPortalUnlocked()) {
             return true;

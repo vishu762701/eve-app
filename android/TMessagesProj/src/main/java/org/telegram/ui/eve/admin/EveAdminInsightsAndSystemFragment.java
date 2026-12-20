@@ -49,7 +49,6 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
     private static final int ID_GAPS_REVIEW = 121;
     private static final int BASE_GAP_EXAM_ID = 400;
     private static final int ID_REV_GROSS = 130;
-    private static final int ID_REV_SUBS = 131;
 
     private static final int ID_SERVICE_HEALTH = 301;
     private static final int ID_CRASH_REPORTS = 304;

@@ -2,7 +2,6 @@ package org.telegram.ui.eve.admin;
 
 import android.content.Context;
 import android.os.Build;
-import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -60,7 +59,6 @@ public final class EveErrorReporter {
     private static final AtomicInteger SESSION_REPORT_COUNT = new AtomicInteger(0);
 
     private static volatile Transport customTransport;
-    private static volatile String lastReportedSignature = "";
 
     private static final Transport DEFAULT_TRANSPORT = (bearerToken, jsonPayload) -> {
         if (bearerToken == null || bearerToken.trim().isEmpty()) {
@@ -102,7 +100,6 @@ public final class EveErrorReporter {
             return;
         }
 
-        lastReportedSignature = signature;
         final String payload = buildCrashPayload(cleanScreen, exceptionClass, cleanCause, throwable);
         if (payload == null) {
             return;
@@ -196,13 +193,7 @@ public final class EveErrorReporter {
     static void resetForTest() {
         LAST_SENT_BY_SIGNATURE.clear();
         SESSION_REPORT_COUNT.set(0);
-        lastReportedSignature = "";
         customTransport = null;
-    }
-
-    @NonNull
-    static String getLastReportedSignatureForTest() {
-        return lastReportedSignature;
     }
 
     static int getReportedCountForTest() {

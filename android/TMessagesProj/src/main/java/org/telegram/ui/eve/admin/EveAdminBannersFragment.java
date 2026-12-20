@@ -10,7 +10,6 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -19,7 +18,6 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
@@ -32,7 +30,6 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.eve.exams.EveBannerCardRenderer;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,7 +44,6 @@ public class EveAdminBannersFragment extends BaseFragment {
     private static final int ID_NEW_BANNER = 100;
     private static final int ID_KILL_BANNERS = 101;
     private static final int ID_KILL_POPUPS = 102;
-    private static final int ID_LOADING_EMPTY = 103;
     private static final int BASE_BANNER_ID = 1000;
 
     private static final int TAB_ALL = 0;

@@ -1,6 +1,5 @@
 package org.telegram.ui.eve.admin;
 
-import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
 import android.text.TextUtils;

@@ -55,8 +55,6 @@ import java.util.Locale;
  */
 public class EveAdminExamPromptFragment extends BaseFragment {
 
-    private static final int REQ_PICK_SYLLABUS_PDF = 6401;
-    private static final int MAX_SYLLABUS_BYTES = 18 * 1024 * 1024;
     private static final int MAX_PROMPT_CHARS = 4000;
 
     private static final int MENU_SAVE = 1;
@@ -93,7 +91,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     @Nullable private EveAdminUiChrome.DoneButtonHandle saveMenuItem;
 
     private boolean savingPrompt = false;
-    private boolean syllabusBusy = false;
     private boolean destroyed = false;
 
     public static void openPicker(
@@ -226,7 +223,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     }
 
     private boolean isBusy() {
-        return savingPrompt || syllabusBusy;
+        return savingPrompt;
     }
 
     private boolean hasUnsavedPromptChanges() {
@@ -576,119 +573,6 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         } else {
             proceed.run();
         }
-    }
-
-    private void launchSyllabusPdfPicker() {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/pdf");
-        startActivityForResult(Intent.createChooser(intent, "Select Syllabus PDF"), REQ_PICK_SYLLABUS_PDF);
-    }
-
-    @Override
-    public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQ_PICK_SYLLABUS_PDF && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-            handlePickedPdf(data.getData());
-            return;
-        }
-        super.onActivityResultFragment(requestCode, resultCode, data);
-    }
-
-    private void handlePickedPdf(Uri uri) {
-        Activity activity = getParentActivity();
-        if (activity == null || uri == null) return;
-        syllabusBusy = true;
-        updateList();
-
-        final EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem> cb =
-                new EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem>() {
-                    @Override
-                    public void onSuccess(EveAdminModels.AdminExamItem updated) {
-                        if (destroyed) return;
-                        syllabusBusy = false;
-                        if (updated != null) {
-                            replaceCurrentExam(updated);
-                        }
-                        repo.invalidateCache();
-                        BulletinFactory.of(EveAdminExamPromptFragment.this)
-                                .createSimpleBulletin(R.raw.contact_check, "Syllabus attached: " + exam.syllabusFileName).show();
-                        if (onChanged != null) onChanged.run();
-                        updateList();
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        syllabusBusy = false;
-                        updateList();
-                        BulletinFactory.of(EveAdminExamPromptFragment.this)
-                                .createErrorBulletin(message != null ? message : "Syllabus upload failed.").show();
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> {
-            final byte[] bytes;
-            try {
-                bytes = readUriBytes(activity, uri, MAX_SYLLABUS_BYTES);
-            } catch (Exception ex) {
-                repo.postError(cb, ex.getMessage() != null ? ex.getMessage() : "Could not read selected PDF.", 0, "readSyllabusPdf");
-                return;
-            }
-            if (bytes == null || bytes.length == 0) {
-                repo.postError(cb, "Could not read selected PDF or file exceeds 18MB.", 0, "readSyllabusPdf");
-                return;
-            }
-            String fileName = resolveFileName(activity, uri);
-            JSONObject data = repo.uploadExamSyllabusPdf(token, exam.id, fileName, bytes);
-            String url = data != null ? data.optString("syllabusUrl", exam.syllabusUrl) : exam.syllabusUrl;
-            String savedName = data != null ? data.optString("syllabusFileName", fileName) : fileName;
-            long sizeBytes = data != null ? data.optLong("syllabusSizeBytes", bytes.length) : bytes.length;
-            long uploadedAt = data != null ? data.optLong("syllabusUploadedAt", System.currentTimeMillis()) : System.currentTimeMillis();
-            repo.postSuccess(cb, exam.withSyllabus(url, savedName, sizeBytes, uploadedAt));
-        });
-    }
-
-    private void confirmRemoveSyllabus() {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        String safeName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName);
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle("Remove Syllabus PDF");
-        builder.setMessage("Detach \"" + exam.syllabusFileName + "\" from " + safeName + "?");
-        builder.setPositiveButton("Remove", (d, w) -> {
-            syllabusBusy = true;
-            updateList();
-            EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
-                @Override
-                public void onSuccess(Void data) {
-                    if (destroyed) return;
-                    syllabusBusy = false;
-                    replaceCurrentExam(exam.withSyllabus("", "", 0L, 0L));
-                    repo.invalidateCache();
-                    BulletinFactory.of(EveAdminExamPromptFragment.this)
-                            .createSimpleBulletin(R.raw.info, "Syllabus removed").show();
-                    if (onChanged != null) onChanged.run();
-                    updateList();
-                }
-
-                @Override
-                public void onError(String message, int httpStatus) {
-                    if (destroyed) return;
-                    syllabusBusy = false;
-                    updateList();
-                    BulletinFactory.of(EveAdminExamPromptFragment.this)
-                            .createErrorBulletin(message != null ? message : "Remove failed.").show();
-                }
-            };
-            repo.runWithAdminToken(cb, token -> {
-                repo.removeSyllabus(token, exam.id);
-                repo.postSuccess(cb, null);
-            });
-        });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        builder.makeRed(AlertDialog.BUTTON_POSITIVE);
-        showDialog(builder.create());
     }
 
     private void savePromptSettingsOnly() {

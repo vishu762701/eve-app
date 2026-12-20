@@ -6,7 +6,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.text.TextUtils;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -52,7 +51,6 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
     private static final int TAB_SECURITY = 2;
 
     private static final int MENU_SEARCH = 1;
-    private static final int ID_SEGMENT_TABS = 100;
     private static final int ID_TOGGLE_RESOLVED = 101;
     private static final int ID_RETRY = 102;
     private static final int BASE_ITEM_ID = 1000;

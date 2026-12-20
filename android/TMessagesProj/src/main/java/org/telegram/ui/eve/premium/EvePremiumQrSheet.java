@@ -25,7 +25,6 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.QRCodeBottomSheet;
 
-import java.io.OutputStream;
 
 /**
  * Telegram-native {@link QRCodeBottomSheet} presentation for EVE Premium UPI QR codes

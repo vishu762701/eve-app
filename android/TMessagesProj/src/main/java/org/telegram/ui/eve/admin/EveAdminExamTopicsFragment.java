@@ -49,7 +49,6 @@ import org.telegram.ui.SettingsActivity;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Pure Telegram Java 8 Topics & Topic-Wise Test Generation Hub for Leaf Exams & Sub-Exams.

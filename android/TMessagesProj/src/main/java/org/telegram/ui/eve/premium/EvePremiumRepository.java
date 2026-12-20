@@ -181,36 +181,6 @@ public final class EvePremiumRepository {
             this.suggestedPlanIds = suggestedPlanIds != null ? suggestedPlanIds : Collections.emptyList();
             this.message = message != null ? message : "Upgrade to EVE Premium to unlock this feature.";
         }
-
-        @Nullable
-        public static PaywallInfo tryParse(int httpStatus, @Nullable String jsonBody) {
-            if (httpStatus != 403 || jsonBody == null || jsonBody.trim().isEmpty()) {
-                return null;
-            }
-            try {
-                JSONObject root = new JSONObject(jsonBody);
-                String code = root.optString("code", "");
-                if (!"PREMIUM_REQUIRED".equalsIgnoreCase(code) && !"EVE_PREMIUM_REQUIRED".equalsIgnoreCase(code)) {
-                    return null;
-                }
-                List<String> planIds = new ArrayList<>();
-                JSONArray arr = root.optJSONArray("suggestedPlanIds");
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        String id = arr.optString(i, "").trim();
-                        if (!id.isEmpty()) planIds.add(id);
-                    }
-                }
-                return new PaywallInfo(
-                        root.optString("feature", ""),
-                        root.optString("examId", ""),
-                        planIds,
-                        root.optString("error", "Upgrade to EVE Premium to unlock this feature.")
-                );
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
     }
 
     public static final class PlanDetails {

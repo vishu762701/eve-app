@@ -4,8 +4,6 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;

@@ -3,7 +3,6 @@ package org.telegram.ui.eve.exams;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
-import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.text.SpannableStringBuilder;

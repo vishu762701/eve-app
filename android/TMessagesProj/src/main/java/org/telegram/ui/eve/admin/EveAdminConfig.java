@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.telegram.messenger.ApplicationLoader;
-import org.telegram.messenger.EveInspectionMode;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveUserProfile;
 
@@ -167,16 +166,6 @@ public final class EveAdminConfig {
         }
         SharedPreferences p = prefs();
         return p == null || p.getBoolean(sectionKey, true);
-    }
-
-    public static void setSectionVisible(String sectionKey, boolean visible) {
-        if (!isAdminAvailable() || sectionKey == null) {
-            return;
-        }
-        SharedPreferences p = prefs();
-        if (p != null) {
-            p.edit().putBoolean(sectionKey, visible).apply();
-        }
     }
 
     public static final class CacheStats {
