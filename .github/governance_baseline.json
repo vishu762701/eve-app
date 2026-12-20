@@ -18,10 +18,10 @@
     "widget_seekbar": 0,
     "widget_progressbar": 0,
     "widget_listview": 0,
-    "widget_toast": 3,
-    "menu_refresh": 6,
+    "widget_toast": 0,
+    "menu_refresh": 0,
     "color_parse_color": 0,
-    "hardcoded_hex_color": 2,
+    "hardcoded_hex_color": 0,
     "gradient_drawable": 0
   },
   "todo_dead": 0,

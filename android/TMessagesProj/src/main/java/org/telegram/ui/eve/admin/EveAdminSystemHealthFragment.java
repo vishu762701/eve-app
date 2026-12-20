@@ -39,7 +39,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     public static final int TIMELINE_ADMIN_ACTION = 3;
 
     private static final int MENU_SEARCH = 1;
-    private static final int MENU_REFRESH = 2;
     private static final int ID_RETRY = 101;
     private static final int ID_DEPLOYMENT_VERSION = 301;
     private static final int ID_DEPLOYMENT_MIGRATION = 302;
@@ -130,8 +129,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
-                        } else if (id == MENU_REFRESH) {
-                            reload(true);
                         }
                     }
                 },
@@ -140,7 +137,6 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
         listView = chrome.listView;
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            menu.addItem(MENU_REFRESH, R.drawable.msg_retry, getResourceProvider());
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search service or status", getResourceProvider(), q -> {
                 searchQuery = q;
                 updateList();
@@ -234,12 +230,8 @@ public class EveAdminSystemHealthFragment extends BaseFragment {
     }
 
     private void reload() {
-        reload(false);
-    }
-
-    private void reload(boolean forceRefresh) {
         if (destroyed) return;
-        loading = serviceStatuses.isEmpty() || forceRefresh;
+        loading = serviceStatuses.isEmpty();
         forbidden = false;
         errorText = "";
         if (loading) {

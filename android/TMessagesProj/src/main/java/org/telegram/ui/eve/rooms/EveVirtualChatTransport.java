@@ -12,7 +12,6 @@ package org.telegram.ui.eve.rooms;
 import android.content.Context;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -33,7 +32,9 @@ import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ChatActivity;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble;
+import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.eve.admin.EveErrorReporter;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
@@ -1549,12 +1550,18 @@ public final class EveVirtualChatTransport {
         if (be != null && (be.httpStatus == 429 || be.httpStatus == 403)) {
             handleSendRejectedOnUi(account, dialogId, be);
         } else if (be != null || tempId < 0) {
-            AndroidUtilities.runOnUIThread(() -> {
-                Context ctx = ApplicationLoader.applicationContext;
-                if (ctx != null) {
-                    Toast.makeText(ctx, be != null && !TextUtils.isEmpty(be.getMessage()) ? be.getMessage() : "Message could not be sent", Toast.LENGTH_SHORT).show();
-                }
-            });
+            final String errMsg = be != null && !TextUtils.isEmpty(be.getMessage()) ? be.getMessage() : "Message could not be sent";
+            AndroidUtilities.runOnUIThread(() -> showSendErrorBulletin(errMsg));
+        }
+    }
+
+    private static void showSendErrorBulletin(@NonNull String message) {
+        try {
+            if (LaunchActivity.getSafeLastFragment() != null) {
+                BulletinFactory.global().createErrorBulletin(message).show();
+            }
+        } catch (Throwable ignored) {
+            // Headless JVM/Robolectric tests run without an attached Android window.
         }
     }
 
@@ -1583,10 +1590,7 @@ public final class EveVirtualChatTransport {
                             NotificationCenter.chatInfoDidLoad, full, 0, false, false);
                 }
             }
-            Context ctx = ApplicationLoader.applicationContext;
-            if (ctx != null) {
-                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show();
-            }
+            showSendErrorBulletin(msg);
         });
     }
 

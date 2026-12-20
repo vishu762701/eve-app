@@ -198,9 +198,9 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
         if (badgeStyle == BADGE_RED) {
             badgeColor = Theme.getColor(Theme.key_text_RedRegular, resourcesProvider);
         } else if (badgeStyle == BADGE_GREEN) {
-            badgeColor = 0xFF27B434;
+            badgeColor = Theme.getColor(Theme.key_color_green, resourcesProvider);
         } else if (badgeStyle == BADGE_PURPLE) {
-            badgeColor = 0xFF9F55DF;
+            badgeColor = Theme.getColor(Theme.key_color_purple, resourcesProvider);
         } else if (badgeStyle == BADGE_BLUE) {
             badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
         } else if (badgeStyle == BADGE_ORANGE) {
@@ -217,6 +217,8 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
         colors.add(Theme.key_windowBackgroundWhiteBlackText);
         colors.add(Theme.key_windowBackgroundWhiteGrayText);
         colors.add(Theme.key_text_RedRegular);
+        colors.add(Theme.key_color_green);
+        colors.add(Theme.key_color_purple);
         colors.add(Theme.key_windowBackgroundWhiteBlueText);
         colors.add(Theme.key_color_orange);
         colors.add(Theme.key_chats_unreadCounter);

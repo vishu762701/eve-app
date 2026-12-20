@@ -65,7 +65,6 @@ public class EveStudentNotificationsFragment extends BaseFragment {
     private static final String TAG = "EveStudentNotifications";
     private static final int PAGE_LIMIT = 30;
     private static final int MENU_MARK_ALL_READ = 1;
-    private static final int MENU_REFRESH = 2;
 
     private static final int ID_RETRY = 100;
     private static final int ID_LOAD_MORE = 101;
@@ -199,8 +198,6 @@ public class EveStudentNotificationsFragment extends BaseFragment {
                             finishFragment();
                         } else if (id == MENU_MARK_ALL_READ) {
                             markAllRead();
-                        } else if (id == MENU_REFRESH) {
-                            loadFirstPage();
                         }
                     }
                 },
@@ -213,8 +210,6 @@ public class EveStudentNotificationsFragment extends BaseFragment {
             markAllMenuItem = menu.addItem(MENU_MARK_ALL_READ, R.drawable.msg_markread, getResourceProvider());
             markAllMenuItem.setContentDescription("Mark all as read");
             markAllMenuItem.setVisibility(View.GONE);
-            SimpleActionBarMenuItem refreshItem = menu.addItem(MENU_REFRESH, R.drawable.msg_retry, getResourceProvider());
-            refreshItem.setContentDescription("Refresh notifications");
         }
 
         fragmentView = chrome.rootView;
