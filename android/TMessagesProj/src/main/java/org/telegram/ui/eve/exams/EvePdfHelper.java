@@ -25,18 +25,16 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.FileProvider;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
-import org.telegram.messenger.LocaleController;
-import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
-import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
-import org.telegram.ui.ActionBar.BottomSheet;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
 import java.io.ByteArrayOutputStream;
@@ -53,21 +51,35 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Pure Android PDF helper for downloading exam syllabus PDFs from Telegram Media Vault
- * and generating multi-page Result & Solutions PDFs via android.graphics.pdf.PdfDocument.
+ * Pure Android PDF helper for downloading/validating exam syllabus PDFs into private app cache
+ * ({@link Context#getCacheDir()}), generating multi-page Result & Solutions PDFs via
+ * {@link PdfDocument}, opening PDFs inside {@link EveInAppPdfViewerFragment}, and saving to
+ * public {@code Downloads/EVE} ONLY upon explicit user request.
  */
 public final class EvePdfHelper {
+
+    public interface DownloadCallback {
+        void onComplete(boolean success, @Nullable String message);
+    }
 
     private static final int PAGE_WIDTH = 595;
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 36;
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+    private static final int READ_TIMEOUT_MS = 20_000;
+    private static final int MAX_PDF_BYTES = 25 * 1024 * 1024;
+
+    private static final byte[] PDF_MAGIC = new byte[] { '%', 'P', 'D', 'F', '-' };
 
     private EvePdfHelper() {
     }
 
-    public static File getPdfExportDir(Context context) {
-        File cacheDir = new File(context.getFilesDir(), "cache");
-        File pdfDir = new File(cacheDir, "eve_pdfs");
+    /**
+     * Private app cache directory for temporary PDF viewing (never public phone storage).
+     */
+    @NonNull
+    public static File getPdfExportDir(@NonNull Context context) {
+        File pdfDir = new File(context.getCacheDir(), "eve_pdfs");
         if (!pdfDir.exists()) {
             pdfDir.mkdirs();
         }
@@ -83,110 +95,175 @@ public final class EvePdfHelper {
         return cleaned;
     }
 
+    /**
+     * Validates that the byte buffer begins with the standard PDF magic header {@code %PDF-}.
+     */
+    public static boolean hasPdfMagicBytes(@Nullable byte[] bytes) {
+        if (bytes == null || bytes.length < PDF_MAGIC.length) {
+            return false;
+        }
+        for (int i = 0; i < PDF_MAGIC.length; i++) {
+            if (bytes[i] != PDF_MAGIC[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Validates that the given file exists, is non-empty, and starts with {@code %PDF-}.
+     */
+    public static boolean isValidPdfFile(@Nullable File file) {
+        if (file == null || !file.exists() || !file.isFile() || file.length() < PDF_MAGIC.length) {
+            return false;
+        }
+        byte[] header = new byte[PDF_MAGIC.length];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int read = fis.read(header);
+            return read == PDF_MAGIC.length && hasPdfMagicBytes(header);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Opens the exam syllabus PDF inside the native in-app {@link EveInAppPdfViewerFragment}.
+     * Downloads strictly into private app cache; never writes to public phone storage.
+     */
     public static void downloadSyllabusPdf(
             BaseFragment fragment,
             String examId,
             String examName,
             String syllabusUrl,
             String syllabusFileName) {
-        downloadSyllabusPdfInternal(fragment, examId, examName, syllabusUrl, syllabusFileName, false);
+        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName);
     }
 
+    /**
+     * Opens the exam syllabus PDF inside the native in-app {@link EveInAppPdfViewerFragment}.
+     * Downloads strictly into private app cache; never writes to public phone storage.
+     */
     public static void openSyllabusPdfDirectly(
             BaseFragment fragment,
             String examId,
             String examName,
             String syllabusUrl,
             String syllabusFileName) {
-        downloadSyllabusPdfInternal(fragment, examId, examName, syllabusUrl, syllabusFileName, true);
+        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName);
     }
 
-    private static void downloadSyllabusPdfInternal(
-            BaseFragment fragment,
-            String examId,
-            String examName,
-            String syllabusUrl,
-            String syllabusFileName,
-            boolean openDirectly) {
+    private static void openSyllabusInAppViewer(
+            @Nullable BaseFragment fragment,
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String syllabusUrl,
+            @Nullable String syllabusFileName) {
         if (fragment == null || fragment.getParentActivity() == null) {
             return;
         }
-        Context context = fragment.getParentActivity();
-        final AlertDialog progressDialog = new AlertDialog(context, AlertDialog.ALERT_TYPE_SPINNER);
-        progressDialog.setCanCancel(false);
-        try {
-            progressDialog.show();
-        } catch (Throwable ignored) {
-        }
-
-        Utilities.globalQueue.postRunnable(() -> {
-            File outputFile = null;
-            String error = null;
-            try {
-                String pathOrUrl = !TextUtils.isEmpty(syllabusUrl)
-                        ? syllabusUrl.trim()
-                        : ("/api/exams/" + (examId != null ? examId.trim() : "") + "/syllabus");
-                String resolvedUrl = EveBackendClient.resolveMediaUrl(pathOrUrl);
-                if (TextUtils.isEmpty(resolvedUrl)) {
-                    throw new IllegalStateException("Syllabus URL is unavailable.");
-                }
-                HttpURLConnection conn = (HttpURLConnection) new URL(resolvedUrl).openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(25000);
-                conn.setInstanceFollowRedirects(true);
-                int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    throw new IllegalStateException("Server returned HTTP " + status);
-                }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                try (InputStream is = conn.getInputStream()) {
-                    int n;
-                    while ((n = is.read(buf)) != -1) {
-                        baos.write(buf, 0, n);
-                    }
-                }
-                byte[] bytes = baos.toByteArray();
-                if (bytes.length == 0) {
-                    throw new IllegalStateException("Syllabus PDF is empty.");
-                }
-                String safeName = sanitizeFileName(
-                        !TextUtils.isEmpty(syllabusFileName) ? syllabusFileName : (examName + "_syllabus"),
-                        "exam_syllabus");
-                outputFile = new File(getPdfExportDir(context), safeName);
-                try (FileOutputStream fos = new FileOutputStream(outputFile)) {
-                    fos.write(bytes);
-                }
-                saveToPublicDownloadsBestEffort(context, outputFile, safeName);
-            } catch (Throwable t) {
-                error = t.getMessage() != null ? t.getMessage() : "Unable to download syllabus PDF.";
-            }
-
-            final File finalFile = outputFile;
-            final String finalError = error;
-            AndroidUtilities.runOnUIThread(() -> {
-                try {
-                    progressDialog.dismiss();
-                } catch (Throwable ignored) {
-                }
-                if (fragment.getParentActivity() == null) {
-                    return;
-                }
-                if (finalFile == null || !finalFile.exists()) {
-                    BulletinFactory.of(fragment).createErrorBulletin(
-                            finalError != null ? finalError : "Failed to download syllabus PDF.").show();
-                    return;
-                }
-                if (openDirectly) {
-                    launchPdfViewIntent(fragment, finalFile, "Syllabus PDF Ready");
-                } else {
-                    BulletinFactory.of(fragment).createSuccessBulletin("Syllabus PDF saved").show();
-                    showPdfActionsDialog(fragment, finalFile, "Syllabus PDF Ready");
-                }
-            });
-        });
+        EveInAppPdfViewerFragment viewer = EveInAppPdfViewerFragment.forRemoteSyllabus(
+                examId, examName, syllabusUrl, syllabusFileName);
+        EveAdminUiChrome.safePresentFragment(fragment, viewer);
     }
 
+    /**
+     * Downloads a remote syllabus PDF strictly into {@link Context#getCacheDir()} on a background thread.
+     * Validates HTTP 200, non-empty body, and {@code %PDF-} magic bytes before keeping the file.
+     */
+    @NonNull
+    static File fetchAndValidateSyllabusToCache(
+            @NonNull Context context,
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String syllabusUrl,
+            @Nullable String syllabusFileName) throws Exception {
+        String pathOrUrl = !TextUtils.isEmpty(syllabusUrl)
+                ? syllabusUrl.trim()
+                : ("/api/exams/" + (examId != null ? examId.trim() : "") + "/syllabus");
+        String resolvedUrl = EveBackendClient.resolveMediaUrl(pathOrUrl);
+        if (TextUtils.isEmpty(resolvedUrl)) {
+            throw new IllegalStateException("Syllabus PDF URL is unavailable.");
+        }
+
+        String safeName = sanitizeFileName(
+                !TextUtils.isEmpty(syllabusFileName)
+                        ? syllabusFileName
+                        : ((!TextUtils.isEmpty(examName) ? examName.trim() : "exam") + "_syllabus"),
+                "exam_syllabus");
+        File cacheDir = getPdfExportDir(context);
+        File tempFile = new File(cacheDir, safeName + ".tmp." + System.currentTimeMillis());
+        File finalFile = new File(cacheDir, safeName);
+
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(resolvedUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept", "application/pdf,*/*");
+            conn.setRequestProperty(EveBackendClient.HEADER_EVE_CLIENT, EveBackendClient.EVE_CLIENT_VERSION);
+
+            int status = conn.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw new IllegalStateException(
+                        status == HttpURLConnection.HTTP_NOT_FOUND
+                                ? "Syllabus PDF was not found on the server (HTTP 404)."
+                                : ("Server returned HTTP " + status));
+            }
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            try (InputStream is = conn.getInputStream()) {
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    total += n;
+                    if (total > MAX_PDF_BYTES) {
+                        throw new IllegalStateException("Syllabus PDF exceeds the 25 MB limit.");
+                    }
+                    baos.write(buf, 0, n);
+                }
+            }
+            byte[] bytes = baos.toByteArray();
+            if (bytes.length == 0) {
+                throw new IllegalStateException("Server returned an empty PDF file.");
+            }
+            if (!hasPdfMagicBytes(bytes)) {
+                throw new IllegalStateException("Server returned invalid or corrupt PDF data (not a valid PDF document).");
+            }
+
+            try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            if (finalFile.exists()) {
+                finalFile.delete();
+            }
+            if (!tempFile.renameTo(finalFile)) {
+                try (FileOutputStream fos = new FileOutputStream(finalFile)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                tempFile.delete();
+            }
+            return finalFile;
+        } catch (Exception e) {
+            if (tempFile.exists()) {
+                tempFile.delete();
+            }
+            throw e;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    /**
+     * Generates a Result & Solutions PDF strictly into private app cache and opens it inside
+     * {@link EveInAppPdfViewerFragment}. Never writes to public Downloads automatically.
+     */
     public static void generateAndExportResultPdf(
             BaseFragment fragment,
             EveExamModels.AttemptResult result,
@@ -197,19 +274,19 @@ public final class EvePdfHelper {
         if (fragment == null || fragment.getParentActivity() == null || result == null) {
             return;
         }
-        Context context = fragment.getParentActivity();
-        final AlertDialog progressDialog = new AlertDialog(context, AlertDialog.ALERT_TYPE_SPINNER);
-        progressDialog.setCanCancel(false);
-        try {
-            progressDialog.show();
-        } catch (Throwable ignored) {
-        }
+        Context appCtx = fragment.getParentActivity().getApplicationContext();
+        BulletinFactory.of(fragment).createSimpleBulletin(
+                org.telegram.messenger.R.raw.info, "Preparing Result PDF...").show();
 
         Utilities.globalQueue.postRunnable(() -> {
             File outputFile = null;
+            String safeName = sanitizeFileName(
+                    (!TextUtils.isEmpty(result.examName) ? result.examName : "Result") + "_solutions_" + System.currentTimeMillis(),
+                    "eve_result");
             String error = null;
+            PdfDocument doc = null;
             try {
-                PdfDocument doc = new PdfDocument();
+                doc = new PdfDocument();
                 int pageNum = 1;
                 PdfDocument.Page page = doc.startPage(new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create());
                 Canvas canvas = page.getCanvas();
@@ -329,26 +406,37 @@ public final class EvePdfHelper {
                 drawPageFooter(canvas, subPaint, pageNum);
                 doc.finishPage(page);
 
-                String safeName = sanitizeFileName(
-                        (!TextUtils.isEmpty(result.examName) ? result.examName : "Result") + "_solutions_" + System.currentTimeMillis(),
-                        "eve_result");
-                outputFile = new File(getPdfExportDir(context), safeName);
+                outputFile = new File(getPdfExportDir(appCtx), safeName);
                 try (FileOutputStream fos = new FileOutputStream(outputFile)) {
                     doc.writeTo(fos);
+                    fos.flush();
                 }
-                doc.close();
-                saveToPublicDownloadsBestEffort(context, outputFile, safeName);
+                if (!isValidPdfFile(outputFile)) {
+                    outputFile.delete();
+                    outputFile = null;
+                    throw new IllegalStateException("Generated Result PDF is invalid.");
+                }
             } catch (Throwable t) {
+                if (outputFile != null && outputFile.exists()) {
+                    outputFile.delete();
+                }
+                outputFile = null;
                 error = t.getMessage() != null ? t.getMessage() : "Unable to generate Result PDF.";
+            } finally {
+                if (doc != null) {
+                    try {
+                        doc.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
 
             final File finalFile = outputFile;
             final String finalError = error;
+            final String finalTitle = !TextUtils.isEmpty(result.examName)
+                    ? (result.examName + " Result")
+                    : "Result & Solutions";
             AndroidUtilities.runOnUIThread(() -> {
-                try {
-                    progressDialog.dismiss();
-                } catch (Throwable ignored) {
-                }
                 if (fragment.getParentActivity() == null) {
                     return;
                 }
@@ -357,14 +445,114 @@ public final class EvePdfHelper {
                             finalError != null ? finalError : "Failed to generate Result PDF.").show();
                     return;
                 }
-                BulletinFactory.of(fragment).createSuccessBulletin("Result & Solutions PDF saved").show();
-                showPdfActionsDialog(fragment, finalFile, "Result & Solutions PDF Ready");
+                EveInAppPdfViewerFragment viewer = EveInAppPdfViewerFragment.forCachedFile(
+                        finalFile, finalTitle, safeName);
+                EveAdminUiChrome.safePresentFragment(fragment, viewer);
             });
         });
     }
 
+    /**
+     * Explicitly copies a validated private-cache PDF into public {@code Downloads/EVE}
+     * on a background thread. Called ONLY when the user taps the Download button inside the viewer.
+     */
+    public static void savePdfToPublicDownloadsAsync(
+            @NonNull BaseFragment fragment,
+            @NonNull File sourceFile,
+            @Nullable String suggestedFileName,
+            @Nullable DownloadCallback callback) {
+        if (fragment.getParentActivity() == null) {
+            if (callback != null) callback.onComplete(false, "Unable to save PDF right now.");
+            return;
+        }
+        final Context appCtx = fragment.getParentActivity().getApplicationContext();
+        final String safeName = sanitizeFileName(
+                !TextUtils.isEmpty(suggestedFileName) ? suggestedFileName : sourceFile.getName(),
+                "eve_document");
+        Utilities.globalQueue.postRunnable(() -> {
+            boolean ok = false;
+            String msg;
+            try {
+                if (!isValidPdfFile(sourceFile)) {
+                    throw new IllegalStateException("PDF file is corrupt or missing.");
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = appCtx.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/EVE");
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        throw new IllegalStateException("Could not create file in Downloads/EVE.");
+                    }
+                    try (OutputStream out = resolver.openOutputStream(uri);
+                         FileInputStream in = new FileInputStream(sourceFile)) {
+                        if (out == null) {
+                            throw new IllegalStateException("Could not open Downloads/EVE output stream.");
+                        }
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                    ok = true;
+                    msg = "Saved to Downloads/EVE/" + safeName;
+                } else {
+                    File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    File eveDir = new File(downloads, "EVE");
+                    if (!eveDir.exists()) {
+                        eveDir.mkdirs();
+                    }
+                    File dest = new File(eveDir, safeName);
+                    try (FileInputStream in = new FileInputStream(sourceFile);
+                         FileOutputStream out = new FileOutputStream(dest)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                    ok = true;
+                    msg = "Saved to Downloads/EVE/" + safeName;
+                }
+            } catch (Throwable t) {
+                msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
+                        ? t.getMessage().trim()
+                        : "Could not save PDF to Downloads.";
+            }
+            final boolean finalOk = ok;
+            final String finalMsg = msg;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (callback != null) {
+                    callback.onComplete(finalOk, finalMsg);
+                }
+            });
+        });
+    }
+
+    public static void sharePdfFile(@NonNull BaseFragment fragment, @NonNull File file, @Nullable String chooserTitle) {
+        Context context = fragment.getParentActivity();
+        if (context == null || !file.exists()) {
+            return;
+        }
+        try {
+            Uri uri = FileProvider.getUriForFile(context, ApplicationLoader.getApplicationId() + ".provider", file);
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            shareIntent.setType("application/pdf");
+            shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(Intent.createChooser(shareIntent, !TextUtils.isEmpty(chooserTitle) ? chooserTitle : "Share PDF"));
+        } catch (Throwable t) {
+            BulletinFactory.of(fragment).createErrorBulletin("Unable to share PDF file.").show();
+        }
+    }
+
     private static void drawPageFooter(Canvas canvas, TextPaint paint, int pageNum) {
-        canvas.drawText("EVE Exam Prep • Page " + pageNum, MARGIN, PAGE_HEIGHT - 16, paint);
+        canvas.drawText("EVE Exam Prep \u2022 Page " + pageNum, MARGIN, PAGE_HEIGHT - 16, paint);
     }
 
     @SuppressWarnings("deprecation")
@@ -377,106 +565,6 @@ public final class EvePdfHelper {
                     .build();
         }
         return new StaticLayout(safe, paint, Math.max(40, width), Layout.Alignment.ALIGN_NORMAL, 1.05f, 2f, false);
-    }
-
-    private static void saveToPublicDownloadsBestEffort(Context context, File sourceFile, String fileName) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || sourceFile == null || !sourceFile.exists()) {
-            return;
-        }
-        try {
-            ContentResolver resolver = context.getContentResolver();
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-            values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
-            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/EVE");
-            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri != null) {
-                try (OutputStream out = resolver.openOutputStream(uri);
-                     FileInputStream in = new FileInputStream(sourceFile)) {
-                    if (out != null) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = in.read(buf)) != -1) {
-                            out.write(buf, 0, n);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void showPdfActionsDialog(BaseFragment fragment, File file, String title) {
-        Context context = fragment.getParentActivity();
-        if (context == null || file == null || !file.exists()) {
-            return;
-        }
-        Uri uri;
-        try {
-            uri = FileProvider.getUriForFile(context, ApplicationLoader.getApplicationId() + ".provider", file);
-        } catch (Throwable t) {
-            BulletinFactory.of(fragment).createErrorBulletin("Saved to app storage: " + file.getName()).show();
-            return;
-        }
-
-        Theme.ResourcesProvider rp = fragment.getResourceProvider();
-        BottomSheet.Builder builder = new BottomSheet.Builder(context, false, rp);
-        builder.setTitle(title + " (" + file.getName() + ")", true);
-        CharSequence[] items = new CharSequence[] {
-                "Open PDF",
-                LocaleController.getString(R.string.ShareFile),
-                LocaleController.getString(R.string.Close)
-        };
-        int[] icons = new int[] {
-                R.drawable.msg_openin,
-                R.drawable.msg_share,
-                R.drawable.msg_close
-        };
-        builder.setItems(items, icons, (d, which) -> {
-            if (which == 0) {
-                launchPdfViewIntent(fragment, file, title);
-            } else if (which == 1) {
-                try {
-                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                    shareIntent.setType("application/pdf");
-                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
-                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    context.startActivity(Intent.createChooser(shareIntent, title));
-                } catch (Throwable ignored) {
-                }
-            }
-        });
-        fragment.showDialog(builder.create());
-    }
-
-    public static void launchPdfViewIntent(BaseFragment fragment, File file, String chooserTitle) {
-        if (fragment == null || fragment.getParentActivity() == null || file == null || !file.exists()) {
-            return;
-        }
-        Context context = fragment.getParentActivity();
-        Uri uri;
-        try {
-            uri = FileProvider.getUriForFile(context, ApplicationLoader.getApplicationId() + ".provider", file);
-        } catch (Throwable t) {
-            BulletinFactory.of(fragment).createErrorBulletin("Saved to app storage: " + file.getName()).show();
-            return;
-        }
-        try {
-            Intent viewIntent = new Intent(Intent.ACTION_VIEW);
-            viewIntent.setDataAndType(uri, "application/pdf");
-            viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(viewIntent);
-        } catch (Throwable e) {
-            BulletinFactory.of(fragment).createErrorBulletin("No PDF viewer installed. Choose an app to share or open.").show();
-            try {
-                Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                shareIntent.setType("application/pdf");
-                shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
-                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                context.startActivity(Intent.createChooser(shareIntent, chooserTitle));
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     private static String formatScore(double score) {

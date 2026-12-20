@@ -34,6 +34,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -58,6 +59,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.storage.EveStorage;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
@@ -65,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Full-screen Telegram-native Exam & Sub-Exam Editor (Pack 5A Full Parity).
@@ -331,9 +334,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String avatarEmoji = "";
     private int avatarColor = -1;
     @Nullable private byte[] pendingAvatarBytes;
+    @Nullable private Bitmap cachedAvatarPreviewBitmap;
     private String pendingAvatarMime = "image/jpeg";
     private String pendingAvatarEmojiDescriptor = "";
     private boolean pendingAvatarRemoved = false;
+    private int avatarDecodeSeq = 0;
+    @Nullable private Runnable saveTimeoutRunnable;
+    private int saveAttemptSeq = 0;
 
     private final List<EveAdminModels.ExamSectionItem> sections = new ArrayList<>();
 
@@ -644,7 +651,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
             @Override
             public void onAvatarRemoved() {
+                avatarDecodeSeq++;
                 pendingAvatarBytes = null;
+                cachedAvatarPreviewBitmap = null;
                 pendingAvatarEmojiDescriptor = "";
                 pendingAvatarRemoved = true;
                 avatarUrl = "";
@@ -735,6 +744,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @NonNull String mimeType,
             @NonNull String descriptor,
             @Nullable Bitmap previewBitmap) {
+        final int decodeSeq = ++avatarDecodeSeq;
         pendingAvatarBytes = imageBytes;
         pendingAvatarMime = mimeType;
         pendingAvatarEmojiDescriptor = descriptor;
@@ -742,19 +752,97 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!descriptor.isEmpty()) {
             avatarEmoji = descriptor;
         }
-        if (avatarPreviewView != null && previewBitmap != null && !previewBitmap.isRecycled()) {
-            avatarPreviewView.setImageBitmap(previewBitmap);
-        } else if (avatarPreviewView != null && imageBytes.length > 0) {
-            Bitmap decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length);
-            if (decoded != null) {
-                avatarPreviewView.setImageBitmap(decoded);
+        if (previewBitmap != null && !previewBitmap.isRecycled()) {
+            cachedAvatarPreviewBitmap = previewBitmap;
+            if (avatarPreviewView != null) {
+                EveAdminAvatarChrome.enforceCircularOutline(avatarPreviewView, 52);
+                avatarPreviewView.setImageBitmap(previewBitmap);
             }
+        } else if (imageBytes.length > 0) {
+            cachedAvatarPreviewBitmap = null;
+            final byte[] bytesCopy = imageBytes;
+            Utilities.globalQueue.postRunnable(() -> {
+                Bitmap decoded = decodeDownsampledBitmap(bytesCopy, dp(128));
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (destroyed || decodeSeq != avatarDecodeSeq || decoded == null || decoded.isRecycled()) {
+                        return;
+                    }
+                    cachedAvatarPreviewBitmap = decoded;
+                    if (avatarPreviewView != null) {
+                        EveAdminAvatarChrome.enforceCircularOutline(avatarPreviewView, 52);
+                        avatarPreviewView.setImageBitmap(decoded);
+                    }
+                });
+            });
         }
         if (avatarHintView != null) {
             avatarHintView.setText(mode == MODE_EDIT_EXAM ? "Tap to change DP / Emoji (will save on update)" : "Avatar queued (uploads right on Create)");
         }
         persistDraftSafely();
         updateList();
+    }
+
+    @Nullable
+    private static Bitmap decodeDownsampledBitmap(@NonNull byte[] bytes, int maxDimPx) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            int sample = 1;
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDimPx > 0 && maxSide / sample > maxDimPx * 2) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @NonNull
+    private static byte[] compressAvatarBytesIfNeeded(@NonNull byte[] source, @NonNull String mimeType) {
+        // Leave small payloads and GIF/WebP animations untouched; downsample oversized raster images off-thread.
+        String lowerMime = mimeType.toLowerCase(Locale.US);
+        if (source.length <= 512 * 1024 || lowerMime.contains("gif") || lowerMime.contains("webp")) {
+            return source;
+        }
+        Bitmap bmp = null;
+        Bitmap scaled = null;
+        try {
+            bmp = decodeDownsampledBitmap(source, 512);
+            if (bmp == null) {
+                return source;
+            }
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int maxSide = Math.max(w, h);
+            Bitmap target = bmp;
+            if (maxSide > 512) {
+                float scale = 512f / (float) maxSide;
+                scaled = Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+                target = scaled;
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            Bitmap.CompressFormat fmt = lowerMime.contains("png") ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
+            int quality = fmt == Bitmap.CompressFormat.PNG ? 100 : 88;
+            if (target.compress(fmt, quality, bos)) {
+                byte[] out = bos.toByteArray();
+                if (out.length > 0 && out.length < source.length) {
+                    return out;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (scaled != null && scaled != bmp && !scaled.isRecycled()) {
+                scaled.recycle();
+            }
+            if (bmp != null && !bmp.isRecycled()) {
+                bmp.recycle();
+            }
+        }
+        return source;
     }
 
     private void openAvatarPicker() {
@@ -767,13 +855,28 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void refreshAvatarPreview() {
         if (avatarPreviewView == null || avatarDrawable == null) return;
+        if (cachedAvatarPreviewBitmap != null && !cachedAvatarPreviewBitmap.isRecycled()) {
+            EveAdminAvatarChrome.enforceCircularOutline(avatarPreviewView, 52);
+            avatarPreviewView.setImageBitmap(cachedAvatarPreviewBitmap);
+            return;
+        }
         if (pendingAvatarBytes != null && pendingAvatarBytes.length > 0) {
-            Bitmap bmp = BitmapFactory.decodeByteArray(pendingAvatarBytes, 0, pendingAvatarBytes.length);
-            if (bmp != null) {
-                EveAdminAvatarChrome.enforceCircularOutline(avatarPreviewView, 52);
-                avatarPreviewView.setImageBitmap(bmp);
-                return;
-            }
+            final int decodeSeq = ++avatarDecodeSeq;
+            final byte[] bytesCopy = pendingAvatarBytes;
+            Utilities.globalQueue.postRunnable(() -> {
+                Bitmap bmp = decodeDownsampledBitmap(bytesCopy, dp(128));
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (destroyed || decodeSeq != avatarDecodeSeq || bmp == null || bmp.isRecycled()) {
+                        return;
+                    }
+                    cachedAvatarPreviewBitmap = bmp;
+                    if (avatarPreviewView != null) {
+                        EveAdminAvatarChrome.enforceCircularOutline(avatarPreviewView, 52);
+                        avatarPreviewView.setImageBitmap(bmp);
+                    }
+                });
+            });
+            return;
         }
         String previewName = nameInput != null ? EveAnimatedEmojiHelper.stripMarkupToPlainText(
                 EveAnimatedEmojiHelper.encode(nameInput.getText())) : initialName;
@@ -895,6 +998,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        avatarDecodeSeq++;
+        cancelSaveTimeout();
         cancelPendingSuggest();
         dismissAiProgressDialog();
         if (nameInput != null) nameInput.onDestroy();
@@ -3349,7 +3454,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     collectStringMap(officialCutoffInputs),
                     promptInput != null ? textOr(promptInput, "") : "",
                     sections);
-            EveStorage.getInstance(UserConfig.selectedAccount).saveExamEditorDraft(currentDraftKey(), rawJson);
+            final String draftKey = currentDraftKey();
+            final int account = UserConfig.selectedAccount;
+            Utilities.globalQueue.postRunnable(() -> {
+                try {
+                    EveStorage.getInstance(account).saveExamEditorDraft(draftKey, rawJson);
+                } catch (Throwable ignored) {
+                    FileLog.e("EveAdminExamEditor: failed to persist draft", ignored);
+                }
+            });
         } catch (Throwable ignored) {
             FileLog.e("EveAdminExamEditor: failed to persist draft", ignored);
         }
@@ -3357,11 +3470,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void clearSavedDraftSafely() {
         if (ApplicationLoader.applicationContext == null) return;
-        try {
-            EveStorage.getInstance(UserConfig.selectedAccount).clearExamEditorDraft(currentDraftKey());
-        } catch (Throwable ignored) {
-            FileLog.e("EveAdminExamEditor: failed to clear draft", ignored);
-        }
+        final String draftKey = currentDraftKey();
+        final int account = UserConfig.selectedAccount;
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                EveStorage.getInstance(account).clearExamEditorDraft(draftKey);
+            } catch (Throwable ignored) {
+                FileLog.e("EveAdminExamEditor: failed to clear draft", ignored);
+            }
+        });
     }
 
     private void maybeOfferDraftRestore() {
@@ -3615,13 +3732,39 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (doneButton != null) doneButton.setLoading(true);
         if (fragmentView != null) AndroidUtilities.hideKeyboard(fragmentView);
 
+        final int attemptSeq = ++saveAttemptSeq;
+        final AtomicBoolean saveFinished = new AtomicBoolean(false);
+        final byte[] avatarBytesSnapshot = pendingAvatarBytes;
+        final String avatarMimeSnapshot = pendingAvatarMime;
+        final String avatarEmojiDescSnapshot = pendingAvatarEmojiDescriptor;
+        final boolean avatarRemovedSnapshot = pendingAvatarRemoved;
+        final byte[] syllabusBytesSnapshot = pendingSyllabusBytes;
+        final String syllabusFileNameSnapshot = pendingSyllabusFileName;
+        final boolean clearSyllabusSnapshot = clearPendingSyllabus;
+
+        cancelSaveTimeout();
+        saveTimeoutRunnable = () -> {
+            saveTimeoutRunnable = null;
+            if (destroyed || attemptSeq != saveAttemptSeq || !saveFinished.compareAndSet(false, true)) {
+                return;
+            }
+            resetSaveSpinnerState();
+            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                BulletinFactory.of(EveAdminExamEditorFragment.this)
+                        .createErrorBulletin("Saving timed out. Please check your connection and try again.")
+                        .show();
+            }
+        };
+        AndroidUtilities.runOnUIThread(saveTimeoutRunnable, 45_000L);
+
         EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.AdminExamItem>() {
                     @Override
                     public void onSuccess(EveAdminModels.AdminExamItem savedItem) {
+                        if (attemptSeq != saveAttemptSeq || !saveFinished.compareAndSet(false, true)) return;
+                        cancelSaveTimeout();
                         if (destroyed) return;
-                        saving = false;
-                        if (doneButton != null) doneButton.setLoading(false);
+                        resetSaveSpinnerState();
                         clearSavedDraftSafely();
                         repo.invalidateCache();
                         if (onSaved != null) onSaved.run();
@@ -3660,9 +3803,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
+                        if (attemptSeq != saveAttemptSeq || !saveFinished.compareAndSet(false, true)) return;
+                        cancelSaveTimeout();
                         if (destroyed) return;
-                        saving = false;
-                        if (doneButton != null) doneButton.setLoading(false);
+                        resetSaveSpinnerState();
                         String err = !TextUtils.isEmpty(message) ? message : "Failed to save exam.";
                         if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
                             BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(err).show();
@@ -3680,31 +3824,32 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 targetId = created != null ? created.optString("id", "") : "";
             }
             if (!targetId.isEmpty()) {
-                if (pendingAvatarRemoved) {
+                if (avatarRemovedSnapshot) {
                     repo.exams.deleteExamAvatar(token, targetId);
-                } else if (pendingAvatarBytes != null && pendingAvatarBytes.length > 0) {
+                } else if (avatarBytesSnapshot != null && avatarBytesSnapshot.length > 0) {
+                    byte[] optimizedBytes = compressAvatarBytesIfNeeded(avatarBytesSnapshot, avatarMimeSnapshot);
                     repo.exams.uploadExamAvatarImage(
                             token,
                             targetId,
-                            pendingAvatarBytes,
-                            pendingAvatarMime,
-                            pendingAvatarEmojiDescriptor);
+                            optimizedBytes,
+                            avatarMimeSnapshot,
+                            avatarEmojiDescSnapshot);
                 }
-                if (clearPendingSyllabus) {
+                if (clearSyllabusSnapshot) {
                     repo.exams.removeSyllabus(token, targetId);
-                } else if (pendingSyllabusBytes != null && pendingSyllabusBytes.length > 0) {
+                } else if (syllabusBytesSnapshot != null && syllabusBytesSnapshot.length > 0) {
                     repo.exams.uploadExamSyllabusPdf(
                             token,
                             targetId,
-                            !pendingSyllabusFileName.isEmpty() ? pendingSyllabusFileName : "syllabus.pdf",
-                            pendingSyllabusBytes);
+                            !syllabusFileNameSnapshot.isEmpty() ? syllabusFileNameSnapshot : "syllabus.pdf",
+                            syllabusBytesSnapshot);
                 }
             }
             EveAdminModels.AdminExamItem item = !targetId.isEmpty()
                     ? new EveAdminModels.AdminExamItem(
                             targetId, name, category, minutes, qCount, "Mock 1",
                             rules.wrongPenaltyText, selectedPublishMode, prompt, finalParentId,
-                            pendingSyllabusFileName, syllabusUrl, avatarUrl, avatarUrl, avatarEmoji, avatarColor)
+                            syllabusFileNameSnapshot, syllabusUrl, avatarUrl, avatarUrl, avatarEmoji, avatarColor)
                             .withPack5AConfig(accessRule, freeLimit, targetExamDate,
                                     enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
                                     cutoffMode, officialYear, officialCutoffs, minSample,
@@ -3712,6 +3857,20 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     : null;
             repo.postSuccess(cb, item);
         });
+    }
+
+    private void cancelSaveTimeout() {
+        if (saveTimeoutRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(saveTimeoutRunnable);
+            saveTimeoutRunnable = null;
+        }
+    }
+
+    private void resetSaveSpinnerState() {
+        saving = false;
+        if (doneButton != null) {
+            doneButton.setLoading(false);
+        }
     }
 
     /**

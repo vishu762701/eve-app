@@ -839,6 +839,9 @@ public final class EveAdminUiChrome {
             }
             this.loading = isLoading;
             item.setEnabled(!isLoading);
+            if (!isLoading) {
+                progressDrawable.reset();
+            }
             if (animator != null) {
                 animator.cancel();
                 animator = null;
@@ -847,12 +850,14 @@ public final class EveAdminUiChrome {
             if (!item.isAttachedToWindow() || !item.isLaidOut()) {
                 drawable.setProgress(target);
                 drawable.invalidateSelf();
+                item.invalidate();
                 return;
             }
             animator = ValueAnimator.ofFloat(drawable.getProgress(), target);
             animator.addUpdateListener(a -> {
                 drawable.setProgress((float) a.getAnimatedValue());
                 drawable.invalidateSelf();
+                item.invalidate();
             });
             animator.setDuration((long) Math.max(80L, 200f * Math.abs(drawable.getProgress() - target)));
             animator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
@@ -1486,10 +1491,10 @@ public final class EveAdminUiChrome {
         return EveAdminAvatarChrome.createVerifiedBadgeView(context, rp);
     }
 
-    private static final class EdgeListDividerDecoration extends RecyclerView.ItemDecoration {
+    public static final class EdgeListDividerDecoration extends RecyclerView.ItemDecoration {
         private final Theme.ResourcesProvider resourcesProvider;
 
-        EdgeListDividerDecoration(@Nullable Theme.ResourcesProvider resourcesProvider) {
+        public EdgeListDividerDecoration(@Nullable Theme.ResourcesProvider resourcesProvider) {
             this.resourcesProvider = resourcesProvider;
         }
 

@@ -16,11 +16,15 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONObject;
@@ -43,9 +47,11 @@ import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminExamDetailFragment;
@@ -107,7 +113,24 @@ public class EveExamTestsFragment extends BaseFragment {
     private SimpleActionBarMenuItem searchItem;
     private SimpleActionBarMenuItem adminAddItem;
     @Nullable
-    private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    private FrameLayout tabsContainer;
+    @Nullable
+    private ViewPagerFixed.TabsView tabsView;
+    @Nullable
+    private View tabsDividerView;
+    @Nullable
+    private ViewPagerFixed viewPager;
+    @Nullable
+    private StickerEmptyView errorEmptyView;
+    private final Map<Integer, UniversalRecyclerView> tabListViews = new HashMap<>();
+    private final Map<Integer, List<EveExamModels.GeneratedTestSummary>> filteredByKind = new HashMap<>();
+    private final Map<Integer, List<TopicTestGroup>> groupedTopicsByKind = new HashMap<>();
+    private final List<String> visibleTabLabels = new ArrayList<>();
+    private int lastActionBarBottomPx = 0;
+    private int lastNavBarInsetPx = 0;
+    private int loadTestsSeq = 0;
+    @Nullable
+    private Runnable loadTestsTimeoutRunnable;
     @Nullable
     private EveAdminUiChrome.AvatarHeaderHandle avatarHeader;
     @Nullable
@@ -387,7 +410,8 @@ public class EveExamTestsFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return listView;
+        UniversalRecyclerView active = tabListViews.get(testKindFilter);
+        return active != null ? active : listView;
     }
 
     @Override
@@ -490,31 +514,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         refreshExamBanners(false);
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
-                context,
-                chrome,
-                simpleActionBar,
-                getResourceProvider(),
-                new String[] { "Full Mocks (0)", "Topic-Wise (0)", "PYQ (0)" },
-                0,
-                page -> {
-                    if (page == null || visibleTabFilters.isEmpty()) return;
-                    if (page < 0 || page >= visibleTabFilters.size()) return;
-                    int nextFilter = visibleTabFilters.get(page);
-                    if (testKindFilter != nextFilter) {
-                        userPickedTab = true;
-                        testKindFilter = nextFilter;
-                        applyFilter(searchQuery);
-                        if (listView != null) {
-                            listView.scrollToPosition(0);
-                        }
-                    }
-                }
-        );
-        if (pinnedTabs != null) {
-            pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
-            chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
-        }
+        setupSwipeTabsPager(context, chrome);
 
         boolean examAdmin = isExamAdmin();
         if (simpleActionBar != null) {
@@ -620,25 +620,299 @@ public class EveExamTestsFragment extends BaseFragment {
         initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
+    private void setupSwipeTabsPager(@NonNull Context context, @NonNull EveAdminUiChrome.Chrome setupChrome) {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        visibleTabFilters.clear();
+        visibleTabLabels.clear();
+        boolean fullAllowed = exam == null || exam.enableFullTests;
+        boolean topicAllowed = exam == null || exam.enableTopicTests;
+        boolean pyqAllowed = exam == null || exam.enablePyqTests;
+        if (fullAllowed) {
+            visibleTabFilters.add(TEST_FILTER_FULL);
+            visibleTabLabels.add("Full Mocks (0)");
+        }
+        if (topicAllowed) {
+            visibleTabFilters.add(TEST_FILTER_TOPIC);
+            visibleTabLabels.add("Topic-Wise (0)");
+        }
+        if (pyqAllowed) {
+            visibleTabFilters.add(TEST_FILTER_PYQ);
+            visibleTabLabels.add("PYQ (0)");
+        }
+        testKindFilter = visibleTabFilters.isEmpty() ? TEST_FILTER_ALL : visibleTabFilters.get(0);
+
+        lastActionBarBottomPx = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        if (simpleActionBar != null) {
+            int barBottom = simpleActionBar.getBottom() > 0
+                    ? simpleActionBar.getBottom()
+                    : simpleActionBar.getMeasuredHeight();
+            if (barBottom > 0) {
+                lastActionBarBottomPx = Math.max(lastActionBarBottomPx, barBottom);
+            }
+        }
+
+        // Hide the unused single base listView since each tab owns its own swipeable UniversalRecyclerView.
+        if (listView != null) {
+            listView.setVisibility(View.GONE);
+        }
+
+        int[] allKinds = new int[] { TEST_FILTER_FULL, TEST_FILTER_TOPIC, TEST_FILTER_PYQ };
+        for (int kind : allKinds) {
+            UniversalRecyclerView pageList = new UniversalRecyclerView(
+                    context,
+                    getCurrentAccount(),
+                    getClassGuid(),
+                    (items, adapter) -> fillPageItems(kind, items, adapter),
+                    (item, view, pos, x, y) -> onClickForKind(kind, item, view, pos, x, y),
+                    (item, view, pos, x, y) -> onLongClickForKind(kind, item, view, pos, x, y),
+                    rp);
+            pageList.setCaptureSectionsDecoratorAllowed(false);
+            if (pageList.adapter != null) {
+                pageList.adapter.setApplyBackground(true);
+                pageList.adapter.setHideAllDividers(false);
+            }
+            pageList.addItemDecoration(new EveAdminUiChrome.EdgeListDividerDecoration(rp));
+            pageList.setClipToPadding(false);
+            pageList.setPadding(0, 0, 0, lastNavBarInsetPx);
+            pageList.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+            EveAdminUiChrome.configureSmoothItemAnimator(pageList);
+            tabListViews.put(kind, pageList);
+        }
+
+        viewPager = new ViewPagerFixed(context, rp) {
+            @Override
+            protected void onTabPageSelected(int position) {
+                onSwipeTabChanged(position);
+            }
+
+            @Override
+            protected void onTabScrollEnd(int position) {
+                onSwipeTabChanged(position);
+            }
+        };
+        viewPager.setAdapter(new ViewPagerFixed.Adapter() {
+            @Override
+            public int getItemCount() {
+                return visibleTabFilters.size();
+            }
+
+            @Override
+            public int getItemId(int position) {
+                return (position >= 0 && position < visibleTabFilters.size())
+                        ? visibleTabFilters.get(position)
+                        : position;
+            }
+
+            @Override
+            public int getItemViewType(int position) {
+                return getItemId(position);
+            }
+
+            @Override
+            public boolean hasStableId() {
+                return true;
+            }
+
+            @Override
+            public CharSequence getItemTitle(int position) {
+                return (position >= 0 && position < visibleTabLabels.size())
+                        ? visibleTabLabels.get(position)
+                        : "";
+            }
+
+            @Override
+            public View createView(int viewType) {
+                UniversalRecyclerView lv = tabListViews.get(viewType);
+                if (lv != null) {
+                    AndroidUtilities.removeFromParent(lv);
+                    return lv;
+                }
+                UniversalRecyclerView fallback = tabListViews.get(TEST_FILTER_FULL);
+                if (fallback != null) {
+                    AndroidUtilities.removeFromParent(fallback);
+                    return fallback;
+                }
+                return new FrameLayout(context);
+            }
+
+            @Override
+            public void bindView(View view, int position, int viewType) {
+                if (view instanceof UniversalRecyclerView && ((UniversalRecyclerView) view).adapter != null) {
+                    ((UniversalRecyclerView) view).adapter.update(false);
+                }
+            }
+        });
+
+        tabsContainer = new FrameLayout(context);
+        tabsContainer.setClickable(true);
+        tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+
+        // Selector type 3 = upstream Telegram animated sliding underline tab indicator
+        tabsView = viewPager.createTabsView(true, 3);
+        tabsView.tabMarginDp = 12;
+        tabsView.setColors(
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteGrayText,
+                Theme.key_listSelector,
+                Theme.key_windowBackgroundWhite);
+        tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        tabsDividerView = new View(context);
+        tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
+
+        errorEmptyView = new StickerEmptyView(context, null, StickerEmptyView.STICKER_TYPE_NO_CONTACTS, rp);
+        errorEmptyView.setVisibility(View.GONE);
+
+        int barInsertIdx = simpleActionBar != null
+                ? setupChrome.rootView.indexOfChild(simpleActionBar)
+                : setupChrome.rootView.getChildCount();
+        if (barInsertIdx < 0) {
+            barInsertIdx = setupChrome.rootView.getChildCount();
+        }
+
+        FrameLayout.LayoutParams pagerLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        pagerLp.topMargin = lastActionBarBottomPx + dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+        setupChrome.rootView.addView(viewPager, barInsertIdx, pagerLp);
+
+        FrameLayout.LayoutParams emptyLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        emptyLp.topMargin = lastActionBarBottomPx + dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+        setupChrome.rootView.addView(errorEmptyView, barInsertIdx + 1, emptyLp);
+
+        FrameLayout.LayoutParams tabsLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, EveAdminUiChrome.TABS_BAR_HEIGHT_DP, Gravity.TOP);
+        tabsLp.topMargin = lastActionBarBottomPx;
+        setupChrome.rootView.addView(tabsContainer, barInsertIdx + 2, tabsLp);
+
+        tabsContainer.setVisibility(visibleTabFilters.isEmpty() ? View.GONE : View.VISIBLE);
+        setupChrome.setExtraTopInsetPx(0);
+
+        if (simpleActionBar != null) {
+            simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), bottom);
+                if (topY != lastActionBarBottomPx) {
+                    lastActionBarBottomPx = topY;
+                    applyTabsAndPagerTopMargins();
+                }
+            });
+        }
+        setupChrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(v);
+            if (rootInsets == null) {
+                return;
+            }
+            Insets navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
+            int navBottom = navInsets != null ? Math.max(0, navInsets.bottom) : 0;
+            if (navBottom != lastNavBarInsetPx) {
+                lastNavBarInsetPx = navBottom;
+                for (UniversalRecyclerView lv : tabListViews.values()) {
+                    if (lv != null) {
+                        lv.setPadding(0, 0, 0, lastNavBarInsetPx);
+                    }
+                }
+                if (errorEmptyView != null) {
+                    errorEmptyView.setPadding(0, 0, 0, lastNavBarInsetPx);
+                }
+            }
+        });
+    }
+
+    private void applyTabsAndPagerTopMargins() {
+        int tabsBarPx = visibleTabFilters.isEmpty() ? 0 : dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+        if (tabsContainer != null && tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams tabsLp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
+            if (tabsLp.topMargin != lastActionBarBottomPx) {
+                tabsLp.topMargin = lastActionBarBottomPx;
+                tabsContainer.post(() -> {
+                    if (tabsContainer != null && tabsContainer.getParent() != null) {
+                        tabsContainer.requestLayout();
+                    }
+                });
+            }
+        }
+        if (viewPager != null && viewPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            int nextTop = lastActionBarBottomPx + tabsBarPx;
+            FrameLayout.LayoutParams pagerLp = (FrameLayout.LayoutParams) viewPager.getLayoutParams();
+            if (pagerLp.topMargin != nextTop) {
+                pagerLp.topMargin = nextTop;
+                viewPager.post(() -> {
+                    if (viewPager != null && viewPager.getParent() != null) {
+                        viewPager.requestLayout();
+                    }
+                });
+            }
+        }
+        if (errorEmptyView != null && errorEmptyView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            int nextTop = lastActionBarBottomPx + tabsBarPx;
+            FrameLayout.LayoutParams emptyLp = (FrameLayout.LayoutParams) errorEmptyView.getLayoutParams();
+            if (emptyLp.topMargin != nextTop) {
+                emptyLp.topMargin = nextTop;
+                errorEmptyView.post(() -> {
+                    if (errorEmptyView != null && errorEmptyView.getParent() != null) {
+                        errorEmptyView.requestLayout();
+                    }
+                });
+            }
+        }
+    }
+
+    private void onSwipeTabChanged(int position) {
+        if (position < 0 || position >= visibleTabFilters.size()) {
+            return;
+        }
+        int nextFilter = visibleTabFilters.get(position);
+        if (testKindFilter != nextFilter) {
+            userPickedTab = true;
+            testKindFilter = nextFilter;
+            syncHeaderSubtitleAndMirrorLists();
+            UniversalRecyclerView activeList = tabListViews.get(nextFilter);
+            if (activeList != null && activeList.adapter != null) {
+                activeList.adapter.update(false);
+            }
+        }
+    }
+
     private void applyCleanTheme() {
         if (chatRoot == null && listView == null) {
             return;
         }
-        int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider());
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int bgColor = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
         if (chatRoot != null) {
             chatRoot.setBackgroundColor(bgColor);
         }
         if (listView != null) {
             listView.setBackgroundColor(bgColor);
         }
+        if (tabsContainer != null) {
+            tabsContainer.setBackgroundColor(bgColor);
+        }
+        if (tabsDividerView != null) {
+            tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        }
+        if (tabsView != null) {
+            tabsView.setColors(
+                    Theme.key_windowBackgroundWhiteBlueText,
+                    Theme.key_windowBackgroundWhiteBlueText,
+                    Theme.key_windowBackgroundWhiteGrayText,
+                    Theme.key_listSelector,
+                    Theme.key_windowBackgroundWhite);
+            tabsView.updateColors();
+        }
+        for (UniversalRecyclerView lv : tabListViews.values()) {
+            if (lv != null) {
+                lv.setBackgroundColor(bgColor);
+                lv.invalidate();
+            }
+        }
         if (avatarHeader != null) {
             avatarHeader.updateColors();
         }
         if (chrome != null) {
             chrome.syncHeaderBackdropAppearance();
-        }
-        if (pinnedTabs != null) {
-            pinnedTabs.updateColors();
         }
         updateList();
     }
@@ -667,6 +941,7 @@ public class EveExamTestsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        cancelLoadTestsTimeout();
         initialRefreshGate.cancel();
         autoSync.destroy();
         if (examBannerCarousel != null) {
@@ -674,6 +949,13 @@ public class EveExamTestsFragment extends BaseFragment {
         }
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void cancelLoadTestsTimeout() {
+        if (loadTestsTimeoutRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(loadTestsTimeoutRunnable);
+            loadTestsTimeoutRunnable = null;
+        }
     }
 
     private void refreshExamBanners(boolean forceRefresh) {
@@ -811,13 +1093,30 @@ public class EveExamTestsFragment extends BaseFragment {
         if (loading) {
             updateList();
         }
+        final int seq = ++loadTestsSeq;
+        cancelLoadTestsTimeout();
+        loadTestsTimeoutRunnable = () -> {
+            loadTestsTimeoutRunnable = null;
+            if (destroyed || seq != loadTestsSeq || !loading) {
+                return;
+            }
+            loading = false;
+            autoSync.markSynced();
+            if (tests.isEmpty()) {
+                errorMessage = "Request timed out while loading tests. Please tap Retry.";
+            }
+            applyFilter(searchQuery);
+        };
+        AndroidUtilities.runOnUIThread(loadTestsTimeoutRunnable, 25_000L);
+
         EveExamRepository.getInstance().loadTestsForExam(exam.id, (loaded, err) -> {
-            if (destroyed) return;
+            if (destroyed || seq != loadTestsSeq) return;
+            cancelLoadTestsTimeout();
             boolean hadNoTests = tests.isEmpty();
             loading = false;
             autoSync.markSynced();
             List<EveExamModels.GeneratedTestSummary> nextTests = loaded != null ? loaded : Collections.emptyList();
-            String nextErr = err != null ? err : "";
+            String nextErr = err != null ? err.trim() : "";
             List<EveExamModels.GeneratedTestSummary> nextLive = new ArrayList<>();
             for (EveExamModels.GeneratedTestSummary t : nextTests) {
                 if (t != null && (adminMode || t.isLive())) {
@@ -832,6 +1131,8 @@ public class EveExamTestsFragment extends BaseFragment {
             liveTests.addAll(nextLive);
             if (changed) {
                 applyFilter(searchQuery);
+            } else {
+                updateList();
             }
         });
     }
@@ -945,20 +1246,27 @@ public class EveExamTestsFragment extends BaseFragment {
             }
         }
 
-        visibleTabFilters.clear();
-        List<String> tabLabels = new ArrayList<>(3);
+        List<Integer> nextFilters = new ArrayList<>(3);
+        List<String> nextLabels = new ArrayList<>(3);
         if (fullAllowed) {
-            visibleTabFilters.add(TEST_FILTER_FULL);
-            tabLabels.add("Full Mocks (" + fullCount + ")");
+            nextFilters.add(TEST_FILTER_FULL);
+            nextLabels.add("Full Mocks (" + fullCount + ")");
         }
         if (topicAllowed) {
-            visibleTabFilters.add(TEST_FILTER_TOPIC);
-            tabLabels.add("Topic-Wise (" + topicCount + ")");
+            nextFilters.add(TEST_FILTER_TOPIC);
+            nextLabels.add("Topic-Wise (" + topicCount + ")");
         }
         if (pyqAllowed) {
-            visibleTabFilters.add(TEST_FILTER_PYQ);
-            tabLabels.add("PYQ (" + pyqCount + ")");
+            nextFilters.add(TEST_FILTER_PYQ);
+            nextLabels.add("PYQ (" + pyqCount + ")");
         }
+
+        boolean filtersChanged = !nextFilters.equals(visibleTabFilters);
+        boolean labelsChanged = !nextLabels.equals(visibleTabLabels);
+        visibleTabFilters.clear();
+        visibleTabFilters.addAll(nextFilters);
+        visibleTabLabels.clear();
+        visibleTabLabels.addAll(nextLabels);
 
         if (visibleTabFilters.isEmpty()) {
             testKindFilter = TEST_FILTER_ALL;
@@ -974,29 +1282,47 @@ public class EveExamTestsFragment extends BaseFragment {
             }
         }
 
-        if (pinnedTabs != null) {
-            if (visibleTabFilters.size() <= 1 && visibleTabFilters.isEmpty()) {
-                pinnedTabs.tabsContainer.setVisibility(View.GONE);
-                if (chrome != null) {
-                    chrome.setExtraTopInsetPx(0);
-                }
-            } else {
-                pinnedTabs.tabsContainer.setVisibility(View.VISIBLE);
-                if (chrome != null) {
-                    chrome.setExtraTopInsetPx(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
-                }
-                int selectedTab = Math.max(0, visibleTabFilters.indexOf(testKindFilter));
-                pinnedTabs.setTabs(tabLabels.toArray(new String[0]), selectedTab);
+        if (tabsContainer != null) {
+            tabsContainer.setVisibility(visibleTabFilters.isEmpty() ? View.GONE : View.VISIBLE);
+            applyTabsAndPagerTopMargins();
+        }
+        if (viewPager != null) {
+            if (filtersChanged || labelsChanged) {
+                viewPager.fillTabs(false);
+            }
+            int selectedTab = Math.max(0, visibleTabFilters.indexOf(testKindFilter));
+            if (selectedTab < visibleTabFilters.size() && viewPager.getCurrentPosition() != selectedTab) {
+                viewPager.setPosition(selectedTab);
             }
         }
 
+        filteredByKind.clear();
+        groupedTopicsByKind.clear();
+        String examIdForGroup = exam != null ? exam.id : "";
+        for (int kind : visibleTabFilters) {
+            List<EveExamModels.GeneratedTestSummary> kindFiltered = filterTestsByKindAndQuery(liveTests, kind, searchQuery);
+            filteredByKind.put(kind, kindFiltered);
+            if (kind == TEST_FILTER_TOPIC) {
+                groupedTopicsByKind.put(kind, groupTopicTests(kindFiltered, latestAttemptsByKey, examIdForGroup));
+            }
+        }
+        syncHeaderSubtitleAndMirrorLists();
+        updateList();
+    }
+
+    private void syncHeaderSubtitleAndMirrorLists() {
+        List<EveExamModels.GeneratedTestSummary> activeList = filteredByKind.get(testKindFilter);
         filteredTests.clear();
-        filteredTests.addAll(filterTestsByKindAndQuery(liveTests, testKindFilter, searchQuery));
+        if (activeList != null) {
+            filteredTests.addAll(activeList);
+        }
         groupedTopicRows.clear();
         if (testKindFilter == TEST_FILTER_TOPIC) {
-            groupedTopicRows.addAll(groupTopicTests(filteredTests, latestAttemptsByKey, exam != null ? exam.id : ""));
+            List<TopicTestGroup> groups = groupedTopicsByKind.get(TEST_FILTER_TOPIC);
+            if (groups != null) {
+                groupedTopicRows.addAll(groups);
+            }
         }
-
         if (avatarHeader != null && exam != null) {
             String sub;
             if (!searchQuery.isEmpty()) {
@@ -1014,22 +1340,50 @@ public class EveExamTestsFragment extends BaseFragment {
                     exam.avatarEmoji,
                     exam.avatarColor);
         }
-        updateList();
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        boolean showFullError = !loading && !errorMessage.isEmpty() && tests.isEmpty();
+        if (errorEmptyView != null) {
+            if (showFullError) {
+                errorEmptyView.title.setText("Couldn't Load Tests");
+                errorEmptyView.subtitle.setText(errorMessage);
+                errorEmptyView.button.setText("Retry", false);
+                errorEmptyView.button.setVisibility(View.VISIBLE);
+                errorEmptyView.button.setOnClickListener(v -> loadTests());
+                errorEmptyView.showProgress(false, false);
+                errorEmptyView.setVisibility(View.VISIBLE);
+            } else {
+                errorEmptyView.setVisibility(View.GONE);
+            }
+        }
+        if (viewPager != null) {
+            viewPager.setVisibility(showFullError ? View.GONE : View.VISIBLE);
+        }
+        boolean animate = EveAdminUiChrome.shouldAnimateListUpdates(this);
+        for (Map.Entry<Integer, UniversalRecyclerView> entry : tabListViews.entrySet()) {
+            UniversalRecyclerView lv = entry.getValue();
+            if (lv != null && lv.adapter != null) {
+                lv.adapter.update(animate && entry.getKey() == testKindFilter);
+            }
         }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        fillPageItems(testKindFilter, items, adapter);
+    }
+
+    private void fillPageItems(int pageKind, ArrayList<UItem> items, UniversalAdapter adapter) {
         if (exam == null) {
             return;
         }
         items.add(UItem.asSpace(dp(2)));
-        if (examBannerCarousel != null && !examBanners.isEmpty() && !EveExamRepository.getInstance().areBannersDisabled()) {
-            items.add(UItem.asCustom(ID_EXAM_BANNER_SLOT, examBannerCarousel));
+        boolean isPrimaryTab = !visibleTabFilters.isEmpty() && pageKind == visibleTabFilters.get(0);
+        if (isPrimaryTab && examBannerCarousel != null && !examBanners.isEmpty() && !EveExamRepository.getInstance().areBannersDisabled()) {
+            UniversalRecyclerView pageRv = tabListViews.get(pageKind);
+            if (examBannerCarousel.getParent() == null || examBannerCarousel.getParent() == pageRv) {
+                items.add(UItem.asCustom(ID_EXAM_BANNER_SLOT, examBannerCarousel));
+            }
         }
 
         if (loading && tests.isEmpty()) {
@@ -1055,21 +1409,22 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
 
-        if (searchQuery.isEmpty() && leaderboardBundle != null && exam.enableLeaderboard) {
+        if (isPrimaryTab && searchQuery.isEmpty() && leaderboardBundle != null && exam.enableLeaderboard) {
             LeaderboardPreviewMeta previewMeta = buildLeaderboardPreviewMeta(leaderboardBundle, currentUid);
             items.add(LeaderboardPreviewFactory.of(ID_LEADERBOARD_PREVIEW, previewMeta));
         }
 
-        if (testKindFilter == TEST_FILTER_TOPIC) {
-            if (groupedTopicRows.isEmpty()) {
+        if (pageKind == TEST_FILTER_TOPIC) {
+            List<TopicTestGroup> pageGroups = groupedTopicsByKind.get(TEST_FILTER_TOPIC);
+            if (pageGroups == null || pageGroups.isEmpty()) {
                 items.add(UItem.asShadow(
                         searchQuery.isEmpty()
                                 ? "No topic-wise tests available yet."
                                 : "No matching topic-wise tests found."));
                 return;
             }
-            for (int i = 0; i < groupedTopicRows.size(); i++) {
-                TopicTestGroup group = groupedTopicRows.get(i);
+            for (int i = 0; i < pageGroups.size(); i++) {
+                TopicTestGroup group = pageGroups.get(i);
                 EveExamModels.GeneratedTestSummary first = group.parts.get(0);
                 String rowSubtitle = buildTopicGroupSubtitle(group, exam, latestAttemptsByKey, activeSessionsByKey);
                 String badge;
@@ -1126,11 +1481,12 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
 
-        if (filteredTests.isEmpty()) {
+        List<EveExamModels.GeneratedTestSummary> pageTests = filteredByKind.get(pageKind);
+        if (pageTests == null || pageTests.isEmpty()) {
             String emptyText;
             if (!searchQuery.isEmpty()) {
-                emptyText = "No matching " + getTestKindFilterLabel(testKindFilter).toLowerCase(Locale.US) + " tests found.";
-            } else if (testKindFilter == TEST_FILTER_PYQ) {
+                emptyText = "No matching " + getTestKindFilterLabel(pageKind).toLowerCase(Locale.US) + " tests found.";
+            } else if (pageKind == TEST_FILTER_PYQ) {
                 emptyText = "No PYQ papers available yet.";
             } else {
                 emptyText = "No full mock tests available yet.";
@@ -1140,8 +1496,8 @@ public class EveExamTestsFragment extends BaseFragment {
         }
 
         long nowMs = System.currentTimeMillis();
-        for (int i = 0; i < filteredTests.size(); i++) {
-            EveExamModels.GeneratedTestSummary test = filteredTests.get(i);
+        for (int i = 0; i < pageTests.size(); i++) {
+            EveExamModels.GeneratedTestSummary test = pageTests.get(i);
             String attemptKey = EveExamModels.buildAttemptKey(exam.id, test.id);
             EveExamModels.AttemptResult attempt = latestAttemptsByKey.get(attemptKey);
             EveExamModels.AttemptSessionSummary activeSession = activeSessionsByKey.get(attemptKey);
@@ -1183,6 +1539,13 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
+        onClickForKind(testKindFilter, item, view, position, x, y);
+    }
+
+    private void onClickForKind(int pageKind, UItem item, View view, int position, float x, float y) {
+        if (item == null) {
+            return;
+        }
         if (item.id == ID_RETRY) {
             loadTests();
             return;
@@ -1192,9 +1555,10 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
         int idx = item.id - BASE_TEST_ID;
-        if (testKindFilter == TEST_FILTER_TOPIC) {
-            if (idx >= 0 && idx < groupedTopicRows.size()) {
-                TopicTestGroup group = groupedTopicRows.get(idx);
+        if (pageKind == TEST_FILTER_TOPIC) {
+            List<TopicTestGroup> pageGroups = groupedTopicsByKind.get(TEST_FILTER_TOPIC);
+            if (pageGroups != null && idx >= 0 && idx < pageGroups.size()) {
+                TopicTestGroup group = pageGroups.get(idx);
                 if (group.isMultiPart()) {
                     showTopicPartsBottomSheet(group);
                 } else if (!group.parts.isEmpty()) {
@@ -1203,8 +1567,9 @@ public class EveExamTestsFragment extends BaseFragment {
             }
             return;
         }
-        if (idx >= 0 && idx < filteredTests.size()) {
-            openTestLaunchDialog(filteredTests.get(idx));
+        List<EveExamModels.GeneratedTestSummary> pageTests = filteredByKind.get(pageKind);
+        if (pageTests != null && idx >= 0 && idx < pageTests.size()) {
+            openTestLaunchDialog(pageTests.get(idx));
         }
     }
 
@@ -1275,18 +1640,26 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        return onLongClickForKind(testKindFilter, item, view, position, x, y);
+    }
+
+    private boolean onLongClickForKind(int pageKind, UItem item, View view, int position, float x, float y) {
         if (item == null || item.id < BASE_TEST_ID) {
             return false;
         }
         int idx = item.id - BASE_TEST_ID;
         EveExamModels.GeneratedTestSummary selected = null;
-        if (testKindFilter == TEST_FILTER_TOPIC) {
-            if (idx >= 0 && idx < groupedTopicRows.size()) {
-                TopicTestGroup g = groupedTopicRows.get(idx);
+        if (pageKind == TEST_FILTER_TOPIC) {
+            List<TopicTestGroup> pageGroups = groupedTopicsByKind.get(TEST_FILTER_TOPIC);
+            if (pageGroups != null && idx >= 0 && idx < pageGroups.size()) {
+                TopicTestGroup g = pageGroups.get(idx);
                 if (!g.parts.isEmpty()) selected = g.parts.get(0);
             }
-        } else if (idx >= 0 && idx < filteredTests.size()) {
-            selected = filteredTests.get(idx);
+        } else {
+            List<EveExamModels.GeneratedTestSummary> pageTests = filteredByKind.get(pageKind);
+            if (pageTests != null && idx >= 0 && idx < pageTests.size()) {
+                selected = pageTests.get(idx);
+            }
         }
         if (selected == null) {
             return false;
@@ -1320,7 +1693,7 @@ public class EveExamTestsFragment extends BaseFragment {
         EveExamRepository repo = EveExamRepository.getInstance();
         if (repo.hasOfflineTest(attemptKey)) {
             repo.removeOfflineTest(attemptKey);
-            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+            updateList();
             BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Offline copy removed").show();
             return;
         }
@@ -1335,7 +1708,7 @@ public class EveExamTestsFragment extends BaseFragment {
                         .createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Offline download failed.").show();
                 return;
             }
-            if (listView != null && listView.adapter != null) listView.adapter.update(true);
+            updateList();
             BulletinFactory.of(EveExamTestsFragment.this)
                     .createSimpleBulletin(R.raw.contact_check, "Downloaded for offline (" + qCount + " Qs)").show();
         });

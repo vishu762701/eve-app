@@ -687,7 +687,7 @@ telegramWebhookRoutes.post("/", async (c) => {
     const storagePath = `syllabi/${exam.id}_${Date.now()}.pdf`;
     const storedLoc = await storage.uploadFile(storagePath, downloaded.bytes, "application/pdf");
     const refForUrl = storedLoc.startsWith("tg:") ? storedLoc : storagePath;
-    const downloadUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?ref=${encodeURIComponent(refForUrl)}&v=${Date.now()}`;
+    const downloadUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${Date.now()}`;
     const fileName = String(msg.document.file_name || `${exam.exam_name}_syllabus.pdf`).slice(0, 120);
 
     const updateStmt = db

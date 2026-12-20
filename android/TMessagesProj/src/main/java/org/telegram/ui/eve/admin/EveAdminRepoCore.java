@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Shared transport, SQLite cache ({@link EveStorage}), token acquisition, and invalidation core
@@ -333,12 +334,28 @@ final class EveAdminRepoCore {
                     }
                     postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus, formatBackendErrorContext(e));
                     return;
+                } catch (Throwable t) {
+                    EveBackendClient.BackendException wrapped = unwrapBackendException(t, "adminWork");
+                    postError(callback, wrapped.getMessage() != null ? wrapped.getMessage() : "Admin operation failed.", wrapped.httpStatus, formatBackendErrorContext(wrapped));
+                    return;
                 }
             }
             if (!allowRetryOn401) {
                 clearTokenCache();
             }
+            final AtomicBoolean tokenHandled = new AtomicBoolean(false);
+            final Runnable tokenTimeout = () -> {
+                if (tokenHandled.compareAndSet(false, true)) {
+                    clearTokenCache();
+                    postError(callback, "Timed out refreshing admin session. Please try again.", 408, "authTokenTimeout");
+                }
+            };
+            mainHandler.postDelayed(tokenTimeout, 15_000L);
             user.getIdToken(!allowRetryOn401).addOnCompleteListener(executor, task -> {
+                if (!tokenHandled.compareAndSet(false, true)) {
+                    return;
+                }
+                mainHandler.removeCallbacks(tokenTimeout);
                 if (!task.isSuccessful() || task.getResult() == null || task.getResult().getToken() == null) {
                     if (allowRetryOn401) {
                         withAdminTokenInternal(callback, work, false);
@@ -364,6 +381,9 @@ final class EveAdminRepoCore {
                         return;
                     }
                     postError(callback, e.getMessage() != null ? e.getMessage() : "Admin operation failed.", e.httpStatus, formatBackendErrorContext(e));
+                } catch (Throwable t) {
+                    EveBackendClient.BackendException wrapped = unwrapBackendException(t, "adminWork");
+                    postError(callback, wrapped.getMessage() != null ? wrapped.getMessage() : "Admin operation failed.", wrapped.httpStatus, formatBackendErrorContext(wrapped));
                 }
             });
         });

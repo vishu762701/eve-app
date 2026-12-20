@@ -8,6 +8,7 @@ import android.view.View;
 
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
@@ -73,6 +74,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private boolean openingExam = false;
     private boolean destroyed = false;
     private String errorText = "";
+    private int reloadSeq = 0;
+    @Nullable private Runnable reloadTimeoutRunnable;
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
             new EveAdminUiChrome.TransitionRefreshGate(this::reload);
@@ -218,10 +221,18 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        cancelReloadTimeout();
         initialRefreshGate.cancel();
         autoSync.destroy();
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void cancelReloadTimeout() {
+        if (reloadTimeoutRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(reloadTimeoutRunnable);
+            reloadTimeoutRunnable = null;
+        }
     }
 
     private static final class AnalyticsBundle {
@@ -276,6 +287,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
     private void reload() {
         if (destroyed) return;
         final int requestDays = selectedDays;
+        final int seq = ++reloadSeq;
         final String scopedExamId = selectedTopicExam != null ? selectedTopicExam.id : null;
         final boolean includeChildren = selectedTopicExam != null && TextUtils.isEmpty(selectedTopicExam.parentExamId);
         loading = analytics.isEmpty();
@@ -283,13 +295,29 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         if (loading) {
             updateList();
         }
+        cancelReloadTimeout();
+        reloadTimeoutRunnable = () -> {
+            reloadTimeoutRunnable = null;
+            if (destroyed || seq != reloadSeq || !loading) return;
+            loading = false;
+            autoSync.markSynced();
+            errorText = "Timed out loading analytics. Tap Retry.";
+            if (simpleActionBar != null && analytics.isEmpty()) {
+                simpleActionBar.setSubtitle("Unable to load");
+            }
+            updateList();
+        };
+        AndroidUtilities.runOnUIThread(reloadTimeoutRunnable, 30_000L);
+
         EveAdminRepository.ResultCallback<AnalyticsBundle> cb =
                 new EveAdminRepository.ResultCallback<AnalyticsBundle>() {
                     @Override
                     public void onSuccess(AnalyticsBundle data) {
-                        if (destroyed || requestDays != selectedDays) return;
+                        if (destroyed || seq != reloadSeq || requestDays != selectedDays) return;
+                        cancelReloadTimeout();
                         loading = false;
                         errorText = "";
+                        forbidden = false;
                         autoSync.markSynced();
                         scopedBundle = data != null ? data.scopedBundle : null;
                         List<EveAdminModels.ExamAnalyticsItem> sorted = (data != null && data.exams != null)
@@ -317,8 +345,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                             String title = selectedTopicExam != null
                                     ? ("Insights: " + EveAnimatedEmojiHelper.stripMarkupToPlainText(selectedTopicExam.examName))
                                     : "Exam & Score Analytics";
-                            String countPart = selectedTopicExam != null && scopedBundle != null
-                                    ? (scopedBundle.sampleCount + " attempts")
+                            String countPart = selectedTopicExam != null
+                                    ? ((scopedBundle != null ? scopedBundle.sampleCount : 0) + " attempts")
                                     : (analytics.size() + " exams");
                             EveAdminUiChrome.setHeaderTitleAndSubtitle(
                                     simpleActionBar,
@@ -330,11 +358,14 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
-                        if (destroyed || requestDays != selectedDays) return;
+                        if (destroyed || seq != reloadSeq || requestDays != selectedDays) return;
+                        cancelReloadTimeout();
                         loading = false;
                         forbidden = EveAdminUiChrome.isPermissionDenied(httpStatus, message);
                         autoSync.markSynced();
-                        errorText = message != null ? message : "Unable to load exam analytics.";
+                        errorText = message != null && !message.trim().isEmpty()
+                                ? message
+                                : "Unable to load exam analytics.";
                         EveErrorReporter.reportAsyncFailure("EveAdminExamAnalyticsFragment", "loadAnalytics", errorText, httpStatus);
                         if (!analytics.isEmpty()) {
                             BulletinFactory.of(EveAdminExamAnalyticsFragment.this).createErrorBulletin(errorText).show();
@@ -369,7 +400,10 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
                 EveErrorReporter.report("EveAdminExamAnalyticsFragment", "fetchQuestionQuality partial failure", t);
                 qualList = Collections.emptyList();
             }
-            repo.postSuccess(cb, new AnalyticsBundle(examBundle, examBundle.items, qList, topicsList, qualList));
+            List<EveAdminModels.ExamAnalyticsItem> safeItems = examBundle != null && examBundle.items != null
+                    ? examBundle.items
+                    : Collections.emptyList();
+            repo.postSuccess(cb, new AnalyticsBundle(examBundle, safeItems, qList, topicsList, qualList));
         });
     }
 

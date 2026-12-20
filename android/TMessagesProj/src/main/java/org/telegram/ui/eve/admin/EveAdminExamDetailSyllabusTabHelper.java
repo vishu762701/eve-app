@@ -34,7 +34,11 @@ final class EveAdminExamDetailSyllabusTabHelper {
             boolean canIngestSyllabus,
             boolean canTopics) {
         boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
-        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasPdfFile = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
+        boolean hasValidPdfSummary = hasPdfFile
+                && !TextUtils.isEmpty(syllabusSummaryText)
+                && !syllabusSummaryText.startsWith("No syllabus PDF attached");
+        boolean hasPdf = hasValidPdfSummary;
         boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
 
         ArrayList<UItem> syllabusRows = new ArrayList<>();
@@ -59,6 +63,9 @@ final class EveAdminExamDetailSyllabusTabHelper {
             String syllabusBadge;
             if (hasPdf) {
                 syllabusSub = syllabusSummaryText;
+                syllabusBadge = "PDF \u2713";
+            } else if (hasPdfFile) {
+                syllabusSub = !TextUtils.isEmpty(exam.syllabusUrl) ? exam.syllabusUrl.trim() : "Syllabus PDF attached";
                 syllabusBadge = "PDF \u2713";
             } else if (hasOutline) {
                 String outline = exam.syllabusOutline.trim();

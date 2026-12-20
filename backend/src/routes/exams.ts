@@ -2224,7 +2224,7 @@ function extractSyllabusStorageRef(rawUrl: string): string {
   if (value.includes("/syllabus")) {
     try {
       const parsed = new URL(value, "https://eve.local");
-      const keyParam = parsed.searchParams.get("k");
+      const keyParam = parsed.searchParams.get("k") || parsed.searchParams.get("ref");
       if (keyParam && (keyParam.startsWith("tg:") || keyParam.startsWith("syllabi/"))) {
         return keyParam;
       }

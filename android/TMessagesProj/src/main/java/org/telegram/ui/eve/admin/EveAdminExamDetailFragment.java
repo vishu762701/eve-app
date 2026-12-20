@@ -17,12 +17,16 @@ import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
@@ -47,6 +51,7 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.exams.EveExamModels;
@@ -135,7 +140,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Nullable private EveAdminModels.ExamHealthSummary healthSummary;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    @Nullable private EveAdminUiChrome.PinnedTabs pinnedTabs;
+    @Nullable private FrameLayout tabsContainer;
+    @Nullable private ViewPagerFixed.TabsView tabsView;
+    @Nullable private View tabsDividerView;
+    @Nullable private ViewPagerFixed viewPager;
+    private final UniversalRecyclerView[] tabListViews = new UniversalRecyclerView[3];
+    private int lastActionBarBottomPx = 0;
+    private int lastNavBarInsetPx = 0;
     private EveTelegramAvatarPicker avatarPicker;
     private int activeTab = TAB_TESTS;
     private boolean subExamReorderMode = false;
@@ -506,6 +517,10 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
+        if (!isParentContainer(childSubExams) && activeTab >= TAB_TESTS && activeTab <= TAB_SETTINGS
+                && tabListViews[activeTab] != null) {
+            return tabListViews[activeTab];
+        }
         return listView;
     }
 
@@ -639,11 +654,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (pinnedTabs != null) {
-                        pinnedTabs.updateColors();
-                    }
-                }
+                this::updateTabsThemeColors
         );
         chrome = setupChrome;
         listView = setupChrome.listView;
@@ -651,24 +662,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         if (hasManageExamsRight()) {
             listView.listenReorder(this::handleSubExamsReorder);
         }
-        pinnedTabs = EveAdminUiChrome.attachPinnedTabs(
-                context,
-                chrome,
-                simpleActionBar,
-                getResourceProvider(),
-                new String[]{"Tests", "Syllabus", "Settings"},
-                activeTab,
-                page -> {
-                    if (page != null && page >= TAB_TESTS && page <= TAB_SETTINGS && activeTab != page) {
-                        activeTab = page;
-                        loadActiveTabSecondaryDataIfNeeded();
-                        updateList();
-                        if (listView != null) {
-                            listView.scrollToPosition(0);
-                        }
-                    }
-                }
-        );
+        setupSwipeTabsPager(context, setupChrome);
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
@@ -832,14 +826,278 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
     }
 
+    private void setupSwipeTabsPager(@NonNull Context context, @NonNull EveAdminUiChrome.Chrome setupChrome) {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        lastActionBarBottomPx = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        if (simpleActionBar != null) {
+            int barBottom = simpleActionBar.getBottom() > 0
+                    ? simpleActionBar.getBottom()
+                    : simpleActionBar.getMeasuredHeight();
+            if (barBottom > 0) {
+                lastActionBarBottomPx = Math.max(lastActionBarBottomPx, barBottom);
+            }
+        }
+
+        final String[] tabTitles = new String[]{"Tests", "Syllabus", "Settings"};
+        for (int i = 0; i < 3; i++) {
+            final int tabIndex = i;
+            UniversalRecyclerView pageList = new UniversalRecyclerView(
+                    context,
+                    getCurrentAccount(),
+                    getClassGuid(),
+                    (items, adapter) -> fillLeafTabItems(tabIndex, items, adapter),
+                    this::onClick,
+                    null,
+                    rp);
+            pageList.setCaptureSectionsDecoratorAllowed(true);
+            if (pageList.adapter != null) {
+                pageList.adapter.setApplyBackground(false);
+                pageList.adapter.setHideAllDividers(true);
+            }
+            pageList.setSections();
+            pageList.setSectionsDrawBackground(true);
+            pageList.setClipToPadding(false);
+            pageList.setPadding(0, 0, 0, lastNavBarInsetPx);
+            pageList.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
+            EveAdminUiChrome.configureSmoothItemAnimator(pageList);
+            tabListViews[i] = pageList;
+        }
+
+        viewPager = new ViewPagerFixed(context, rp) {
+            @Override
+            protected void onTabPageSelected(int position) {
+                onLeafTabChanged(position);
+            }
+
+            @Override
+            protected void onTabScrollEnd(int position) {
+                onLeafTabChanged(position);
+            }
+        };
+        viewPager.setAdapter(new ViewPagerFixed.Adapter() {
+            @Override
+            public int getItemCount() {
+                return 3;
+            }
+
+            @Override
+            public int getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public int getItemViewType(int position) {
+                return position;
+            }
+
+            @Override
+            public boolean hasStableId() {
+                return true;
+            }
+
+            @Override
+            public CharSequence getItemTitle(int position) {
+                return (position >= 0 && position < tabTitles.length) ? tabTitles[position] : "";
+            }
+
+            @Override
+            public View createView(int viewType) {
+                if (viewType >= 0 && viewType < tabListViews.length && tabListViews[viewType] != null) {
+                    return tabListViews[viewType];
+                }
+                return tabListViews[0];
+            }
+
+            @Override
+            public void bindView(View view, int position, int viewType) {
+                if (position >= 0 && position < tabListViews.length && tabListViews[position] != null
+                        && tabListViews[position].adapter != null) {
+                    tabListViews[position].adapter.update(false);
+                }
+            }
+        });
+
+        tabsContainer = new FrameLayout(context);
+        tabsContainer.setClickable(true);
+        tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+
+        // Selector type 3 = upstream Telegram animated sliding underline tab indicator
+        tabsView = viewPager.createTabsView(true, 3);
+        tabsView.tabMarginDp = 12;
+        tabsView.setColors(
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteGrayText,
+                Theme.key_listSelector,
+                Theme.key_windowBackgroundWhite);
+        tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        tabsDividerView = new View(context);
+        tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
+
+        int barInsertIdx = simpleActionBar != null
+                ? setupChrome.rootView.indexOfChild(simpleActionBar)
+                : setupChrome.rootView.getChildCount();
+        if (barInsertIdx < 0) {
+            barInsertIdx = setupChrome.rootView.getChildCount();
+        }
+
+        FrameLayout.LayoutParams pagerLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        pagerLp.topMargin = lastActionBarBottomPx + dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+        setupChrome.rootView.addView(viewPager, barInsertIdx, pagerLp);
+
+        FrameLayout.LayoutParams tabsLp = LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, EveAdminUiChrome.TABS_BAR_HEIGHT_DP, Gravity.TOP);
+        tabsLp.topMargin = lastActionBarBottomPx;
+        setupChrome.rootView.addView(tabsContainer, barInsertIdx + 1, tabsLp);
+
+        if (activeTab > TAB_TESTS && activeTab <= TAB_SETTINGS) {
+            viewPager.setPosition(activeTab);
+        }
+
+        if (simpleActionBar != null) {
+            simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), bottom);
+                if (topY != lastActionBarBottomPx) {
+                    lastActionBarBottomPx = topY;
+                    applyTabsAndPagerTopMargins();
+                }
+            });
+        }
+        setupChrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(v);
+            if (rootInsets == null) {
+                return;
+            }
+            Insets navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
+            int navBottom = navInsets != null ? Math.max(0, navInsets.bottom) : 0;
+            if (navBottom != lastNavBarInsetPx) {
+                lastNavBarInsetPx = navBottom;
+                for (UniversalRecyclerView lv : tabListViews) {
+                    if (lv != null) {
+                        lv.setPadding(0, 0, 0, lastNavBarInsetPx);
+                    }
+                }
+            }
+        });
+    }
+
+    private void applyTabsAndPagerTopMargins() {
+        if (tabsContainer != null && tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams tabsLp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
+            if (tabsLp.topMargin != lastActionBarBottomPx) {
+                tabsLp.topMargin = lastActionBarBottomPx;
+                tabsContainer.post(() -> {
+                    if (tabsContainer != null && tabsContainer.getParent() != null) {
+                        tabsContainer.requestLayout();
+                    }
+                });
+            }
+        }
+        if (viewPager != null && viewPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            int nextTop = lastActionBarBottomPx + dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+            FrameLayout.LayoutParams pagerLp = (FrameLayout.LayoutParams) viewPager.getLayoutParams();
+            if (pagerLp.topMargin != nextTop) {
+                pagerLp.topMargin = nextTop;
+                viewPager.post(() -> {
+                    if (viewPager != null && viewPager.getParent() != null) {
+                        viewPager.requestLayout();
+                    }
+                });
+            }
+        }
+    }
+
+    private void onLeafTabChanged(int position) {
+        if (position < TAB_TESTS || position > TAB_SETTINGS) {
+            return;
+        }
+        if (activeTab != position) {
+            activeTab = position;
+            loadActiveTabSecondaryDataIfNeeded();
+            if (tabListViews[position] != null && tabListViews[position].adapter != null) {
+                tabListViews[position].adapter.update(false);
+            }
+        }
+    }
+
+    private void updateTabsThemeColors() {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int cardBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int pageBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        if (tabsContainer != null) {
+            tabsContainer.setBackgroundColor(cardBg);
+        }
+        if (tabsDividerView != null) {
+            tabsDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        }
+        if (tabsView != null) {
+            tabsView.setColors(
+                    Theme.key_windowBackgroundWhiteBlueText,
+                    Theme.key_windowBackgroundWhiteBlueText,
+                    Theme.key_windowBackgroundWhiteGrayText,
+                    Theme.key_listSelector,
+                    Theme.key_windowBackgroundWhite);
+            tabsView.updateColors();
+        }
+        for (UniversalRecyclerView lv : tabListViews) {
+            if (lv != null) {
+                lv.setBackgroundColor(pageBg);
+                lv.invalidate();
+            }
+        }
+    }
+
+    private void fillLeafTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
+        items.add(UItem.asSpace(dp(8)));
+        if (exam == null) {
+            return;
+        }
+        childSubExams = computeChildSubExams();
+        ExamTestCountSummary testSummary = computeExamTestSummary(exam.id, childSubExams, allTests);
+        if (!catalogError.isEmpty() && allExams.isEmpty()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY_CATALOG,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_retry,
+                    "Retry Loading Exam Data",
+                    catalogError,
+                    "Retry"));
+            items.add(UItem.asShadow(null));
+        }
+        addTopHeaderAndStatus(items);
+        if (tabIndex == TAB_TESTS) {
+            EveAdminExamDetailTestsTabHelper.fill(
+                    items, exam, allTests, testSummary, loadingCatalog,
+                    hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight(), hasQuestionBankRight());
+        } else if (tabIndex == TAB_SYLLABUS) {
+            EveAdminExamDetailSyllabusTabHelper.fill(
+                    items, exam, allTests, examTopics, buildSyllabusSummary(),
+                    topicsLoading, ingestPdfBusy,
+                    hasManageExamsRight(), hasSyllabusPdfRight(), hasIngestSyllabusRight(), hasTopicsRight());
+        } else {
+            EveAdminExamDetailSettingsTabHelper.fill(
+                    items, exam, allTests, healthSummary, freshnessSummary,
+                    hasManageExamsRight(), hasExamInsightsRight(), hasExamHealthRight(), hasFreshnessRight());
+        }
+    }
+
     private void syncParentOrLeafTabsChrome() {
         childSubExams = computeChildSubExams();
         boolean parentContainer = isParentContainer(childSubExams);
-        if (pinnedTabs != null) {
-            pinnedTabs.tabsContainer.setVisibility(parentContainer ? View.GONE : View.VISIBLE);
+        if (tabsContainer != null) {
+            tabsContainer.setVisibility(parentContainer ? View.GONE : View.VISIBLE);
+        }
+        if (viewPager != null) {
+            viewPager.setVisibility(parentContainer ? View.GONE : View.VISIBLE);
+        }
+        if (listView != null) {
+            listView.setVisibility(parentContainer ? View.VISIBLE : View.GONE);
         }
         if (chrome != null) {
-            chrome.setExtraTopInsetPx(parentContainer ? 0 : dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
+            chrome.setExtraTopInsetPx(0);
         }
         syncOverflowMenuItems();
     }
@@ -960,8 +1218,18 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     private void updateList() {
         syncParentOrLeafTabsChrome();
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        boolean animate = EveAdminUiChrome.shouldAnimateListUpdates(this);
+        if (isParentContainer(childSubExams)) {
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(animate);
+            }
+        } else {
+            for (int i = 0; i < tabListViews.length; i++) {
+                UniversalRecyclerView lv = tabListViews[i];
+                if (lv != null && lv.adapter != null) {
+                    lv.adapter.update(animate && i == activeTab);
+                }
+            }
         }
         if (chrome != null) {
             if (exam == null && !catalogError.isEmpty()) {
@@ -996,10 +1264,13 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private String buildSyllabusSummary() {
-        if (TextUtils.isEmpty(exam.syllabusFileName)) {
+        boolean hasName = exam != null && !TextUtils.isEmpty(exam.syllabusFileName);
+        boolean hasUrl = exam != null && !TextUtils.isEmpty(exam.syllabusUrl);
+        if (!hasName && !hasUrl) {
             return "No syllabus PDF attached";
         }
-        StringBuilder sb = new StringBuilder(exam.syllabusFileName);
+        String label = hasName ? exam.syllabusFileName.trim() : deriveSyllabusLabelFromUrl(exam.syllabusUrl);
+        StringBuilder sb = new StringBuilder(label);
         if (exam.syllabusSizeBytes > 0L) {
             sb.append(" \u2022 ").append(AndroidUtilities.formatFileSize(exam.syllabusSizeBytes));
         }
@@ -1007,6 +1278,23 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             sb.append(" \u2022 ").append(EveAdminUiChrome.formatDateTime(exam.syllabusUploadedAtMs));
         }
         return sb.toString();
+    }
+
+    private static String deriveSyllabusLabelFromUrl(@Nullable String rawUrl) {
+        if (TextUtils.isEmpty(rawUrl)) {
+            return "Syllabus PDF attached";
+        }
+        String clean = rawUrl.trim();
+        int qIdx = clean.indexOf('?');
+        if (qIdx >= 0) {
+            clean = clean.substring(0, qIdx);
+        }
+        int slash = clean.lastIndexOf('/');
+        String tail = slash >= 0 ? clean.substring(slash + 1) : clean;
+        if (!tail.isEmpty() && tail.toLowerCase(Locale.US).endsWith(".pdf")) {
+            return tail;
+        }
+        return "Syllabus PDF attached";
     }
 
     private void addTopHeaderAndStatus(ArrayList<UItem> items) {
