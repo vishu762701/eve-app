@@ -661,6 +661,10 @@ attemptRoutes.post("/start", async (c) => {
       optionCHi: q.option_c_hi || q.optionCHi || "",
       optionDHi: q.option_d_hi || q.optionDHi || "",
       explanationHi: shouldHide ? "" : String(q.explanation_hi || q.explanationHi || ""),
+      ...(q.image_url || q.imageUrl ? { imageUrl: String(q.image_url || q.imageUrl) } : {}),
+      ...(!shouldHide && (q.explanation_image_url || q.explanationImageUrl)
+        ? { explanationImageUrl: String(q.explanation_image_url || q.explanationImageUrl) }
+        : {}),
     }));
   }
 
@@ -677,6 +681,144 @@ attemptRoutes.post("/start", async (c) => {
       extraMinutesForE: frozenRules.extraMinutesForE,
       markingRules: frozenRules,
       ...(questions !== undefined ? { questions } : {}),
+    },
+  });
+});
+
+// POST /api/attempts/tutor-check - Instant explanation check strictly for Topic-Wise & PYQ tests (never Full Mocks)
+attemptRoutes.post("/tutor-check", async (c) => {
+  const user = c.get("user");
+  if (!user || !user.uid) {
+    return c.json({ success: false, error: "Unauthorized" }, 401);
+  }
+  const uid = user.uid;
+  const db = c.env.DB;
+  const body = await c.req.json().catch(() => ({} as Record<string, any>));
+  const rawExamId = String(body.examId || "").trim();
+  const parsedKey = rawExamId ? parseAttemptKey(rawExamId) : { sourceExamId: "", generatedTestId: "" };
+  const generatedTestId = String(body.generatedTestId || parsedKey.generatedTestId || "").trim();
+  const questionId = String(body.questionId || "").trim();
+  const selectedAnswer = String(body.selectedAnswer || "").trim().toUpperCase();
+
+  if (!generatedTestId || !questionId) {
+    return c.json({ success: false, error: "generatedTestId and questionId are required" }, 400);
+  }
+  if (!["A", "B", "C", "D"].includes(selectedAnswer)) {
+    return c.json({ success: false, error: "selectedAnswer must be A, B, C, or D" }, 400);
+  }
+
+  const testRow = await db
+    .prepare("SELECT * FROM generated_tests WHERE id = ? LIMIT 1")
+    .bind(generatedTestId)
+    .first<GeneratedTestRow>();
+  if (!testRow) {
+    return c.json({ success: false, error: "Test not found" }, 404);
+  }
+
+  const testKind = normalizeTestKind(testRow.test_kind, testRow.topic_id);
+  if (testKind !== "topic" && testKind !== "pyq") {
+    return c.json(
+      {
+        success: false,
+        code: "TUTOR_MODE_FORBIDDEN",
+        error: "Tutor Mode is only available for Topic-Wise and PYQ tests.",
+      },
+      403
+    );
+  }
+
+  const sourceExamId = testRow.exam_id;
+  const attemptKey = rawExamId || `${sourceExamId}__${testRow.id}`;
+  const activeSession = await db
+    .prepare("SELECT id, status FROM attempt_sessions WHERE user_id = ? AND exam_key = ? LIMIT 1")
+    .bind(uid, attemptKey)
+    .first<{ id: string; status: string }>();
+
+  if (!user.isAdmin && !activeSession) {
+    if (testRow.status !== "live" && testRow.status !== "published") {
+      return c.json({ success: false, error: "Test is not available" }, 403);
+    }
+    if ((testRow.available_from || 0) > Date.now()) {
+      return c.json({ success: false, error: "Test not open yet" }, 403);
+    }
+    const examRow = await db
+      .prepare(
+        `SELECT id, access_rule, free_mock_limit, enable_topic_tests, enable_pyq_tests, publish_mode, deleted_at
+         FROM exams WHERE id = ? LIMIT 1`
+      )
+      .bind(sourceExamId)
+      .first<any>();
+    if (!examRow || examRow.deleted_at) {
+      return c.json({ success: false, error: "Exam not found" }, 404);
+    }
+    if ((testKind === "topic" && examRow.enable_topic_tests === 0) || (testKind === "pyq" && examRow.enable_pyq_tests === 0)) {
+      return c.json({ success: false, code: "MODULE_DISABLED", error: "This test module is disabled for this exam." }, 403);
+    }
+    const allowance = await evaluateStudentAttemptAllowance(
+      db,
+      uid,
+      attemptKey,
+      false,
+      resolveExamAccessRule(examRow),
+      Number(examRow.free_mock_limit ?? 0),
+      sourceExamId,
+      testKind,
+      false
+    );
+    if (!allowance.allowed) {
+      if (allowance.denyPayload) {
+        return c.json(allowance.denyPayload, allowance.denyStatus || 403);
+      }
+      return c.json({ success: false, code: allowance.denyCode || "PREMIUM_REQUIRED", error: allowance.denyError || "Access denied" }, allowance.denyStatus || 403);
+    }
+  }
+
+  let parsedQuestions: any[] = [];
+  try {
+    const raw = JSON.parse(String(testRow.questions_json || "[]"));
+    if (Array.isArray(raw)) parsedQuestions = raw;
+  } catch {
+    return c.json({ success: false, error: "Invalid test questions payload" }, 500);
+  }
+
+  const matched = parsedQuestions.find((q, idx) => {
+    const qId = String(q?.id || canonicalGeneratedQuestionId(testRow.id, idx)).trim();
+    return qId === questionId;
+  });
+  if (!matched) {
+    return c.json({ success: false, error: "Question not found in test" }, 404);
+  }
+
+  const correctAnswer = String(matched.correct_answer || matched.correctAnswer || "").trim().toUpperCase();
+  const isCorrect = Boolean(correctAnswer && selectedAnswer === correctAnswer);
+
+  // Strictly honor Pack 6B premium explanation gate
+  const gates = user.isAdmin ? null : await getPremiumGates(db);
+  let explanationsLocked = false;
+  let paywall: PremiumRequiredPayload | undefined;
+  if (!user.isAdmin && gates?.lockExplanations) {
+    const access = await getPremiumAccess(db, uid, sourceExamId, "explanations");
+    if (!access.hasAccess) {
+      explanationsLocked = true;
+      paywall = await buildPremiumRequiredPayload(db, {
+        feature: "explanations",
+        examId: sourceExamId,
+      });
+    }
+  }
+
+  return c.json({
+    success: true,
+    data: {
+      questionId,
+      selectedAnswer,
+      correctAnswer,
+      isCorrect,
+      explanationsLocked,
+      explanation: explanationsLocked ? "" : String(matched.explanation || ""),
+      explanationHi: explanationsLocked ? "" : String(matched.explanation_hi || matched.explanationHi || ""),
+      explanationImageUrl: explanationsLocked ? "" : String(matched.explanation_image_url || matched.explanationImageUrl || ""),
+      ...(paywall ? { paywall } : {}),
     },
   });
 });
