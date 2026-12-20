@@ -42,16 +42,14 @@ import java.util.Map;
 
 /**
  * Student-facing My Premium screen built purely with official Telegram UI components.
- * Displays active Global and Exam-Specific grants, localized Google Play Billing plan cards
- * (prioritizing suggestedPlanIds when opened from a locked exam/feature), and hides
- * UPI QR / manual UTR checkout whenever checkoutMode is "play_billing".
+ * Displays active Global and Exam-Specific grants and localized Google Play Billing plan cards
+ * (prioritizing suggestedPlanIds when opened from a locked exam/feature).
  */
 public class EveMyPremiumFragment extends BaseFragment implements EvePlayBillingClient.Listener {
 
     private static final int ID_RETRY = 100;
     private static final int ID_STATUS_BANNER = 101;
     private static final int ID_RESTORE_PURCHASES = 102;
-    private static final int ID_LEGACY_UPI_CHECKOUT = 103;
     private static final int BASE_GRANT_ID = 400;
     private static final int BASE_PLAN_ID = 800;
 
@@ -295,12 +293,12 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
             }
         }
 
-        // Strict Hard Constraint #2: never show direct UPI QR / UTR checkout when checkoutMode == play_billing.
+        // Play Store compliant: Google Play Billing only (legacy UPI/QR checkout removed).
         if (snapshot.plan.isPlayBillingMode()) {
             items.add(UItem.asButton(ID_RESTORE_PURCHASES, R.drawable.msg_retry, "Restore / Sync Google Play Purchases").accent());
             items.add(UItem.asShadow("Payments are securely processed and verified via Google Play Billing."));
-        } else if (snapshot.plan.qrEnabled || snapshot.plan.upiEnabled) {
-            items.add(UItem.asButton(ID_LEGACY_UPI_CHECKOUT, R.drawable.msg_payment_card, "Continue with UPI / QR").accent());
+        } else {
+            items.add(UItem.asShadow("Google Play Billing is temporarily unavailable. Please check back soon."));
         }
     }
 
@@ -314,8 +312,6 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
                 updateList();
                 billingClient.recoverPendingPurchases();
             }
-        } else if (item.id == ID_LEGACY_UPI_CHECKOUT) {
-            startLegacyUpiOrder();
         } else {
             int idx = item.id - BASE_PLAN_ID;
             if (idx >= 0 && idx < orderedPlans.size()) {
@@ -323,7 +319,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
                 if (snapshot != null && snapshot.plan.isPlayBillingMode()) {
                     launchPlayPurchase(plan);
                 } else {
-                    startLegacyUpiOrder();
+                    BulletinFactory.of(this).createErrorBulletin("Google Play Billing is currently unavailable.").show();
                 }
             }
         }
@@ -339,18 +335,6 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
             return;
         }
         billingClient.launchPurchase(act, plan, userId);
-    }
-
-    private void startLegacyUpiOrder() {
-        if (snapshot == null || snapshot.plan.isPlayBillingMode()) return;
-        EvePremiumRepository.getInstance().createOrder("qr", (order, err) -> {
-            if (destroyed) return;
-            if (err != null || order == null) {
-                BulletinFactory.of(EveMyPremiumFragment.this).createErrorBulletin(err != null ? err : "Order creation failed.").show();
-                return;
-            }
-            EvePremiumQrSheet.showStudentCheckout(EveMyPremiumFragment.this, order, () -> reload());
-        });
     }
 
     @Override
