@@ -31,6 +31,7 @@ public class EveNotificationSettingsFragment extends BaseFragment {
     private static final int ID_VIBRATE = 6;
     private static final int ID_OPEN_ANNOUNCEMENTS = 7;
     private static final int ID_SYNC_FCM = 8;
+    private static final int ID_OPEN_INBOX = 9;
 
     private UniversalRecyclerView listView;
 
@@ -77,6 +78,7 @@ public class EveNotificationSettingsFragment extends BaseFragment {
                 .setChecked(EveNotificationHelper.isCategoryEnabled(ctx, EveNotificationHelper.PREF_VIBRATE)));
         items.add(UItem.asShadow(null));
 
+        items.add(UItem.asButton(ID_OPEN_INBOX, R.drawable.msg_notifications, "Notifications Inbox"));
         items.add(UItem.asButton(ID_OPEN_ANNOUNCEMENTS, LocaleController.getString(R.string.EveAnnouncements)));
         items.add(UItem.asButton(ID_SYNC_FCM, LocaleController.getString(R.string.EveNotifSyncToken)));
         items.add(UItem.asShadow(null));
@@ -103,6 +105,9 @@ public class EveNotificationSettingsFragment extends BaseFragment {
             case ID_VIBRATE:
                 EveNotificationHelper.toggleCategory(ctx, EveNotificationHelper.PREF_VIBRATE);
                 break;
+            case ID_OPEN_INBOX:
+                presentFragment(new EveStudentNotificationsFragment());
+                return;
             case ID_OPEN_ANNOUNCEMENTS:
                 org.telegram.ui.eve.auth.EveTelegramSessionManager.getInstance().openAnnouncementsDestination(EveNotificationSettingsFragment.this);
                 return;

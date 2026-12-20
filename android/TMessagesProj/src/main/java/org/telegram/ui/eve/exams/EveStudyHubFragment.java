@@ -49,6 +49,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
+import org.telegram.ui.eve.notifications.EveStudentNotificationsFragment;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -68,6 +69,7 @@ public class EveStudyHubFragment extends BaseFragment {
 
     private static final int MENU_TOGGLE_LANG = 1;
     private static final int MENU_SYNC_HUB = 2;
+    private static final int MENU_INBOX = 3;
 
     private static final int TAB_MISTAKES = 0;
     private static final int TAB_BOOKMARKS = 1;
@@ -178,6 +180,8 @@ public class EveStudyHubFragment extends BaseFragment {
                             showSimpleBulletin(R.raw.info, preferHindi ? "Switched to हिन्दी" : "Switched to English");
                         } else if (id == MENU_SYNC_HUB) {
                             reloadAll();
+                        } else if (id == MENU_INBOX) {
+                            EveAdminUiChrome.safePresentFragment(EveStudyHubFragment.this, new EveStudentNotificationsFragment());
                         }
                     }
                 },
@@ -206,6 +210,8 @@ public class EveStudyHubFragment extends BaseFragment {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             langMenuItem = menu.addItem(MENU_TOGGLE_LANG, R.drawable.msg_translate, getResourceProvider());
             langMenuItem.setVisibility(View.GONE);
+            SimpleActionBarMenuItem inboxItem = menu.addItem(MENU_INBOX, R.drawable.msg_notifications, getResourceProvider());
+            inboxItem.setContentDescription("Notifications Inbox");
             menu.addItem(MENU_SYNC_HUB, R.drawable.msg_retry, getResourceProvider());
         }
 
