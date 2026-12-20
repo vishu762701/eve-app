@@ -292,6 +292,102 @@ class VerifyAgentGovernanceTest(unittest.TestCase):
         errs = vag.check_doc_paths(self.tmp)
         self.assertTrue(any("docs/does_not_exist.md" in e for e in errs))
 
+    def test_gate_integrity_requires_gate_change_for_workflows(self):
+        wf = os.path.join(self.tmp, ".github", "workflows", "build.yml")
+        with open(wf, "w", encoding="utf-8") as f:
+            f.write("jobs:\n  telegram-port-integrity:\n    steps:\n      - run: echo ok\n")
+        base = _init_git(self.tmp)
+        with open(wf, "a", encoding="utf-8") as f:
+            f.write("      - run: echo ok2\n")
+        subprocess.run(["git", "-C", self.tmp, "add", wf], check=True)
+        subprocess.run(
+            [
+                "git", "-C", self.tmp, "commit", "-q",
+                "-m", "wf change without trailer",
+                "-m", "Mission: T4",
+                "-m", "Req: R1",
+                "-m", "Scope: build.yml",
+                "-m", "Deleted: none",
+            ],
+            check=True,
+        )
+        errs = vag.check_gate_integrity(self.tmp, self.baseline, base_ref=base)
+        self.assertTrue(any("Gate-Change:" in e for e in errs))
+
+        subprocess.run(
+            [
+                "git", "-C", self.tmp, "commit", "-q", "--amend",
+                "-m", "wf change with trailer",
+                "-m", "Mission: T4",
+                "-m", "Req: R1",
+                "-m", "Scope: build.yml",
+                "-m", "Deleted: none",
+                "-m", "Gate-Change: T4",
+            ],
+            check=True,
+        )
+        self.assertEqual(vag.check_gate_integrity(self.tmp, self.baseline, base_ref=base), [])
+
+    def test_gate_integrity_blocks_baseline_ratchet_and_weakening(self):
+        wf = os.path.join(self.tmp, ".github", "workflows", "build.yml")
+        with open(wf, "w", encoding="utf-8") as f:
+            f.write("jobs:\n  telegram-port-integrity:\n    steps:\n      - run: echo ok\n")
+        base = _init_git(self.tmp)
+
+        bad_bl = json.loads(json.dumps(self.baseline))
+        bad_bl["ui_bans"]["widget_toast"] = 1
+        with open(os.path.join(self.tmp, vag.BASELINE_REL), "w", encoding="utf-8") as f:
+            json.dump(bad_bl, f, indent=2)
+        with open(wf, "a", encoding="utf-8") as f:
+            f.write("      - run: echo bad || true\n")
+        subprocess.run(["git", "-C", self.tmp, "add", "."], check=True)
+        subprocess.run(
+            [
+                "git", "-C", self.tmp, "commit", "-q",
+                "-m", "ratchet bump and weaken",
+                "-m", "Mission: T5",
+                "-m", "Req: R1",
+                "-m", "Scope: gate",
+                "-m", "Deleted: none",
+                "-m", "Gate-Change: T5",
+            ],
+            check=True,
+        )
+        errs = vag.check_gate_integrity(self.tmp, bad_bl, base_ref=base)
+        self.assertTrue(any("Baseline ratchet regression" in e for e in errs))
+        self.assertTrue(any("Weakened" in e for e in errs))
+
+    def test_gate_integrity_blocks_dropped_base_check(self):
+        script_path = os.path.join(self.tmp, ".github", "scripts", "verify_agent_governance.py")
+        with open(script_path, "w", encoding="utf-8") as f:
+            f.write("CHECKS = {'root_allowlist': None, 'gate_integrity': None}\n")
+        base = _init_git(self.tmp)
+        errs = vag.check_gate_integrity(self.tmp, self.baseline, base_ref=base)
+        self.assertEqual(errs, [])
+
+        # Simulate deleting a check from HEAD's script by testing against base script containing extra key
+        with open(script_path, "w", encoding="utf-8") as f:
+            f.write("CHECKS = {'root_allowlist': None, 'extra_base_check': None}\n")
+        subprocess.run(["git", "-C", self.tmp, "add", script_path], check=True)
+        subprocess.run(
+            [
+                "git", "-C", self.tmp, "commit", "-q",
+                "-m", "add extra check",
+                "-m", "Mission: T6",
+                "-m", "Req: R1",
+                "-m", "Scope: script",
+                "-m", "Deleted: none",
+                "-m", "Gate-Change: T6",
+            ],
+            check=True,
+        )
+        new_base = subprocess.run(
+            ["git", "-C", self.tmp, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        # Since vag.CHECKS does not have 'extra_base_check', checking against new_base must report it dropped
+        errs2 = vag.check_gate_integrity(self.tmp, self.baseline, base_ref=new_base)
+        self.assertTrue(any("extra_base_check" in e for e in errs2))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

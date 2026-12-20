@@ -5,6 +5,7 @@ Pure Python 3 stdlib (zero external pip dependencies).
 """
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -37,6 +38,7 @@ CUSTOM_ALLOWLIST_REL = ".github/ui_custom_allowlist.txt"
 
 GOVERNANCE_PROTECTED_PATHS = (
     ".github/scripts/",
+    ".github/workflows/",
     "AGENTS.md",
     ".github/ui_custom_allowlist.txt",
     ".github/governance_baseline.json",
@@ -539,6 +541,157 @@ def check_doc_paths(repo_root, **_kwargs):
     return errors
 
 
+def _git_show_text(repo_root, ref, rel_path):
+    res = subprocess.run(
+        ["git", "-C", repo_root, "show", f"{ref}:{rel_path}"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    return res.stdout
+
+
+def _extract_dict_keys_from_source(src_text, var_name):
+    try:
+        tree = ast.parse(src_text)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == var_name and isinstance(node.value, ast.Dict):
+                    keys = set()
+                    for k in node.value.keys:
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                            keys.add(k.value)
+                    return keys
+    return None
+
+
+def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
+    errors = []
+
+    build_yml_path = os.path.join(repo_root, ".github", "workflows", "build.yml")
+    if os.path.isfile(build_yml_path):
+        with open(build_yml_path, "r", encoding="utf-8") as f:
+            yml_lines = f.read().splitlines()
+        in_integrity_job = False
+        for idx, line in enumerate(yml_lines, 1):
+            if re.match(r"^\s{2}telegram-port-integrity:\s*$", line):
+                in_integrity_job = True
+                continue
+            if in_integrity_job and re.match(r"^\s{2}[a-zA-Z0-9_-]+:\s*$", line):
+                in_integrity_job = False
+            if in_integrity_job:
+                if re.search(r"\bcontinue-on-error\s*:\s*true\b|\|\|\s*true\b|\bif\s*:\s*false\b", line):
+                    errors.append(
+                        f"Weakened verifier step in .github/workflows/build.yml:{idx}: '{line.strip()}'"
+                    )
+
+    if not base_ref or _is_zero_sha(base_ref):
+        return errors
+
+    errors.extend(check_trailers(repo_root, base_ref=base_ref))
+
+    if baseline is None:
+        baseline, base_errs = _load_baseline(repo_root)
+        if base_errs:
+            return errors + base_errs
+
+    base_baseline_raw = _git_show_text(repo_root, base_ref, BASELINE_REL)
+    if base_baseline_raw is not None:
+        try:
+            base_bl = json.loads(base_baseline_raw)
+        except json.JSONDecodeError as exc:
+            base_bl = None
+            errors.append(f"Failed to parse base baseline at {base_ref}: {exc}")
+        if isinstance(base_bl, dict) and isinstance(baseline, dict):
+            cur_ui = baseline.get("ui_bans", {})
+            old_ui = base_bl.get("ui_bans", {})
+            if isinstance(cur_ui, dict) and isinstance(old_ui, dict):
+                for k, cur_val in cur_ui.items():
+                    old_val = old_ui.get(k, 0)
+                    if isinstance(cur_val, int) and isinstance(old_val, int) and cur_val > old_val:
+                        errors.append(
+                            f"Baseline ratchet regression ui_bans.{k}: {cur_val} > base {old_val}"
+                        )
+            cur_todo = baseline.get("todo_dead", 0)
+            old_todo = base_bl.get("todo_dead", 0)
+            if isinstance(cur_todo, int) and isinstance(old_todo, int) and cur_todo > old_todo:
+                errors.append(f"Baseline ratchet regression todo_dead: {cur_todo} > base {old_todo}")
+            cur_sp = baseline.get("storage", {}).get("shared_preferences_count", 0)
+            old_sp = base_bl.get("storage", {}).get("shared_preferences_count", 0)
+            if isinstance(cur_sp, int) and isinstance(old_sp, int) and cur_sp > old_sp:
+                errors.append(f"Baseline ratchet regression shared_preferences_count: {cur_sp} > base {old_sp}")
+            cur_sec = baseline.get("secrets", {}).get("allowlisted_counts", {})
+            old_sec = base_bl.get("secrets", {}).get("allowlisted_counts", {})
+            if isinstance(cur_sec, dict) and isinstance(old_sec, dict):
+                for fpath, pats in cur_sec.items():
+                    old_pats = old_sec.get(fpath, {})
+                    if not isinstance(old_pats, dict):
+                        old_pats = {}
+                    if isinstance(pats, dict):
+                        for pname, pcnt in pats.items():
+                            old_cnt = old_pats.get(pname, 0)
+                            if isinstance(pcnt, int) and isinstance(old_cnt, int) and pcnt > old_cnt:
+                                errors.append(
+                                    f"Baseline secrets allowlist regression {fpath} ({pname}): {pcnt} > base {old_cnt}"
+                                )
+            cur_ms = baseline.get("upstream_protect", {}).get("messages_storage_sha256")
+            old_ms = base_bl.get("upstream_protect", {}).get("messages_storage_sha256")
+            if old_ms and cur_ms != old_ms:
+                errors.append("Baseline messages_storage_sha256 changed vs base")
+
+    base_script = _git_show_text(repo_root, base_ref, ".github/scripts/verify_agent_governance.py")
+    if base_script is not None:
+        old_checks = _extract_dict_keys_from_source(base_script, "CHECKS")
+        if old_checks is not None:
+            dropped = sorted(old_checks - set(CHECKS.keys()))
+            for chk in dropped:
+                errors.append(f"Governance check '{chk}' present in {base_ref[:8]} was deleted")
+        old_bans = _extract_dict_keys_from_source(base_script, "UI_BAN_PATTERNS")
+        if old_bans is not None:
+            dropped_bans = sorted(old_bans - set(UI_BAN_PATTERNS.keys()))
+            for ban in dropped_bans:
+                errors.append(f"UI ban pattern '{ban}' present in {base_ref[:8]} was deleted")
+
+    try:
+        wf_diff = subprocess.run(
+            ["git", "-C", repo_root, "diff", "-U0", f"{base_ref}..HEAD", "--", ".github/workflows/"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for line in wf_diff.splitlines():
+            if line.startswith("+") and not line.startswith("+++"):
+                added = line[1:]
+                if re.search(r"\bcontinue-on-error\s*:\s*true\b|\|\|\s*true\b|\bif\s*:\s*false\b", added):
+                    errors.append(f"Weakened CI workflow line added: '{added.strip()}'")
+    except Exception as exc:
+        errors.append(f"Failed workflow diff check: {exc}")
+
+    try:
+        test_diff = subprocess.run(
+            [
+                "git", "-C", repo_root, "diff", "-U0", f"{base_ref}..HEAD", "--",
+                "android/TMessagesProj/src/test/", "backend/test/",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for line in test_diff.splitlines():
+            if line.startswith("+") and not line.startswith("+++"):
+                added = line[1:]
+                if re.search(r"@Ignore\b|\.skip\s*\(", added):
+                    errors.append(f"Test skip annotation/call added: '{added.strip()}'")
+    except Exception as exc:
+        errors.append(f"Failed test diff check: {exc}")
+
+    return errors
+
+
 CHECKS = {
     "root_allowlist": check_root_allowlist,
     "doc_budget": check_doc_budget,
@@ -550,6 +703,7 @@ CHECKS = {
     "upstream_protect": check_upstream_protect,
     "trailers": check_trailers,
     "doc_paths": check_doc_paths,
+    "gate_integrity": check_gate_integrity,
 }
 
 
@@ -574,7 +728,7 @@ def run_verification(repo_root, base_ref=None):
                 print(f"  - {err}")
             all_errors.extend(errs)
         else:
-            note = " (skipped: no --base)" if name == "trailers" and (not base_ref or _is_zero_sha(base_ref)) else ""
+            note = " (skipped: no --base)" if name in ("trailers", "gate_integrity") and (not base_ref or _is_zero_sha(base_ref)) else ""
             print(f"PASS [{name}]{note}")
 
     if all_errors:

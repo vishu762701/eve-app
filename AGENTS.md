@@ -46,7 +46,7 @@ Rule tags: `[CI:<id>]` = machine-enforced by `.github/scripts/verify_agent_gover
     - `Req: R<n>`
     - `Scope: <comma-separated paths/areas>`
     - `Deleted: <removed items with 0-caller proof, or none>`
-    - Optional when applicable: `Gate-Change: <mission id>` (required when modifying `.github/scripts/**`, `AGENTS.md`, `.github/ui_custom_allowlist.txt`, or `.github/governance_baseline.json`), `Dep-Approved: <reason>`.
+    - Optional when applicable: `Gate-Change: <mission id>` (required when modifying `.github/scripts/**`, `.github/workflows/**`, `AGENTS.md`, `.github/ui_custom_allowlist.txt`, or `.github/governance_baseline.json`), `Dep-Approved: <reason>`.
 16. **CI Watch & Recovery** `[REVIEW]`: After pushing, watch ALL triggered workflows in `.github/workflows/build.yml` (and any other triggered workflow) until 100% GREEN. On red, classify and fix root cause per `BUILD_FAILURE_RULES.md` (max 3 fix pushes). If still red after 3 fix pushes, push `git revert` and report `REVERTED`.
 
 ## 6. Anti-Lying Reporting & Runtime Truth
@@ -67,3 +67,8 @@ Rule tags: `[CI:<id>]` = machine-enforced by `.github/scripts/verify_agent_gover
 ## 8. Documentation Governance
 25. **Allowed Root Docs & Budgets** `[CI:doc_budget]`: Allowed repo-root markdown docs are strictly `AGENTS.md` (<= 11 KB), `GEMINI.md` (<= 5 lines), `CLAUDE.md` (<= 5 lines), `BUILD_FAILURE_RULES.md`, `EVE_PROJECT_STATE.md` (<= 12 KB, every line <= 200 chars, current state + `Verified-at:`), and `README.md`. HANDOFF.md is retired and MUST NOT exist. Older state lives in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md` with all SHAs and CI URLs preserved.
 26. **Doc Path & Rule Sync** `[CI:doc_paths]` `[CI:rule_links]`: Every backtick-quoted repo path in `AGENTS.md` MUST exist on disk, and every `[CI:<id>]` tag in `AGENTS.md` MUST match a registered check in `.github/scripts/verify_agent_governance.py` 1-to-1.
+
+## 9. Contract-First, End-to-End & Base-Commit Gate Integrity
+27. **Contract-First Missions (`requires` / `ensures`)** `[REVIEW]`: Every requirement `R#` in future missions MUST specify verifiable preconditions (`requires`) and executable postconditions (`ensures` — unit test or verifier check). Unproven contracts block `CLEAN`.
+28. **End-to-End Output Verification** `[REVIEW]`: Code edits are never `CLEAN` until compiled APK CI (`Build Eve APK`) + deployed Worker (when `backend/` changes) + Reviewer GitHub diff Audit Receipt all pass.
+29. **Base-Commit Gate Protection** `[CI:gate_integrity]`: Any commit modifying `.github/scripts/**`, `.github/workflows/**`, `AGENTS.md`, `.github/governance_baseline.json`, or `.github/ui_custom_allowlist.txt` MUST include trailer `Gate-Change: <mission id>` and MUST NEVER weaken, skip, or delete checks (`continue-on-error`, `|| true`, `if: false`, `@Ignore`) or raise baseline debt ratchets.
