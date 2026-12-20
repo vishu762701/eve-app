@@ -57,6 +57,98 @@ public class EveStorage extends BaseController {
     public static final String KV_BANNER_CAP_STATE = "banner_cap_state_v1";
     public static final String KV_EXAM_EDITOR_DRAFT_PREFIX = "exam_editor_draft_v1_";
     public static final String KV_PENDING_SUBMIT_PREFIX = "pending_submit_v1_";
+    public static final String KV_OFFLINE_TEST_PREFIX = "offline_test_v1_";
+    public static final String KV_ANSWER_CHANGES_PREFIX = "answer_changes_v1_";
+
+    /**
+     * Persists a sanitized mock test payload for offline attempts in eve_cache4.db.
+     * HARD SECURITY RULE: defensively strips any answer key or explanation field before writing.
+     */
+    public void saveOfflineTest(@Nullable String attemptKey, @Nullable String jsonPayload) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return;
+        String cleanKey = KV_OFFLINE_TEST_PREFIX + attemptKey.trim();
+        if (jsonPayload == null || jsonPayload.trim().isEmpty()) {
+            deleteKvCache(cleanKey);
+            return;
+        }
+        try {
+            JSONObject root = new JSONObject(jsonPayload);
+            JSONArray qs = root.optJSONArray("questions");
+            if (qs != null) {
+                for (int i = 0; i < qs.length(); i++) {
+                    JSONObject q = qs.optJSONObject(i);
+                    if (q != null) {
+                        q.remove("correctAnswer");
+                        q.remove("correct_answer");
+                        q.remove("answer");
+                        q.remove("explanation");
+                        q.remove("explanationHi");
+                        q.remove("explanation_hi");
+                        q.remove("explanationImageUrl");
+                        q.remove("explanation_image_url");
+                    }
+                }
+            }
+            saveKvCache(cleanKey, root.toString(), false);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveStorage", "saveOfflineTest failed", t);
+        }
+    }
+
+    @NonNull
+    public String loadOfflineTest(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return "";
+        return loadKvCache(KV_OFFLINE_TEST_PREFIX + attemptKey.trim());
+    }
+
+    public boolean hasOfflineTest(@Nullable String attemptKey) {
+        return !loadOfflineTest(attemptKey).trim().isEmpty();
+    }
+
+    public void deleteOfflineTest(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return;
+        deleteKvCache(KV_OFFLINE_TEST_PREFIX + attemptKey.trim());
+    }
+
+    @NonNull
+    public Set<String> listOfflineTestKeys() {
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return Collections.emptySet();
+            try {
+                List<String> rows = driver.queryRows(
+                        "SELECT cache_key FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { KV_OFFLINE_TEST_PREFIX + "%" },
+                        c -> c.stringValue(0));
+                Set<String> out = new HashSet<>();
+                for (String key : rows) {
+                    if (key != null && key.startsWith(KV_OFFLINE_TEST_PREFIX)) {
+                        out.add(key.substring(KV_OFFLINE_TEST_PREFIX.length()));
+                    }
+                }
+                return out;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "listOfflineTestKeys failed", t);
+                return Collections.emptySet();
+            }
+        }
+    }
+
+    public void saveAnswerChanges(@Nullable String idOrKey, @Nullable String jsonPayload) {
+        if (idOrKey == null || idOrKey.trim().isEmpty()) return;
+        String cleanKey = KV_ANSWER_CHANGES_PREFIX + idOrKey.trim();
+        if (jsonPayload == null || jsonPayload.trim().isEmpty()) {
+            deleteKvCache(cleanKey);
+        } else {
+            saveKvCache(cleanKey, jsonPayload, true);
+        }
+    }
+
+    @NonNull
+    public String loadAnswerChanges(@Nullable String idOrKey) {
+        if (idOrKey == null || idOrKey.trim().isEmpty()) return "";
+        return loadKvCache(KV_ANSWER_CHANGES_PREFIX + idOrKey.trim());
+    }
 
     public void savePendingSubmit(@Nullable String attemptKey, @Nullable String jsonPayload) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) return;

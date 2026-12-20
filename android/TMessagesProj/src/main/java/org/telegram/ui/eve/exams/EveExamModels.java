@@ -604,6 +604,7 @@ public final class EveExamModels {
         public final String optionCHi;
         public final String optionDHi;
         public final String topic;
+        public final String imageUrl;
 
         public TestQuestion(
                 String id,
@@ -620,6 +621,28 @@ public final class EveExamModels {
                 String optionCHi,
                 String optionDHi,
                 String topic) {
+            this(id, examId, number, questionText, questionTextHi,
+                    optionA, optionB, optionC, optionD,
+                    optionAHi, optionBHi, optionCHi, optionDHi,
+                    topic, "");
+        }
+
+        public TestQuestion(
+                String id,
+                String examId,
+                int number,
+                String questionText,
+                String questionTextHi,
+                String optionA,
+                String optionB,
+                String optionC,
+                String optionD,
+                String optionAHi,
+                String optionBHi,
+                String optionCHi,
+                String optionDHi,
+                String topic,
+                String imageUrl) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.number = number;
@@ -634,6 +657,7 @@ public final class EveExamModels {
             this.optionCHi = optionCHi != null ? optionCHi : "";
             this.optionDHi = optionDHi != null ? optionDHi : "";
             this.topic = topic != null ? topic.trim() : "";
+            this.imageUrl = imageUrl != null ? imageUrl.trim() : "";
         }
 
         public boolean hasHindiVariant() {
@@ -742,6 +766,8 @@ public final class EveExamModels {
         public final String topic;
         public boolean isBookmarked;
         public final int timeTakenSeconds;
+        public final String imageUrl;
+        public final String explanationImageUrl;
 
         public AttemptAnswerReview(
                 String questionId,
@@ -759,6 +785,31 @@ public final class EveExamModels {
                 String topic,
                 boolean isBookmarked,
                 int timeTakenSeconds) {
+            this(questionId, number, questionText, questionTextHi,
+                    selected, selectedText, selectedTextHi,
+                    correct, correctText, correctTextHi,
+                    explanation, explanationHi, topic,
+                    isBookmarked, timeTakenSeconds, "", "");
+        }
+
+        public AttemptAnswerReview(
+                String questionId,
+                int number,
+                String questionText,
+                String questionTextHi,
+                String selected,
+                String selectedText,
+                String selectedTextHi,
+                String correct,
+                String correctText,
+                String correctTextHi,
+                String explanation,
+                String explanationHi,
+                String topic,
+                boolean isBookmarked,
+                int timeTakenSeconds,
+                String imageUrl,
+                String explanationImageUrl) {
             this.questionId = questionId != null ? questionId : "";
             this.number = number;
             this.questionText = questionText != null ? questionText : "";
@@ -774,6 +825,8 @@ public final class EveExamModels {
             this.topic = topic != null ? topic : "";
             this.isBookmarked = isBookmarked;
             this.timeTakenSeconds = Math.max(0, timeTakenSeconds);
+            this.imageUrl = imageUrl != null ? imageUrl.trim() : "";
+            this.explanationImageUrl = explanationImageUrl != null ? explanationImageUrl.trim() : "";
         }
 
         public boolean isUnattempted() {
@@ -1955,6 +2008,95 @@ public final class EveExamModels {
             this.masteredCount = Math.max(0, masteredCount);
             this.exams = exams != null ? Collections.unmodifiableList(new ArrayList<>(exams)) : Collections.emptyList();
             this.topics = topics != null ? Collections.unmodifiableList(new ArrayList<>(topics)) : Collections.emptyList();
+        }
+    }
+
+    public static final class TutorCheckResult {
+        public final String questionId;
+        public final String selectedAnswer;
+        public final String correctAnswer;
+        public final boolean isCorrect;
+        public final boolean explanationsLocked;
+        public final String explanation;
+        public final String explanationHi;
+        public final String explanationImageUrl;
+
+        public TutorCheckResult(
+                String questionId,
+                String selectedAnswer,
+                String correctAnswer,
+                boolean isCorrect,
+                boolean explanationsLocked,
+                String explanation,
+                String explanationHi,
+                String explanationImageUrl) {
+            this.questionId = questionId != null ? questionId : "";
+            this.selectedAnswer = selectedAnswer != null ? selectedAnswer.trim().toUpperCase(Locale.US) : "";
+            this.correctAnswer = correctAnswer != null ? correctAnswer.trim().toUpperCase(Locale.US) : "";
+            this.isCorrect = isCorrect;
+            this.explanationsLocked = explanationsLocked;
+            this.explanation = explanation != null ? explanation : "";
+            this.explanationHi = explanationHi != null ? explanationHi : "";
+            this.explanationImageUrl = explanationImageUrl != null ? explanationImageUrl.trim() : "";
+        }
+
+        public String getLocalizedExplanation(boolean preferHindi) {
+            if (preferHindi && !explanationHi.trim().isEmpty()) {
+                return explanationHi;
+            }
+            return explanation;
+        }
+    }
+
+    public static final class AnswerChangeSummary {
+        public final int rightToWrong;
+        public final int wrongToRight;
+        public final int wrongToWrong;
+
+        public AnswerChangeSummary(int rightToWrong, int wrongToRight, int wrongToWrong) {
+            this.rightToWrong = Math.max(0, rightToWrong);
+            this.wrongToRight = Math.max(0, wrongToRight);
+            this.wrongToWrong = Math.max(0, wrongToWrong);
+        }
+
+        public int totalChanged() {
+            return rightToWrong + wrongToRight + wrongToWrong;
+        }
+
+        public String formatLine() {
+            return "Right \u2192 Wrong: " + rightToWrong
+                    + "  \u2022  Wrong \u2192 Right: " + wrongToRight
+                    + "  \u2022  Wrong \u2192 Wrong: " + wrongToWrong;
+        }
+
+        public static AnswerChangeSummary compute(
+                @Nullable List<AttemptAnswerReview> answers,
+                @Nullable Map<String, String> firstPicks) {
+            if (answers == null || answers.isEmpty() || firstPicks == null || firstPicks.isEmpty()) {
+                return new AnswerChangeSummary(0, 0, 0);
+            }
+            int r2w = 0;
+            int w2r = 0;
+            int w2w = 0;
+            for (AttemptAnswerReview a : answers) {
+                if (a == null || a.questionId.isEmpty() || a.isUnattempted() || a.isExplicitE()) continue;
+                String first = firstPicks.get(a.questionId);
+                if (first == null || first.trim().isEmpty()) continue;
+                String f = first.trim().toUpperCase(Locale.US);
+                String fin = a.selected.trim().toUpperCase(Locale.US);
+                String corr = a.correct.trim().toUpperCase(Locale.US);
+                if (f.equals(fin) || corr.isEmpty()) continue;
+                boolean firstRight = f.equals(corr);
+                boolean finalRight = fin.equals(corr);
+                if (firstRight && !finalRight) {
+                    r2w++;
+                } else if (!firstRight && finalRight) {
+                    w2r++;
+                } else if (!firstRight && !finalRight) {
+                    w2w++;
+                }
+            }
+            return new AnswerChangeSummary(r2w, w2r, w2w);
         }
     }
 

@@ -2722,7 +2722,8 @@ public final class EveExamRepository {
                     firstNonEmpty(obj, "optionBHi", "option_b_hi"),
                     firstNonEmpty(obj, "optionCHi", "option_c_hi"),
                     firstNonEmpty(obj, "optionDHi", "option_d_hi"),
-                    cleanOptString(obj, "topic", "")
+                    cleanOptString(obj, "topic", ""),
+                    firstNonEmpty(obj, "imageUrl", "image_url")
             ));
         }
         return list;
@@ -2856,7 +2857,9 @@ public final class EveExamRepository {
                     obj.optString("explanationHi", ""),
                     obj.optString("topic", ""),
                     obj.optBoolean("isBookmarked", false),
-                    obj.optInt("timeTakenSeconds", 0)
+                    obj.optInt("timeTakenSeconds", 0),
+                    firstNonEmpty(obj, "imageUrl", "image_url"),
+                    firstNonEmpty(obj, "explanationImageUrl", "explanation_image_url")
             ));
         }
         return list;
@@ -3659,5 +3662,207 @@ public final class EveExamRepository {
             }
             postComplete(safeCb, flushed, "");
         });
+    }
+
+    // -------------------------------------------------------------------------
+    // Pack 10B: Offline Mock Download (NO answer keys stored locally!)
+    // -------------------------------------------------------------------------
+
+    public boolean hasOfflineTest(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return false;
+        return storage().hasOfflineTest(attemptKey.trim());
+    }
+
+    @NonNull
+    public java.util.Set<String> listOfflineTestKeys() {
+        return storage().listOfflineTestKeys();
+    }
+
+    public void removeOfflineTest(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return;
+        storage().deleteOfflineTest(attemptKey.trim());
+    }
+
+    public void downloadTestForOffline(
+            @NonNull String attemptKey,
+            @NonNull String sourceExamId,
+            @NonNull String generatedTestId,
+            int fallbackTimeLimitMinutes,
+            boolean fallbackOmrFifthOption,
+            @NonNull ApiCallback<Integer> callback) {
+        if (generatedTestId.trim().isEmpty()) {
+            postComplete(callback, null, "Test cannot be downloaded right now.");
+            return;
+        }
+        withFreshToken(callback, token -> {
+            JSONObject detailRoot = backendClient.getJsonRoot("/api/generated-tests/" + urlEncode(generatedTestId.trim()), token);
+            JSONObject detailData = detailRoot != null ? detailRoot.optJSONObject("data") : null;
+            JSONArray qArr = detailData != null ? detailData.optJSONArray("questions") : null;
+            if (qArr == null || qArr.length() == 0) {
+                throw new IllegalStateException("No questions available to download for this test.");
+            }
+            JSONArray sanitized = new JSONArray();
+            for (int i = 0; i < qArr.length(); i++) {
+                JSONObject q = qArr.optJSONObject(i);
+                if (q == null) continue;
+                JSONObject clean = new JSONObject();
+                String qId = cleanOptString(q, "id", generatedTestId.trim() + "_" + i);
+                clean.put("id", qId);
+                clean.put("examId", cleanOptString(q, "examId", sourceExamId));
+                clean.put("questionText", firstNonEmpty(q, "questionText", "question_text"));
+                clean.put("questionTextHi", firstNonEmpty(q, "questionTextHi", "question_text_hi"));
+                clean.put("optionA", firstNonEmpty(q, "optionA", "option_a"));
+                clean.put("optionB", firstNonEmpty(q, "optionB", "option_b"));
+                clean.put("optionC", firstNonEmpty(q, "optionC", "option_c"));
+                clean.put("optionD", firstNonEmpty(q, "optionD", "option_d"));
+                clean.put("optionAHi", firstNonEmpty(q, "optionAHi", "option_a_hi"));
+                clean.put("optionBHi", firstNonEmpty(q, "optionBHi", "option_b_hi"));
+                clean.put("optionCHi", firstNonEmpty(q, "optionCHi", "option_c_hi"));
+                clean.put("optionDHi", firstNonEmpty(q, "optionDHi", "option_d_hi"));
+                clean.put("topic", cleanOptString(q, "topic", ""));
+                String imgUrl = firstNonEmpty(q, "imageUrl", "image_url");
+                if (!imgUrl.isEmpty()) {
+                    clean.put("imageUrl", imgUrl);
+                }
+                sanitized.put(clean);
+            }
+            int limitMin = detailData.optInt("timeLimitMinutes", fallbackTimeLimitMinutes);
+            int timeLimitSeconds = Math.max(0, limitMin > 0 ? limitMin * 60 : fallbackTimeLimitMinutes * 60);
+            JSONObject bundle = new JSONObject();
+            bundle.put("attemptKey", attemptKey.trim());
+            bundle.put("sourceExamId", sourceExamId.trim());
+            bundle.put("generatedTestId", generatedTestId.trim());
+            bundle.put("timeLimitSeconds", timeLimitSeconds);
+            bundle.put("omrFifthOptionEnabled", fallbackOmrFifthOption);
+            bundle.put("downloadedAtMs", System.currentTimeMillis());
+            bundle.put("questions", sanitized);
+            storage().saveOfflineTest(attemptKey.trim(), bundle.toString());
+            postComplete(callback, sanitized.length(), "");
+        });
+    }
+
+    @Nullable
+    public EveExamModels.StartAttemptResult loadOfflineStartResult(
+            @Nullable String attemptKey,
+            @Nullable String fallbackExamId,
+            @Nullable String fallbackTestId) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return null;
+        String raw = storage().loadOfflineTest(attemptKey.trim());
+        if (raw.trim().isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(raw);
+            String examId = root.optString("sourceExamId", fallbackExamId != null ? fallbackExamId : "");
+            String testId = root.optString("generatedTestId", fallbackTestId != null ? fallbackTestId : "");
+            List<EveExamModels.TestQuestion> qs = parseQuestionsArray(root.optJSONArray("questions"), examId, testId);
+            if (qs.isEmpty()) return null;
+            int timeLimitSeconds = Math.max(0, root.optInt("timeLimitSeconds", 0));
+            boolean omr = root.optBoolean("omrFifthOptionEnabled", false);
+            String offlineAttemptId = "offline_" + System.currentTimeMillis() + "_"
+                    + Integer.toHexString((attemptKey + "_" + Math.random()).hashCode());
+            return new EveExamModels.StartAttemptResult(
+                    false,
+                    "",
+                    offlineAttemptId,
+                    System.currentTimeMillis(),
+                    timeLimitSeconds,
+                    timeLimitSeconds,
+                    qs,
+                    omr,
+                    0,
+                    1,
+                    "0",
+                    "0",
+                    10.0
+            );
+        } catch (Throwable t) {
+            FileLog.e("EveExamRepository: loadOfflineStartResult failed", t);
+            return null;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Pack 10B: Tutor Mode Instant Answer Check (Topic-Wise & PYQ only)
+    // -------------------------------------------------------------------------
+
+    public void checkTutorAnswer(
+            @NonNull String attemptKey,
+            @NonNull String generatedTestId,
+            @NonNull String questionId,
+            @NonNull String selectedAnswer,
+            @NonNull ApiCallback<EveExamModels.TutorCheckResult> callback) {
+        withFreshToken(callback, token -> {
+            JSONObject payload = new JSONObject();
+            payload.put("examId", attemptKey);
+            payload.put("generatedTestId", generatedTestId);
+            payload.put("questionId", questionId);
+            payload.put("selectedAnswer", selectedAnswer);
+            JSONObject root = backendClient.postJsonRoot("/api/attempts/tutor-check", token, payload);
+            JSONObject d = root != null ? root.optJSONObject("data") : null;
+            if (d == null) {
+                throw new IllegalStateException("Empty tutor check response.");
+            }
+            EveExamModels.TutorCheckResult parsed = new EveExamModels.TutorCheckResult(
+                    d.optString("questionId", questionId),
+                    d.optString("selectedAnswer", selectedAnswer),
+                    d.optString("correctAnswer", ""),
+                    d.optBoolean("isCorrect", false),
+                    d.optBoolean("explanationsLocked", false),
+                    d.optString("explanation", ""),
+                    d.optString("explanationHi", ""),
+                    d.optString("explanationImageUrl", "")
+            );
+            postComplete(callback, parsed, "");
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // Pack 10B: Answer-Change Tracker Persistence (first pick per questionId)
+    // -------------------------------------------------------------------------
+
+    public void saveFirstAnswerPicks(@Nullable String idOrKey, @Nullable Map<String, String> firstPicks) {
+        if (idOrKey == null || idOrKey.trim().isEmpty() || firstPicks == null || firstPicks.isEmpty()) {
+            return;
+        }
+        try {
+            JSONObject obj = new JSONObject();
+            for (Map.Entry<String, String> e : firstPicks.entrySet()) {
+                if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && !e.getValue().isEmpty()) {
+                    obj.put(e.getKey(), e.getValue());
+                }
+            }
+            storage().saveAnswerChanges(idOrKey.trim(), obj.toString());
+        } catch (Throwable t) {
+            FileLog.e("EveExamRepository: saveFirstAnswerPicks failed", t);
+        }
+    }
+
+    @NonNull
+    public Map<String, String> loadFirstAnswerPicks(@Nullable String attemptId, @Nullable String attemptKey) {
+        String raw = "";
+        if (attemptId != null && !attemptId.trim().isEmpty()) {
+            raw = storage().loadAnswerChanges(attemptId.trim());
+        }
+        if (raw.trim().isEmpty() && attemptKey != null && !attemptKey.trim().isEmpty()) {
+            raw = storage().loadAnswerChanges(attemptKey.trim());
+        }
+        if (raw.trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        try {
+            JSONObject obj = new JSONObject(raw);
+            Map<String, String> out = new HashMap<>();
+            java.util.Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                String v = obj.optString(k, "").trim();
+                if (!k.isEmpty() && !v.isEmpty()) {
+                    out.put(k, v);
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            FileLog.e("EveExamRepository: loadFirstAnswerPicks failed", t);
+            return Collections.emptyMap();
+        }
     }
 }
