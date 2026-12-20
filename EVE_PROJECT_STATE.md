@@ -1,10 +1,11 @@
 # EVE Project State
 
-Verified-at: 9e851a3e
+Verified-at: d077d025
 
 ## Current Work Position
-**PACKS 1–11 LIVE ON `main` (`9e851a3e`) — APK CI `50626612922` GREEN, WORKER DEPLOY `50628270255` GREEN.**
-- Zero-drift AI governance constitution (`AGENTS.md` v3) + machine-enforced CI checks (`verify_agent_governance.py`) added in `MISSION GOV-1`.
+**MISSION 12 COMPLETE (`f5f7650d`..`d077d025`) ON TOP OF `GOV-1` (`6a638644`, CI `50637313091` GREEN) & PACKS 1–11 (`9e851a3e`).**
+- `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
+- `MISSION 12` (`f5f7650d`..`d077d025`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
 - Next planned engineering batch: **Pack 12** (known backlog items verified against `9e851a3e` below).
 
 ## A. Project Identity
