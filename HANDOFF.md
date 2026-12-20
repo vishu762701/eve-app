@@ -1,8 +1,0 @@
-# EVE App Handoff (Authoritative Base = `android/` & `backend/`)
-- **Branch**: `main` — **Pack 7B Complete (Reported Questions Grouping, Canonical Status, Push Outbox & Hub Cleanup)**.
-- **Pack 7B Modules**:
-  - Migration: `0065_pack7b_reported_questions_inbox.sql` (`report_cycle_id`, `dismiss_reason`, `resolution_note`, `resolved_by`, `resolved_at`, partial unique pending index, covering index, `notification_push_outbox`; reuses `student_notifications` from `0057`).
-  - Backend: `reportNotifications.ts` (3 dismiss reasons + tailored copy, atomic inbox+outbox, 40-cap/5-concurrency drain w/ backoff), `fcmPush.ts` (`sendSingleFcmPush` + conditional `UNREGISTERED` token clear), `reports.ts` (grouped `GET /api/admin/reports`, canonical `fixed`/`dismissed`, `/api/student/notifications`), `eveMcpService.ts` (canonical parity + cycle scoping), `index.ts` (outbox drain in `scheduled()`), `pack7b_reported_questions_inbox.test.mjs`.
-  - Android: `EveAdminFlaggedReportsFragment` (`Pending|Fixed|Dismissed`, grouped cards, `Reopened`/`Oldest: Xd`/`Content`/`Technical` badges, `Student Feedback` link), `EveAdminFlaggedQuestionFixFragment` (3-reason dismiss picker), `EveAdminInsightsAndSystemFragment` (removed duplicate `Premium Revenue Analytics`), `EveAdminControlCenterActivity` (direct `EveAdminFlaggedReportsFragment` route).
-- **Prior Packs**: 7A (`efb417ca`..`9980391f`, CI `50445257584`), 6C (`881d4234`..`b534fd9d`, CI `50439749379`), 6B (`821d3fce`, `0062`–`0063`), 6A (`f2e923a4`, `0060`–`0061`).
-- **Next for Owner**: Apply D1 migrations `0056`–`0065`, deploy Worker, and smoke-test Pack 7A + 7B screens on device.

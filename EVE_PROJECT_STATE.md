@@ -64,3 +64,4 @@ Android rebuilds `EveAdminFlaggedReportsFragment` (`Pending|Fixed|Dismissed`), a
 ## C. Deployment Secrets (`deploy-worker.yml`)
 - Active Worker secrets: `OWNER_EMAILS`, `EVE_MCP_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `PREMIUM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY`
 - Optional Play secrets: `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`, `GOOGLE_PLAY_PACKAGE_NAME`, `GOOGLE_PLAY_RTDN_TOKEN` (plus Firebase/JWT/OAuth secrets).
+- **Next for Owner** (merged from retired `HANDOFF.md`): Apply pending remote D1 migrations if not yet applied and smoke-test recent packs on device.
