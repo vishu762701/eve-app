@@ -18,7 +18,6 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
-import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.EmojiView;
 
@@ -76,7 +75,6 @@ public class EvePack10DEmojiHostTest {
         final EditText internalSearchBox = new EditText(context);
         fakeEmojiView.addView(internalSearchBox);
 
-        EditTextBoldCursor innerEdit = new EditTextBoldCursor(context);
         EditTextEmoji fakeField = new EditTextEmoji(context, host, null, EditTextEmoji.STYLE_FRAGMENT, false, null) {
             @Override
             public boolean isPopupShowing() {
@@ -113,11 +111,6 @@ public class EvePack10DEmojiHostTest {
             public void hidePopup(boolean byBackButton) {
                 popupShowing[0] = false;
                 hideEmojiView();
-            }
-
-            @Override
-            public EditTextBoldCursor getEditText() {
-                return innerEdit;
             }
         };
 
