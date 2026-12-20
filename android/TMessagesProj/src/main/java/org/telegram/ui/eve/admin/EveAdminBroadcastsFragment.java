@@ -1140,10 +1140,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 repo.runWithAdminToken(cb, token -> repo.postSuccess(cb, repo.updateAnnouncementChannelName(token, nextName)));
             });
 
-            host.sheet.setOnShowListener(d -> input.onResume());
+            host.sheet.setOnShowListener(d -> host.root.resumeEmojiFields());
             showDialog(host.sheet, d -> {
-                input.onPause();
-                input.onDestroy();
+                host.root.pauseEmojiFields();
+                host.root.destroyEmojiFields();
             });
         } catch (Throwable t) {
             FileLog.e("EveAdminBroadcastsFragment: showEditChannelNameDialog failed", t);
@@ -1472,15 +1472,10 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 }
             });
 
-            host.sheet.setOnShowListener(d -> {
-                titleInput.onResume();
-                msgInput.onResume();
-            });
+            host.sheet.setOnShowListener(d -> host.root.resumeEmojiFields());
             showDialog(host.sheet, d -> {
-                titleInput.onPause();
-                msgInput.onPause();
-                titleInput.onDestroy();
-                msgInput.onDestroy();
+                host.root.pauseEmojiFields();
+                host.root.destroyEmojiFields();
             });
         } catch (Throwable t) {
             FileLog.e("EveAdminBroadcastsFragment: showBroadcastComposer failed", t);

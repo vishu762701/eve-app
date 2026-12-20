@@ -609,7 +609,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (saving) {
             return false;
         }
-        if (nameInput != null && nameInput.isPopupShowing()) {
+        if (fragmentView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout emojiHost =
+                    (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) fragmentView;
+            if (emojiHost.isAnyPopupShowing()) {
+                if (invoked) {
+                    emojiHost.hideAllPopups(true);
+                }
+                return false;
+            }
+        } else if (nameInput != null && nameInput.isPopupShowing()) {
             if (invoked) {
                 nameInput.hidePopup(true);
             }
@@ -715,6 +724,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             if (saving) return;
+                            if (fragmentView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+                                EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout emojiHost =
+                                        (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) fragmentView;
+                                if (emojiHost.isAnyPopupShowing()) {
+                                    emojiHost.hideAllPopups(true);
+                                    return;
+                                }
+                            }
                             if (hasUnsavedChanges()) {
                                 EveAdminUiChrome.showDiscardChangesDialog(
                                         EveAdminExamEditorFragment.this,
@@ -1020,7 +1037,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     @Override
     public void onPause() {
-        if (nameInput != null) nameInput.onPause();
+        if (fragmentView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) fragmentView).pauseEmojiFields();
+        } else if (nameInput != null) {
+            nameInput.onPause();
+        }
         if (avatarPicker != null) avatarPicker.onPause();
         if (fragmentView != null) {
             AndroidUtilities.hideKeyboard(fragmentView);
@@ -1037,7 +1058,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cancelSaveTimeout();
         cancelPendingSuggest();
         dismissAiProgressDialog();
-        if (nameInput != null) nameInput.onDestroy();
+        if (fragmentView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) fragmentView).destroyEmojiFields();
+        } else if (nameInput != null) {
+            nameInput.onDestroy();
+        }
         if (avatarPicker != null) avatarPicker.destroy();
         super.onFragmentDestroy();
     }

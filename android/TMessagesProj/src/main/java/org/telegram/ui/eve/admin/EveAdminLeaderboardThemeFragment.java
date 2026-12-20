@@ -612,11 +612,8 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         final Runnable destroyEmojiFieldOnce = () -> {
             if (!destroyedField[0]) {
                 destroyedField[0] = true;
-                try {
-                    emojiField.hidePopup(false);
-                } catch (Throwable ignored) {
-                }
-                emojiField.onDestroy();
+                host.root.pauseEmojiFields();
+                host.root.destroyEmojiFields();
             }
         };
 
@@ -648,6 +645,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
         actionRow.addView(applyBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
 
         host.formColumn.addView(actionRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        host.sheet.setOnShowListener(d -> host.root.resumeEmojiFields());
         Dialog shown = showDialog(host.sheet, d -> destroyEmojiFieldOnce.run());
         if (shown == null) {
             destroyEmojiFieldOnce.run();

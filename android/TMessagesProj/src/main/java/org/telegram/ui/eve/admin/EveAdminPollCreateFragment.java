@@ -141,9 +141,18 @@ public class EveAdminPollCreateFragment extends BaseFragment {
                     @Override
                     public void onItemClick(int id) {
                         if (id == -1) {
-                            if (isAnyPopupShowing()) {
+                            if (rootEmojiContainer instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+                                EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout emojiHost =
+                                        (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) rootEmojiContainer;
+                                if (emojiHost.isAnyPopupShowing()) {
+                                    emojiHost.hideAllPopups(true);
+                                    return;
+                                }
+                            } else if (isAnyPopupShowing()) {
                                 hideOtherPopups(null);
-                            } else if (hasUnsavedDraft()) {
+                                return;
+                            }
+                            if (hasUnsavedDraft()) {
                                 EveAdminUiChrome.showDiscardChangesDialog(EveAdminPollCreateFragment.this, EveAdminPollCreateFragment.this::finishFragment);
                             } else {
                                 finishFragment();
@@ -273,18 +282,31 @@ public class EveAdminPollCreateFragment extends BaseFragment {
 
     @Override
     public void onPause() {
-        hideOtherPopups(null);
-        if (questionEditEmoji != null) questionEditEmoji.onPause();
-        if (explanationEditEmoji != null) explanationEditEmoji.onPause();
-        for (OptionRow row : optionRows) {
-            if (row.editTextEmoji != null) row.editTextEmoji.onPause();
+        if (rootEmojiContainer instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) rootEmojiContainer).pauseEmojiFields();
+        } else {
+            hideOtherPopups(null);
+            if (questionEditEmoji != null) questionEditEmoji.onPause();
+            if (explanationEditEmoji != null) explanationEditEmoji.onPause();
+            for (OptionRow row : optionRows) {
+                if (row.editTextEmoji != null) row.editTextEmoji.onPause();
+            }
         }
         super.onPause();
     }
 
     @Override
     public boolean onBackPressed(boolean invoked) {
-        if (isAnyPopupShowing()) {
+        if (rootEmojiContainer instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout emojiHost =
+                    (EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) rootEmojiContainer;
+            if (emojiHost.isAnyPopupShowing()) {
+                if (invoked) {
+                    emojiHost.hideAllPopups(true);
+                }
+                return false;
+            }
+        } else if (isAnyPopupShowing()) {
             if (invoked) {
                 hideOtherPopups(null);
             }
@@ -319,6 +341,9 @@ public class EveAdminPollCreateFragment extends BaseFragment {
     }
 
     private boolean isAnyPopupShowing() {
+        if (rootEmojiContainer instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            return ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) rootEmojiContainer).isAnyPopupShowing();
+        }
         if (questionEditEmoji != null && questionEditEmoji.isPopupShowing()) return true;
         if (explanationEditEmoji != null && explanationEditEmoji.isPopupShowing()) return true;
         for (OptionRow row : optionRows) {
@@ -330,10 +355,14 @@ public class EveAdminPollCreateFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
-        if (questionEditEmoji != null) questionEditEmoji.onDestroy();
-        if (explanationEditEmoji != null) explanationEditEmoji.onDestroy();
-        for (OptionRow row : optionRows) {
-            if (row.editTextEmoji != null) row.editTextEmoji.onDestroy();
+        if (rootEmojiContainer instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
+            ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) rootEmojiContainer).destroyEmojiFields();
+        } else {
+            if (questionEditEmoji != null) questionEditEmoji.onDestroy();
+            if (explanationEditEmoji != null) explanationEditEmoji.onDestroy();
+            for (OptionRow row : optionRows) {
+                if (row.editTextEmoji != null) row.editTextEmoji.onDestroy();
+            }
         }
         super.onFragmentDestroy();
     }

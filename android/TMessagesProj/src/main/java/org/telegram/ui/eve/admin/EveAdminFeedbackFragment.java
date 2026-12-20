@@ -429,10 +429,10 @@ public class EveAdminFeedbackFragment extends BaseFragment {
                 runMutation(token -> repo.replyFeedbackMessage(token, msg.id, rText), "Reply sent");
             }
         });
-        host.sheet.setOnShowListener(d -> replyInput.onResume());
+        host.sheet.setOnShowListener(d -> host.root.resumeEmojiFields());
         host.sheet.setOnDismissListener(d -> {
-            replyInput.onPause();
-            replyInput.onDestroy();
+            host.root.pauseEmojiFields();
+            host.root.destroyEmojiFields();
         });
         showDialog(host.sheet);
     }
@@ -484,15 +484,10 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             host.sheet.dismiss();
             runMutation(token -> repo.createFeedbackPost(token, t, b), "Feedback post created");
         });
-        host.sheet.setOnShowListener(d -> {
-            titleInput.onResume();
-            bodyInput.onResume();
-        });
+        host.sheet.setOnShowListener(d -> host.root.resumeEmojiFields());
         host.sheet.setOnDismissListener(d -> {
-            titleInput.onPause();
-            bodyInput.onPause();
-            titleInput.onDestroy();
-            bodyInput.onDestroy();
+            host.root.pauseEmojiFields();
+            host.root.destroyEmojiFields();
         });
         showDialog(host.sheet);
     }

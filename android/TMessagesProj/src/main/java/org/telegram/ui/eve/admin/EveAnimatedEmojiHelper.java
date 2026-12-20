@@ -765,15 +765,152 @@ public final class EveAnimatedEmojiHelper {
      * one field's emoji keyboard closes any sibling field's open emoji panel.
      */
     public static class EmojiHostSizeNotifierFrameLayout extends SizeNotifierFrameLayout {
+        private static final long ZOMBIE_CLEANUP_DELAY_MS = 300L;
         private final List<EditTextEmoji> emojiFields = new ArrayList<>();
         @Nullable
         private EditTextEmoji activePopupField;
         @Nullable
         private View scrollContentTarget;
         private boolean ignoreLayout;
+        private boolean globalFocusListenerAttached;
+        @Nullable
+        private Runnable zombieCleanupRunnable;
+        private final android.view.ViewTreeObserver.OnGlobalFocusChangeListener globalFocusListener =
+                (oldFocus, newFocus) -> {
+                    if (newFocus == null || emojiFields.isEmpty()) {
+                        return;
+                    }
+                    EditTextEmoji openField = findAnyVisiblePopupField();
+                    if (openField == null) {
+                        return;
+                    }
+                    // Preserve EmojiView's built-in emoji search box & the open field's own subtree.
+                    if (isFocusInsideFieldOrEmojiPopup(newFocus, openField)) {
+                        return;
+                    }
+                    // Focus moved to a different input (e.g., Category / Time Limit or another EditText).
+                    hideAllPopups(false);
+                };
 
         public EmojiHostSizeNotifierFrameLayout(@NonNull Context context) {
             super(context);
+        }
+
+        private void attachGlobalFocusListenerIfNeeded() {
+            if (globalFocusListenerAttached || emojiFields.isEmpty()) {
+                return;
+            }
+            try {
+                android.view.ViewTreeObserver vto = getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    vto.addOnGlobalFocusChangeListener(globalFocusListener);
+                    globalFocusListenerAttached = true;
+                }
+            } catch (Throwable ignored) {
+                // Safe guard in detached views or unit tests.
+            }
+        }
+
+        private void detachGlobalFocusListener() {
+            if (!globalFocusListenerAttached) {
+                return;
+            }
+            globalFocusListenerAttached = false;
+            try {
+                android.view.ViewTreeObserver vto = getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    vto.removeOnGlobalFocusChangeListener(globalFocusListener);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private void scheduleZombieCleanup() {
+            if (zombieCleanupRunnable != null) {
+                return;
+            }
+            zombieCleanupRunnable = () -> {
+                zombieCleanupRunnable = null;
+                boolean cleaned = false;
+                ignoreLayout = true;
+                for (int i = 0; i < emojiFields.size(); i++) {
+                    EditTextEmoji f = emojiFields.get(i);
+                    if (f != null && !f.isPopupShowing() && !f.isAnimatePopupClosing() && isEmojiViewVisible(f)) {
+                        try {
+                            f.hideEmojiView();
+                        } catch (Throwable ignored) {
+                        }
+                        cleaned = true;
+                    }
+                }
+                ignoreLayout = false;
+                if (cleaned) {
+                    if (activePopupField != null && !activePopupField.isPopupShowing()) {
+                        activePopupField = null;
+                    }
+                    requestLayout();
+                }
+            };
+            postDelayed(zombieCleanupRunnable, ZOMBIE_CLEANUP_DELAY_MS);
+        }
+
+        private void cancelZombieCleanup() {
+            if (zombieCleanupRunnable != null) {
+                removeCallbacks(zombieCleanupRunnable);
+                zombieCleanupRunnable = null;
+            }
+        }
+
+        private static boolean isEmojiViewVisible(@Nullable EditTextEmoji f) {
+            if (f == null) {
+                return false;
+            }
+            View ev = f.getEmojiView();
+            return ev != null && ev.getVisibility() == View.VISIBLE;
+        }
+
+        private static boolean isFieldPopupVisible(@Nullable EditTextEmoji f) {
+            return f != null && (f.isPopupShowing() || isEmojiViewVisible(f));
+        }
+
+        @Nullable
+        private EditTextEmoji findAnyVisiblePopupField() {
+            if (activePopupField != null && isFieldPopupVisible(activePopupField)) {
+                return activePopupField;
+            }
+            for (int i = 0; i < emojiFields.size(); i++) {
+                EditTextEmoji f = emojiFields.get(i);
+                if (isFieldPopupVisible(f)) {
+                    return f;
+                }
+            }
+            return null;
+        }
+
+        private static boolean isViewInside(@Nullable View target, @Nullable View container) {
+            if (target == null || container == null) {
+                return false;
+            }
+            View cur = target;
+            while (cur != null) {
+                if (cur == container) {
+                    return true;
+                }
+                android.view.ViewParent parent = cur.getParent();
+                cur = parent instanceof View ? (View) parent : null;
+            }
+            return false;
+        }
+
+        private static boolean isFocusInsideFieldOrEmojiPopup(@Nullable View focus, @NonNull EditTextEmoji field) {
+            if (focus == null) {
+                return false;
+            }
+            if (isViewInside(focus, field) || isViewInside(focus, field.getEditText())) {
+                return true;
+            }
+            View emojiView = field.getEmojiView();
+            return emojiView != null && isViewInside(focus, emojiView);
         }
 
         public void registerEditTextEmoji(@Nullable EditTextEmoji field) {
@@ -783,6 +920,7 @@ public final class EveAnimatedEmojiHelper {
             if (!emojiFields.contains(field)) {
                 emojiFields.add(field);
             }
+            attachGlobalFocusListenerIfNeeded();
             if (field.getEditText() != null) {
                 field.getEditText().setOnFocusChangeListener((v, hasFocus) -> {
                     if (hasFocus && activePopupField != null && activePopupField != field) {
@@ -796,10 +934,36 @@ public final class EveAnimatedEmojiHelper {
             this.scrollContentTarget = target;
         }
 
+        public void resumeEmojiFields() {
+            for (int i = 0; i < emojiFields.size(); i++) {
+                EditTextEmoji f = emojiFields.get(i);
+                if (f != null) {
+                    try {
+                        f.onResume();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            attachGlobalFocusListenerIfNeeded();
+        }
+
+        public void pauseEmojiFields() {
+            hideAllPopups(false);
+            for (int i = 0; i < emojiFields.size(); i++) {
+                EditTextEmoji f = emojiFields.get(i);
+                if (f != null) {
+                    try {
+                        f.onPause();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+
         public boolean isAnyPopupShowing() {
             for (int i = 0; i < emojiFields.size(); i++) {
                 EditTextEmoji f = emojiFields.get(i);
-                if (f != null && f.isPopupShowing()) {
+                if (isFieldPopupVisible(f)) {
                     return true;
                 }
             }
@@ -807,10 +971,16 @@ public final class EveAnimatedEmojiHelper {
         }
 
         public void hideAllPopups(boolean byBackButton) {
+            cancelZombieCleanup();
             for (int i = 0; i < emojiFields.size(); i++) {
                 EditTextEmoji f = emojiFields.get(i);
-                if (f != null && f.isPopupShowing()) {
+                if (f == null) {
+                    continue;
+                }
+                if (f.isPopupShowing()) {
                     f.hidePopup(byBackButton);
+                } else if (isEmojiViewVisible(f) && !f.isAnimatePopupClosing()) {
+                    f.hideEmojiView();
                 }
             }
             activePopupField = null;
@@ -825,6 +995,16 @@ public final class EveAnimatedEmojiHelper {
                 }
             }
             return max;
+        }
+
+        private boolean isPopupChildActivelyShowing(@NonNull View child) {
+            for (int i = 0; i < emojiFields.size(); i++) {
+                EditTextEmoji f = emojiFields.get(i);
+                if (f != null && (f.getEmojiView() == child || f.isPopupView(child))) {
+                    return f.isPopupShowing() || f.isAnimatePopupClosing();
+                }
+            }
+            return false;
         }
 
         protected boolean isActionBarChild(@NonNull View child) {
@@ -847,9 +1027,13 @@ public final class EveAnimatedEmojiHelper {
         private void hideOtherPopups(@Nullable EditTextEmoji keep) {
             for (int i = 0; i < emojiFields.size(); i++) {
                 EditTextEmoji f = emojiFields.get(i);
-                if (f != null && f != keep && f.isPopupShowing()) {
-                    f.hidePopup(false);
-                    f.hideEmojiView();
+                if (f != null && f != keep && isFieldPopupVisible(f)) {
+                    if (f.isPopupShowing()) {
+                        f.hidePopup(false);
+                    }
+                    if (!f.isAnimatePopupClosing()) {
+                        f.hideEmojiView();
+                    }
                 }
             }
         }
@@ -910,6 +1094,7 @@ public final class EveAnimatedEmojiHelper {
 
             int keyboardSize = safeMeasureKeyboardHeight();
             if (keyboardSize > AndroidUtilities.dp(20)) {
+                cancelZombieCleanup();
                 ignoreLayout = true;
                 for (int i = 0; i < emojiFields.size(); i++) {
                     EditTextEmoji f = emojiFields.get(i);
@@ -921,6 +1106,25 @@ public final class EveAnimatedEmojiHelper {
                 ignoreLayout = false;
             } else {
                 reconcileExclusivePopups();
+                // Pack 10D: Clean up zombie EmojiView instances (VISIBLE while isPopupShowing() == false).
+                boolean needsDeferredCleanup = false;
+                ignoreLayout = true;
+                for (int i = 0; i < emojiFields.size(); i++) {
+                    EditTextEmoji f = emojiFields.get(i);
+                    if (f != null && !f.isPopupShowing() && !f.isAnimatePopupClosing() && isEmojiViewVisible(f)) {
+                        if (f.isWaitingForKeyboardOpen()) {
+                            needsDeferredCleanup = true;
+                        } else {
+                            f.hideEmojiView();
+                        }
+                    }
+                }
+                ignoreLayout = false;
+                if (needsDeferredCleanup) {
+                    scheduleZombieCleanup();
+                } else {
+                    cancelZombieCleanup();
+                }
             }
 
             int activePadding = (keyboardSize <= AndroidUtilities.dp(20)
@@ -1040,7 +1244,11 @@ public final class EveAnimatedEmojiHelper {
 
                 if (isPopupChild(child)) {
                     childLeft = 0;
-                    if (AndroidUtilities.isTablet()) {
+                    boolean activelyShowing = isPopupChildActivelyShowing(child) || paddingBottom > 0;
+                    if (!activelyShowing) {
+                        // Pack 10D: Never lay out a non-showing / zombie EmojiView on-screen.
+                        childTop = getMeasuredHeight();
+                    } else if (AndroidUtilities.isTablet()) {
                         childTop = getMeasuredHeight() - child.getMeasuredHeight();
                     } else {
                         childTop = getMeasuredHeight() + Math.max(0, keyboardSize) - child.getMeasuredHeight();
@@ -1064,12 +1272,22 @@ public final class EveAnimatedEmojiHelper {
         }
 
         @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            attachGlobalFocusListenerIfNeeded();
+        }
+
+        @Override
         protected void onDetachedFromWindow() {
+            cancelZombieCleanup();
+            detachGlobalFocusListener();
             hideAllPopups(false);
             super.onDetachedFromWindow();
         }
 
         public void destroyEmojiFields() {
+            cancelZombieCleanup();
+            detachGlobalFocusListener();
             hideAllPopups(false);
             for (int i = 0; i < emojiFields.size(); i++) {
                 EditTextEmoji f = emojiFields.get(i);
@@ -1113,6 +1331,14 @@ public final class EveAnimatedEmojiHelper {
                         return;
                     }
                     super.onBackPressed();
+                }
+
+                @Override
+                public void dismiss() {
+                    if (root != null) {
+                        root.hideAllPopups(false);
+                    }
+                    super.dismiss();
                 }
             };
             sheet.setApplyTopPadding(false);
