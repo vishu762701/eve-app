@@ -25401,7 +25401,8 @@
       "upstream_path": null,
       "upstream_sha256": null,
       "mode": "NEW",
-      "eve_sha256": "e5d7e81f779db401fc8106b1055e36ce59513c41ec0184be1fd68c6c04e572bb"
+      "eve_sha256": "e5d7e81f779db401fc8106b1055e36ce59513c41ec0184be1fd68c6c04e572bb",
+      "reason": "EVE-authored in-app PDF viewer (PdfRenderer + private cache + explicit Download)"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveLeaderboardFragment.java",
