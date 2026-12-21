@@ -17,6 +17,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.MediaDataController;
@@ -31,9 +32,12 @@ import org.telegram.ui.Components.VectorAvatarThumbDrawable;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.WeakHashMap;
@@ -47,6 +51,7 @@ import java.util.function.BooleanSupplier;
  */
 public final class EveAdminAvatarChrome {
 
+    private static final String DISK_AVATAR_CACHE_DIR = "eve_avatar_thumbs";
     private static final LruCache<String, Bitmap> AVATAR_CACHE = new LruCache<>(64);
     private static final ExecutorService AVATAR_EXECUTOR = Executors.newFixedThreadPool(2);
     private static final WeakHashMap<BackupImageView, View.OnAttachStateChangeListener> EXAM_AVATAR_ATTACH_LISTENERS =
@@ -663,8 +668,20 @@ public final class EveAdminAvatarChrome {
         avatarView.setTag(tag);
 
         if (hasLoadableUrl) {
+            boolean isHttp = resolvedUrl.toLowerCase(Locale.US).startsWith("http://")
+                    || resolvedUrl.toLowerCase(Locale.US).startsWith("https://");
+            if (isHttp) {
+                Bitmap memOrDisk = getCachedOrDiskBitmap(resolvedUrl);
+                if (memOrDisk != null) {
+                    avatarView.setImageBitmap(memOrDisk);
+                    return;
+                }
+            }
             installAvatarFallbackDelegate(avatarView.getImageReceiver(), avatarDrawable, () -> Objects.equals(avatarView.getTag(), tag));
             avatarView.setImage(ImageLocation.getForPath(resolvedUrl), "100_100", avatarDrawable, null);
+            if (isHttp) {
+                AVATAR_EXECUTOR.execute(() -> fetchBitmap(resolvedUrl));
+            }
         } else {
             avatarView.setImageDrawable(avatarDrawable);
         }
@@ -685,20 +702,21 @@ public final class EveAdminAvatarChrome {
         long colorSeed = effectiveSeed.hashCode();
         avatarDrawable.setInfo(colorSeed, first, last);
         avatarView.setRoundRadius(dp(sizeDp / 2f));
-        avatarView.setImageDrawable(avatarDrawable);
 
         String url = photoUrl != null ? photoUrl.trim() : "";
         String tag = effectiveSeed + "|" + url;
         avatarView.setTag(tag);
 
         if (!(url.startsWith("https://") || url.startsWith("http://"))) {
+            avatarView.setImageDrawable(avatarDrawable);
             return;
         }
-        Bitmap cached = AVATAR_CACHE.get(url);
-        if (cached != null && !cached.isRecycled()) {
+        Bitmap cached = getCachedOrDiskBitmap(url);
+        if (cached != null) {
             avatarView.setImageBitmap(cached);
             return;
         }
+        avatarView.setImageDrawable(avatarDrawable);
         AVATAR_EXECUTOR.execute(() -> {
             Bitmap loaded = fetchBitmap(url);
             if (loaded != null && !isBlankWhiteBitmap(loaded)) {
@@ -713,7 +731,88 @@ public final class EveAdminAvatarChrome {
     }
 
     @Nullable
+    static File getDiskAvatarCacheFile(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            return null;
+        }
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null || ctx.getCacheDir() == null) {
+            return null;
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(rawUrl.trim().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
+            }
+            File dir = new File(ctx.getCacheDir(), DISK_AVATAR_CACHE_DIR);
+            return new File(dir, hex + ".png");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Bitmap getCachedOrDiskBitmap(@NonNull String url) {
+        Bitmap mem = AVATAR_CACHE.get(url);
+        if (mem != null && !mem.isRecycled()) {
+            return mem;
+        }
+        return loadDiskCachedAvatar(url);
+    }
+
+    @Nullable
+    private static Bitmap loadDiskCachedAvatar(@NonNull String rawUrl) {
+        File file = getDiskAvatarCacheFile(rawUrl);
+        if (file == null || !file.isFile() || file.length() <= 0L) {
+            return null;
+        }
+        try {
+            Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
+            if (bmp != null && !isBlankWhiteBitmap(bmp)) {
+                AVATAR_CACHE.put(rawUrl, bmp);
+                return bmp;
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveAdminAvatarChrome", "loadDiskCachedAvatar decode failed", t);
+        }
+        return null;
+    }
+
+    private static void saveDiskCachedAvatar(@NonNull String rawUrl, @NonNull Bitmap bmp) {
+        File target = getDiskAvatarCacheFile(rawUrl);
+        if (target == null || bmp.isRecycled()) {
+            return;
+        }
+        File dir = target.getParentFile();
+        if (dir != null && !dir.exists()) {
+            dir.mkdirs();
+        }
+        File tmp = new File(dir, target.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            if (bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                fos.flush();
+                if (!tmp.renameTo(target) && target.exists()) {
+                    tmp.delete();
+                }
+            } else if (tmp.exists()) {
+                tmp.delete();
+            }
+        } catch (Throwable t) {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
+    @Nullable
     private static Bitmap fetchBitmap(String rawUrl) {
+        Bitmap disk = loadDiskCachedAvatar(rawUrl);
+        if (disk != null) {
+            return disk;
+        }
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(rawUrl).openConnection();
@@ -722,7 +821,12 @@ public final class EveAdminAvatarChrome {
             conn.setInstanceFollowRedirects(true);
             if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
                 try (InputStream is = conn.getInputStream()) {
-                    return BitmapFactory.decodeStream(is);
+                    Bitmap decoded = BitmapFactory.decodeStream(is);
+                    if (decoded != null && !isBlankWhiteBitmap(decoded)) {
+                        AVATAR_CACHE.put(rawUrl, decoded);
+                        saveDiskCachedAvatar(rawUrl, decoded);
+                    }
+                    return decoded;
                 }
             }
         } catch (Throwable t) {

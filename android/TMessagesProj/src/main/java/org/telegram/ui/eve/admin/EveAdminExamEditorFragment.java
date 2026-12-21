@@ -347,6 +347,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     // Pack 10A: Pre-create official syllabus PDF auto-staging & instant auto-swap
     private int stagedPdfSeq = 0;
     private boolean stagingSyllabusBusy = false;
+    private String stagedInFlightKey = "";
     private String stagedSyllabusUrl = "";
     private String stagedSyllabusFileName = "";
     private String stagedOfficialSyllabusUrl = "";
@@ -2388,18 +2389,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         // Show immediate dismissible banner while fetching complete official pattern / bundle details
         showAiFillBanner(item.conductingBoard, item.isVerified, null, item.advisoryFifthOptionSuggested);
-        if (mode == MODE_CREATE_EXAM && (!item.officialWebsiteUrl.isEmpty() || !item.sourceUrls.isEmpty())) {
-            List<String> srcList = new ArrayList<>();
-            if (!item.officialWebsiteUrl.isEmpty()) srcList.add(item.officialWebsiteUrl);
-            if (item.sourceUrls != null) srcList.addAll(item.sourceUrls);
-            startStageOfficialSyllabusPdf(
-                    "",
-                    item.officialWebsiteUrl,
-                    EveAdminExamEditorHelper.suggestShortDisplayName(item.officialName),
-                    srcList,
-                    item.officialName,
-                    null);
-        }
         runAiExamLookupDirect(item);
     }
 
@@ -2567,6 +2556,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void discardStagedSyllabusPdf(boolean clearNote) {
         stagedPdfSeq++;
         stagingSyllabusBusy = false;
+        stagedInFlightKey = "";
         stagedSyllabusUrl = "";
         stagedSyllabusFileName = "";
         stagedOfficialSyllabusUrl = "";
@@ -2611,11 +2601,24 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!webUrl.isEmpty() && !candidateUrls.contains(webUrl)) candidateUrls.add(webUrl);
         if (candidateUrls.isEmpty() && preFetchedPdfBytes == null) return;
 
+        final String effectiveExamName = !TextUtils.isEmpty(examName) ? examName.trim() : preferredLabel.trim();
+        final String primaryTargetUrl = !sylUrl.isEmpty() ? sylUrl : (!candidateUrls.isEmpty() ? candidateUrls.get(0) : "");
+        final String requestKey = (effectiveExamName.toLowerCase(Locale.US) + "|" + primaryTargetUrl).trim();
+        if (stagingSyllabusBusy
+                && (( !requestKey.isEmpty() && requestKey.equals(stagedInFlightKey))
+                        || (!primaryTargetUrl.isEmpty() && primaryTargetUrl.equals(stagedOfficialSyllabusUrl)))) {
+            return;
+        }
+        if (!stagedSyllabusUrl.isEmpty() && !requestKey.isEmpty() && requestKey.equals(stagedInFlightKey)) {
+            return;
+        }
+
         final int seq = ++stagedPdfSeq;
         stagingSyllabusBusy = true;
+        stagedInFlightKey = requestKey;
         stagedSyllabusUrl = "";
         stagedSyllabusFileName = "";
-        stagedOfficialSyllabusUrl = !sylUrl.isEmpty() ? sylUrl : (!candidateUrls.isEmpty() ? candidateUrls.get(0) : "");
+        stagedOfficialSyllabusUrl = primaryTargetUrl;
         stagedSyllabusSizeBytes = 0L;
         stagedSyllabusSha256 = "";
         stagedSourceUrls.clear();
@@ -2625,7 +2628,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         expandSyllabus = true;
         updateStagedPdfBarUi();
 
-        final String effectiveExamName = !TextUtils.isEmpty(examName) ? examName.trim() : preferredLabel.trim();
         final String safeFileName = EvePdfHelper.buildReadableExamSyllabusFileName(effectiveExamName);
         final String preFetchedB64 = preFetchedPdfBytes != null && EvePdfHelper.hasPdfMagicBytes(preFetchedPdfBytes)
                 ? Base64.encodeToString(preFetchedPdfBytes, Base64.NO_WRAP)
@@ -2659,6 +2661,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             return;
                         }
                         stagingSyllabusBusy = false;
+                        stagedInFlightKey = "";
                         stagedSyllabusStatusNote = (result != null && !result.reason.isEmpty())
                                 ? result.reason
                                 : "Official syllabus PDF not directly reachable (you can upload manually later).";
@@ -2674,6 +2677,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             return;
                         }
                         stagingSyllabusBusy = false;
+                        stagedInFlightKey = "";
                         stagedSyllabusStatusNote = "Could not auto-stage PDF (exam creation still works).";
                         updateStagedPdfBarUi();
                     }
@@ -2708,6 +2712,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 if (destroyed || seq != stagedPdfSeq) return;
                 if (fetched == null || !EvePdfHelper.hasPdfMagicBytes(fetched.bytes)) {
                     stagingSyllabusBusy = false;
+                    stagedInFlightKey = "";
                     stagedSyllabusStatusNote = "Official portal unreachable from server & device (you can upload PDF manually).";
                     updateStagedPdfBarUi();
                     return;
@@ -2735,6 +2740,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                         syllabusUrlInput.setText(stagedOfficialSyllabusUrl);
                                     }
                                 } else {
+                                    stagedInFlightKey = "";
                                     stagedSyllabusStatusNote = (result != null && !result.reason.isEmpty())
                                             ? result.reason
                                             : "Official PDF fetched on device, but vault staging failed.";
@@ -2747,6 +2753,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             public void onError(String message, int httpStatus) {
                                 if (destroyed || seq != stagedPdfSeq) return;
                                 stagingSyllabusBusy = false;
+                                stagedInFlightKey = "";
                                 stagedSyllabusStatusNote = "Could not stage device-fetched PDF (exam creation still works).";
                                 updateStagedPdfBarUi();
                             }

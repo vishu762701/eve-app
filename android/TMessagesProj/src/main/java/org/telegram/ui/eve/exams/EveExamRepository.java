@@ -385,6 +385,7 @@ public final class EveExamRepository {
     }
 
     public void invalidateMemoryCachesOnAdminMutation(boolean configMutated) {
+        lastSuccessLoadMs = 0L;
         if (configMutated) {
             parsedMemoryCache.remove("app_config");
             cachedAppConfig = null;
@@ -403,7 +404,6 @@ public final class EveExamRepository {
                     parsedMemoryCache.remove(key);
                 }
             }
-            lastSuccessLoadMs = 0L;
             try {
                 storage().clearSyncVersion();
             } catch (Throwable t) {
@@ -755,8 +755,15 @@ public final class EveExamRepository {
                         EveExamModels.LoadState state = parsed.isEmpty()
                                 ? EveExamModels.LoadState.EMPTY
                                 : EveExamModels.LoadState.LOADED;
+                        EveExamModels.ExamCatalogResult prev = currentResult;
+                        boolean sameLoadedCatalog = prev != null
+                                && prev.state == EveExamModels.LoadState.LOADED
+                                && state == EveExamModels.LoadState.LOADED
+                                && EveExamDialogsMapper.hasSameExamAvatarsAndOrder(prev.exams, parsed);
                         completeCatalogLoading();
-                        publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+                        if (!sameLoadedCatalog) {
+                            publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
+                        }
                         return;
                     }
 

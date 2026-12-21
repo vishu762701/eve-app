@@ -783,4 +783,110 @@ public class EveStartupOptimizationTest {
             if (tempDb.exists()) tempDb.delete();
         }
     }
+
+    @Test
+    public void unchangedSyncSkipsRedundantRebindAndMutationResetsThrottle() throws Exception {
+        File tempDb = new File(appContext.getCacheDir(), "eve_unchanged_sync_test_" + System.nanoTime() + ".db");
+        if (tempDb.exists()) tempDb.delete();
+        EveStorage testStorage = EveStorage.createIsolatedForTest(0, tempDb);
+        try {
+            JSONArray examsArr = new JSONArray().put(new JSONObject()
+                    .put("id", "ex-sync-keep")
+                    .put("examName", "RAS")
+                    .put("category", "State PSC")
+                    .put("timeLimitMinutes", 180)
+                    .put("questionCount", 150)
+                    .put("publishMode", "live")
+                    .put("avatarUrl", "https://cdn.eve.app/avatars/ras.png")
+                    .put("avatarColor", 2));
+            testStorage.applySyncSnapshot("v1:unchanged", examsArr, new JSONArray(), new JSONArray(), new JSONArray(), new JSONArray());
+
+            AtomicInteger syncCalls = new AtomicInteger(0);
+            EveExamRepository.BackendGateway unchangedGateway = new EveExamRepository.BackendGateway() {
+                @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }
+                @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
+                @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) {
+                    syncCalls.incrementAndGet();
+                    try {
+                        return new JSONObject().put("unchanged", true).put("version", "v1:unchanged");
+                    } catch (org.json.JSONException e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            };
+
+            EveExamRepository repo = new EveExamRepository(
+                    new EveBackendClient(), unchangedGateway, false, cb -> cb.onComplete("jwt-test", ""), testStorage);
+            repo.ensureCatalogHydratedSync();
+            assertEquals(EveExamModels.LoadState.LOADED, repo.getCurrentResult().state);
+
+            AtomicInteger listenerFires = new AtomicInteger(0);
+            repo.addListener(res -> listenerFires.incrementAndGet());
+
+            // Force sync returning unchanged: true must NOT re-publish identical LOADED catalog
+            repo.loadExams(true);
+            long deadline = System.currentTimeMillis() + 3_000L;
+            while (syncCalls.get() == 0 && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, syncCalls.get());
+            assertEquals("unchanged: true with matching LOADED catalog must skip publishResult rebind", 0, listenerFires.get());
+
+            Field lastLoadField = EveExamRepository.class.getDeclaredField("lastSuccessLoadMs");
+            lastLoadField.setAccessible(true);
+            assertTrue("lastSuccessLoadMs must be updated on unchanged sync", ((Long) lastLoadField.get(repo)) > 0L);
+
+            // Admin mutation invalidation (both configMutated=true and false) must reset 30s throttle immediately
+            repo.invalidateMemoryCachesOnAdminMutation(true);
+            assertEquals(0L, ((Long) lastLoadField.get(repo)).longValue());
+
+            repo.loadExams(false);
+            long deadline2 = System.currentTimeMillis() + 3_000L;
+            while (syncCalls.get() < 2 && System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Non-forced loadExams(false) after mutation must bypass 30s throttle", 2, syncCalls.get());
+        } finally {
+            testStorage.close();
+            if (tempDb.exists()) tempDb.delete();
+        }
+    }
+
+    @Test
+    public void avatarDiskCache_persistsPngUnderEveAvatarThumbsForColdLaunch() throws Exception {
+        String testUrl = "https://cdn.eve.app/avatars/cold_test_" + System.nanoTime() + ".png";
+        java.lang.reflect.Method cacheFileM = org.telegram.ui.eve.admin.EveAdminAvatarChrome.class
+                .getDeclaredMethod("getDiskAvatarCacheFile", String.class);
+        cacheFileM.setAccessible(true);
+        File diskFile = (File) cacheFileM.invoke(null, testUrl);
+        assertNotNull(diskFile);
+        assertTrue(diskFile.getAbsolutePath().contains("eve_avatar_thumbs"));
+        if (diskFile.exists()) {
+            diskFile.delete();
+        }
+        try {
+            android.graphics.Bitmap sample = android.graphics.Bitmap.createBitmap(
+                    16, 16, android.graphics.Bitmap.Config.ARGB_8888);
+            sample.eraseColor(android.graphics.Color.BLUE);
+            java.lang.reflect.Method saveM = org.telegram.ui.eve.admin.EveAdminAvatarChrome.class
+                    .getDeclaredMethod("saveDiskCachedAvatar", String.class, android.graphics.Bitmap.class);
+            saveM.setAccessible(true);
+            saveM.invoke(null, testUrl, sample);
+            assertTrue("Disk cache PNG must exist after save", diskFile.isFile() && diskFile.length() > 0L);
+
+            java.lang.reflect.Method loadM = org.telegram.ui.eve.admin.EveAdminAvatarChrome.class
+                    .getDeclaredMethod("loadDiskCachedAvatar", String.class);
+            loadM.setAccessible(true);
+            android.graphics.Bitmap loaded = (android.graphics.Bitmap) loadM.invoke(null, testUrl);
+            assertNotNull("Disk cache PNG must decode cleanly on cold launch", loaded);
+        } finally {
+            if (diskFile.exists()) {
+                diskFile.delete();
+            }
+        }
+    }
 }
