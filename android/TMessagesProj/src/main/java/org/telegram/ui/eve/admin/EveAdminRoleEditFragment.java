@@ -883,7 +883,8 @@ public class EveAdminRoleEditFragment extends BaseFragment {
     }
 
     private void showExpiryPickerMenu(View anchor) {
-        org.telegram.ui.Components.ItemOptions opts = org.telegram.ui.Components.ItemOptions.makeOptions(this, anchor);
+        org.telegram.ui.Components.ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                org.telegram.ui.Components.ItemOptions.makeOptions(this, anchor), listView, anchor, getResourceProvider());
         opts.add(R.drawable.msg_block, "Never Expires", () -> {
             draftExpiresAt = 0L;
             updateList();

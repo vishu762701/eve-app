@@ -822,7 +822,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 || !TextUtils.isEmpty(chAvatarEmoji));
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec =
                 EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(chAvatarEmoji);
-        ItemOptions opts = ItemOptions.makeOptions(this, view);
+        ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
         opts.add(R.drawable.msg_edit, "Edit Channel Name", this::showEditChannelNameDialog);
         opts.add(R.drawable.msg_photos, "Change Channel DP / Sticker", () -> {
             if (channelAvatarPicker != null) {
@@ -869,7 +870,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             EveAdminModels.PollItem p = filteredPolls.get(item.id - BASE_QUIZ_ID);
             EvePollModel poll = EvePollModel.fromAdminItem(p);
             String plainExp = EveAnimatedEmojiHelper.stripMarkupToPlainText(poll.explanation);
-            ItemOptions opts = ItemOptions.makeOptions(this, view);
+            ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                    ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
             opts.add(R.drawable.msg_stats, "View Results", () -> showQuizResultsDialog(poll));
             if (poll.isQuiz && plainExp.length() > 180) {
                 boolean expanded = expandedQuizIds.contains(poll.id);
@@ -897,7 +899,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                 showEditScheduledBroadcastDialog(b);
             } else if (view != null) {
                 boolean activePinned = b.isPinned && (b.pinnedUntil <= 0L || b.pinnedUntil > System.currentTimeMillis());
-                ItemOptions opts = ItemOptions.makeOptions(this, view);
+                ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                        ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
                 opts.add(R.drawable.msg_openin, "View Details", () -> showBroadcastDetail(b));
                 opts.add(R.drawable.msg_pin, activePinned ? "Unpin / Change Expiry" : "Pin to Top...", () -> showPinExpirySheet(b, activePinned));
                 opts.add(R.drawable.msg_delete, "Delete Announcement", true, () -> confirmDeleteBroadcast(b));
@@ -918,7 +921,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             updateList();
             return true;
         }
-        ItemOptions options = ItemOptions.makeOptions(this, view);
+        ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
         options.add(R.drawable.msg_select, "Select Multiple", () -> {
             EveAdminUiChrome.toggleMultiSelection(simpleActionBar, selectedIds, b.id);
             updateList();

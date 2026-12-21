@@ -512,7 +512,8 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             List<EveAdminModels.CrashSignatureItem> visible = getFilteredCrashes();
             if (idx < 0 || idx >= visible.size()) return false;
             EveAdminModels.CrashSignatureItem crash = visible.get(idx);
-            ItemOptions options = ItemOptions.makeOptions(this, view);
+            ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                    ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
             options.add(R.drawable.msg_openin, "Open Details", () -> openCrashDetail(crash));
             options.add(R.drawable.msg_copy, "Copy Summary", () -> {
                 AndroidUtilities.addToClipboard(crash.exceptionClass + " @ " + crash.topFrame + "\n" + crash.sanitizedMessage);

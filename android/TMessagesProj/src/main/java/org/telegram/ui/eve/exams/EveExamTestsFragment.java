@@ -1650,7 +1650,8 @@ public class EveExamTestsFragment extends BaseFragment {
         final EveExamModels.GeneratedTestSummary target = selected;
         final String targetAttemptKey = exam != null ? EveExamModels.buildAttemptKey(exam.id, target.id) : target.id;
         final boolean isDownloaded = EveExamRepository.getInstance().hasOfflineTest(targetAttemptKey);
-        ItemOptions options = ItemOptions.makeOptions(this, view);
+        ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
         options.add(
                 isDownloaded ? R.drawable.msg_delete : R.drawable.msg_download,
                 isDownloaded ? "Remove Offline Copy" : "Download for Offline",

@@ -357,7 +357,8 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             int pIdx = item.id - BASE_POST_ID;
             if (pIdx >= 0 && pIdx < filteredPosts.size()) {
                 EveAdminModels.FeedbackPostItem post = filteredPosts.get(pIdx);
-                ItemOptions options = ItemOptions.makeOptions(this, view);
+                ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                        ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
                 options.add(R.drawable.msg_openin, "View Post", () -> showPostDetailDialog(post));
                 options.add(R.drawable.msg_delete, "Delete Post", true, () ->
                         runMutation(token -> repo.deleteFeedbackPost(token, post.id), "Post deleted"));
@@ -368,7 +369,8 @@ public class EveAdminFeedbackFragment extends BaseFragment {
             int mIdx = item.id - BASE_MSG_ID;
             if (mIdx >= 0 && mIdx < filteredMessages.size()) {
                 EveAdminModels.FeedbackMessageItem msg = filteredMessages.get(mIdx);
-                ItemOptions options = ItemOptions.makeOptions(this, view);
+                ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                        ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
                 options.add(R.drawable.msg_edit, "Reply / Inspect", () -> showMessageDetailDialog(msg));
                 if (!msg.read) {
                     options.add(R.drawable.ic_ab_done, "Mark Read", () ->

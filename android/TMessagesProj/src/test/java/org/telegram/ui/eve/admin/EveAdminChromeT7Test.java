@@ -1323,4 +1323,12 @@ public class EveAdminChromeT7Test {
             bannersFrag.onFragmentDestroy();
         }
     }
+
+    @Test
+    public void r4RoundedPopupScrim_resolvesRoundedDrawable() {
+        Context context = ApplicationProvider.getApplicationContext();
+        android.view.View anchor = new android.view.View(context);
+        android.graphics.drawable.Drawable scrim = EveAdminUiChrome.resolvePopupScrimBackground(null, anchor, null);
+        assertNotNull("Rounded scrim fallback drawable must not be null", scrim);
+    }
 }

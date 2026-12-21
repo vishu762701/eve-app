@@ -923,7 +923,8 @@ public class EveAdminExamsFragment extends BaseFragment {
             return true;
         }
         boolean allowManageExams = canManageExams();
-        ItemOptions options = ItemOptions.makeOptions(this, view, allowManageExams);
+        ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, view, allowManageExams), listView, view, getResourceProvider());
         if (allowManageExams) {
             options.add(R.drawable.msg_edit, "Edit", () ->
                     EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));

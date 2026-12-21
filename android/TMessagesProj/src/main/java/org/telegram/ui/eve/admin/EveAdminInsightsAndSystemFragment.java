@@ -548,7 +548,8 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             boolean preferQuestions,
             @Nullable View anchor) {
         if (anchor != null) {
-            ItemOptions opts = ItemOptions.makeOptions(this, anchor);
+            ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                    ItemOptions.makeOptions(this, anchor), listView, anchor, getResourceProvider());
             opts.add(R.drawable.msg_folders, "Open Exam Detail & Syllabus", () ->
                     EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, tests, this::loadLiveHealth)));
             opts.add(R.drawable.msg_edit, "Open Question Bank", () ->

@@ -416,7 +416,8 @@ public class EveAdminRolesFragment extends BaseFragment {
             return false;
         }
         EveAdminModels.AdminMemberItem member = (EveAdminModels.AdminMemberItem) item.object;
-        ItemOptions options = ItemOptions.makeOptions(this, view);
+        ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
         options.add(R.drawable.msg_edit, member.isOwner ? "Inspect Owner Permissions" : "Edit Role & Permissions", () ->
                 EveAdminUiChrome.safePresentFragment(this, new EveAdminRoleEditFragment(member, this::reload)));
         if (!member.isOwner) {

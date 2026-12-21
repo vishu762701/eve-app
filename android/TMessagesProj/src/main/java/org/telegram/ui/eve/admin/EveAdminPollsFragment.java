@@ -331,7 +331,8 @@ public class EveAdminPollsFragment extends BaseFragment {
             return;
         }
         EvePollModel poll = EvePollModel.fromAdminItem(filteredPolls.get(idx));
-        ItemOptions options = ItemOptions.makeOptions(this, view);
+        ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
         options.add(R.drawable.msg_stats, "View Results", () -> showPollResultsDialog(poll));
         options.add(
                 poll.active ? R.drawable.msg_block : R.drawable.msg_text_check,

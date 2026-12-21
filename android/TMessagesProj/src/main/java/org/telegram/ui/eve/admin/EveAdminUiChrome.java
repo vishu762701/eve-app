@@ -70,6 +70,7 @@ import org.telegram.ui.Components.CircularProgressDrawable;
 import org.telegram.ui.Components.CrossfadeDrawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.FlickerLoadingView;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SizeNotifierFrameLayout;
@@ -297,6 +298,34 @@ public final class EveAdminUiChrome {
         public int getEffectiveListTopPadPx() {
             return baseListTopPadPx + barCompensationPx;
         }
+    }
+
+    @NonNull
+    public static Drawable resolvePopupScrimBackground(
+            @Nullable RecyclerListView fallbackListView,
+            @Nullable View anchor,
+            @Nullable Theme.ResourcesProvider rp) {
+        RecyclerListView ownerList = (anchor != null && anchor.getParent() instanceof RecyclerListView)
+                ? (RecyclerListView) anchor.getParent()
+                : fallbackListView;
+        Drawable scrimBg = null;
+        if (ownerList != null && anchor != null) {
+            scrimBg = ownerList.getClipBackground(anchor);
+        }
+        if (scrimBg == null) {
+            scrimBg = Theme.createRoundRectDrawable(
+                    dp(16), Theme.getColor(Theme.key_windowBackgroundWhite, rp));
+        }
+        return scrimBg;
+    }
+
+    @NonNull
+    public static ItemOptions applyRoundedPopupScrim(
+            @NonNull ItemOptions options,
+            @Nullable RecyclerListView fallbackListView,
+            @Nullable View anchor,
+            @Nullable Theme.ResourcesProvider rp) {
+        return options.setScrimViewBackground(resolvePopupScrimBackground(fallbackListView, anchor, rp));
     }
 
     public static UniversalRecyclerView createCleanListView(

@@ -703,7 +703,8 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         }
         if (item.id == ID_FILTER_TOPIC_EXAM) {
             if (selectedTopicExam != null && view != null) {
-                ItemOptions options = ItemOptions.makeOptions(this, view);
+                ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                        ItemOptions.makeOptions(this, view), listView, view, getResourceProvider());
                 options.add(R.drawable.menu_tag_filter, "Change Exam Filter", this::openTopicExamPicker);
                 options.add(R.drawable.msg_reset, "Show All Exams", () -> {
                     selectedTopicExam = null;

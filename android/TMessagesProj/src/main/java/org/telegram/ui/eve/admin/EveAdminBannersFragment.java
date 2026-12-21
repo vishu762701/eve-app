@@ -630,7 +630,9 @@ public class EveAdminBannersFragment extends BaseFragment {
 
     private void openBannerOptions(EveAdminModels.BannerItem banner, View anchorView) {
         if (banner == null || getParentActivity() == null) return;
-        ItemOptions opts = ItemOptions.makeOptions(this, anchorView != null ? anchorView : listView);
+        View targetAnchor = anchorView != null ? anchorView : listView;
+        ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, targetAnchor), listView, targetAnchor, getResourceProvider());
         opts.add(R.drawable.msg_edit, "Edit", () -> openEditBanner(banner, false));
         opts.add(R.drawable.msg_openin, "Preview as Student", () -> showStudentPreviewDialog(banner));
 

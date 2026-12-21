@@ -944,7 +944,8 @@ public class EveStudyHubFragment extends BaseFragment {
     private void openBookmarkActions(@NonNull EveExamModels.BookmarkedQuestion b, @Nullable View anchor) {
         if (destroyed || getParentActivity() == null) return;
         if (anchor != null) {
-            ItemOptions.makeOptions(this, anchor)
+            EveAdminUiChrome.applyRoundedPopupScrim(
+                    ItemOptions.makeOptions(this, anchor), listView, anchor, getResourceProvider())
                     .add(R.drawable.msg_view_file, "View Question", () -> openBookmarkDetailDialog(b, preferHindi))
                     .add(R.drawable.msg_edit, b.personalNote.trim().isEmpty() ? "Add Personal Note" : "Edit Personal Note", () -> openEditBookmarkNoteDialog(b))
                     .add(R.drawable.msg_delete, "Remove Bookmark", true, () -> confirmRemoveBookmark(b))

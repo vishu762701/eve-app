@@ -538,7 +538,8 @@ public class EveAdminPollCreateFragment extends BaseFragment {
     }
 
     private void showAudiencePickerMenu(View anchor) {
-        ItemOptions opts = ItemOptions.makeOptions(this, anchor);
+        ItemOptions opts = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, anchor), listView, anchor, getResourceProvider());
         opts.add(R.drawable.msg_groups, "All Students", () -> {
             targetCategory = "All Users";
             targetExamId = "";
