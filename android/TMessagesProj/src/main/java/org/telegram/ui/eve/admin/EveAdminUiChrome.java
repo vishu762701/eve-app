@@ -305,6 +305,12 @@ public final class EveAdminUiChrome {
             @Nullable RecyclerListView fallbackListView,
             @Nullable View anchor,
             @Nullable Theme.ResourcesProvider rp) {
+        if (fallbackListView != null && anchor != null && fallbackListView.hasSections()) {
+            Drawable clip = fallbackListView.getClipBackground(anchor, true);
+            if (clip != null) {
+                return clip;
+            }
+        }
         return Theme.createRoundRectDrawable(
                 dp(16), Theme.getColor(Theme.key_windowBackgroundWhite, rp));
     }
@@ -315,7 +321,12 @@ public final class EveAdminUiChrome {
             @Nullable RecyclerListView fallbackListView,
             @Nullable View anchor,
             @Nullable Theme.ResourcesProvider rp) {
-        return options.setScrimViewBackground(resolvePopupScrimBackground(fallbackListView, anchor, rp));
+        options.setScrimViewBackground(resolvePopupScrimBackground(fallbackListView, anchor, rp));
+        options.setRoundRadius(dp(16));
+        if (fallbackListView != null && fallbackListView.hasSections()) {
+            options.setViewAdditionalOffsets(-dp(12), 0, -dp(12), 0);
+        }
+        return options;
     }
 
     public static UniversalRecyclerView createCleanListView(

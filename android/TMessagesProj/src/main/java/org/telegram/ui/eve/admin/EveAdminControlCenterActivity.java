@@ -1186,8 +1186,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         View targetAnchor = anchor != null ? anchor : listView;
         if (targetAnchor == null) return;
         ItemOptions options = ItemOptions.makeOptions(this, targetAnchor);
-        options.setScrimViewBackground(
-                EveAdminUiChrome.resolvePopupScrimBackground(listView, targetAnchor, getResourceProvider()));
+        EveAdminUiChrome.applyRoundedPopupScrim(options, listView, targetAnchor, getResourceProvider());
         options.add(R.drawable.settings_account, "Switch Gmail", this::startAdminSignIn);
         options.add(R.drawable.msg_leave, "Log Out", true, () -> {
             EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
