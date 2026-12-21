@@ -2572,7 +2572,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @NonNull String officialSyllabusUrl,
             @NonNull String officialWebsiteUrl,
             @NonNull String preferredLabel) {
-        startStageOfficialSyllabusPdf(officialSyllabusUrl, officialWebsiteUrl, preferredLabel, null, preferredLabel);
+        startStageOfficialSyllabusPdf(officialSyllabusUrl, officialWebsiteUrl, preferredLabel, null, preferredLabel, null);
     }
 
     private void startStageOfficialSyllabusPdf(
