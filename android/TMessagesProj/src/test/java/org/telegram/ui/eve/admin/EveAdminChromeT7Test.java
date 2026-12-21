@@ -1031,13 +1031,18 @@ public class EveAdminChromeT7Test {
                         0, 14));
         EveAdminModels.AdminExamItem leafWithSyllabusAndAuto = new EveAdminModels.AdminExamItem(
                 "leaf-1", "2nd Grade Paper 1", "Teaching", 180, 150, "Test 1", "1/3", "live", "", "",
-                "paper1.pdf", "/api/exams/leaf-1/syllabus", "")
+                "paper1.pdf", "/api/exams/leaf-1/syllabus?k=tg%3A102%3ABQAC_leaf1&v=1700000000000", "")
                 .withExtendedSettings("2nd Grade Paper 1", "Teaching", 180, 150, "1/3", "live",
                         java.util.Collections.emptyMap(), true, "00:00", "bilingual");
         assertEquals("14 tests \u2022 6 topics",
                 EveAdminExamsFragment.buildExamRowSubtitle(leafWithSyllabusAndAuto, 0, 14, 6));
         assertEquals("14 tests \u2022 Syllabus \u2713",
                 EveAdminExamsFragment.buildExamRowSubtitle(leafWithSyllabusAndAuto, 0, 14));
+        EveAdminModels.AdminExamItem leafWithHtmlOnly = new EveAdminModels.AdminExamItem(
+                "leaf-html", "2nd Grade Paper 2", "Teaching", 180, 150, "Test 1", "1/3", "live", "", "",
+                "syllabus.html", "https://rpsc.rajasthan.gov.in/syllabus", "");
+        assertEquals("0 tests \u2022 No Syllabus",
+                EveAdminExamsFragment.buildExamRowSubtitle(leafWithHtmlOnly, 0, 0));
         assertEquals("0 tests \u2022 No Syllabus",
                 EveAdminExamsFragment.buildExamRowSubtitle(defaultExam, 0, 0));
 

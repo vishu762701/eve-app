@@ -1768,6 +1768,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (innerName != null) {
             innerName.setSingleLine(true);
             innerName.setEllipsize(TextUtils.TruncateAt.END);
+            innerName.setHideLine(true);
+            innerName.setBackground(null);
             innerName.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp));
             innerName.setPadding(dp(16), dp(14), dp(4), dp(12));
             innerName.setLayoutParams(LayoutHelper.createFrame(
@@ -3524,6 +3526,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             nameInput.setBackground(null);
             EditTextBoldCursor innerName = nameInput.getEditText();
             if (innerName != null) {
+                innerName.setHideLine(true);
+                innerName.setBackground(null);
                 innerName.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, rp));
                 innerName.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
                 innerName.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText, rp));

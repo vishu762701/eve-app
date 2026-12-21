@@ -28,6 +28,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveExamTestsFragment;
+import org.telegram.ui.eve.exams.EvePdfHelper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -595,7 +596,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             }
             return score;
         }
-        boolean hasSyllabus = !exam.syllabusFileName.trim().isEmpty() || !exam.syllabusUrl.trim().isEmpty();
+        boolean hasSyllabus = EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
         if (!hasSyllabus) score += 2;
         if (testCount == 0) score += 2;
         return score;
@@ -642,7 +643,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         if (topicCount >= 0) {
             sub.append(" \u2022 ").append(topicCount).append(topicCount == 1 ? " topic" : " topics");
         } else {
-            boolean hasSyllabus = !exam.syllabusFileName.trim().isEmpty() || !exam.syllabusUrl.trim().isEmpty();
+            boolean hasSyllabus = EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
             sub.append(hasSyllabus ? " \u2022 Syllabus \u2713" : " \u2022 No Syllabus");
         }
         return sub.toString();
