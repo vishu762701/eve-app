@@ -198,7 +198,7 @@ public class EvePack5AExamsScoringOmrTest {
         // Needs Attention: !autoGenerationEnabled & missing targetExamDate MUST NOT add penalty
         EveAdminModels.AdminExamItem healthyWithAutoGenOff = new EveAdminModels.AdminExamItem(
                 "ex-healthy", "SSC CGL", "SSC", 60, 100, "Mock 1", "0.25", "live", "", "",
-                "syl.pdf", "https://ssc.nic.in/syl.pdf", "")
+                "syl.pdf", "/api/exams/ex-healthy/syllabus?k=tg%3A105%3ABQAC_ssc&v=1700000000000", "")
                 .withExtendedSettings("SSC CGL", "SSC", 60, 100, "0.25", "live",
                         Collections.emptyMap(), false, "00:00", "bilingual");
         assertEquals(0, EveAdminExamsFragment.computeAttentionScore(healthyWithAutoGenOff, 5, 0));

@@ -88,7 +88,10 @@ public final class EvePdfHelper {
             "<a\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))[^>]*>([\\s\\S]*?)</a>",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern SYLLABUS_LINK_HINT_PATTERN = Pattern.compile(
-            "\\b(syllabus|syllabi|curriculum|scheme|exam[\\s_-]*pattern|notification|detailed[\\s_-]*syllabus)\\b",
+            "(syllabus|syllabi|curriculum|scheme|exam[\\s_-]*pattern|detailed[\\s_-]*syllabus)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern NEGATIVE_PDF_LINK_PATTERN = Pattern.compile(
+            "\\b(tender|rti|contact|feedback|gallery|privacy|terms|disclaimer|login|signin)\\b",
             Pattern.CASE_INSENSITIVE);
 
     private static final byte[] PDF_MAGIC = new byte[] { '%', 'P', 'D', 'F', '-' };
@@ -270,8 +273,8 @@ public final class EvePdfHelper {
         String hintLower = hint != null ? hint.trim().toLowerCase(Locale.US) : "";
         String[] hintTokens = hintLower.split("[^a-z0-9]+");
 
-        List<String> highScore = new ArrayList<>();
-        List<String> mediumScore = new ArrayList<>();
+        final List<String> urls = new ArrayList<>();
+        final List<Integer> scores = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
 
         Matcher m = ANCHOR_HREF_PATTERN.matcher(rawHtml);
@@ -288,9 +291,15 @@ public final class EvePdfHelper {
                 continue;
             }
             String resolved;
+            String pathAndQuery;
             try {
                 URI target = baseUri.resolve(rawHref);
-                resolved = new URI(target.getScheme(), target.getAuthority(), target.getPath(), target.getQuery(), null).toString();
+                String full = target.toString();
+                int hashIdx = full.indexOf('#');
+                resolved = hashIdx >= 0 ? full.substring(0, hashIdx) : full;
+                String p = target.getPath() != null ? target.getPath() : "";
+                String q = target.getQuery() != null ? ("?" + target.getQuery()) : "";
+                pathAndQuery = (p + q).toLowerCase(Locale.US);
             } catch (Throwable ignored) {
                 continue;
             }
@@ -299,32 +308,42 @@ public final class EvePdfHelper {
             }
             String anchorText = (m.group(4) != null ? m.group(4) : "")
                     .replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim().toLowerCase(Locale.US);
-            String combined = resolved.toLowerCase(Locale.US) + " " + anchorText;
-            boolean looksPdf = resolved.toLowerCase(Locale.US).contains(".pdf")
-                    || (anchorText.contains("pdf") && (SYLLABUS_LINK_HINT_PATTERN.matcher(combined).find() || combined.contains("download")));
+            String combinedLocal = pathAndQuery + " " + anchorText;
+            boolean looksPdf = pathAndQuery.contains(".pdf")
+                    || (anchorText.contains("pdf") && (SYLLABUS_LINK_HINT_PATTERN.matcher(combinedLocal).find() || combinedLocal.contains("download")));
             if (!looksPdf) {
                 continue;
             }
             seen.add(resolved);
-            int score = resolved.toLowerCase(Locale.US).contains(".pdf") ? 2 : 0;
-            if (SYLLABUS_LINK_HINT_PATTERN.matcher(combined).find()) {
-                score += 2;
+            int score = pathAndQuery.contains(".pdf") ? 10 : 4;
+            if (SYLLABUS_LINK_HINT_PATTERN.matcher(pathAndQuery).find()) {
+                score += 6;
+            }
+            if (SYLLABUS_LINK_HINT_PATTERN.matcher(anchorText).find()) {
+                score += 5;
+            }
+            if (NEGATIVE_PDF_LINK_PATTERN.matcher(combinedLocal).find()
+                    && !SYLLABUS_LINK_HINT_PATTERN.matcher(combinedLocal).find()) {
+                score -= 5;
             }
             for (String tok : hintTokens) {
-                if (tok.length() >= 3 && combined.contains(tok)) {
-                    score += 1;
-                    break;
+                if (tok.length() >= 3 && combinedLocal.contains(tok)) {
+                    score += 2;
                 }
             }
-            if (score >= 3) {
-                highScore.add(resolved);
-            } else {
-                mediumScore.add(resolved);
-            }
+            urls.add(resolved);
+            scores.add(score);
         }
-        List<String> out = new ArrayList<>(highScore);
-        out.addAll(mediumScore);
-        return out.size() > 5 ? out.subList(0, 5) : out;
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < urls.size(); i++) {
+            order.add(i);
+        }
+        Collections.sort(order, (a, b) -> Integer.compare(scores.get(b), scores.get(a)));
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < order.size() && out.size() < 5; i++) {
+            out.add(urls.get(order.get(i)));
+        }
+        return out;
     }
 
     /**

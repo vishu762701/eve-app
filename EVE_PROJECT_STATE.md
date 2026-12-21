@@ -6,6 +6,7 @@ Verified-at: 4042a639
 **PACK-12 COMPLETE (`5539fc49`..`4042a639`) ON TOP OF `MISSION 12` (`329e6b3e`) & `GOV-1` (`6a638644`).**
 - `PACK-12` (`5539fc49`..`a727a16a`): Prompt Template v2, `.gov.in` verify + India-IP fallback + vault dedup, Exam Name + syllabus UX fixes, Leaderboard dividers & DPs.
 - `PACK-12` CI Fix 1: `a727a16a` (run `50720226353`) failed `JAVA_EVE` at `EveExamModels.java:1047` (`NonNull`) & `EveAdminExamEditorFragment.java:2575` (6th arg `null`); fixed.
+- `PACK-12` CI Fix 2: `c9fd54c3` (run `50721006367`) failed `EvePack5AExamsScoringOmrTest:204` (raw URL fixture) & `EvePdfHelper:314` (hostname hint match); fixed.
 - `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
 - `MISSION 12` (`f5f7650d`..`329e6b3e`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
 - Next planned step: Deploy updated Worker (`deploy-worker.yml`) for Pack 12 backend changes and verify Packs 8–12 on device.
