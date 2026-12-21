@@ -10,7 +10,7 @@ import { AuthUser, Env } from "../types";
 import { recordAdminAction } from "../util/auditLog";
 import { formatRationalLabel, parseRationalInput, reduceRational } from "../util/examScoring";
 
-export const PROMPT_VERSION = "pack10a-v1";
+export const PROMPT_VERSION = "pack14-v1";
 export const SUGGEST_PROMPT_VERSION = "pack10a-suggest-v1";
 export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 export const GEMINI_MODEL_LADDER = [
@@ -136,6 +136,7 @@ export interface ExamLookupResult {
   negativeMarkNum: number;
   negativeMarkDen: number;
   sections: CopilotSectionOutput[];
+  syllabusOutline: string;
   officialWebsiteUrl: string;
   officialSyllabusUrl: string;
   sourceUrls: string[];
@@ -240,6 +241,8 @@ const rawAiExamSchema = z.object({
   marksPerQuestion: z.union([z.string(), z.number()]).optional(),
   negativeMarkFraction: z.union([z.string(), z.number()]).optional().default("0"),
   sections: z.array(rawSectionSchema).max(20).optional().default([]),
+  syllabusOutline: z.string().trim().max(8000).optional().default(""),
+  topicsSummary: z.string().trim().max(8000).optional().default(""),
   officialWebsiteUrl: z.string().trim().max(500).optional().default(""),
   officialSyllabusUrl: z.string().trim().max(500).optional().default(""),
   sourceUrls: z.array(z.string().trim().max(500)).max(15).optional().default([]),
@@ -1025,6 +1028,94 @@ export async function enforceQuotaOrThrow(
   }
 }
 
+// ---------- URL, Outline & Cache Gate Helpers ----------
+
+export function isBareHomepageUrl(rawUrl: string): boolean {
+  const s = String(rawUrl || "").trim();
+  if (!s) return false;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    return parsed.pathname === "/" || parsed.pathname === "";
+  } catch {
+    return false;
+  }
+}
+
+export function isDirectPdfUrl(rawUrl: string): boolean {
+  const s = sanitizeDisplayUrl(String(rawUrl || ""));
+  if (!s) return false;
+  return /\.pdf(?:$|[?#])/i.test(s);
+}
+
+function formatSectionOutlineLine(
+  index: number,
+  sec: Pick<CopilotSectionOutput, "name" | "questionCount" | "marks" | "timeMinutes">
+): string {
+  const name = String(sec.name || "").trim();
+  if (!name) return "";
+  const meta: string[] = [];
+  if (typeof sec.questionCount === "number" && sec.questionCount > 0) meta.push(`${sec.questionCount} Qs`);
+  if (typeof sec.marks === "number" && sec.marks > 0) meta.push(`${sec.marks} Marks`);
+  if (typeof sec.timeMinutes === "number" && sec.timeMinutes > 0) meta.push(`${sec.timeMinutes} min`);
+  return `Unit ${index + 1}: ${name}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`;
+}
+
+export function synthesizeSyllabusOutline(
+  rawOutline: string | null | undefined,
+  sections?: Pick<CopilotSectionOutput, "name" | "questionCount" | "marks" | "timeMinutes">[],
+  subExams?: Pick<CopilotSubExamOutput, "examName" | "questionCount" | "totalMarks" | "timeLimitMinutes" | "sections">[],
+  officialName?: string
+): string {
+  const cleanRaw = String(rawOutline || "").trim();
+  if (cleanRaw) {
+    return cleanRaw.slice(0, 6000);
+  }
+  const lines: string[] = [];
+  const topSections = Array.isArray(sections) ? sections : [];
+  topSections.forEach((sec, idx) => {
+    const line = formatSectionOutlineLine(idx, sec);
+    if (line) lines.push(line);
+  });
+  if (lines.length === 0 && Array.isArray(subExams) && subExams.length > 0) {
+    subExams.forEach((sub, pIdx) => {
+      const pName = String(sub.examName || "").trim();
+      if (!pName) return;
+      const meta: string[] = [];
+      if (sub.questionCount > 0) meta.push(`${sub.questionCount} Qs`);
+      if (sub.totalMarks > 0) meta.push(`${sub.totalMarks} Marks`);
+      if (sub.timeLimitMinutes > 0) meta.push(`${sub.timeLimitMinutes} min`);
+      lines.push(`Paper ${pIdx + 1}: ${pName}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`);
+      if (Array.isArray(sub.sections)) {
+        sub.sections.forEach((sec, sIdx) => {
+          const sLine = formatSectionOutlineLine(sIdx, sec);
+          if (sLine) lines.push(`  - ${sLine}`);
+        });
+      }
+    });
+  }
+  if (lines.length > 0) {
+    return lines.join("\n").slice(0, 6000);
+  }
+  const nameFallback = String(officialName || "").trim();
+  return nameFallback ? `Official Syllabus & Exam Pattern — ${nameFallback}` : "";
+}
+
+function hasStructuredSyllabusContent(result: Partial<ExamLookupResult>): boolean {
+  if (String(result.syllabusOutline || "").trim().length > 0) return true;
+  if (Array.isArray(result.sections) && result.sections.some((s) => Boolean(s?.name?.trim()))) return true;
+  if (Array.isArray(result.subExams) && result.subExams.some((p) => Boolean(p?.examName?.trim()))) return true;
+  return false;
+}
+
+export function isCacheableLookupResult(result: Partial<ExamLookupResult> | null | undefined): boolean {
+  if (!result || typeof result !== "object" || !result.officialName) return false;
+  if (result.verificationStatus !== "verified") return false;
+  const sylUrl = sanitizeDisplayUrl(String(result.officialSyllabusUrl || ""));
+  if (!sylUrl || isBareHomepageUrl(sylUrl)) return false;
+  return hasStructuredSyllabusContent(result);
+}
+
 // ---------- D1 Cache Helpers ----------
 
 async function readCacheEntry(
@@ -1047,8 +1138,17 @@ async function readCacheEntry(
   }
   try {
     const parsed = JSON.parse(row.response_json) as ExamLookupResult;
-    if (!parsed || typeof parsed !== "object" || !parsed.officialName) return null;
-    return { result: parsed, modelUsed: String(row.model_used || parsed.modelUsed || "") };
+    if (!isCacheableLookupResult(parsed)) return null;
+    const normalized: ExamLookupResult = {
+      ...parsed,
+      syllabusOutline: synthesizeSyllabusOutline(
+        parsed.syllabusOutline,
+        parsed.sections,
+        parsed.subExams,
+        parsed.officialName
+      ),
+    };
+    return { result: normalized, modelUsed: String(row.model_used || normalized.modelUsed || "") };
   } catch {
     return null;
   }
@@ -1084,6 +1184,7 @@ CRITICAL SECURITY RULES:
 - Set advisoryFifthOption.suggested=true if the board (e.g. RPSC, RSSB/RSMSSB) mandates an OMR 5th option E, with a short reason. Report base timeLimitMinutes EXCLUDING any optional 5th-option extra minutes, and put the extra minutes (typically 10) in omrFifthOptionExtraMinutes.
 - Set scannedOrGarbled=true if the PDF/text appears scanned, low-quality, or has garbled Hindi legacy fonts (like Kruti Dev).
 - Prioritize direct official .pdf syllabus/notification URLs (on .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.co.in, rbi.org.in) in officialSyllabusUrl, and include multiple allowlisted official URLs (direct .pdf links + board notification pages) in sourceUrls[].
+- Always populate topicsSummary with a crisp multi-line Unit/Section topics summary (never leave topicsSummary blank when sections or topics are known).
 - Respond with ONE JSON object ONLY (no markdown fences) matching these exact keys:
 {
   "officialName": string,
@@ -1099,6 +1200,7 @@ CRITICAL SECURITY RULES:
   "marksPerQuestion": fraction string,
   "negativeMarkFraction": fraction string,
   "sections": [{ "name": string, "questionCount": integer|null, "marks": number|null, "timeMinutes": integer|null }],
+  "topicsSummary": string,
   "officialWebsiteUrl": string,
   "officialSyllabusUrl": string,
   "sourceUrls": [string],
@@ -1700,6 +1802,129 @@ async function runGeminiSearchWithGrounding(
   };
 }
 
+async function runGeminiDeepPdfSearchWithGrounding(
+  env: Env,
+  nowMs: number,
+  examName: string,
+  knownHomepageUrl: string,
+  fetchImpl: typeof fetch
+): Promise<{ candidateUrls: string[]; groundedUrls: string[]; syllabusOutline?: string }> {
+  const cleanExam = examName.replace(/[\r\n]+/g, " ").trim().slice(0, 140);
+  if (!cleanExam) return { candidateUrls: [], groundedUrls: [] };
+
+  let domainFilter = "site:gov.in OR site:nic.in";
+  try {
+    if (knownHomepageUrl) {
+      const host = new URL(knownHomepageUrl).hostname.toLowerCase();
+      if (host && isAllowlistedOfficialUrl(knownHomepageUrl)) {
+        domainFilter = `site:${host} OR site:gov.in OR site:nic.in`;
+      }
+    }
+  } catch {
+    // keep default official domain filter
+  }
+
+  const deepQuery = `"${cleanExam}" official syllabus pdf (${domainFilter})`;
+  const fenced = `<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${deepQuery}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`;
+  const deepSchemaPrompt = `Find the direct official .pdf syllabus or detailed notification link for this Indian competitive exam (${domainFilter}). Avoid bare homepage "/" URLs.\nQuery:\n${fenced}\nRespond with ONE JSON object ONLY (no markdown fences): { "officialSyllabusUrl": string, "sourceUrls": [string], "topicsSummary": string }`;
+
+  const extractDeepUrls = (text: string, groundingUrls: string[]): {
+    candidateUrls: string[];
+    groundedUrls: string[];
+    syllabusOutline?: string;
+  } => {
+    const out: string[] = [];
+    let outline = "";
+    const pushIfClean = (raw: unknown) => {
+      const s = sanitizeDisplayUrl(typeof raw === "string" ? raw : "");
+      if (s && isAllowlistedOfficialUrl(s) && !out.includes(s)) out.push(s);
+    };
+    const groundedAllowlisted: string[] = [];
+    for (const gu of groundingUrls) {
+      const s = sanitizeDisplayUrl(gu);
+      if (s && isAllowlistedOfficialUrl(s)) {
+        if (!groundedAllowlisted.includes(s)) groundedAllowlisted.push(s);
+        pushIfClean(s);
+      }
+    }
+    try {
+      const parsed = parseJsonObjectFromModelText(text) as any;
+      if (parsed && typeof parsed === "object") {
+        pushIfClean(parsed.officialSyllabusUrl);
+        if (Array.isArray(parsed.sourceUrls)) {
+          for (const u of parsed.sourceUrls) pushIfClean(u);
+        }
+        const outlineText =
+          typeof parsed.syllabusOutline === "string" && parsed.syllabusOutline.trim()
+            ? parsed.syllabusOutline.trim()
+            : typeof parsed.topicsSummary === "string" && parsed.topicsSummary.trim()
+            ? parsed.topicsSummary.trim()
+            : "";
+        if (outlineText) {
+          outline = outlineText.slice(0, 6000);
+        }
+      }
+    } catch {
+      const pdfMatches = text.match(/https?:\/\/[^\s"'<>]+?\.pdf(?:[?#][^\s"'<>]*)?/gi) || [];
+      for (const m of pdfMatches) pushIfClean(m);
+    }
+    out.sort((a, b) => Number(isDirectPdfUrl(b)) - Number(isDirectPdfUrl(a)));
+    return {
+      candidateUrls: out.slice(0, 10),
+      groundedUrls: groundedAllowlisted,
+      syllabusOutline: outline || undefined,
+    };
+  };
+
+  try {
+    const first = await executeGeminiWithFailover({
+      env,
+      fetchImpl,
+      nowMs,
+      errorLabel: "Gemini deep PDF search",
+      isGroundedRequest: true,
+      payload: {
+        contents: [{ role: "user", parts: [{ text: deepSchemaPrompt }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
+      },
+      shouldInterceptError: (status, bodyText) =>
+        isSchemaPlusGroundingUnsupported(status, bodyText) ||
+        isGroundingUnavailableResponse(status, bodyText),
+    });
+    if (first.ok) {
+      return extractDeepUrls(extractGeminiText(first.data), extractGroundingUrls(first.data));
+    }
+    if (isSchemaPlusGroundingUnsupported(first.status, first.bodyText)) {
+      const step1 = await callGeminiApi(
+        first.apiKey,
+        first.modelUsed,
+        {
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Search ${deepQuery} and list the direct official .pdf syllabus/notification URLs and main unit topics.`,
+                },
+              ],
+            },
+          ],
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.1 },
+        },
+        fetchImpl
+      );
+      if (step1.ok) {
+        return extractDeepUrls(extractGeminiText(step1.data), extractGroundingUrls(step1.data));
+      }
+    }
+  } catch {
+    // Non-fatal: keep initial lookup result if secondary deep-PDF lookup fails.
+  }
+  return { candidateUrls: [], groundedUrls: [] };
+}
+
 export function parseJsonObjectFromModelText(rawText: string): unknown {
   const trimmed = String(rawText || "").trim();
   if (!trimmed) {
@@ -2012,6 +2237,7 @@ function normalizeAiPayloadToResult(
 
   const officialWebsiteUrl = sanitizeDisplayUrl(d.officialWebsiteUrl) || (verifiedSources[0] || "");
   const officialSyllabusUrl = sanitizeDisplayUrl(d.officialSyllabusUrl) || verifiedAdminUrl;
+  const mappedSections = mapRawSections(d.sections || []);
 
   return {
     officialName: d.officialName,
@@ -2031,7 +2257,13 @@ function normalizeAiPayloadToResult(
     negativeMarkFraction: neg.text,
     negativeMarkNum: neg.num,
     negativeMarkDen: neg.den,
-    sections: mapRawSections(d.sections || []),
+    sections: mappedSections,
+    syllabusOutline: synthesizeSyllabusOutline(
+      d.syllabusOutline || d.topicsSummary,
+      mappedSections,
+      subExams,
+      d.officialName
+    ),
     officialWebsiteUrl,
     officialSyllabusUrl,
     sourceUrls,
@@ -2068,6 +2300,7 @@ function buildGroundingUnavailableResponse(query: string, modelUsed: string, now
     negativeMarkNum: 0,
     negativeMarkDen: 1,
     sections: [],
+    syllabusOutline: synthesizeSyllabusOutline("", [], [], query.slice(0, 140)),
     officialWebsiteUrl: "",
     officialSyllabusUrl: "",
     sourceUrls: [],
@@ -2250,6 +2483,74 @@ export async function runAdminExamLookup(
           };
         }
       }
+      // R5 D2: When lookup returns only a bare homepage ("/") with zero direct .pdf links,
+      // trigger a targeted 2nd Gemini grounded search for deep official .pdf links.
+      const currentUrls = [
+        baseResult.officialSyllabusUrl,
+        baseResult.officialWebsiteUrl,
+        ...(baseResult.sourceUrls || []),
+      ]
+        .map((u) => sanitizeDisplayUrl(u))
+        .filter(Boolean);
+      const hasDirectPdf = currentUrls.some((u) => isDirectPdfUrl(u));
+      const hasDeepOfficialPath = currentUrls.some(
+        (u) => isAllowlistedOfficialUrl(u) && !isBareHomepageUrl(u)
+      );
+      const hasBareHomepage = currentUrls.some((u) => isBareHomepageUrl(u));
+      if (!hasDirectPdf && !hasDeepOfficialPath && hasBareHomepage) {
+        const deep = await runGeminiDeepPdfSearchWithGrounding(
+          env,
+          nowMs,
+          baseResult.officialName || normalizedQuery,
+          baseResult.officialWebsiteUrl || baseResult.officialSyllabusUrl,
+          fetchImpl
+        );
+        const deepCandidates = Array.from(
+          new Set([
+            ...deep.candidateUrls,
+            ...currentUrls.filter((u) => isAllowlistedOfficialUrl(u)),
+          ])
+        );
+        if (deepCandidates.length > 0) {
+          const liveDeep = await verifyCandidateOfficialUrlsLive(
+            deepCandidates,
+            fetchImpl,
+            LIVE_VERIFY_TIMEOUT_MS
+          );
+          const mergedDeepSources = Array.from(
+            new Set([
+              ...liveDeep.verifiedUrls,
+              ...deep.groundedUrls,
+              ...deepCandidates.filter((u) => isDirectPdfUrl(u)),
+              ...baseResult.sourceUrls,
+            ])
+          ).slice(0, 10);
+          const bestDeepPdf =
+            liveDeep.discoveredPdfUrl ||
+            deepCandidates.find((u) => isDirectPdfUrl(u)) ||
+            liveDeep.verifiedUrls.find((u) => !isBareHomepageUrl(u)) ||
+            deep.groundedUrls.find((u) => !isBareHomepageUrl(u)) ||
+            "";
+          const upgradedVerified =
+            liveDeep.verifiedUrls.length > 0 ||
+            deep.groundedUrls.length > 0 ||
+            baseResult.verificationStatus === "verified";
+          baseResult = {
+            ...baseResult,
+            verificationStatus: upgradedVerified ? "verified" : baseResult.verificationStatus,
+            verifiedByLiveFetch: baseResult.verifiedByLiveFetch || liveDeep.verifiedUrls.length > 0,
+            verificationWarning: upgradedVerified ? "" : baseResult.verificationWarning,
+            sourceUrls: mergedDeepSources,
+            officialSyllabusUrl: bestDeepPdf || baseResult.officialSyllabusUrl,
+            syllabusOutline: synthesizeSyllabusOutline(
+              deep.syllabusOutline || baseResult.syllabusOutline,
+              baseResult.sections,
+              baseResult.subExams,
+              baseResult.officialName
+            ),
+          };
+        }
+      }
     } else if (mode === "url") {
       const fetched = await fetchOfficialUrlSafe(validatedUrl, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
       const gemRes =
@@ -2306,12 +2607,20 @@ export async function runAdminExamLookup(
 
     const finalResult: ExamLookupResult = {
       ...baseResult,
+      syllabusOutline: synthesizeSyllabusOutline(
+        baseResult.syllabusOutline,
+        baseResult.sections,
+        baseResult.subExams,
+        baseResult.officialName
+      ),
       omrFifthOptionEnabled: false,
       existingMatch,
       cached: false,
     };
 
-    await writeCacheEntry(db, cacheKey, mode, finalResult, finalResult.modelUsed, nowMs);
+    if (isCacheableLookupResult(finalResult)) {
+      await writeCacheEntry(db, cacheKey, mode, finalResult, finalResult.modelUsed, nowMs);
+    }
     await recordUsageRow(db, adminEmail, endpoint, mode, "ok", finalResult.modelUsed, nowMs);
 
     auditStatus = "ok";

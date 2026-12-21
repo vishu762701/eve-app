@@ -1943,6 +1943,7 @@ public final class EveAdminModels {
         public final int negativeMarkNum;
         public final int negativeMarkDen;
         public final List<AiExamSection> sections;
+        public final String syllabusOutline;
         public final String officialWebsiteUrl;
         public final String officialSyllabusUrl;
         public final List<String> sourceUrls;
@@ -2040,6 +2041,55 @@ public final class EveAdminModels {
                 String promptVersion,
                 boolean cached,
                 long fetchedAt) {
+            this(officialName, conductingBoard, category, isBundle, subExams,
+                    questionCount, totalMarks, timeLimitMinutes, baseTimeLimitMinutes,
+                    omrFifthOptionExtraMinutes, totalsUnknown,
+                    marksPerQuestion, marksPerQuestionNum, marksPerQuestionDen,
+                    negativeMarkFraction, negativeMarkNum, negativeMarkDen,
+                    sections, officialWebsiteUrl, officialSyllabusUrl, sourceUrls,
+                    isVerified, verifiedByLiveFetch, verificationWarning, scannedOrGarbled,
+                    officialYear, advisoryFifthOptionSuggested, advisoryFifthOptionReason,
+                    existingMatch, groundingUnavailable, message, modelUsed,
+                    promptVersion, cached, fetchedAt, "");
+        }
+
+        public AiExamLookupResult(
+                String officialName,
+                String conductingBoard,
+                String category,
+                boolean isBundle,
+                List<AiExamSubPaper> subExams,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                int baseTimeLimitMinutes,
+                int omrFifthOptionExtraMinutes,
+                boolean totalsUnknown,
+                String marksPerQuestion,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                String negativeMarkFraction,
+                int negativeMarkNum,
+                int negativeMarkDen,
+                List<AiExamSection> sections,
+                String officialWebsiteUrl,
+                String officialSyllabusUrl,
+                List<String> sourceUrls,
+                boolean isVerified,
+                boolean verifiedByLiveFetch,
+                String verificationWarning,
+                boolean scannedOrGarbled,
+                int officialYear,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                @Nullable AiExistingExamMatch existingMatch,
+                boolean groundingUnavailable,
+                String message,
+                String modelUsed,
+                String promptVersion,
+                boolean cached,
+                long fetchedAt,
+                String syllabusOutline) {
             this.officialName = officialName != null ? officialName.trim() : "";
             this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
@@ -2058,6 +2108,7 @@ public final class EveAdminModels {
             this.negativeMarkNum = Math.max(0, negativeMarkNum);
             this.negativeMarkDen = Math.max(1, negativeMarkDen);
             this.sections = sections != null ? Collections.unmodifiableList(new ArrayList<>(sections)) : Collections.emptyList();
+            this.syllabusOutline = syllabusOutline != null ? syllabusOutline.trim() : "";
             this.officialWebsiteUrl = officialWebsiteUrl != null ? officialWebsiteUrl.trim() : "";
             this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
             this.sourceUrls = sourceUrls != null ? Collections.unmodifiableList(new ArrayList<>(sourceUrls)) : Collections.emptyList();
@@ -2134,6 +2185,13 @@ public final class EveAdminModels {
             int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
             String verStatus = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
             boolean verifiedLive = o.optBoolean("verifiedByLiveFetch", false);
+            String outline = EveAdminSystemModels.clean(o, "syllabusOutline", "");
+            if (outline.isEmpty()) {
+                outline = EveAdminSystemModels.clean(o, "topicsSummary", "");
+            }
+            if (outline.isEmpty()) {
+                outline = EveAdminSystemModels.clean(o, "syllabus_outline", "");
+            }
             return new AiExamLookupResult(
                     EveAdminSystemModels.clean(o, "officialName", ""),
                     EveAdminSystemModels.clean(o, "conductingBoard", ""),
@@ -2160,7 +2218,8 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "modelUsed", ""),
                     EveAdminSystemModels.clean(o, "promptVersion", ""),
                     o.optBoolean("cached", false),
-                    o.optLong("fetchedAt", 0L));
+                    o.optLong("fetchedAt", 0L),
+                    outline);
         }
     }
 

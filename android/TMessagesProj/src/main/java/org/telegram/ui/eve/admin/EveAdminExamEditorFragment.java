@@ -1633,6 +1633,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
             }
 
+            String resolvedOutline = EveAdminExamEditorHelper.synthesizeSyllabusOutline(
+                    result.syllabusOutline,
+                    sections,
+                    activeBundleSubExams,
+                    !TextUtils.isEmpty(result.officialName) ? result.officialName : textOr(nameInput, ""));
+            if (!resolvedOutline.isEmpty() && syllabusOutlineInput != null) {
+                syllabusOutlineInput.setText(resolvedOutline);
+                expandSyllabus = true;
+            }
+
             // Zero cutoffs by design
             cutoffMode = "off";
             expandCutoffs = false;
@@ -4439,6 +4449,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String category = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
         String syllabusUrl = textOr(syllabusUrlInput, "");
         String syllabusOutline = textOr(syllabusOutlineInput, "");
+        if (syllabusOutline.isEmpty() && (!sections.isEmpty() || !activeBundleSubExams.isEmpty())) {
+            syllabusOutline = EveAdminExamEditorHelper.synthesizeSyllabusOutline(
+                    "", sections, activeBundleSubExams, name);
+        }
         String prompt = promptInput != null ? textOr(promptInput, "") : "";
         int freeLimit = parseBoundedPositive(textOr(freeLimitInput, "0"), 0);
         int minSample = parseBoundedPositive(textOr(minSampleInput, initialMinSample), 30);

@@ -120,6 +120,20 @@ public class EvePack10ANewExamOverhaulTest {
         assertEquals(180, lookup.baseTimeLimitMinutes);
         assertEquals(10, lookup.omrFifthOptionExtraMinutes);
         assertFalse(lookup.totalsUnknown);
+        assertEquals("", lookup.syllabusOutline);
+
+        lookupJson.put("syllabusOutline", "Unit 1: Rajasthan GK\nUnit 2: Educational Psychology");
+        EveAdminModels.AiExamLookupResult withOutline = EveAdminModels.AiExamLookupResult.fromJson(lookupJson);
+        assertEquals("Unit 1: Rajasthan GK\nUnit 2: Educational Psychology", withOutline.syllabusOutline);
+
+        List<EveAdminModels.ExamSectionItem> sampleSections = Arrays.asList(
+                new EveAdminModels.ExamSectionItem("s1", "Reasoning & Computer", 60, 1, 1, 45),
+                new EveAdminModels.ExamSectionItem("s2", "Rajasthan GK", 45, 1, 1, 0)
+        );
+        String synthesized = EveAdminExamEditorHelper.synthesizeSyllabusOutline(
+                "", sampleSections, Collections.emptyList(), "Rajasthan Police Constable");
+        assertTrue(synthesized.contains("Unit 1: Reasoning & Computer (60 Qs, 45 min)"));
+        assertTrue(synthesized.contains("Unit 2: Rajasthan GK (45 Qs)"));
 
         // StagedSyllabusResult + payload wiring
         String hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -205,12 +219,15 @@ public class EvePack10ANewExamOverhaulTest {
             View omrToggle = getField(frag, "omrToggleCell");
             TextView breakdownView = getField(frag, "omrTimeBreakdownView");
             View linkedBar = getField(frag, "linkedCredentialBar");
+            EditText syllabusOutlineEt = getField(frag, "syllabusOutlineInput");
 
             assertEquals("JEE Advanced", nameEt.getText().toString());
             assertEquals("108", countEt.getText().toString());
             assertEquals("360", marksEt.getText().toString());
             assertEquals("360", minsEt.getText().toString());
             assertEquals(View.VISIBLE, linkedBar.getVisibility());
+            assertTrue("Syllabus Outline must auto-populate from bundle/sections when blank",
+                    syllabusOutlineEt.getText().toString().contains("Paper 1"));
 
             // 2. Editing short display name while linked preserves credentials and does NOT schedule suggest
             nameEt.setText("JEE Adv 2026");

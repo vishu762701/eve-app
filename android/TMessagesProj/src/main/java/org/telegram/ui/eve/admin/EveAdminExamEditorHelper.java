@@ -808,6 +808,72 @@ public final class EveAdminExamEditorHelper {
         }
     }
 
+    @NonNull
+    public static String synthesizeSyllabusOutline(
+            @Nullable String rawOutline,
+            @Nullable List<EveAdminModels.ExamSectionItem> sections,
+            @Nullable List<EveAdminModels.PresetSubExamBlueprint> subExams,
+            @Nullable String examName) {
+        String cleanRaw = rawOutline != null ? rawOutline.trim() : "";
+        if (!cleanRaw.isEmpty()) {
+            return cleanRaw.length() > 6000 ? cleanRaw.substring(0, 6000) : cleanRaw;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (sections != null && !sections.isEmpty()) {
+            int unitNo = 0;
+            for (int i = 0; i < sections.size(); i++) {
+                EveAdminModels.ExamSectionItem sec = sections.get(i);
+                if (sec == null || sec.name.trim().isEmpty()) continue;
+                unitNo++;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("Unit ").append(unitNo).append(": ").append(sec.name.trim());
+                appendSectionMeta(sb, sec.questionCount, sec.timeLimitMinutes);
+            }
+        }
+        if (sb.length() == 0 && subExams != null && !subExams.isEmpty()) {
+            int paperNo = 0;
+            for (int i = 0; i < subExams.size(); i++) {
+                EveAdminModels.PresetSubExamBlueprint sub = subExams.get(i);
+                if (sub == null || sub.examName.trim().isEmpty()) continue;
+                paperNo++;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("Paper ").append(paperNo).append(": ").append(sub.examName.trim());
+                appendSectionMeta(sb, sub.questionCount, sub.timeLimitMinutes);
+                if (sub.sections != null) {
+                    int subUnitNo = 0;
+                    for (int j = 0; j < sub.sections.size(); j++) {
+                        EveAdminModels.ExamSectionItem sSec = sub.sections.get(j);
+                        if (sSec == null || sSec.name.trim().isEmpty()) continue;
+                        subUnitNo++;
+                        sb.append("\n  - Unit ").append(subUnitNo).append(": ").append(sSec.name.trim());
+                        appendSectionMeta(sb, sSec.questionCount, sSec.timeLimitMinutes);
+                    }
+                }
+            }
+        }
+        if (sb.length() > 0) {
+            String built = sb.toString();
+            return built.length() > 6000 ? built.substring(0, 6000) : built;
+        }
+        String cleanName = examName != null ? examName.trim() : "";
+        return cleanName.isEmpty() ? "" : "Official Syllabus & Exam Pattern — " + cleanName;
+    }
+
+    private static void appendSectionMeta(StringBuilder sb, int qCount, int mins) {
+        if (qCount <= 0 && mins <= 0) return;
+        sb.append(" (");
+        boolean wrote = false;
+        if (qCount > 0) {
+            sb.append(qCount).append(" Qs");
+            wrote = true;
+        }
+        if (mins > 0) {
+            if (wrote) sb.append(", ");
+            sb.append(mins).append(" min");
+        }
+        sb.append(')');
+    }
+
     private static int[] reduceLongFraction(long num, long den) {
         if (num <= 0 || den <= 0) {
             return new int[] { 1, 1 };

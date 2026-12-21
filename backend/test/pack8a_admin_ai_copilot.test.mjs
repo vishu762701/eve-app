@@ -5,6 +5,9 @@ import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.t
 import {
   fetchOfficialUrlSafe,
   isAllowlistedOfficialHost,
+  isBareHomepageUrl,
+  isCacheableLookupResult,
+  synthesizeSyllabusOutline,
   validateOfficialUrl,
   PROMPT_VERSION,
   PER_ADMIN_HOURLY_LIMIT,
@@ -514,7 +517,7 @@ test("Grounding unavailable on free Gemini key returns clean non-crash response;
               candidates: [
                 {
                   content: { parts: [{ text: "DSSSB PRT has 200 questions, 200 marks, 120 minutes, 1/4 negative." }] },
-                  groundingMetadata: { groundingChunks: [{ web: { uri: "https://dsssb.delhi.gov.in/" } }] },
+                  groundingMetadata: { groundingChunks: [{ web: { uri: "https://dsssb.delhi.gov.in/notices/prt-syllabus.pdf" } }] },
                 },
               ],
             }),
@@ -545,5 +548,182 @@ test("Grounding unavailable on free Gemini key returns clean non-crash response;
   const jTwo = await rTwo.json();
   assert.equal(jTwo.data.verificationStatus, "verified");
   assert.equal(jTwo.data.negativeMarkFraction, "1/4");
-  assert.deepEqual(jTwo.data.sourceUrls, ["https://dsssb.delhi.gov.in/"]);
+  assert.deepEqual(jTwo.data.sourceUrls, ["https://dsssb.delhi.gov.in/notices/prt-syllabus.pdf"]);
+});
+
+test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never cached; bare homepage triggers 2nd deep-PDF search; syllabusOutline synthesized", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_500_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
+
+  // Unit helper checks
+  assert.equal(isBareHomepageUrl("https://police.rajasthan.gov.in/"), true);
+  assert.equal(isBareHomepageUrl("https://police.rajasthan.gov.in"), true);
+  assert.equal(isBareHomepageUrl("https://police.rajasthan.gov.in/uploads/syllabus.pdf"), false);
+  assert.equal(isCacheableLookupResult({ officialName: "Test", verificationStatus: "unverified", officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/s.pdf", syllabusOutline: "Unit 1" }), false);
+  assert.equal(isCacheableLookupResult({ officialName: "Test", verificationStatus: "verified", officialSyllabusUrl: "https://police.rajasthan.gov.in/", syllabusOutline: "Unit 1" }), false);
+  const synthesized = synthesizeSyllabusOutline("", [{ name: "Rajasthan GK", questionCount: 60, marks: 60, timeMinutes: 45 }], [], "Rajasthan Police");
+  assert.ok(synthesized.includes("Unit 1: Rajasthan GK"));
+
+  // D1: Seed stale unverified cache row directly in ai_copilot_cache and verify it is treated as cache MISS
+  const normBytes = new TextEncoder().encode("ssc gd constable");
+  const digest = await crypto.subtle.digest("SHA-256", normBytes);
+  const keyHash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const staleKey = `${PROMPT_VERSION}:search:${keyHash}`;
+  sqlite.prepare(
+    `INSERT INTO ai_copilot_cache (cache_key, kind, response_json, model_used, prompt_version, created_at, expires_at)
+     VALUES (?, 'search', ?, 'gemini-2.5-flash', ?, ?, ?)`
+  ).run(
+    staleKey,
+    JSON.stringify({
+      officialName: "SSC GD Constable",
+      conductingBoard: "SSC",
+      category: "Police & Defence",
+      questionCount: 80,
+      totalMarks: 160,
+      timeLimitMinutes: 60,
+      marksPerQuestion: "2",
+      negativeMarkFraction: "1/8",
+      sections: [],
+      syllabusOutline: "",
+      officialWebsiteUrl: "https://ssc.gov.in/",
+      officialSyllabusUrl: "",
+      sourceUrls: [],
+      verificationStatus: "unverified",
+      modelUsed: "gemini-2.5-flash",
+      promptVersion: PROMPT_VERSION,
+      fetchedAt: now - 1000,
+    }),
+    PROMPT_VERSION,
+    now - 1000,
+    now + 86_400_000
+  );
+
+  let gdCalls = 0;
+  const hUnv = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (_url, init) => {
+        gdCalls++;
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          return new Response("Search grounding is not supported on this key", { status: 403 });
+        }
+        return geminiJsonResponse({
+          officialName: "SSC GD Constable",
+          conductingBoard: "SSC",
+          category: "Police & Defence",
+          questionCount: 80,
+          totalMarks: 160,
+          timeLimitMinutes: 60,
+          marksPerQuestion: "2",
+          negativeMarkFraction: "1/8",
+          sections: [{ name: "Elementary Mathematics", questionCount: 20, marks: 40, timeMinutes: null }],
+        });
+      },
+    }
+  );
+
+  // Call 1 MUST bypass stale unverified cache row (cached === false) and synthesize outline from sections
+  const rUnv1 = await hUnv.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "SSC GD Constable" }),
+  });
+  assert.equal(rUnv1.status, 200);
+  const jUnv1 = await rUnv1.json();
+  assert.equal(jUnv1.data.cached, false);
+  assert.equal(jUnv1.data.verificationStatus, "unverified");
+  assert.ok(jUnv1.data.syllabusOutline.includes("Unit 1: Elementary Mathematics"));
+
+  // Call 2 MUST NOT hit cache either because unverified response is never cached
+  const rUnv2 = await hUnv.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "SSC GD Constable" }),
+  });
+  assert.equal(rUnv2.status, 200);
+  const jUnv2 = await rUnv2.json();
+  assert.equal(jUnv2.data.cached, false);
+  assert.ok(gdCalls >= 3);
+
+  // D2: Bare homepage ("https://police.rajasthan.gov.in/") triggers 2nd Gemini search querying official syllabus pdf and finds .pdf
+  resetGeminiFailoverStateForTests();
+  let searchPrompts = [];
+  const hDeep = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          const promptText = String(body?.contents?.[0]?.parts?.[0]?.text || "");
+          searchPrompts.push(promptText);
+          if (promptText.includes("official syllabus pdf")) {
+            return geminiJsonResponse(
+              {
+                officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf",
+                sourceUrls: ["https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf"],
+                topicsSummary: "Unit 1: Reasoning & Logical Thinking\nUnit 2: Rajasthan History & Polity",
+              },
+              ["https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf"]
+            );
+          }
+          return geminiJsonResponse(
+            {
+              officialName: "Rajasthan Police Constable",
+              conductingBoard: "Rajasthan Police",
+              category: "Police & Defence",
+              questionCount: 150,
+              totalMarks: 150,
+              timeLimitMinutes: 120,
+              marksPerQuestion: "1",
+              negativeMarkFraction: "1/4",
+              sections: [
+                { name: "Reasoning & Computer Knowledge", questionCount: 60, marks: 60, timeMinutes: null },
+                { name: "General Knowledge & Science", questionCount: 45, marks: 45, timeMinutes: null },
+              ],
+              officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+              officialSyllabusUrl: "https://police.rajasthan.gov.in/",
+              sourceUrls: ["https://police.rajasthan.gov.in/"],
+              officialYear: 2026,
+            },
+            ["https://police.rajasthan.gov.in/"]
+          );
+        }
+        if (s === "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf") {
+          return new Response(new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"), {
+            status: 200,
+            headers: { "Content-Type": "application/pdf" },
+          });
+        }
+        return new Response("<html><body>Rajasthan Police</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      },
+    }
+  );
+
+  const rDeep = await hDeep.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Rajasthan Police Constable" }),
+  });
+  assert.equal(rDeep.status, 200);
+  const jDeep = await rDeep.json();
+  assert.equal(searchPrompts.length, 2);
+  assert.ok(searchPrompts[1].includes('"Rajasthan Police Constable" official syllabus pdf'));
+  assert.equal(jDeep.data.verificationStatus, "verified");
+  assert.equal(jDeep.data.verifiedByLiveFetch, true);
+  assert.equal(jDeep.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf");
+  assert.ok(jDeep.data.syllabusOutline.length > 0);
 });
