@@ -633,28 +633,35 @@ public class EveAdminChromeT7Test {
             tabsField.setAccessible(true);
             EveAdminUiChrome.PagerTabs tabs = (EveAdminUiChrome.PagerTabs) tabsField.get(dirFrag);
             assertNotNull(tabs);
+            assertNotNull(tabs.stackContainer);
             assertNotNull(tabs.viewPager);
             assertNotNull(tabs.tabsView);
-            assertTrue("tabsContainer must paint a solid pageBg backdrop",
-                    tabs.tabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            assertEquals(android.widget.LinearLayout.VERTICAL, tabs.stackContainer.getOrientation());
+            assertSame(tabs.stackContainer, tabs.tabsContainer.getParent());
+            assertSame(tabs.stackContainer, tabs.viewPager.getParent());
+            assertTrue("tabsContainer must use transparent backdrop inside LinearLayout stack",
+                    tabs.tabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable
+                            && ((android.graphics.drawable.ColorDrawable) tabs.tabsContainer.getBackground()).getColor()
+                                    == android.graphics.Color.TRANSPARENT);
             int expectedBarBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(dirFrag.getSimpleActionBar(), 0);
             int tabsBarHeightPx = org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
-            android.widget.FrameLayout.LayoutParams tabsLp =
-                    (android.widget.FrameLayout.LayoutParams) tabs.tabsContainer.getLayoutParams();
-            android.widget.FrameLayout.LayoutParams pagerLp =
-                    (android.widget.FrameLayout.LayoutParams) tabs.viewPager.getLayoutParams();
-            assertEquals("tabsLp.topMargin must match barBottom on frame 0", expectedBarBottom, tabsLp.topMargin);
-            assertEquals("pagerLp.topMargin must equal barBottom + tabs height on frame 0",
-                    expectedBarBottom + tabsBarHeightPx, pagerLp.topMargin);
+            android.widget.FrameLayout.LayoutParams stackLp =
+                    (android.widget.FrameLayout.LayoutParams) tabs.stackContainer.getLayoutParams();
+            android.widget.LinearLayout.LayoutParams tabsLp =
+                    (android.widget.LinearLayout.LayoutParams) tabs.tabsContainer.getLayoutParams();
+            android.widget.LinearLayout.LayoutParams pagerLp =
+                    (android.widget.LinearLayout.LayoutParams) tabs.viewPager.getLayoutParams();
+            assertEquals("stackLp.topMargin must match barBottom on frame 0", expectedBarBottom, stackLp.topMargin);
+            assertEquals("tabsLp.height must equal TABS_BAR_HEIGHT_DP", tabsBarHeightPx, tabsLp.height);
+            assertEquals("pagerLp.height must be 0dp weight-driven", 0, pagerLp.height);
+            assertEquals("pagerLp.weight must be 1f", 1f, pagerLp.weight, 0.001f);
             assertFalse("Page list must disable clipToPadding so 1st row is never clipped", tabs.getActiveListView().getClipToPadding());
-            assertEquals("Page list topPadding must be light 4dp breathing room when viewPager uses topMargin",
+            assertEquals("Page list topPadding must be light 4dp breathing room when viewPager sits below tabs",
                     org.telegram.messenger.AndroidUtilities.dp(4), tabs.getActiveListView().getPaddingTop());
 
             int updatedBarBottom = expectedBarBottom + org.telegram.messenger.AndroidUtilities.dp(24);
             tabs.applyTopMargin(updatedBarBottom);
-            assertEquals("tabsLp.topMargin must update after layout change", updatedBarBottom, tabsLp.topMargin);
-            assertEquals("pagerLp.topMargin must update after layout change",
-                    updatedBarBottom + tabsBarHeightPx, pagerLp.topMargin);
+            assertEquals("stackLp.topMargin must update via setTopMarginSafe", updatedBarBottom, stackLp.topMargin);
             assertEquals("Tab selector must have zero grey rectangular touch flash", 0, tabs.tabsView.listView.getSelectorDrawableColor());
             assertEquals(3, tabs.getTabCount());
             assertEquals("Live", tabs.getLabels()[0]);
@@ -852,8 +859,10 @@ public class EveAdminChromeT7Test {
             assertNotNull(leafPager.adapter);
             assertNotNull(leafList);
             assertEquals(View.VISIBLE, leafTabsContainer.getVisibility());
-            assertTrue("R1 paints solid pageBg backdrop on tabsContainer",
-                    leafTabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            assertTrue("Leaf tabsContainer uses transparent backdrop",
+                    leafTabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable
+                            && ((android.graphics.drawable.ColorDrawable) leafTabsContainer.getBackground()).getColor()
+                                    == android.graphics.Color.TRANSPARENT);
             assertEquals(0, leafTabsView.listView.getSelectorDrawableColor());
             assertEquals(View.VISIBLE, leafPager.getVisibility());
             assertEquals(View.GONE, leafList.getVisibility());
@@ -1449,18 +1458,36 @@ public class EveAdminChromeT7Test {
         try {
             detailFrag.createSimpleActionBar(context);
             assertNotNull(detailFrag.createView(context));
+            java.lang.reflect.Field stackContF = EveAdminExamDetailFragment.class.getDeclaredField("tabsStackContainer");
+            stackContF.setAccessible(true);
+            android.widget.LinearLayout stackCont = (android.widget.LinearLayout) stackContF.get(detailFrag);
             java.lang.reflect.Field tabsContF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
             tabsContF.setAccessible(true);
             View tabsCont = (View) tabsContF.get(detailFrag);
             java.lang.reflect.Field pagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
             pagerF.setAccessible(true);
             View pager = (View) pagerF.get(detailFrag);
+            java.lang.reflect.Field chromeF = EveAdminExamDetailFragment.class.getDeclaredField("chrome");
+            chromeF.setAccessible(true);
+            EveAdminUiChrome.Chrome detailChrome = (EveAdminUiChrome.Chrome) chromeF.get(detailFrag);
             int expectedBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(detailFrag.getSimpleActionBar(), 0);
-            android.widget.FrameLayout.LayoutParams tabsLp = (android.widget.FrameLayout.LayoutParams) tabsCont.getLayoutParams();
-            android.widget.FrameLayout.LayoutParams pagerLp = (android.widget.FrameLayout.LayoutParams) pager.getLayoutParams();
-            assertEquals(expectedBottom, tabsLp.topMargin);
-            assertEquals(expectedBottom + tabsBarHeightPx, pagerLp.topMargin);
-            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            android.widget.FrameLayout.LayoutParams stackLp = (android.widget.FrameLayout.LayoutParams) stackCont.getLayoutParams();
+            android.widget.LinearLayout.LayoutParams tabsLp = (android.widget.LinearLayout.LayoutParams) tabsCont.getLayoutParams();
+            android.widget.LinearLayout.LayoutParams pagerLp = (android.widget.LinearLayout.LayoutParams) pager.getLayoutParams();
+            assertEquals(android.widget.LinearLayout.VERTICAL, stackCont.getOrientation());
+            assertSame(stackCont, tabsCont.getParent());
+            assertSame(stackCont, pager.getParent());
+            assertEquals(expectedBottom, stackLp.topMargin);
+            assertEquals(tabsBarHeightPx, tabsLp.height);
+            assertEquals(0, pagerLp.height);
+            assertEquals(1f, pagerLp.weight, 0.001f);
+            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable
+                    && ((android.graphics.drawable.ColorDrawable) tabsCont.getBackground()).getColor()
+                            == android.graphics.Color.TRANSPARENT);
+            assertFalse("actionBarFadeView must use soft top fade instead of solid ColorDrawable",
+                    detailChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            EveAdminUiChrome.setTopMarginSafe(stackCont, expectedBottom + tabsBarHeightPx);
+            assertEquals(expectedBottom + tabsBarHeightPx, stackLp.topMargin);
         } finally {
             detailFrag.onFragmentDestroy();
         }
@@ -1474,18 +1501,37 @@ public class EveAdminChromeT7Test {
         try {
             testsFrag.createSimpleActionBar(context);
             assertNotNull(testsFrag.createView(context));
+            java.lang.reflect.Field stackContF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("tabsStackContainer");
+            stackContF.setAccessible(true);
+            android.widget.LinearLayout stackCont = (android.widget.LinearLayout) stackContF.get(testsFrag);
             java.lang.reflect.Field tabsContF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("tabsContainer");
             tabsContF.setAccessible(true);
             View tabsCont = (View) tabsContF.get(testsFrag);
             java.lang.reflect.Field pagerF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("viewPager");
             pagerF.setAccessible(true);
             View pager = (View) pagerF.get(testsFrag);
+            java.lang.reflect.Field chromeF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("chrome");
+            chromeF.setAccessible(true);
+            EveAdminUiChrome.Chrome testsChrome = (EveAdminUiChrome.Chrome) chromeF.get(testsFrag);
             int expectedBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(testsFrag.getSimpleActionBar(), 0);
-            android.widget.FrameLayout.LayoutParams tabsLp = (android.widget.FrameLayout.LayoutParams) tabsCont.getLayoutParams();
-            android.widget.FrameLayout.LayoutParams pagerLp = (android.widget.FrameLayout.LayoutParams) pager.getLayoutParams();
-            assertEquals(expectedBottom, tabsLp.topMargin);
-            assertEquals(expectedBottom + tabsBarHeightPx, pagerLp.topMargin);
-            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            android.widget.FrameLayout.LayoutParams stackLp = (android.widget.FrameLayout.LayoutParams) stackCont.getLayoutParams();
+            android.widget.LinearLayout.LayoutParams tabsLp = (android.widget.LinearLayout.LayoutParams) tabsCont.getLayoutParams();
+            android.widget.LinearLayout.LayoutParams pagerLp = (android.widget.LinearLayout.LayoutParams) pager.getLayoutParams();
+            assertEquals(android.widget.LinearLayout.VERTICAL, stackCont.getOrientation());
+            assertSame(stackCont, tabsCont.getParent());
+            assertSame(stackCont, pager.getParent());
+            assertEquals(expectedBottom, stackLp.topMargin);
+            assertEquals(tabsBarHeightPx, tabsLp.height);
+            assertEquals(0, pagerLp.height);
+            assertEquals(1f, pagerLp.weight, 0.001f);
+            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable
+                    && ((android.graphics.drawable.ColorDrawable) tabsCont.getBackground()).getColor()
+                            == android.graphics.Color.TRANSPARENT);
+            assertFalse("actionBarFadeView must use soft top fade instead of solid ColorDrawable",
+                    testsChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            testsChrome.syncHeaderBackdropAppearance();
+            assertFalse("syncHeaderBackdropAppearance must keep soft top fade drawable",
+                    testsChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
         } finally {
             testsFrag.onFragmentDestroy();
         }
