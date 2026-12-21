@@ -372,11 +372,11 @@ public final class EveAdminConfigSubScreens {
             int blueBg = Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.12f);
             int blueTxt = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
             row.addView(makePresetChip(context, "Server Upgrade", blueTxt, blueBg, () ->
-                    applyNoticeTemplate("Server upgrade in progress. Back shortly.\n\u0938\u0930\u094D\u0935\u0930 \u0905\u092A\u0917\u094D\u0930\u0947\u0921 \u091A\u0932 \u0930\u0939\u093E \u0939\u0948, \u0939\u092E \u091C\u0932\u094D\u0926 \u0935\u093E\u092A\u0938 \u0906\u090F\u0902\u0917\u0947\u0964")));
+                    applyNoticeTemplate("Server upgrade in progress. Back shortly.")));
             row.addView(makePresetChip(context, "Database Maintenance", blueTxt, blueBg, () ->
-                    applyNoticeTemplate("Database maintenance underway. Back soon.\n\u0921\u0947\u091F\u093E\u092C\u0947\u0938 \u0930\u0916\u0930\u0916\u093E\u0935 \u091C\u093E\u0930\u0940 \u0939\u0948, \u0915\u0943\u092A\u092F\u093E \u0925\u094B\u0921\u093C\u0940 \u0926\u0947\u0930 \u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E \u0915\u0930\u0947\u0902\u0964")));
+                    applyNoticeTemplate("Database maintenance underway. Back soon.")));
             row.addView(makePresetChip(context, "Quick Bug Fix", blueTxt, blueBg, () ->
-                    applyNoticeTemplate("Applying a quick bug fix. Back shortly.\n\u090F\u0915 \u091B\u094B\u091F\u093E \u092C\u0917 \u0920\u0940\u0915 \u0915\u093F\u092F\u093E \u091C\u093E \u0930\u0939\u093E \u0939\u0948, \u091C\u0932\u094D\u0926 \u0939\u0940 \u0938\u0947\u0935\u093E \u0936\u0941\u0930\u0942 \u0939\u094B\u0917\u0940\u0964"), true));
+                    applyNoticeTemplate("Applying a quick bug fix. Back shortly."), true));
             scroll.addView(row);
             return scroll;
         }
@@ -482,7 +482,7 @@ public final class EveAdminConfigSubScreens {
 
             items.add(UItem.asHeader("Student Notice"));
             items.add(UItem.asCustom(ID_MSG, msgCard));
-            items.add(UItem.asShadow("Tap a bilingual preset above or write your own message (max 200 chars)."));
+            items.add(UItem.asShadow("Tap a preset above or write your own message (max 200 chars)."));
 
             items.add(UItem.asHeader("ETA Countdown & Auto-Reopen"));
             long nowMs = System.currentTimeMillis();

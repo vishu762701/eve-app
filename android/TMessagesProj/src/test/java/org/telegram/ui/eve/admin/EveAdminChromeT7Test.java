@@ -1331,4 +1331,50 @@ public class EveAdminChromeT7Test {
         android.graphics.drawable.Drawable scrim = EveAdminUiChrome.resolvePopupScrimBackground(null, anchor, null);
         assertNotNull("Rounded scrim fallback drawable must not be null", scrim);
     }
+
+    @Test
+    public void r5MaintenancePresets_areStrictlyEnglishOnly() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        EveAdminConfigSubScreens.MaintenanceSubFragment frag = new EveAdminConfigSubScreens.MaintenanceSubFragment(null, null);
+        try {
+            frag.createSimpleActionBar(context);
+            assertNotNull(frag.createView(context));
+            java.lang.reflect.Field msgCardF = EveAdminConfigSubScreens.MaintenanceSubFragment.class.getDeclaredField("msgCard");
+            msgCardF.setAccessible(true);
+            android.view.ViewGroup msgCard = (android.view.ViewGroup) msgCardF.get(frag);
+            java.lang.reflect.Field msgInputF = EveAdminConfigSubScreens.MaintenanceSubFragment.class.getDeclaredField("msgInput");
+            msgInputF.setAccessible(true);
+            android.widget.EditText msgInput = (android.widget.EditText) msgInputF.get(frag);
+            assertNotNull(msgCard);
+            assertNotNull(msgInput);
+            java.util.List<android.widget.TextView> chips = new java.util.ArrayList<>();
+            java.util.ArrayDeque<android.view.View> q = new java.util.ArrayDeque<>();
+            q.add(msgCard);
+            while (!q.isEmpty()) {
+                android.view.View v = q.poll();
+                if (v instanceof android.widget.HorizontalScrollView) {
+                    android.widget.HorizontalScrollView hsv = (android.widget.HorizontalScrollView) v;
+                    if (hsv.getChildCount() > 0 && hsv.getChildAt(0) instanceof android.view.ViewGroup) {
+                        android.view.ViewGroup strip = (android.view.ViewGroup) hsv.getChildAt(0);
+                        for (int i = 0; i < strip.getChildCount(); i++) {
+                            if (strip.getChildAt(i) instanceof android.widget.TextView) {
+                                chips.add((android.widget.TextView) strip.getChildAt(i));
+                            }
+                        }
+                    }
+                } else if (v instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup vg = (android.view.ViewGroup) v;
+                    for (int i = 0; i < vg.getChildCount(); i++) q.add(vg.getChildAt(i));
+                }
+            }
+            assertEquals(3, chips.size());
+            for (android.widget.TextView chip : chips) {
+                chip.performClick();
+                String text = msgInput.getText().toString();
+                assertFalse("Preset must not contain Devanagari", text.matches(".*[\\u0900-\\u097F].*"));
+            }
+        } finally {
+            frag.onFragmentDestroy();
+        }
+    }
 }
