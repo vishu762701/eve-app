@@ -321,6 +321,111 @@ export async function saveCachedVaultSyllabusByHash(
   }
 }
 
+export async function deleteCachedVaultSyllabusByHash(
+  db: D1Database | undefined,
+  sha256: string
+): Promise<void> {
+  const hash = String(sha256 || "").trim().toLowerCase();
+  if (!db || !hash) return;
+  try {
+    await db
+      .prepare("DELETE FROM ai_copilot_cache WHERE cache_key = ?")
+      .bind(`syl_vault_ref:${hash}`)
+      .run();
+  } catch {
+    // Non-fatal dedup cache cleanup
+  }
+}
+
+export interface VaultPdfUploadResult {
+  storageRef: string;
+  fileName: string;
+  sizeBytes: number;
+  deduplicated: boolean;
+}
+
+const inFlightVaultUploadsByDb = new WeakMap<object, Map<string, Promise<VaultPdfUploadResult>>>();
+const fallbackInFlightVaultUploads = new Map<string, Promise<VaultPdfUploadResult>>();
+
+function getInFlightVaultUploadMap(db: D1Database | undefined): Map<string, Promise<VaultPdfUploadResult>> {
+  if (!db || typeof db !== "object") {
+    return fallbackInFlightVaultUploads;
+  }
+  let map = inFlightVaultUploadsByDb.get(db);
+  if (!map) {
+    map = new Map<string, Promise<VaultPdfUploadResult>>();
+    inFlightVaultUploadsByDb.set(db, map);
+  }
+  return map;
+}
+
+export async function uploadOrReuseVaultSyllabusPdf(params: {
+  db: D1Database | undefined;
+  env: Env;
+  sha256: string;
+  pdfBytes: Uint8Array;
+  vaultPath: string;
+  fileName: string;
+  nowMs: number;
+}): Promise<VaultPdfUploadResult> {
+  const hash = String(params.sha256 || "").trim().toLowerCase();
+  const sizeBytes = params.pdfBytes.byteLength;
+
+  if (!hash) {
+    const storage = new AssetStorage(params.env);
+    const buf = params.pdfBytes.buffer.slice(
+      params.pdfBytes.byteOffset,
+      params.pdfBytes.byteOffset + params.pdfBytes.byteLength
+    ) as ArrayBuffer;
+    const storedLocation = await storage.uploadFile(params.vaultPath, buf, "application/pdf");
+    const storageRef = storedLocation.startsWith("tg:") ? storedLocation : params.vaultPath;
+    return { storageRef, fileName: params.fileName, sizeBytes, deduplicated: false };
+  }
+
+  const inFlightMap = getInFlightVaultUploadMap(params.db);
+  const existingFlight = inFlightMap.get(hash);
+  if (existingFlight) {
+    const shared = await existingFlight;
+    return {
+      storageRef: shared.storageRef,
+      fileName: params.fileName || shared.fileName,
+      sizeBytes: shared.sizeBytes || sizeBytes,
+      deduplicated: true,
+    };
+  }
+
+  const flightPromise = (async (): Promise<VaultPdfUploadResult> => {
+    const cached = await lookupCachedVaultSyllabusByHash(params.db, hash, params.nowMs);
+    if (cached) {
+      return {
+        storageRef: cached.storageRef,
+        fileName: cached.fileName || params.fileName,
+        sizeBytes: cached.sizeBytes || sizeBytes,
+        deduplicated: true,
+      };
+    }
+
+    const storage = new AssetStorage(params.env);
+    const buf = params.pdfBytes.buffer.slice(
+      params.pdfBytes.byteOffset,
+      params.pdfBytes.byteOffset + params.pdfBytes.byteLength
+    ) as ArrayBuffer;
+    const storedLocation = await storage.uploadFile(params.vaultPath, buf, "application/pdf");
+    const storageRef = storedLocation.startsWith("tg:") ? storedLocation : params.vaultPath;
+    await saveCachedVaultSyllabusByHash(params.db, hash, storageRef, params.fileName, sizeBytes, params.nowMs);
+    return { storageRef, fileName: params.fileName, sizeBytes, deduplicated: false };
+  })();
+
+  inFlightMap.set(hash, flightPromise);
+  try {
+    return await flightPromise;
+  } finally {
+    if (inFlightMap.get(hash) === flightPromise) {
+      inFlightMap.delete(hash);
+    }
+  }
+}
+
 export function normalizeTopicKey(raw: string): string {
   return String(raw || "")
     .toLowerCase()
@@ -980,17 +1085,22 @@ async function prepareSyllabusAttachMutation(
     syllabusUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(reusedVaultRef)}&v=${syllabusUploadedAt}`;
     uploadedNewPdf = true;
   } else if (pdfBytes && !alreadyAttached) {
-    const storage = new AssetStorage(env);
     const { vaultPath, displayFileName } = buildExamSyllabusVaultPath(exam.exam_name || fileName, computedHash);
-    const buf = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
-    const storedLocation = await storage.uploadFile(vaultPath, buf, "application/pdf");
-    uploadedStorageRef = storedLocation.startsWith("tg:") ? storedLocation : vaultPath;
     syllabusUploadedAt = nowMs;
     syllabusSizeBytes = pdfBytes.byteLength;
     syllabusFileName = input.fileName ? fileName : displayFileName;
-    syllabusUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(uploadedStorageRef)}&v=${syllabusUploadedAt}`;
+    const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+      db,
+      env,
+      sha256: computedHash,
+      pdfBytes,
+      vaultPath,
+      fileName: syllabusFileName,
+      nowMs,
+    });
+    uploadedStorageRef = vaultRes.deduplicated ? null : vaultRes.storageRef;
+    syllabusUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(vaultRes.storageRef)}&v=${syllabusUploadedAt}`;
     uploadedNewPdf = true;
-    await saveCachedVaultSyllabusByHash(db, computedHash, uploadedStorageRef, syllabusFileName, syllabusSizeBytes, nowMs);
   }
 
   const examCols = await getTableColumns(db, "exams");
@@ -1643,28 +1753,18 @@ export async function stageOfficialSyllabusPdf(
       }
     }
 
-    // 2. Reuse cached vault ref for identical PDF SHA-256 (prevents duplicate Telegram Media Vault uploads)
-    const cachedVault = await lookupCachedVaultSyllabusByHash(env.DB, sha256, nowMs);
-    if (cachedVault) {
-      const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(cachedVault.storageRef)}&name=${encodeURIComponent(resolvedName)}`;
-      return {
-        staged: true,
-        syllabusUrl: stagedUrl,
-        syllabusFileName: resolvedName,
-        officialSyllabusUrl: resolvedOfficialUrl,
-        sizeBytes: pdfBytes.byteLength,
-        sha256,
-        deduplicated: true,
-      };
-    }
-
-    const storage = new AssetStorage(env);
-    const buf = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
-    const storedLocation = await storage.uploadFile(vaultPath, buf, "application/pdf");
-    const storageRef = storedLocation.startsWith("tg:") ? storedLocation : vaultPath;
-    await saveCachedVaultSyllabusByHash(env.DB, sha256, storageRef, resolvedName, pdfBytes.byteLength, nowMs);
+    // 2. Reuse cached vault ref or coalesce concurrent uploads for identical PDF SHA-256
+    const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+      db: env.DB,
+      env,
+      sha256,
+      pdfBytes,
+      vaultPath,
+      fileName: resolvedName,
+      nowMs,
+    });
     const stagedUrl =
-      `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storageRef)}&name=${encodeURIComponent(resolvedName)}`;
+      `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(resolvedName)}`;
     return {
       staged: true,
       syllabusUrl: stagedUrl,
@@ -1672,7 +1772,7 @@ export async function stageOfficialSyllabusPdf(
       officialSyllabusUrl: resolvedOfficialUrl,
       sizeBytes: pdfBytes.byteLength,
       sha256,
-      deduplicated: false,
+      deduplicated: vaultRes.deduplicated,
     };
   };
 

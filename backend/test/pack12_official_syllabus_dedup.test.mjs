@@ -294,3 +294,139 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
     globalThis.fetch = origFetch;
   }
 });
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+  }
+  return btoa(bin);
+}
+
+function extractRefParam(urlStr) {
+  return new URL(urlStr, "https://example.test").searchParams.get("k") || "";
+}
+
+test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Media Vault uploadFile strictly once (uploadCount === 1) without relying on exams.syllabus_hash", async () => {
+  const now = Date.now();
+  const { d1, sqlite } = isolatedD1();
+  seedOwner(sqlite, now);
+
+  let uploadCount = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("api.telegram.org") && String(url).includes("/sendDocument")) {
+      uploadCount++;
+      const current = uploadCount;
+      await new Promise((r) => setTimeout(r, 25));
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 900 + current, document: { file_id: `TG_PACK16_${current}` } } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return origFetch(url, init);
+  };
+
+  try {
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("user", {
+        uid: "owner",
+        email: OWNER_EMAIL,
+        isAdmin: true,
+        isOwner: true,
+        rights: ["manage_exams", "manage_syllabus"],
+      });
+      await next();
+    });
+    app.route("/api/admin/ai", createAdminAiCopilotRoutes({ now: () => now }));
+    app.route("/api/exams", examRoutes);
+
+    const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" };
+
+    // Create two exams with text syllabus so exams.syllabus_hash holds an outline TEXT hash (not PDF SHA-256)
+    const createExam = async (name) => {
+      const res = await app.fetch(new Request("https://example.test/api/exams", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          examName: name,
+          category: "Police & Defence",
+          questionCount: 150,
+          timeLimitMinutes: 120,
+          syllabus: "Unit 1: Reasoning\nUnit 2: Rajasthan GK",
+        }),
+      }), env, {});
+      assert.equal(res.status, 201);
+      return (await res.json()).data;
+    };
+
+    const exam1 = await createExam("Pack16 Dedup Exam 1");
+    const exam2 = await createExam("Pack16 Dedup Exam 2");
+    const initialTextHash = sqlite.prepare("SELECT syllabus_hash FROM exams WHERE id = ?").get(exam1.id).syllabus_hash;
+    assert.ok(initialTextHash.length === 64);
+
+    // 1. Concurrent burst: 2x POST /api/exams/:id/syllabus + 1x syllabus-stage + 1x syllabus-attach with identical PDF bytes
+    const sharedPdf = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\n%Pack16 Concurrent Dedup\ntrailer<<>>\n%%EOF\n");
+    const sharedBase64 = bytesToBase64(sharedPdf);
+    const sharedDigest = await crypto.subtle.digest("SHA-256", sharedPdf);
+    const sharedSha = Array.from(new Uint8Array(sharedDigest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    assert.notEqual(initialTextHash, sharedSha);
+
+    const [rPost1, rPost2, rStage, rAttach] = await Promise.all([
+      app.fetch(new Request(`https://example.test/api/exams/${exam1.id}/syllabus`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base64: sharedBase64, fileName: "pack16.pdf" }),
+      }), env, {}),
+      app.fetch(new Request(`https://example.test/api/exams/${exam1.id}/syllabus`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base64: sharedBase64, fileName: "pack16-dup.pdf" }),
+      }), env, {}),
+      app.fetch(new Request("https://example.test/api/admin/ai/syllabus-stage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pdfBase64: sharedBase64, examName: "Pack16 Dedup Exam 1" }),
+      }), env, {}),
+      app.fetch(new Request("https://example.test/api/admin/ai/syllabus-attach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          examId: exam2.id,
+          pdfBase64: sharedBase64,
+          syllabusHash: sharedSha,
+          syllabusOutline: "Unit 1: Reasoning",
+          fileName: "pack16.pdf",
+        }),
+      }), env, {}),
+    ]);
+
+    assert.equal(rPost1.status, 200);
+    assert.equal(rPost2.status, 200);
+    assert.equal(rStage.status, 200);
+    assert.equal(rAttach.status, 200);
+    assert.equal(uploadCount, 1);
+
+    const ref1 = extractRefParam((await rPost1.json()).data.syllabusUrl);
+    const ref2 = extractRefParam((await rPost2.json()).data.syllabusUrl);
+    const refStage = extractRefParam((await rStage.json()).data.syllabusUrl);
+    const refAttach = extractRefParam((await rAttach.json()).data.syllabusUrl);
+    assert.ok(ref1.startsWith("tg:"));
+    assert.equal(ref2, ref1);
+    assert.equal(refStage, ref1);
+    assert.equal(refAttach, ref1);
+
+    // 2. Sequential re-upload of identical PDF bytes to exam1 (whose syllabus_hash is still text hash) -> still uploadCount === 1
+    const rSeq = await app.fetch(new Request(`https://example.test/api/exams/${exam1.id}/syllabus`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base64: sharedBase64, fileName: "pack16-again.pdf" }),
+    }), env, {});
+    assert.equal(rSeq.status, 200);
+    assert.equal(uploadCount, 1);
+    assert.equal(extractRefParam((await rSeq.json()).data.syllabusUrl), ref1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

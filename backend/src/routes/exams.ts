@@ -34,8 +34,9 @@ import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/
 import { sha256Hex } from "../services/adminAiCopilot";
 import {
   buildExamSyllabusVaultPath,
+  deleteCachedVaultSyllabusByHash,
   lookupCachedVaultSyllabusByHash,
-  saveCachedVaultSyllabusByHash,
+  uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
 import {
   AccessRule,
@@ -2394,19 +2395,22 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const syllabusSizeBytes = pdfBytes.byteLength;
   const { vaultPath, displayFileName } = buildExamSyllabusVaultPath(existingExam.exam_name || fileName, pdfSha256);
 
-  const existingExamRef =
-    String(existingExam.syllabus_hash || "").toLowerCase() === pdfSha256
-      ? extractSyllabusStorageRef(String(existingExam.syllabus_url || ""))
-      : "";
-  const cachedDedup = !existingExamRef
-    ? await lookupCachedVaultSyllabusByHash(db, pdfSha256, uploadedAt)
-    : null;
-  let refForUrl = existingExamRef || cachedDedup?.storageRef || "";
+  // Content-addressed Media Vault dedup via PDF SHA-256 cache and single-flight coalescing.
+  const cachedDedup = await lookupCachedVaultSyllabusByHash(db, pdfSha256, uploadedAt);
+  let refForUrl = cachedDedup?.storageRef || "";
+  let uploadedNewToVault = false;
   if (!refForUrl) {
-    const storage = new AssetStorage(c.env);
-    const storedLocation = await storage.uploadFile(vaultPath, pdfBytes, "application/pdf");
-    refForUrl = storedLocation.startsWith("tg:") ? storedLocation : vaultPath;
-    await saveCachedVaultSyllabusByHash(db, pdfSha256, refForUrl, displayFileName, syllabusSizeBytes, uploadedAt);
+    const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+      db,
+      env: c.env,
+      sha256: pdfSha256,
+      pdfBytes: pdfBytesU8,
+      vaultPath,
+      fileName: displayFileName,
+      nowMs: uploadedAt,
+    });
+    refForUrl = vaultRes.storageRef;
+    uploadedNewToVault = !vaultRes.deduplicated;
   }
   const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
 
@@ -2462,8 +2466,11 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     }
   } catch {
     // Remote upload can succeed before D1 rejects the mutation.
-    // Existing cleanup monitor records any failed compensation.
-    await cleanupMedia(c.env, refForUrl, c.res.headers.get("X-Request-ID"));
+    // Only clean up when this request created a brand-new unreferenced vault object.
+    if (uploadedNewToVault && !(await isSyllabusRefStillUsed(db, refForUrl, id))) {
+      await deleteCachedVaultSyllabusByHash(db, pdfSha256);
+      await cleanupMedia(c.env, refForUrl, c.res.headers.get("X-Request-ID"));
+    }
     return c.json({ success: false, error: "Syllabus not linked; verify exam state before retrying" }, 409);
   }
 
