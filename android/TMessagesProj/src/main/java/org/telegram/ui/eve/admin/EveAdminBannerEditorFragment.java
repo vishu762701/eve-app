@@ -637,28 +637,20 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
 
         if (EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)) {
             items.add(UItem.asHeader("Popup Dismiss Behavior"));
-            if (isWish) {
-                items.add(UItem.asButtonCheck(
-                        ID_HIDE_CLOSE,
-                        "Hide Close (\u00D7) Button",
-                        "Allowed only for Festival Wishes; Back & outside-tap still dismiss"
-                ).setChecked(hideCloseButton));
-                if (hideCloseButton) {
-                    int clampedSec = Math.min(10, Math.max(2, autoDismissSeconds));
-                    items.add(UItem.asIntSlideView(0, 2, clampedSec, 10, s -> s + "s auto-dismiss", sec -> {
-                        if (sec != null) {
-                            autoDismissSeconds = Math.min(10, Math.max(2, sec));
-                            bindLivePreview();
-                        }
-                    }));
-                }
-            } else {
-                items.add(UItem.asButtonCheck(
-                        ID_HIDE_CLOSE,
-                        "Hide Close (\u00D7) Button",
-                        "Locked ON: Close (\u00D7) button is mandatory for Media & Countdown popups"
-                ).setChecked(false));
+            items.add(UItem.asCheck(ID_HIDE_CLOSE, "Hide Close (\u00D7) Button")
+                    .setChecked(isWish && hideCloseButton));
+            if (isWish && hideCloseButton) {
+                int clampedSec = Math.min(10, Math.max(2, autoDismissSeconds));
+                items.add(UItem.asIntSlideView(0, 2, clampedSec, 10, s -> s + "s auto-dismiss", sec -> {
+                    if (sec != null) {
+                        autoDismissSeconds = Math.min(10, Math.max(2, sec));
+                        bindLivePreview();
+                    }
+                }));
             }
+            items.add(UItem.asShadow(isWish
+                    ? "Allowed only for Festival Wishes; Back & outside-tap still dismiss."
+                    : "Close (\u00D7) button stays enabled for Media & Countdown popups."));
         }
 
         items.add(UItem.asHeader("Link & Click Action"));

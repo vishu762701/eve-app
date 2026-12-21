@@ -460,10 +460,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
 
             items.add(UItem.asHeader("Access & Security"));
             if (isCallerOwner()) {
-                items.add(UItem.asButtonCheck(
-                        ID_OWNER_TOGGLE,
-                        "Owner Role",
-                        "Full immutable rights and admin management")
+                items.add(UItem.asCheck(ID_OWNER_TOGGLE, "Owner Role")
                         .setChecked(draftIsOwner));
             }
             if (!draftIsOwner) {
@@ -502,10 +499,7 @@ public class EveAdminRoleEditFragment extends BaseFragment {
                 boolean checked = isReadOnlyOwner() || draftIsOwner || selectedRights.contains(right);
                 boolean enabled = !isReadOnlyOwner() && !draftIsOwner && !saving;
                 String title = labelForRight(right);
-                String desc = RISKY_RIGHTS.contains(right)
-                        ? ("Sensitive permission \u2022 " + descriptionForRight(right))
-                        : descriptionForRight(right);
-                items.add(UItem.asButtonCheck(BASE_RIGHT_ID + globalIndex, title, desc)
+                items.add(UItem.asCheck(BASE_RIGHT_ID + globalIndex, title)
                         .setChecked(checked)
                         .setEnabled(enabled));
                 globalIndex++;

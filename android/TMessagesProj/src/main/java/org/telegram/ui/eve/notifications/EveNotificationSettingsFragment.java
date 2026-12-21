@@ -52,7 +52,8 @@ public class EveNotificationSettingsFragment extends BaseFragment {
 
         FrameLayout root = new FrameLayout(context);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
-        listView = new UniversalRecyclerView(this, this::fillItems, this::onClick, null);
+        listView = org.telegram.ui.eve.admin.EveAdminUiChrome.createCleanListView(
+                context, getCurrentAccount(), getClassGuid(), this::fillItems, this::onClick, null, getResourceProvider());
         root.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         fragmentView = root;
         return root;

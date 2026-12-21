@@ -24698,7 +24698,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "9b4b14e4576fe6c9001e4bea5e7082d158f81400ebbd99775b294230e390bf33"
+      "eve_sha256": "4a097c5c0b2b0e9437980105056df64012c77d30486691f6f9dea8233bbb357a"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannersFragment.java",
@@ -24706,7 +24706,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "caa9da9a74c84e560ad6a31e2b0d96458f411f66c81de18b50bf7b3e6113cc2a"
+      "eve_sha256": "d4cfd21b5637ed50b3d1f5fcad84923653fa780aeb8ff63621ba6405fc04eaaa"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBroadcastsFragment.java",
@@ -24738,7 +24738,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "fad66413756ac3ef44dbf17415f845db4720ae0d8d2ca0e9001a1867c03d5868"
+      "eve_sha256": "a9ce102e9c82c88d04840d81da3cc47c48ed7a6be2c4954cccabbe1fde32250a"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminContentEditorFragment.java",
@@ -24810,7 +24810,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "28aebc5a65d79c99c36013db7348df7ee9ff3418b511d3edb4a5e09b8df678dd"
+      "eve_sha256": "9e31ac0814f91ddf755c1f2c714b60741c97beb0e6af7ed6183381993bb3a22b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailSettingsTabHelper.java",
@@ -24970,7 +24970,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "ab70ef954545b9992f3ae7e66ac0b2bfc72b1322048d16e0d5abaf95b264cb71"
+      "eve_sha256": "033ccb5a016b4bad8dc1447b9fae85a70ea61379bc205014558b4060891899cf"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminMaintenanceConfigFragment.java",
@@ -25002,7 +25002,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "2b5fe15dad9a40666fd9ba4ec457337e35036d9646ffbdcebbad0ab966a9f002"
+      "eve_sha256": "537e52f34f41afe274365a425964c2e811b4c88f878d48e86da033290febca1e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPollsFragment.java",
@@ -25138,7 +25138,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "0a1f970731f34a97afc3f4c1f6152f53b2814e8d7a8b39c9a2cd2ab47d0aff57"
+      "eve_sha256": "febe141981eb4bdb88980ab5443dac9609d65e4eb58afe2c1af86204846914fe"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRolesFragment.java",
@@ -25202,7 +25202,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "b3ee6c224d66e65a7a2cfd79b9b17e86c56529ce0d87322abfc5fb9c4d4e3257"
+      "eve_sha256": "bd46b220028a362279b9c7539e3a1f0ba84aaa51531654eceefcbee70f33cd2d"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUserModels.java",
@@ -25386,7 +25386,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "d7b62d8adb678258a4a49d50f757a31f12d3deed72f006d3933898058d7880e9"
+      "eve_sha256": "6e1340623fa67c3980254a1b4a6948667e1fb90cbeb2f9d4ef19f3c6dd3b5463"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java",
@@ -25538,7 +25538,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "a938cf1883ca04667939028203ac1c232d77b7e4fd76397c302cd8334b0ddb8e"
+      "eve_sha256": "12c79ca6f94b9df3b408c022621d593ed0243d0f8b6c5f895deba609dfc5f32f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/notifications/EveStudentNotificationsFragment.java",

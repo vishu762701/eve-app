@@ -660,7 +660,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 lastActionBarBottomPx, !visibleTabFilters.isEmpty());
         int[] allKinds = new int[] { TEST_FILTER_FULL, TEST_FILTER_TOPIC, TEST_FILTER_PYQ };
         for (int kind : allKinds) {
-            UniversalRecyclerView pageList = new UniversalRecyclerView(
+            UniversalRecyclerView pageList = EveAdminUiChrome.createCleanListView(
                     context,
                     getCurrentAccount(),
                     getClassGuid(),

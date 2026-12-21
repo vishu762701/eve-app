@@ -1288,4 +1288,39 @@ public class EveAdminChromeT7Test {
         assertEquals(1, warm.exams.size());
         assertEquals("1st grade", warm.exams.get(0).examName);
     }
+
+    @Test
+    public void r3CleanToggleRows_useAsCheckAndSuppressRowHighlight() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.ui.Components.UniversalRecyclerView cleanList = EveAdminUiChrome.createCleanListView(
+                context, 0, 1, (items, adapter) -> {}, null, null, null);
+        org.telegram.ui.Cells.TextCheckCell checkCell = new org.telegram.ui.Cells.TextCheckCell(context);
+        org.telegram.ui.Cells.TextInfoPrivacyCell otherCell = new org.telegram.ui.Cells.TextInfoPrivacyCell(context);
+        java.lang.reflect.Method canHighlight = org.telegram.ui.Components.RecyclerListView.class
+                .getDeclaredMethod("canHighlightChildAt", View.class, float.class, float.class);
+        canHighlight.setAccessible(true);
+        assertFalse("Toggle TextCheckCell must suppress full-row dark grey press highlight",
+                (Boolean) canHighlight.invoke(cleanList, checkCell, 10f, 10f));
+        assertTrue("Non-toggle rows keep normal press highlight",
+                (Boolean) canHighlight.invoke(cleanList, otherCell, 10f, 10f));
+
+        EveAdminBannersFragment bannersFrag = new EveAdminBannersFragment();
+        try {
+            bannersFrag.createSimpleActionBar(context);
+            assertNotNull(bannersFrag.createView(context));
+            java.lang.reflect.Method fillTab = EveAdminBannersFragment.class.getDeclaredMethod(
+                    "fillTabItems", int.class, java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillTab.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> items = new java.util.ArrayList<>();
+            fillTab.invoke(bannersFrag, 0, items, null);
+            org.telegram.ui.Components.UItem killBanners = items.stream().filter(u -> u.id == 101).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem killPopups = items.stream().filter(u -> u.id == 102).findFirst().orElse(null);
+            assertNotNull(killBanners);
+            assertNotNull(killPopups);
+            assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_CHECK, killBanners.viewType);
+            assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_CHECK, killPopups.viewType);
+        } finally {
+            bannersFrag.onFragmentDestroy();
+        }
+    }
 }

@@ -502,12 +502,9 @@ public class EveAdminPollCreateFragment extends BaseFragment {
                         ? "Only students who opened or pinned " + targetExamName
                         : "Who can view and answer this quiz",
                 audienceVal));
-        items.add(UItem.asButtonCheck(
-                ID_SILENT_TOGGLE,
-                "Send Silently",
-                "Deliver quiz without push notification alert")
+        items.add(UItem.asCheck(ID_SILENT_TOGGLE, "Send Silently")
                 .setChecked(silentNotification));
-        items.add(UItem.asShadow("Up to 500 chars explanation • Audience rules are enforced on the server."));
+        items.add(UItem.asShadow("Send Silently delivers quiz without push alerts • Up to 500 chars explanation • Audience rules are enforced on the server."));
 
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CREATE_BUTTON,

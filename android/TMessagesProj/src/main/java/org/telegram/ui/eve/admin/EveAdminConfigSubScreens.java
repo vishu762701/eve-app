@@ -555,9 +555,9 @@ public final class EveAdminConfigSubScreens {
             items.add(UItem.asShadow(null));
 
             items.add(UItem.asHeader("Admin Access"));
-            items.add(UItem.asButtonCheck(ID_BYPASS, "Admin Bypass", "Admins and owners can still open the app")
+            items.add(UItem.asCheck(ID_BYPASS, "Admin Bypass")
                     .setChecked(adminBypass));
-            items.add(UItem.asShadow(null));
+            items.add(UItem.asShadow("Admins and owners can still open the app while Maintenance Mode is ON."));
         }
 
         private void onClick(UItem item, View view, int pos, float x, float y) {

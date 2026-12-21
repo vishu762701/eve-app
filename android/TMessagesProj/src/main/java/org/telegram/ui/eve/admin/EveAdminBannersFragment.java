@@ -293,21 +293,11 @@ public class EveAdminBannersFragment extends BaseFragment {
         items.add(UItem.asShadow("Supports Home Carousel, Startup Popups & Wishes, Inside Exams, GIFs, Videos & Countdowns."));
 
         items.add(UItem.asHeader("Emergency Kill Switches (No-Store)"));
-        items.add(UItem.asButtonCheck(
-                ID_KILL_BANNERS,
-                "Disable All Banners",
-                killSwitches.bannersDisabled
-                        ? "ACTIVE: All Home & Exam banners are hidden from students immediately"
-                        : "Hide all Home Carousel & Inside-Exam banners instantly"
-        ).setChecked(killSwitches.bannersDisabled));
-        items.add(UItem.asButtonCheck(
-                ID_KILL_POPUPS,
-                "Disable All Popups",
-                killSwitches.popupsDisabled
-                        ? "ACTIVE: Startup Popups & Festival Wishes are stopped immediately"
-                        : "Stop all Startup Popups & Festival Wishes without touching banner cache"
-        ).setChecked(killSwitches.popupsDisabled));
-        items.add(UItem.asShadow("Served with Cache-Control: no-store and audited in Recent Actions."));
+        items.add(UItem.asCheck(ID_KILL_BANNERS, "Disable All Banners")
+                .setChecked(killSwitches.bannersDisabled));
+        items.add(UItem.asCheck(ID_KILL_POPUPS, "Disable All Popups")
+                .setChecked(killSwitches.popupsDisabled));
+        items.add(UItem.asShadow("Hide all Home & Exam banners or Startup Popups & Festival Wishes immediately (Cache-Control: no-store)."));
 
         if (loading && banners.isEmpty()) {
             items.add(UItem.asHeader("Promotions"));

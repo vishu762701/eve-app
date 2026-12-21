@@ -299,6 +299,33 @@ public final class EveAdminUiChrome {
         }
     }
 
+    public static UniversalRecyclerView createCleanListView(
+            @NonNull Context context,
+            int currentAccount,
+            int classGuid,
+            @NonNull Utilities.Callback2<ArrayList<UItem>, UniversalAdapter> fillItems,
+            @Nullable Utilities.Callback5<UItem, View, Integer, Float, Float> onClick,
+            @Nullable Utilities.Callback5Return<UItem, View, Integer, Float, Float, Boolean> onLongClick,
+            @Nullable Theme.ResourcesProvider resourcesProvider) {
+        return new UniversalRecyclerView(
+                context,
+                currentAccount,
+                classGuid,
+                fillItems,
+                onClick,
+                onLongClick,
+                resourcesProvider) {
+            @Override
+            protected boolean canHighlightChildAt(View child, float x, float y) {
+                if (child instanceof org.telegram.ui.Cells.TextCheckCell
+                        || child instanceof org.telegram.ui.Cells.NotificationsCheckCell) {
+                    return false;
+                }
+                return super.canHighlightChildAt(child, x, y);
+            }
+        };
+    }
+
     public static Chrome setup(
             @NonNull BaseFragment fragment,
             @NonNull Context context,
@@ -363,7 +390,7 @@ public final class EveAdminUiChrome {
 
         final Chrome[] holder = new Chrome[1];
         final Context listContext = fragment.getContext() != null ? fragment.getContext() : context;
-        final UniversalRecyclerView listView = new UniversalRecyclerView(
+        final UniversalRecyclerView listView = createCleanListView(
                 listContext,
                 fragment.getCurrentAccount(),
                 fragment.getClassGuid(),
@@ -1486,7 +1513,7 @@ public final class EveAdminUiChrome {
             page.setClipToPadding(true);
             page.setBackgroundColor(pageBg);
 
-            UniversalRecyclerView pageList = new UniversalRecyclerView(
+            UniversalRecyclerView pageList = createCleanListView(
                     context,
                     fragment.getCurrentAccount(),
                     fragment.getClassGuid(),

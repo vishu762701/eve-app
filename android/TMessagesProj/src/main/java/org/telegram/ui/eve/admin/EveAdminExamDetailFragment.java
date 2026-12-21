@@ -841,7 +841,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         final String[] tabTitles = new String[]{"Tests", "Syllabus", "Settings"};
         for (int i = 0; i < 3; i++) {
             final int tabIndex = i;
-            UniversalRecyclerView pageList = new UniversalRecyclerView(
+            UniversalRecyclerView pageList = EveAdminUiChrome.createCleanListView(
                     context,
                     getCurrentAccount(),
                     getClassGuid(),

@@ -441,10 +441,7 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 "Live Preview",
                 "Open student list view with sample data",
                 "Preview"));
-        items.add(UItem.asButtonCheck(
-                ID_SHOW_RANK_DELTA,
-                "Show Rank Delta (▲ / ▼)",
-                "Display rank movement arrows on student leaderboard")
+        items.add(UItem.asCheck(ID_SHOW_RANK_DELTA, "Show Rank Delta (\u25B2 / \u25BC)")
                 .setChecked(draftShowRankDelta));
         items.add(UItem.asShadow("Show or hide rank movement arrows on the student leaderboard globally."));
 
