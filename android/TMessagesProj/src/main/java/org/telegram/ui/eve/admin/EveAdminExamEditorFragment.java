@@ -1633,11 +1633,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
             }
 
+            String fallbackName = !TextUtils.isEmpty(result.officialName)
+                    ? result.officialName
+                    : (nameInput != null && nameInput.getText() != null
+                            ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim() : "");
             String resolvedOutline = EveAdminExamEditorHelper.synthesizeSyllabusOutline(
                     result.syllabusOutline,
                     sections,
                     activeBundleSubExams,
-                    !TextUtils.isEmpty(result.officialName) ? result.officialName : textOr(nameInput, ""));
+                    fallbackName);
             if (!resolvedOutline.isEmpty() && syllabusOutlineInput != null) {
                 syllabusOutlineInput.setText(resolvedOutline);
                 expandSyllabus = true;
