@@ -1,10 +1,10 @@
 # EVE Project State
 
-Verified-at: 2e762972
+Verified-at: 98117d7d
 
 ## Current Work Position
-**PACK-14 COMPLETE (`d1cad94b`..`2e762972`) ON TOP OF `PACK-13` (`e8465de3`) & `PACK-12` (`e9c05678`).**
-- `PACK-14` (`d1cad94b`..`2e762972`): Tab-bar overlap/divider fix, Approved badge, PagerTabs reports, Broadcasts cache, 16dp scrim, Home hydration, Leaderboard replay, `.gov.in` deep-PDF.
+**PACK-14 COMPLETE (`d1cad94b`..`98117d7d`) ON TOP OF `PACK-13` (`e8465de3`) & `PACK-12` (`e9c05678`).**
+- `PACK-14` (`d1cad94b`..`98117d7d`): Tab-bar overlap/divider fix, Approved badge, PagerTabs reports, Broadcasts cache, 16dp scrim, Home hydration, Leaderboard replay, `.gov.in` deep-PDF.
 - `PACK-13` (`660f13d9`..`450a11e1`): Home Exams parity (DP/search/refresh/`type=0`), floating tab fade & no flash, clean `asCheck` switches, rounded `ItemOptions`, English presets.
 - `PACK-12` (`5539fc49`..`e9c05678`, CI `50721939108` GREEN): Prompt Template v2, `.gov.in` verify + India-IP fallback + vault dedup, Exam Name + syllabus UX fixes, Leaderboard dividers & DPs.
 - `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
@@ -19,7 +19,7 @@ Verified-at: 2e762972
 - Live Worker: `https://eve-backend.anyqueairdrop.workers.dev`.
 
 ## B. Recent Phases (Packs 8–14; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
-- **Pack 14: UI Parity, Tab Margins, Popup Scrim, Leaderboard & `.gov.in` Deep-PDF Copilot** (`d1cad94b`..`2e762972`):
+- **Pack 14: UI Parity, Tab Margins, Popup Scrim, Leaderboard & `.gov.in` Deep-PDF Copilot** (`d1cad94b`..`98117d7d`):
   - Tab-bar overlap & divider fix across `EveAdminUiChrome`/tests/detail, Approved review badge, `Reported Questions` `attachViewPagerTabs`, instant `Announcements` cache.
   - 16dp rounded scrim, cold-start Home avatar hydration, Leaderboard padding/hero replay, `.gov.in` unverified cache bypass, 2nd deep-PDF search & `syllabusOutline`.
 - **Pack 13: Home Exams Parity, Floating Tabbed Fade, Clean Switch Rows, Rounded ItemOptions & English Presets** (`660f13d9`..`450a11e1`):
