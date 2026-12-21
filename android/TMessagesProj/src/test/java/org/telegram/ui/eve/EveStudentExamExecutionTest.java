@@ -10,6 +10,7 @@ import android.content.Context;
 import android.location.Location;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
 import android.widget.LinearLayout;
 
 import androidx.core.util.Consumer;
