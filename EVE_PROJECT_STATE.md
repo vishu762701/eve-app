@@ -1,15 +1,14 @@
 # EVE Project State
 
-Verified-at: 4042a639
+Verified-at: 450a11e1
 
 ## Current Work Position
-**PACK-12 COMPLETE (`5539fc49`..`4042a639`) ON TOP OF `MISSION 12` (`329e6b3e`) & `GOV-1` (`6a638644`).**
-- `PACK-12` (`5539fc49`..`a727a16a`): Prompt Template v2, `.gov.in` verify + India-IP fallback + vault dedup, Exam Name + syllabus UX fixes, Leaderboard dividers & DPs.
-- `PACK-12` CI Fix 1: `a727a16a` (run `50720226353`) failed `JAVA_EVE` at `EveExamModels.java:1047` (`NonNull`) & `EveAdminExamEditorFragment.java:2575` (6th arg `null`); fixed.
-- `PACK-12` CI Fix 2: `c9fd54c3` (run `50721006367`) failed `EvePack5AExamsScoringOmrTest:204` (raw URL fixture) & `EvePdfHelper:314` (hostname hint match); fixed.
+**PACK-13 COMPLETE (`660f13d9`..`450a11e1`) ON TOP OF `PACK-12` (`e9c05678`), `MISSION 12` (`329e6b3e`) & `GOV-1` (`6a638644`).**
+- `PACK-13` (`660f13d9`..`450a11e1`): Home Exams parity (DP/search/refresh/`type=0`), floating tab fade & no flash, clean `asCheck` switches, rounded `ItemOptions`, English presets.
+- `PACK-12` (`5539fc49`..`e9c05678`, CI `50721939108` GREEN): Prompt Template v2, `.gov.in` verify + India-IP fallback + vault dedup, Exam Name + syllabus UX fixes, Leaderboard dividers & DPs.
 - `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
 - `MISSION 12` (`f5f7650d`..`329e6b3e`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
-- Next planned step: Deploy updated Worker (`deploy-worker.yml`) for Pack 12 backend changes and verify Packs 8–12 on device.
+- Next planned step: Deploy updated Worker (`deploy-worker.yml`) for Pack 12 backend changes if not yet dispatched, and verify Packs 8–13 on device.
 
 ## A. Project Identity
 - Repo: `https://github.com/vishu762701/eve-app` (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -18,8 +17,10 @@ Verified-at: 4042a639
 - Backend (`backend/`): Cloudflare Worker (`eve-backend`) + D1 (`eve-database`, migrations up to `0068`) + `AssetStorage` (`/mcp`, `/oauth/*`, REST APIs, Telegram Webhook & Mini App).
 - Live Worker: `https://eve-backend.anyqueairdrop.workers.dev`.
 
-## B. Recent Phases (Packs 8–12; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
-- **Pack 12: Prompt Template v2, Official `.gov.in` Verify + India-IP Fallback & UX Polish** (`5539fc49`..`4042a639`):
+## B. Recent Phases (Packs 8–13; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
+- **Pack 13: Home Exams Parity, Floating Tabbed Fade, Clean Switch Rows, Rounded ItemOptions & English Presets** (`660f13d9`..`450a11e1`):
+  - Home Exams `type=0`, sync hydration/`pendingForceRefresh`, native search (`<= 3`-line `DialogsActivity` shim); floating tab fade, `asCheck` toggles, rounded scrims, English presets.
+- **Pack 12: Prompt Template v2, Official `.gov.in` Verify + India-IP Fallback & UX Polish** (`5539fc49`..`e9c05678`):
   - Added `docs/MISSION_PROMPT_TEMPLATE.md`, vault dedup + exam filenames, `.pdf` discovery + India-IP fallback, `"View Syllabus"` + Share/Header fixes, Leaderboard dividers/DPs.
 - **Pack 11: Syllabus PDF Root Fix, Whole-App `ViewPagerFixed` Tabs & Clean Leaderboard** (`f552c317`, `7017bdcc`, `9e851a3e`, CI `50626612922` GREEN, Worker `50628270255` GREEN):
   - Fixed syllabus PDF vault ref handling & glass PDF header, migrated remaining screens to `ViewPagerFixed` tabs, cleaned leaderboard UI, updated vault syllabus fixtures & Lottie shadows.
