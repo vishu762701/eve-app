@@ -831,9 +831,14 @@ public class EveAdminChromeT7Test {
             leafTabsViewF.setAccessible(true);
             org.telegram.ui.Components.ViewPagerFixed.TabsView leafTabsView =
                     (org.telegram.ui.Components.ViewPagerFixed.TabsView) leafTabsViewF.get(leafFrag);
-            java.lang.reflect.Field leafDividerF = EveAdminExamDetailFragment.class.getDeclaredField("tabsDividerView");
-            leafDividerF.setAccessible(true);
-            View leafDivider = (View) leafDividerF.get(leafFrag);
+            boolean hasRemovedDividerField = false;
+            try {
+                EveAdminExamDetailFragment.class.getDeclaredField("tabsDividerView");
+                hasRemovedDividerField = true;
+            } catch (NoSuchFieldException expected) {
+                hasRemovedDividerField = false;
+            }
+            assertFalse("R1 removed legacy tabsDividerView field", hasRemovedDividerField);
             java.lang.reflect.Field leafPagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
             leafPagerF.setAccessible(true);
             org.telegram.ui.Components.ViewPagerFixed leafPager =
@@ -843,14 +848,12 @@ public class EveAdminChromeT7Test {
             View leafList = (View) leafListF.get(leafFrag);
             assertNotNull(leafTabsContainer);
             assertNotNull(leafTabsView);
-            assertNotNull(leafDivider);
             assertNotNull(leafPager);
             assertNotNull(leafPager.adapter);
             assertNotNull(leafList);
             assertEquals(View.VISIBLE, leafTabsContainer.getVisibility());
-            assertEquals(View.VISIBLE, leafDivider.getVisibility());
-            assertNull(leafTabsContainer.getBackground());
-            assertNull(leafDivider.getBackground());
+            assertTrue("R1 paints solid pageBg backdrop on tabsContainer",
+                    leafTabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable);
             assertEquals(0, leafTabsView.listView.getSelectorDrawableColor());
             assertEquals(View.VISIBLE, leafPager.getVisibility());
             assertEquals(View.GONE, leafList.getVisibility());
