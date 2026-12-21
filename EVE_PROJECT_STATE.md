@@ -1,14 +1,15 @@
 # EVE Project State
 
-Verified-at: 450a11e1
+Verified-at: c6439a7c
 
 ## Current Work Position
-**PACK-13 COMPLETE (`660f13d9`..`450a11e1`) ON TOP OF `PACK-12` (`e9c05678`), `MISSION 12` (`329e6b3e`) & `GOV-1` (`6a638644`).**
+**PACK-14 COMPLETE (`d1cad94b`..`c6439a7c`) ON TOP OF `PACK-13` (`e8465de3`) & `PACK-12` (`e9c05678`).**
+- `PACK-14` (`d1cad94b`..`c6439a7c`): Tab-bar overlap/divider fix, Approved badge, PagerTabs reports, Broadcasts cache, 16dp scrim, Home hydration, Leaderboard replay, `.gov.in` deep-PDF.
 - `PACK-13` (`660f13d9`..`450a11e1`): Home Exams parity (DP/search/refresh/`type=0`), floating tab fade & no flash, clean `asCheck` switches, rounded `ItemOptions`, English presets.
 - `PACK-12` (`5539fc49`..`e9c05678`, CI `50721939108` GREEN): Prompt Template v2, `.gov.in` verify + India-IP fallback + vault dedup, Exam Name + syllabus UX fixes, Leaderboard dividers & DPs.
 - `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
 - `MISSION 12` (`f5f7650d`..`329e6b3e`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
-- Next planned step: Deploy updated Worker (`deploy-worker.yml`) for Pack 12 backend changes if not yet dispatched, and verify Packs 8–13 on device.
+- Next planned step: Dispatch `deploy-worker.yml` (`workflow_dispatch`) for Pack 14 R5 backend cache/deep-PDF + Pack 12 Worker changes, and smoke-test Packs 13–14 on device.
 
 ## A. Project Identity
 - Repo: `https://github.com/vishu762701/eve-app` (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -17,7 +18,10 @@ Verified-at: 450a11e1
 - Backend (`backend/`): Cloudflare Worker (`eve-backend`) + D1 (`eve-database`, migrations up to `0068`) + `AssetStorage` (`/mcp`, `/oauth/*`, REST APIs, Telegram Webhook & Mini App).
 - Live Worker: `https://eve-backend.anyqueairdrop.workers.dev`.
 
-## B. Recent Phases (Packs 8–13; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
+## B. Recent Phases (Packs 8–14; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
+- **Pack 14: UI Parity, Tab Margins, Popup Scrim, Leaderboard & `.gov.in` Deep-PDF Copilot** (`d1cad94b`..`c6439a7c`):
+  - Tab-bar overlap & divider fix across `EveAdminUiChrome`/tests/detail, Approved review badge, `Reported Questions` `attachViewPagerTabs`, instant `Announcements` cache.
+  - 16dp rounded scrim, cold-start Home avatar hydration, Leaderboard padding/hero replay, `.gov.in` unverified cache bypass, 2nd deep-PDF search & `syllabusOutline`.
 - **Pack 13: Home Exams Parity, Floating Tabbed Fade, Clean Switch Rows, Rounded ItemOptions & English Presets** (`660f13d9`..`450a11e1`):
   - Home Exams `type=0`, sync hydration/`pendingForceRefresh`, native search (`<= 3`-line `DialogsActivity` shim); floating tab fade, `asCheck` toggles, rounded scrims, English presets.
 - **Pack 12: Prompt Template v2, Official `.gov.in` Verify + India-IP Fallback & UX Polish** (`5539fc49`..`e9c05678`):
@@ -47,4 +51,4 @@ Verified-at: 450a11e1
 ## D. Deployment Secrets & Next for Owner
 - Active Worker secrets (`deploy-worker.yml`): `OWNER_EMAILS`, `EVE_MCP_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY`.
 - Play & billing secrets: `PREMIUM_WEBHOOK_SECRET`, optional `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`, `GOOGLE_PLAY_PACKAGE_NAME`, `GOOGLE_PLAY_RTDN_TOKEN`, plus Firebase/JWT/OAuth secrets.
-- **Next for Owner**: Dispatch `deploy-worker.yml` for Pack 12 backend routes/services, verify remote D1 migrations `0056`–`0068` status if needed, and smoke-test Pack 12 on device.
+- **Next for Owner**: Dispatch `deploy-worker.yml` for Pack 14 R5 backend cache-bypass + deep-PDF fixes (plus Pack 12 Worker), verify D1 `0056`–`0068`, and smoke-test Pack 14 on device.
