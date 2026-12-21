@@ -158,6 +158,32 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         return TAB_PENDING;
     }
 
+    @NonNull
+    public static String resolveReviewBadgeLabel(
+            int tabIndex,
+            @NonNull EveAdminModels.AdminGeneratedTestItem test) {
+        if (tabIndex == TAB_APPROVED || test.isLive()) {
+            return "Approved";
+        }
+        if (tabIndex == TAB_REJECTED || test.isRejected()) {
+            return "Rejected";
+        }
+        return test.getValidationBadgeLabel();
+    }
+
+    public static int resolveReviewBadgeStyle(
+            int tabIndex,
+            @NonNull EveAdminModels.AdminGeneratedTestItem test) {
+        String label = resolveReviewBadgeLabel(tabIndex, test);
+        if ("Approved".equals(label) || "Clean".equals(label)) {
+            return EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
+        }
+        if ("Duplicates".equals(label)) {
+            return EveAdminUiChrome.AvatarRowCell.BADGE_ORANGE;
+        }
+        return EveAdminUiChrome.AvatarRowCell.BADGE_RED;
+    }
+
     @Override
     public boolean onFragmentCreate() {
         return EveAdminConfig.isAdminAvailable() && super.onFragmentCreate();
@@ -617,14 +643,8 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 badge = "\u2713 Selected";
                 badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_BLUE;
             } else {
-                badge = t.getValidationBadgeLabel();
-                if ("Clean".equals(badge)) {
-                    badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_GREEN;
-                } else if ("Duplicates".equals(badge)) {
-                    badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_ORANGE;
-                } else {
-                    badgeStyle = EveAdminUiChrome.AvatarRowCell.BADGE_RED;
-                }
+                badge = resolveReviewBadgeLabel(tabIndex, t);
+                badgeStyle = resolveReviewBadgeStyle(tabIndex, t);
             }
 
             String timeStr = t.generatedAtMs > 0L ? EveAdminUiChrome.formatDateTime(t.generatedAtMs) : "Recent";

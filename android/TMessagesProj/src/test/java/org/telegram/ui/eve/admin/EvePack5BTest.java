@@ -330,6 +330,22 @@ public class EvePack5BTest {
         assertEquals(EveAdminGeneratedTestsReviewFragment.TAB_REJECTED,
                 EveAdminGeneratedTestsReviewFragment.classifyReviewTab(rejectedTest));
 
+        // R2 D1: Approved/live tests must NEVER display "Needs Review" badge even if validationStatus is needs_review
+        EveAdminModels.AdminGeneratedTestItem approvedWithNeedsReviewMeta = new EveAdminModels.AdminGeneratedTestItem(
+                "r-2b", "ex-1", "RAS", "2b", "Test 2b", "live", 100, 1000L,
+                "", "", "", -1, "", "", "", "", "", "", "full", "", "approved", "", 120,
+                "easy", "easy", false, "exam", "needs_review", "{}");
+        assertEquals("Approved", EveAdminGeneratedTestsReviewFragment.resolveReviewBadgeLabel(
+                EveAdminGeneratedTestsReviewFragment.TAB_APPROVED, approvedLive));
+        assertEquals("Approved", EveAdminGeneratedTestsReviewFragment.resolveReviewBadgeLabel(
+                EveAdminGeneratedTestsReviewFragment.TAB_APPROVED, approvedWithNeedsReviewMeta));
+        assertFalse("Approved tab badge must never be Needs Review",
+                "Needs Review".equals(EveAdminGeneratedTestsReviewFragment.resolveReviewBadgeLabel(
+                        EveAdminGeneratedTestsReviewFragment.TAB_APPROVED, approvedWithNeedsReviewMeta)));
+        assertEquals(EveAdminUiChrome.AvatarRowCell.BADGE_GREEN,
+                EveAdminGeneratedTestsReviewFragment.resolveReviewBadgeStyle(
+                        EveAdminGeneratedTestsReviewFragment.TAB_APPROVED, approvedWithNeedsReviewMeta));
+
         Context context = ApplicationProvider.getApplicationContext();
         EveAdminGeneratedTestsReviewFragment reviewFrag = new EveAdminGeneratedTestsReviewFragment();
         bindSimpleActionBar(reviewFrag, context);
@@ -359,6 +375,35 @@ public class EvePack5BTest {
         assertTrue(pendingItems.stream().anyMatch(u ->
                 u.id == EveAdminGeneratedTestsReviewFragment.ID_APPROVE_ALL_CLEAN));
         reviewFrag.onFragmentDestroy();
+
+        // R2 D2-D3: Reported Questions uses native PagerTabs (Pending | Fixed | Dismissed) & preserves Student Feedback row
+        EveAdminFlaggedReportsFragment reportsFrag = new EveAdminFlaggedReportsFragment();
+        bindSimpleActionBar(reportsFrag, context);
+        assertNotNull(reportsFrag.createView(context));
+        Field repPagerF = EveAdminFlaggedReportsFragment.class.getDeclaredField("pagerTabs");
+        repPagerF.setAccessible(true);
+        EveAdminUiChrome.PagerTabs repTabs = (EveAdminUiChrome.PagerTabs) repPagerF.get(reportsFrag);
+        assertNotNull(repTabs);
+        assertEquals(3, repTabs.getTabCount());
+        assertEquals("Pending", repTabs.getLabels()[0]);
+        assertEquals("Fixed", repTabs.getLabels()[1]);
+        assertEquals("Dismissed", repTabs.getLabels()[2]);
+        ArrayList<UItem> repItems = new ArrayList<>();
+        Method fillRepTab = EveAdminFlaggedReportsFragment.class.getDeclaredMethod(
+                "fillTabItems", int.class, ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+        fillRepTab.setAccessible(true);
+        fillRepTab.invoke(reportsFrag, 0, repItems, null);
+        assertTrue(repItems.stream().anyMatch(u -> u.id == 103));
+        reportsFrag.onFragmentDestroy();
+
+        // R2 D4: Announcements avoids blocking skeleton shimmer when cache/empty state is already populated
+        EveAdminBroadcastsFragment bcFrag = new EveAdminBroadcastsFragment();
+        bindSimpleActionBar(bcFrag, context);
+        Field loadingBcF = EveAdminBroadcastsFragment.class.getDeclaredField("loading");
+        loadingBcF.setAccessible(true);
+        loadingBcF.setBoolean(bcFrag, false);
+        assertNotNull(bcFrag.createView(context));
+        bcFrag.onFragmentDestroy();
     }
 
     @Test

@@ -24714,7 +24714,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "4379260510cbda45934a5d0510d38160959cc24206c5dadb693f2b6eab4ee7fa"
+      "eve_sha256": "bad63486524506945eca60a93e601846dc51834ae7a09b75235efee94d6a287e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBulkImportFragment.java",
@@ -24762,7 +24762,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "046b4733873e8c09ace0f8e17ff0793066d9da795fc48be9f249a9833635a927"
+      "eve_sha256": "4483f44df403d54d6b157bea811293c7a3124b692774b516e817ad6a866d9387"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminControlCenterActivity.java",
@@ -24922,7 +24922,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "01a50e5d39ce8f98cf66b1453d837eca1655c80b24089ddf5f060dbdace30f75"
+      "eve_sha256": "c72a2736758b139f5616d657b3f263be217ba4215954f8aaaa2e5f8c9c53ad6c"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminFormatting.java",
@@ -24954,7 +24954,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "0d558220579562786e7e71abe8f3204f4b21d29fe2b99baef313ddfdb3a713fa"
+      "eve_sha256": "a019064f9b2de7f86cc08228de0640e242050d27b717009759448971fad39d64"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminInsightsAndSystemFragment.java",
@@ -25106,7 +25106,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "ed5b7ea3cc64ab81a3984ff343a32a71f5eed5fa8561e7d60ce30691d1db3b34"
+      "eve_sha256": "faa15db2659c3f97ad870be524a820bb07edbae85cdfe7c9d7cc386921e6ec6d"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRevenueBarChartView.java",

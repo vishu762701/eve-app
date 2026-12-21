@@ -259,6 +259,11 @@ public final class EveAdminContentRepository {
         core.invalidateContentCaches();
     }
 
+    public boolean hasCachedPollsSnapshot() {
+        return core.parsedMemoryCache.containsKey("parsed:polls")
+                || core.swrMemory.containsKey("polls");
+    }
+
     @SuppressWarnings("unchecked")
     public List<EveAdminModels.PollItem> getCachedPolls() {
         Object mem = core.parsedMemoryCache.get("parsed:polls");
@@ -366,6 +371,11 @@ public final class EveAdminContentRepository {
     public void deletePoll(String token, String pollId) throws EveBackendClient.BackendException {
         core.client.deleteJsonRoot("/api/polls/" + EveAdminRepoCore.encode(pollId), token);
         core.invalidateContentCaches();
+    }
+
+    public boolean hasCachedBroadcastsSnapshot() {
+        return core.parsedMemoryCache.containsKey("parsed:broadcasts")
+                || core.swrMemory.containsKey("broadcasts");
     }
 
     @SuppressWarnings("unchecked")

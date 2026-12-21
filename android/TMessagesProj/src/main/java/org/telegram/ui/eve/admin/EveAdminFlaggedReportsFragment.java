@@ -14,10 +14,12 @@ import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -31,9 +33,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Pack 7B: Issue-cycle grouped "Reported Questions" console with
- * Pending | Fixed | Dismissed tabs, Content/Technical filter, pagination,
- * 3-reason dismiss flow, and direct Student Feedback shortcut.
+ * Pack 7B / Pack 14: Issue-cycle grouped "Reported Questions" console with
+ * native Telegram ViewPagerFixed + TabsView (Pending | Fixed | Dismissed),
+ * Content/Technical filter, pagination, 3-reason dismiss flow, and Student Feedback shortcut.
  */
 public class EveAdminFlaggedReportsFragment extends BaseFragment {
 
@@ -52,24 +54,30 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private static final String[] STATUS_KEYS = new String[]{"pending", "fixed", "dismissed"};
     private static final String[] STATUS_LABELS = new String[]{"Pending", "Fixed", "Dismissed"};
 
+    private static final class TabState {
+        List<EveAdminModels.QuestionReportItem> reports = new ArrayList<>();
+        final List<EveAdminModels.QuestionReportItem> filtered = new ArrayList<>();
+        @Nullable String nextCursor = null;
+        boolean hasMore = false;
+        boolean loadedOnce = false;
+        boolean loading = true;
+        boolean loadingMore = false;
+        String errorText = "";
+    }
+
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private List<EveAdminModels.QuestionReportItem> reports = new ArrayList<>();
-    private final List<EveAdminModels.QuestionReportItem> filteredReports = new ArrayList<>();
+    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
+    private final TabState[] tabStates = new TabState[]{new TabState(), new TabState(), new TabState()};
     private int statusTabIndex = 0;
     private String typeFilter = "all";
     private String searchQuery = "";
-    @Nullable private String nextCursor = null;
-    private boolean hasMore = false;
-    private boolean loading = true;
-    private boolean loadingMore = false;
     private boolean destroyed = false;
-    private String errorText = "";
 
-    private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(() -> reload(true));
+    private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(() -> reloadTab(statusTabIndex, true));
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
-            new EveAdminUiChrome.TransitionRefreshGate(() -> reload(true));
+            new EveAdminUiChrome.TransitionRefreshGate(() -> reloadTab(statusTabIndex, true));
 
     @Override
     public boolean onFragmentCreate() {
@@ -89,7 +97,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return listView;
+        return pagerTabs != null ? pagerTabs.getActiveListView() : listView;
     }
 
     @Override
@@ -141,15 +149,50 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                         }
                     }
                 },
-                null
+                () -> {
+                    if (pagerTabs != null) {
+                        pagerTabs.updateColors();
+                    }
+                }
         );
-        listView = chrome.listView;
+        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                this,
+                context,
+                chrome,
+                simpleActionBar,
+                getResourceProvider(),
+                true,
+                Theme.key_windowBackgroundGray,
+                STATUS_LABELS,
+                statusTabIndex,
+                this::fillTabItems,
+                (tabIdx, item, view, pos, x, y) -> {
+                    statusTabIndex = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    onClick(item, view, pos, x, y);
+                },
+                null,
+                tabIdx -> {
+                    if (tabIdx == null || tabIdx < 0 || tabIdx >= STATUS_KEYS.length) return;
+                    statusTabIndex = tabIdx;
+                    listView = pagerTabs.getActiveListView();
+                    TabState state = tabStates[tabIdx];
+                    if (!state.loadedOnce) {
+                        reloadTab(tabIdx, true);
+                    } else {
+                        applyFilterForTab(tabIdx);
+                        updateSubtitle();
+                        updateList();
+                    }
+                }
+        );
+        listView = pagerTabs.getActiveListView();
 
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             EveAdminUiChrome.attachSearchItem(menu, MENU_SEARCH, "Search exam, question or reason", getResourceProvider(), q -> {
                 searchQuery = q;
-                applyFilter();
+                applyFilterAllTabs();
             });
             SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreItem.setContentDescription("More options");
@@ -190,62 +233,75 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     }
 
     private void reload(boolean reset) {
-        if (destroyed) return;
+        reloadTab(statusTabIndex, reset);
+    }
+
+    private void reloadTab(int tabIndex, boolean reset) {
+        if (destroyed || tabIndex < 0 || tabIndex >= STATUS_KEYS.length) return;
+        final TabState state = tabStates[tabIndex];
         if (reset) {
-            loading = true;
-            loadingMore = false;
-            nextCursor = null;
-            hasMore = false;
-            errorText = "";
+            state.loading = state.reports.isEmpty();
+            state.loadingMore = false;
+            state.nextCursor = null;
+            state.hasMore = false;
+            state.errorText = "";
         } else {
-            if (loadingMore || !hasMore || TextUtils.isEmpty(nextCursor)) return;
-            loadingMore = true;
+            if (state.loadingMore || !state.hasMore || TextUtils.isEmpty(state.nextCursor)) return;
+            state.loadingMore = true;
         }
         updateList();
 
-        final String reqStatus = STATUS_KEYS[statusTabIndex];
+        final String reqStatus = STATUS_KEYS[tabIndex];
         final String reqType = typeFilter;
-        final String reqCursor = reset ? null : nextCursor;
+        final String reqCursor = reset ? null : state.nextCursor;
 
         EveAdminRepository.ResultCallback<EveAdminModels.ReportGroupPage> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.ReportGroupPage>() {
                     @Override
                     public void onSuccess(EveAdminModels.ReportGroupPage page) {
                         if (destroyed) return;
-                        loading = false;
-                        loadingMore = false;
-                        errorText = "";
+                        state.loading = false;
+                        state.loadingMore = false;
+                        state.loadedOnce = true;
+                        state.errorText = "";
                         autoSync.markSynced();
                         List<EveAdminModels.QuestionReportItem> incoming = page != null ? page.items : Collections.emptyList();
                         if (reset) {
-                            reports = new ArrayList<>(incoming);
+                            state.reports = new ArrayList<>(incoming);
                         } else {
                             Set<String> seen = new LinkedHashSet<>();
-                            for (EveAdminModels.QuestionReportItem r : reports) {
+                            for (EveAdminModels.QuestionReportItem r : state.reports) {
                                 seen.add(!r.groupKey.isEmpty() ? r.groupKey : r.id);
                             }
                             for (EveAdminModels.QuestionReportItem r : incoming) {
                                 String k = !r.groupKey.isEmpty() ? r.groupKey : r.id;
-                                if (seen.add(k)) reports.add(r);
+                                if (seen.add(k)) state.reports.add(r);
                             }
                         }
-                        nextCursor = page != null ? page.nextCursor : null;
-                        hasMore = page != null && page.hasMore && !TextUtils.isEmpty(nextCursor);
-                        applyFilter();
+                        state.nextCursor = page != null ? page.nextCursor : null;
+                        state.hasMore = page != null && page.hasMore && !TextUtils.isEmpty(state.nextCursor);
+                        applyFilterForTab(tabIndex);
+                        if (tabIndex == statusTabIndex) {
+                            updateSubtitle();
+                        }
+                        updateList();
                     }
 
                     @Override
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
-                        loading = false;
-                        loadingMore = false;
+                        state.loading = false;
+                        state.loadingMore = false;
+                        state.loadedOnce = true;
                         autoSync.markSynced();
-                        errorText = message != null ? message : "Unable to load reported questions.";
-                        EveErrorReporter.reportAsyncFailure("EveAdminFlaggedReportsFragment", "loadReports", errorText, httpStatus);
-                        if (!reports.isEmpty()) {
-                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this).createErrorBulletin(errorText).show();
+                        state.errorText = message != null ? message : "Unable to load reported questions.";
+                        EveErrorReporter.reportAsyncFailure("EveAdminFlaggedReportsFragment", "loadReports", state.errorText, httpStatus);
+                        if (!state.reports.isEmpty() && tabIndex == statusTabIndex) {
+                            BulletinFactory.of(EveAdminFlaggedReportsFragment.this).createErrorBulletin(state.errorText).show();
                         }
-                        updateSubtitle();
+                        if (tabIndex == statusTabIndex) {
+                            updateSubtitle();
+                        }
                         updateList();
                     }
                 };
@@ -254,52 +310,75 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                 repo.fetchReportedGroups(token, reqStatus, reqType, PAGE_SIZE, reqCursor)));
     }
 
-    private void applyFilter() {
-        filteredReports.clear();
-        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
-        for (EveAdminModels.QuestionReportItem r : reports) {
-            if (q.isEmpty()
-                    || r.examName.toLowerCase(Locale.US).contains(q)
-                    || r.reason.toLowerCase(Locale.US).contains(q)
-                    || r.reasonCountsSummary.toLowerCase(Locale.US).contains(q)
-                    || r.questionText.toLowerCase(Locale.US).contains(q)) {
-                filteredReports.add(r);
-            }
+    private void applyFilterAllTabs() {
+        for (int i = 0; i < tabStates.length; i++) {
+            applyFilterForTab(i);
         }
         updateSubtitle();
         updateList();
     }
 
+    private void applyFilterForTab(int tabIndex) {
+        if (tabIndex < 0 || tabIndex >= tabStates.length) return;
+        TabState state = tabStates[tabIndex];
+        state.filtered.clear();
+        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
+        for (EveAdminModels.QuestionReportItem r : state.reports) {
+            if (q.isEmpty()
+                    || r.examName.toLowerCase(Locale.US).contains(q)
+                    || r.reason.toLowerCase(Locale.US).contains(q)
+                    || r.reasonCountsSummary.toLowerCase(Locale.US).contains(q)
+                    || r.questionText.toLowerCase(Locale.US).contains(q)) {
+                state.filtered.add(r);
+            }
+        }
+    }
+
     private void updateSubtitle() {
         if (simpleActionBar == null) return;
-        String typeSuffix = "all".equals(typeFilter) ? "" : (" • " + ("content".equals(typeFilter) ? "Content" : "Technical"));
-        simpleActionBar.setSubtitle(filteredReports.size() + (hasMore ? "+" : "") + " " + STATUS_LABELS[statusTabIndex].toLowerCase(Locale.US) + " group(s)" + typeSuffix);
+        TabState activeState = tabStates[statusTabIndex];
+        String typeSuffix = "all".equals(typeFilter) ? "" : (" \u2022 " + ("content".equals(typeFilter) ? "Content" : "Technical"));
+        simpleActionBar.setSubtitle(activeState.filtered.size() + (activeState.hasMore ? "+" : "") + " " + STATUS_LABELS[statusTabIndex].toLowerCase(Locale.US) + " group(s)" + typeSuffix);
     }
 
     private void updateList() {
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
-        }
-        if (chrome != null) {
-            if (!loading && reports.isEmpty() && !errorText.isEmpty()) {
-                chrome.showErrorState("Couldn't Load Reports", errorText, () -> reload(true));
-            } else {
-                chrome.hideEmptyState();
+        if (pagerTabs != null) {
+            listView = pagerTabs.getActiveListView();
+            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
+            for (int tab = 0; tab < tabStates.length; tab++) {
+                TabState state = tabStates[tab];
+                if (!state.loading && state.reports.isEmpty() && !state.errorText.isEmpty()) {
+                    final int retryTab = tab;
+                    pagerTabs.showEmptyState(tab, "Couldn't Load Reports", state.errorText,
+                            StickerEmptyView.STICKER_TYPE_NO_CONTACTS, "Retry", () -> reloadTab(retryTab, true));
+                } else if (!state.loading && state.loadedOnce && state.filtered.isEmpty()) {
+                    boolean hasQuery = searchQuery != null && !searchQuery.trim().isEmpty();
+                    String title = hasQuery ? "No Matching Reports" : ("No " + STATUS_LABELS[tab] + " Reports");
+                    String sub = hasQuery
+                            ? ("No reports matched \"" + searchQuery.trim() + "\".")
+                            : ("No " + STATUS_LABELS[tab].toLowerCase(Locale.US) + " question report groups.");
+                    pagerTabs.showEmptyState(
+                            tab,
+                            title,
+                            sub,
+                            hasQuery ? StickerEmptyView.STICKER_TYPE_SEARCH : StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                            hasQuery ? null : "Student Feedback",
+                            hasQuery ? null : () -> EveAdminUiChrome.safePresentFragment(this, new EveAdminFeedbackFragment()));
+                } else {
+                    pagerTabs.hideEmptyState(tab);
+                }
             }
         }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items);
+        fillTabItems(statusTabIndex, items, adapter);
+    }
 
-        items.add(UItem.asSlideView(STATUS_LABELS, statusTabIndex, idx -> {
-            if (idx != null && idx >= 0 && idx < STATUS_KEYS.length && idx != statusTabIndex) {
-                statusTabIndex = idx;
-                reports.clear();
-                filteredReports.clear();
-                reload(true);
-            }
-        }));
+    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
+        if (tabIndex < 0 || tabIndex >= tabStates.length) return;
+        TabState state = tabStates[tabIndex];
+        items.add(UItem.asSpace(org.telegram.messenger.AndroidUtilities.dp(8)));
 
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_FEEDBACK_ROW,
@@ -310,33 +389,33 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                 "Open"));
         items.add(UItem.asShadow(null));
 
-        if (!errorText.isEmpty() && !reports.isEmpty()) {
+        if (!state.errorText.isEmpty() && !state.reports.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                     R.drawable.msg_retry,
                     "Retry Loading Reports",
-                    errorText,
+                    state.errorText,
                     "Retry"));
             items.add(UItem.asShadow(null));
         }
 
-        if (loading && reports.isEmpty()) {
+        if (state.loading && state.reports.isEmpty()) {
             for (int i = 0; i < 5; i++) {
                 items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
             }
             return;
         }
 
-        items.add(UItem.asHeader(STATUS_LABELS[statusTabIndex] + " Issue Groups (" + filteredReports.size() + ")"));
-        if (filteredReports.isEmpty()) {
-            items.add(UItem.asShadow("No " + STATUS_LABELS[statusTabIndex].toLowerCase(Locale.US) + " question report groups."));
+        items.add(UItem.asHeader(STATUS_LABELS[tabIndex] + " Issue Groups (" + state.filtered.size() + ")"));
+        if (state.filtered.isEmpty()) {
+            items.add(UItem.asShadow("No " + STATUS_LABELS[tabIndex].toLowerCase(Locale.US) + " question report groups."));
             return;
         }
 
         long nowMs = System.currentTimeMillis();
-        for (int i = 0; i < filteredReports.size(); i++) {
-            EveAdminModels.QuestionReportItem r = filteredReports.get(i);
+        for (int i = 0; i < state.filtered.size(); i++) {
+            EveAdminModels.QuestionReportItem r = state.filtered.get(i);
             boolean isTech = "technical".equalsIgnoreCase(r.reportType);
             IconBackgroundColors bg = r.isReopened
                     ? IconBackgroundColors.ORANGE_DEEP
@@ -345,7 +424,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             else if ("dismissed".equalsIgnoreCase(r.status)) bg = IconBackgroundColors.GRAY;
 
             String examTitle = !TextUtils.isEmpty(r.examName) ? EveAnimatedEmojiHelper.stripMarkupToPlainText(r.examName) : "Question";
-            String title = (r.isReopened ? "[Reopened] " : "") + examTitle + " • " + (isTech ? "Technical" : "Content");
+            String title = (r.isReopened ? "[Reopened] " : "") + examTitle + " \u2022 " + (isTech ? "Technical" : "Content");
             String breakup = !TextUtils.isEmpty(r.reasonCountsSummary) ? r.reasonCountsSummary : r.reason;
             String qPreview = !TextUtils.isEmpty(r.questionText)
                     ? (r.questionText.length() > 72 ? r.questionText.substring(0, 69) + "..." : r.questionText)
@@ -362,8 +441,8 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
                     badge));
         }
 
-        if (hasMore) {
-            items.add(UItem.asButton(ID_LOAD_MORE, R.drawable.msg_download, loadingMore ? "Loading..." : "Load More Groups").accent());
+        if (state.hasMore) {
+            items.add(UItem.asButton(ID_LOAD_MORE, R.drawable.msg_download, state.loadingMore ? "Loading..." : "Load More Groups").accent());
         }
         items.add(UItem.asShadow("Reports are grouped by question, type (Content/Technical), and issue cycle."));
     }
@@ -373,7 +452,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             long ageMs = Math.max(0L, nowMs - r.oldestPendingAt);
             long days = ageMs / 86_400_000L;
             String age = days > 0 ? ("Oldest: " + days + "d") : ("Oldest: " + Math.max(1L, ageMs / 3_600_000L) + "h");
-            return r.distinctReporters + " • " + age;
+            return r.distinctReporters + " \u2022 " + age;
         }
         if ("dismissed".equalsIgnoreCase(r.status) && !TextUtils.isEmpty(r.dismissReason)) {
             if ("verified_correct".equals(r.dismissReason)) return "Verified";
@@ -386,7 +465,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) return;
         if (item.id == ID_RETRY) {
-            reload(true);
+            reloadTab(statusTabIndex, true);
             return;
         }
         if (item.id == ID_FEEDBACK_ROW) {
@@ -394,14 +473,15 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
             return;
         }
         if (item.id == ID_LOAD_MORE) {
-            reload(false);
+            reloadTab(statusTabIndex, false);
             return;
         }
+        TabState state = tabStates[statusTabIndex];
         int idx = item.id - BASE_REPORT_ID;
-        if (idx >= 0 && idx < filteredReports.size()) {
-            EveAdminModels.QuestionReportItem r = filteredReports.get(idx);
+        if (idx >= 0 && idx < state.filtered.size()) {
+            EveAdminModels.QuestionReportItem r = state.filtered.get(idx);
             if ("pending".equalsIgnoreCase(r.status)) {
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedQuestionFixFragment(r, () -> reload(true)));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminFlaggedQuestionFixFragment(r, () -> reloadTab(statusTabIndex, true)));
             } else {
                 showResolvedGroupDetail(r);
             }
@@ -434,14 +514,19 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
         String[] values = new String[]{"all", "content", "technical"};
         CharSequence[] display = new CharSequence[labels.length];
         for (int i = 0; i < values.length; i++) {
-            display[i] = (values[i].equals(typeFilter) ? "✓ " : "") + labels[i];
+            display[i] = (values[i].equals(typeFilter) ? "\u2713 " : "") + labels[i];
         }
         showDialog(new AlertDialog.Builder(activity, getResourceProvider())
                 .setTitle("Report Type")
                 .setItems(display, (d, which) -> {
                     if (which >= 0 && which < values.length && !values[which].equals(typeFilter)) {
                         typeFilter = values[which];
-                        reload(true);
+                        for (TabState ts : tabStates) {
+                            ts.loadedOnce = false;
+                            ts.reports.clear();
+                            ts.filtered.clear();
+                        }
+                        reloadTab(statusTabIndex, true);
                     }
                 })
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)

@@ -869,6 +869,10 @@ public final class EveAdminRepository {
         content.deleteBanner(token, bannerId);
     }
 
+    public boolean hasCachedPollsSnapshot() {
+        return content.hasCachedPollsSnapshot();
+    }
+
     public List<EveAdminModels.PollItem> getCachedPolls() {
         return content.getCachedPolls();
     }
@@ -899,6 +903,10 @@ public final class EveAdminRepository {
 
     public void deletePoll(String token, String pollId) throws EveBackendClient.BackendException {
         content.deletePoll(token, pollId);
+    }
+
+    public boolean hasCachedBroadcastsSnapshot() {
+        return content.hasCachedBroadcastsSnapshot();
     }
 
     public List<EveAdminModels.BroadcastItem> getCachedBroadcasts() {

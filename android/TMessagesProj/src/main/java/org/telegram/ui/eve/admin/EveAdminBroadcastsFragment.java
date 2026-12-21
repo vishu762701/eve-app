@@ -180,9 +180,18 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             broadcasts = cachedBroadcasts;
             loading = false;
         }
+        List<EveAdminModels.PollItem> cachedPolls = repo.getCachedPolls();
+        if (cachedPolls != null && !cachedPolls.isEmpty()) {
+            polls = cachedPolls;
+            loading = false;
+        }
         EveAdminModels.AppConfigModel cachedCfg = repo.getCachedAppConfig();
         if (cachedCfg != null) {
             appConfig = cachedCfg;
+            loading = false;
+        }
+        if (repo.hasCachedBroadcastsSnapshot() || repo.hasCachedPollsSnapshot()) {
+            loading = false;
         }
 
         channelAvatarPicker = new EveTelegramAvatarPicker(this, true, new EveTelegramAvatarPicker.Delegate() {
@@ -401,7 +410,12 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     private void reload() {
         final boolean allowBroadcasts = canSendBroadcasts();
         final boolean allowQuizzes = canModerateQuizzes();
-        loading = (allowBroadcasts && broadcasts.isEmpty()) || (allowQuizzes && polls.isEmpty());
+        final boolean hasKnownCache = !broadcasts.isEmpty()
+                || !polls.isEmpty()
+                || appConfig != null
+                || repo.hasCachedBroadcastsSnapshot()
+                || repo.hasCachedPollsSnapshot();
+        loading = !hasKnownCache && (allowBroadcasts || allowQuizzes);
         forbidden = false;
         errorText = "";
         if (loading) {
@@ -451,24 +465,44 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
-            List<EveAdminModels.BroadcastItem> bc = allowBroadcasts ? repo.fetchBroadcasts(token) : Collections.emptyList();
-            List<EveAdminModels.PollItem> pl = Collections.emptyList();
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(2);
+            final java.util.concurrent.atomic.AtomicReference<List<EveAdminModels.PollItem>> pollsRef =
+                    new java.util.concurrent.atomic.AtomicReference<>(Collections.emptyList());
+            final java.util.concurrent.atomic.AtomicReference<EveAdminModels.AppConfigModel> cfgRef =
+                    new java.util.concurrent.atomic.AtomicReference<>(null);
             if (allowQuizzes) {
-                try {
-                    pl = repo.fetchPolls(token);
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchPolls partial failure", t);
-                }
+                new Thread(() -> {
+                    try {
+                        pollsRef.set(repo.fetchPolls(token));
+                    } catch (Throwable t) {
+                        EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchPolls partial failure", t);
+                    } finally {
+                        latch.countDown();
+                    }
+                }, "eve-bc-polls").start();
+            } else {
+                latch.countDown();
             }
-            EveAdminModels.AppConfigModel cfg = null;
             if (allowBroadcasts) {
-                try {
-                    cfg = repo.fetchAppConfig(token);
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchAppConfig partial failure", t);
-                }
+                new Thread(() -> {
+                    try {
+                        cfgRef.set(repo.fetchAppConfig(token));
+                    } catch (Throwable t) {
+                        EveErrorReporter.report("EveAdminBroadcastsFragment", "fetchAppConfig partial failure", t);
+                    } finally {
+                        latch.countDown();
+                    }
+                }, "eve-bc-cfg").start();
+            } else {
+                latch.countDown();
             }
-            repo.postSuccess(cb, new BroadcastsBundle(bc, pl, cfg));
+            List<EveAdminModels.BroadcastItem> bc = allowBroadcasts ? repo.fetchBroadcasts(token) : Collections.emptyList();
+            try {
+                latch.await();
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            repo.postSuccess(cb, new BroadcastsBundle(bc, pollsRef.get(), cfgRef.get()));
         });
     }
 
