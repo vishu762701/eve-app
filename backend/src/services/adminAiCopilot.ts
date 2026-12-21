@@ -141,6 +141,7 @@ export interface ExamLookupResult {
   sourceUrls: string[];
   verificationStatus: "verified" | "unverified";
   verifiedByLiveFetch?: boolean;
+  workerFetchTimedOut?: boolean;
   verificationWarning: string;
   scannedOrGarbled: boolean;
   officialYear: number | null;
@@ -608,8 +609,10 @@ export async function fetchOfficialUrlSafe(
           redirect: "manual",
           signal: controller.signal,
           headers: {
-            Accept: "application/pdf,text/html,text/plain;q=0.9,*/*;q=0.1",
-            "User-Agent": "EVE-Admin-Copilot/1.0 (+official-exam-verify)",
+            Accept: "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
+            "User-Agent":
+              "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
           },
         });
       } catch (err: any) {
@@ -1080,6 +1083,7 @@ CRITICAL SECURITY RULES:
 - officialYear must be the notification/syllabus year actually present in the official source (null if unknown). Never guess 2024.
 - Set advisoryFifthOption.suggested=true if the board (e.g. RPSC, RSSB/RSMSSB) mandates an OMR 5th option E, with a short reason. Report base timeLimitMinutes EXCLUDING any optional 5th-option extra minutes, and put the extra minutes (typically 10) in omrFifthOptionExtraMinutes.
 - Set scannedOrGarbled=true if the PDF/text appears scanned, low-quality, or has garbled Hindi legacy fonts (like Kruti Dev).
+- Prioritize direct official .pdf syllabus/notification URLs (on .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.co.in, rbi.org.in) in officialSyllabusUrl, and include multiple allowlisted official URLs (direct .pdf links + board notification pages) in sourceUrls[].
 - Respond with ONE JSON object ONLY (no markdown fences) matching these exact keys:
 {
   "officialName": string,
@@ -1543,7 +1547,7 @@ async function runGeminiSearchWithGrounding(
         role: "user",
         parts: [
           {
-            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nUse Google Search grounding to find the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and official website/syllabus URL for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
+            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nUse Google Search grounding to find the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and direct official .pdf syllabus URL + official website URLs for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
           },
         ],
       },
@@ -1648,7 +1652,7 @@ async function runGeminiSearchWithGrounding(
         role: "user",
         parts: [
           {
-            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nFind the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and official website/syllabus URL for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
+            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nFind the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and direct official .pdf syllabus URL + official website URLs for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
           },
         ],
       },
@@ -1827,27 +1831,28 @@ export async function verifyCandidateOfficialUrlsLive(
   candidates: string[],
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = LIVE_VERIFY_TIMEOUT_MS
-): Promise<{ verifiedUrls: string[]; discoveredPdfUrl: string }> {
+): Promise<{ verifiedUrls: string[]; discoveredPdfUrl: string; hadTimeoutOrError?: boolean }> {
   const uniqueAllowlisted = Array.from(
     new Set(
       candidates
         .map((u) => sanitizeDisplayUrl(u))
         .filter((u) => u && isAllowlistedOfficialUrl(u))
     )
-  ).slice(0, 2);
+  ).slice(0, 10);
 
   if (uniqueAllowlisted.length === 0) {
-    return { verifiedUrls: [], discoveredPdfUrl: "" };
+    return { verifiedUrls: [], discoveredPdfUrl: "", hadTimeoutOrError: false };
   }
 
+  let hadTimeoutOrError = false;
   const settled = await Promise.allSettled(
     uniqueAllowlisted.map(async (url) => {
       const doc = await fetchOfficialUrlSafe(url, fetchImpl, timeoutMs);
       if (doc.kind === "pdf" && doc.pdfBase64) {
-        return { url: doc.finalUrl, kind: "pdf" as const };
+        return { url: doc.finalUrl, kind: "pdf" as const, rawHtml: "" };
       }
       if (doc.kind === "html" && doc.text && doc.text.trim().length >= 20) {
-        return { url: doc.finalUrl, kind: "html" as const };
+        return { url: doc.finalUrl, kind: "html" as const, rawHtml: doc.rawHtml || "" };
       }
       throw new Error("Insufficient official document body");
     })
@@ -1855,6 +1860,7 @@ export async function verifyCandidateOfficialUrlsLive(
 
   const verifiedUrls: string[] = [];
   let discoveredPdfUrl = "";
+  const htmlCandidates: { url: string; rawHtml: string }[] = [];
   for (const res of settled) {
     if (res.status === "fulfilled" && res.value.url && isAllowlistedOfficialUrl(res.value.url)) {
       if (!verifiedUrls.includes(res.value.url)) {
@@ -1862,10 +1868,34 @@ export async function verifyCandidateOfficialUrlsLive(
       }
       if (res.value.kind === "pdf" && !discoveredPdfUrl) {
         discoveredPdfUrl = res.value.url;
+      } else if (res.value.kind === "html" && res.value.rawHtml) {
+        htmlCandidates.push({ url: res.value.url, rawHtml: res.value.rawHtml });
       }
+    } else if (res.status === "rejected") {
+      hadTimeoutOrError = true;
     }
   }
-  return { verifiedUrls, discoveredPdfUrl };
+  if (!discoveredPdfUrl && htmlCandidates.length > 0) {
+    for (const htmlDoc of htmlCandidates) {
+      const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.url).slice(0, 2);
+      for (const pdfLink of pdfLinks) {
+        try {
+          const pdfDoc = await fetchOfficialUrlSafe(pdfLink, fetchImpl, timeoutMs);
+          if (pdfDoc.kind === "pdf" && pdfDoc.pdfBase64) {
+            discoveredPdfUrl = pdfDoc.finalUrl;
+            if (!verifiedUrls.includes(pdfDoc.finalUrl)) {
+              verifiedUrls.push(pdfDoc.finalUrl);
+            }
+            break;
+          }
+        } catch {
+          hadTimeoutOrError = true;
+        }
+      }
+      if (discoveredPdfUrl) break;
+    }
+  }
+  return { verifiedUrls, discoveredPdfUrl, hadTimeoutOrError };
 }
 
 function normalizeAiPayloadToResult(
@@ -2180,11 +2210,17 @@ export async function runAdminExamLookup(
         }),
         keySlot: gRes.keySlot,
       };
-      // Pack 10A: Real live Worker URL verification on allowlisted official domains
-      // (so Free Tier Gemini keys with grounding quota=0 still earn honest Verified Official status).
+      // Pack 10A/12: Real live Worker URL verification on ALL allowlisted official domains
+      // (prioritizing direct .pdf URLs so Free Tier Gemini keys still earn Verified Official status + PDF).
       if (baseResult.verificationStatus !== "verified") {
+        const allCandidates = [
+          baseResult.officialSyllabusUrl,
+          ...baseResult.sourceUrls.filter((u) => u.toLowerCase().includes(".pdf")),
+          baseResult.officialWebsiteUrl,
+          ...baseResult.sourceUrls,
+        ];
         const live = await verifyCandidateOfficialUrlsLive(
-          [baseResult.officialSyllabusUrl, baseResult.officialWebsiteUrl, ...baseResult.sourceUrls],
+          allCandidates,
           fetchImpl,
           LIVE_VERIFY_TIMEOUT_MS
         );
@@ -2194,6 +2230,7 @@ export async function runAdminExamLookup(
             ...baseResult,
             verificationStatus: "verified",
             verifiedByLiveFetch: true,
+            workerFetchTimedOut: false,
             verificationWarning: "",
             sourceUrls: mergedSources,
             officialWebsiteUrl:
@@ -2201,7 +2238,15 @@ export async function runAdminExamLookup(
                 ? baseResult.officialWebsiteUrl
                 : live.verifiedUrls[0],
             officialSyllabusUrl:
-              baseResult.officialSyllabusUrl || live.discoveredPdfUrl || "",
+              live.discoveredPdfUrl ||
+              (baseResult.officialSyllabusUrl && isAllowlistedOfficialUrl(baseResult.officialSyllabusUrl)
+                ? baseResult.officialSyllabusUrl
+                : live.verifiedUrls[0] || ""),
+          };
+        } else if (live.hadTimeoutOrError) {
+          baseResult = {
+            ...baseResult,
+            workerFetchTimedOut: true,
           };
         }
       }
@@ -2356,6 +2401,7 @@ CRITICAL RULES:
 - For multi-paper bundles (isBundle=true), return the REAL combined total across papers (or null if truly variable) — NEVER return placeholder 25/25.
 - Express marksPerQuestion and negativeMarkFraction as exact reduced fractions (e.g. "1", "2", "4", "4/3", "1/3", "1/4", "0") when known, else null.
 - Set advisoryFifthOption.suggested=true if the conducting board (e.g. RPSC, RSSB/RSMSSB) uses a 5th OMR option E.
+- Include direct official .pdf syllabus/notification URLs (.gov.in, .nic.in, .ac.in) in sourceUrls[] whenever available.
 - Respond with ONE JSON object ONLY (no markdown fences):
 {
   "suggestions": [{

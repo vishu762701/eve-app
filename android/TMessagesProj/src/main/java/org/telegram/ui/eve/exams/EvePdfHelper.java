@@ -44,11 +44,18 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pure Android PDF helper for downloading/validating exam syllabus PDFs into private app cache
@@ -67,9 +74,33 @@ public final class EvePdfHelper {
     private static final int MARGIN = 36;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 20_000;
+    private static final int FALLBACK_MAX_PDF_BYTES = 5 * 1024 * 1024;
     private static final int MAX_PDF_BYTES = 25 * 1024 * 1024;
+    private static final String BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private static final String[] OFFICIAL_DOMAIN_SUFFIXES = new String[] { "gov.in", "nic.in", "ac.in", "edu.in" };
+    private static final String[] OFFICIAL_EXACT_HOSTS = new String[] {
+            "ibps.in", "sbi.co.in", "rbi.org.in", "cbse.gov.in", "nta.ac.in"
+    };
+    private static final Pattern ANCHOR_HREF_PATTERN = Pattern.compile(
+            "<a\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))[^>]*>([\\s\\S]*?)</a>",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern SYLLABUS_LINK_HINT_PATTERN = Pattern.compile(
+            "\\b(syllabus|syllabi|curriculum|scheme|exam[\\s_-]*pattern|notification|detailed[\\s_-]*syllabus)\\b",
+            Pattern.CASE_INSENSITIVE);
 
     private static final byte[] PDF_MAGIC = new byte[] { '%', 'P', 'D', 'F', '-' };
+
+    public static final class ClientFetchedPdf {
+        @NonNull public final byte[] bytes;
+        @NonNull public final String finalUrl;
+
+        public ClientFetchedPdf(@NonNull byte[] bytes, @NonNull String finalUrl) {
+            this.bytes = bytes;
+            this.finalUrl = finalUrl;
+        }
+    }
 
     private EvePdfHelper() {
     }
@@ -87,12 +118,285 @@ public final class EvePdfHelper {
     }
 
     public static String sanitizeFileName(String raw, String fallback) {
-        String base = !TextUtils.isEmpty(raw) ? raw.trim() : fallback;
+        String base = raw != null && !raw.trim().isEmpty() ? raw.trim() : fallback;
         String cleaned = base.replaceAll("[^A-Za-z0-9._-]+", "_");
         if (!cleaned.toLowerCase(Locale.US).endsWith(".pdf")) {
             cleaned += ".pdf";
         }
         return cleaned;
+    }
+
+    /**
+     * Formats a clean exam-named syllabus PDF filename (e.g. "NEET UG Syllabus.pdf" or "NEET_UG_Syllabus.pdf").
+     */
+    @NonNull
+    public static String buildReadableExamSyllabusFileName(@Nullable String examName) {
+        String base = examName != null ? examName.trim() : "";
+        base = base.replaceAll("(?i)\\.pdf$", "")
+                .replaceAll("(?i)[_\\s-]+syllabus$", "")
+                .replaceAll("[\\r\\n/\\\\:*?\"<>|]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (base.isEmpty()) {
+            base = "Official Exam";
+        }
+        if (base.length() > 72) {
+            base = base.substring(0, 72).trim();
+        }
+        return base + " Syllabus.pdf";
+    }
+
+    /**
+     * Strict allowlist matching backend official Indian exam domains (.gov.in, .nic.in, .ac.in, .edu.in,
+     * ibps.in, sbi.co.in, rbi.org.in, cbse.gov.in, nta.ac.in).
+     */
+    public static boolean isAllowlistedOfficialUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) {
+            return false;
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        try {
+            URI uri = new URI(trimmed);
+            String scheme = uri.getScheme();
+            if (!"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) {
+                return false;
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                return false;
+            }
+            String host = uri.getHost();
+            if (host == null) {
+                return false;
+            }
+            String lower = host.trim().toLowerCase(Locale.US);
+            if (lower.isEmpty() || lower.endsWith(".") || lower.contains("..")) {
+                return false;
+            }
+            if ("localhost".equals(lower) || lower.endsWith(".localhost") || lower.endsWith(".local")
+                    || lower.contains(":") || lower.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+                return false;
+            }
+            for (String exact : OFFICIAL_EXACT_HOSTS) {
+                if (lower.equals(exact) || lower.endsWith("." + exact)) {
+                    return true;
+                }
+            }
+            for (String suffix : OFFICIAL_DOMAIN_SUFFIXES) {
+                if (lower.endsWith("." + suffix) && lower.length() > suffix.length() + 1) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Pure Java HTML anchor scanner for official syllabus PDF links (allowlist-enforced).
+     */
+    @NonNull
+    public static List<String> extractCandidatePdfUrlsFromHtml(
+            @Nullable String rawHtml,
+            @Nullable String baseUrl,
+            @Nullable String hint) {
+        if (rawHtml == null || rawHtml.isEmpty() || baseUrl == null || baseUrl.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        URI baseUri;
+        try {
+            baseUri = new URI(baseUrl.trim());
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
+        }
+        String hintLower = hint != null ? hint.trim().toLowerCase(Locale.US) : "";
+        String[] hintTokens = hintLower.split("[^a-z0-9]+");
+
+        List<String> highScore = new ArrayList<>();
+        List<String> mediumScore = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+
+        Matcher m = ANCHOR_HREF_PATTERN.matcher(rawHtml);
+        while (m.find()) {
+            String rawHref = m.group(1) != null ? m.group(1)
+                    : (m.group(2) != null ? m.group(2) : (m.group(3) != null ? m.group(3) : ""));
+            rawHref = rawHref.replace("&amp;", "&").trim();
+            if (rawHref.isEmpty() || rawHref.startsWith("#")) {
+                continue;
+            }
+            String lowerHref = rawHref.toLowerCase(Locale.US);
+            if (lowerHref.startsWith("javascript:") || lowerHref.startsWith("mailto:")
+                    || lowerHref.startsWith("tel:") || lowerHref.startsWith("data:")) {
+                continue;
+            }
+            String resolved;
+            try {
+                URI target = baseUri.resolve(rawHref);
+                resolved = new URI(target.getScheme(), target.getAuthority(), target.getPath(), target.getQuery(), null).toString();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (!isAllowlistedOfficialUrl(resolved) || seen.contains(resolved)) {
+                continue;
+            }
+            String anchorText = (m.group(4) != null ? m.group(4) : "")
+                    .replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim().toLowerCase(Locale.US);
+            String combined = resolved.toLowerCase(Locale.US) + " " + anchorText;
+            boolean looksPdf = resolved.toLowerCase(Locale.US).contains(".pdf")
+                    || (anchorText.contains("pdf") && (SYLLABUS_LINK_HINT_PATTERN.matcher(combined).find() || combined.contains("download")));
+            if (!looksPdf) {
+                continue;
+            }
+            seen.add(resolved);
+            int score = resolved.toLowerCase(Locale.US).contains(".pdf") ? 2 : 0;
+            if (SYLLABUS_LINK_HINT_PATTERN.matcher(combined).find()) {
+                score += 2;
+            }
+            for (String tok : hintTokens) {
+                if (tok.length() >= 3 && combined.contains(tok)) {
+                    score += 1;
+                    break;
+                }
+            }
+            if (score >= 3) {
+                highScore.add(resolved);
+            } else {
+                mediumScore.add(resolved);
+            }
+        }
+        List<String> out = new ArrayList<>(highScore);
+        out.addAll(mediumScore);
+        return out.size() > 5 ? out.subList(0, 5) : out;
+    }
+
+    /**
+     * Bounded device-side India-IP fallback fetch for allowlisted official portals when Worker times out.
+     * Validates redirects against allowlist, caps at 5 MB, and enforces {@code %PDF-} magic bytes.
+     */
+    @Nullable
+    public static ClientFetchedPdf fetchOfficialPdfFromDevice(
+            @NonNull List<String> candidateUrls,
+            @Nullable String hint) {
+        List<String> ordered = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String u : candidateUrls) {
+            if (isAllowlistedOfficialUrl(u) && u.toLowerCase(Locale.US).contains(".pdf") && seen.add(u.trim())) {
+                ordered.add(u.trim());
+            }
+        }
+        for (String u : candidateUrls) {
+            if (isAllowlistedOfficialUrl(u) && seen.add(u.trim())) {
+                ordered.add(u.trim());
+            }
+        }
+        int tried = 0;
+        for (String candidate : ordered) {
+            if (tried >= 4) {
+                break;
+            }
+            tried++;
+            try {
+                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate);
+                if (doc == null) {
+                    continue;
+                }
+                if (hasPdfMagicBytes(doc.bytes)) {
+                    return new ClientFetchedPdf(doc.bytes, doc.finalUrl);
+                }
+                String html = new String(doc.bytes, "UTF-8");
+                List<String> discovered = extractCandidatePdfUrlsFromHtml(html, doc.finalUrl, hint);
+                int subTries = 0;
+                for (String pdfUrl : discovered) {
+                    if (subTries >= 2) {
+                        break;
+                    }
+                    subTries++;
+                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl);
+                    if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
+                        return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Bounded fallback continues to next candidate
+            }
+        }
+        return null;
+    }
+
+    private static final class RawHttpDoc {
+        final byte[] bytes;
+        final String finalUrl;
+
+        RawHttpDoc(byte[] bytes, String finalUrl) {
+            this.bytes = bytes;
+            this.finalUrl = finalUrl;
+        }
+    }
+
+    @Nullable
+    private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl) throws Exception {
+        String current = startUrl.trim();
+        if (!isAllowlistedOfficialUrl(current)) {
+            return null;
+        }
+        HttpURLConnection conn = null;
+        for (int hop = 0; hop <= 3; hop++) {
+            conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(15_000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Accept", "application/pdf,text/html,application/xhtml+xml;q=0.9,*/*;q=0.8");
+            conn.setRequestProperty("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8");
+            conn.setRequestProperty("User-Agent", BROWSER_USER_AGENT);
+            try {
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) {
+                        return null;
+                    }
+                    String next = new URI(current).resolve(loc.trim()).toString();
+                    if (!isAllowlistedOfficialUrl(next)) {
+                        return null;
+                    }
+                    current = next;
+                    continue;
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    return null;
+                }
+                int declaredLen = conn.getContentLength();
+                if (declaredLen > FALLBACK_MAX_PDF_BYTES) {
+                    return null;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int total = 0;
+                try (InputStream is = conn.getInputStream()) {
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > FALLBACK_MAX_PDF_BYTES) {
+                            return null;
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                }
+                byte[] bytes = baos.toByteArray();
+                return bytes.length > 0 ? new RawHttpDoc(bytes, current) : null;
+            } finally {
+                conn.disconnect();
+            }
+        }
+        return null;
     }
 
     /**

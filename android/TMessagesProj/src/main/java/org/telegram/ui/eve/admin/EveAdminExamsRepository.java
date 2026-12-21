@@ -293,12 +293,24 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.AiExamLookupResult.fromJson(data);
     }
 
-    /** Pack 10A: Stage official syllabus PDF in Media Vault before exam creation (never blocks create). */
+    /** Pack 10A/12: Stage official syllabus PDF in Media Vault before exam creation (never blocks create). */
     public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdf(
             String token,
             @Nullable String officialSyllabusUrl,
             @Nullable String officialWebsiteUrl,
             @Nullable String preferredFileName) throws EveBackendClient.BackendException {
+        return stageOfficialSyllabusPdf(
+                token, officialSyllabusUrl, officialWebsiteUrl, preferredFileName, null, null, null);
+    }
+
+    public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdf(
+            String token,
+            @Nullable String officialSyllabusUrl,
+            @Nullable String officialWebsiteUrl,
+            @Nullable String preferredFileName,
+            @Nullable List<String> sourceUrls,
+            @Nullable String examName,
+            @Nullable String pdfBase64) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
@@ -310,13 +322,30 @@ public final class EveAdminExamsRepository {
             if (preferredFileName != null && !preferredFileName.trim().isEmpty()) {
                 payload.put("fileName", preferredFileName.trim());
             }
+            if (examName != null && !examName.trim().isEmpty()) {
+                payload.put("examName", examName.trim());
+            }
+            if (pdfBase64 != null && !pdfBase64.trim().isEmpty()) {
+                payload.put("pdfBase64", pdfBase64.trim());
+            }
+            if (sourceUrls != null && !sourceUrls.isEmpty()) {
+                org.json.JSONArray arr = new org.json.JSONArray();
+                for (String s : sourceUrls) {
+                    if (s != null && !s.trim().isEmpty()) {
+                        arr.put(s.trim());
+                    }
+                }
+                if (arr.length() > 0) {
+                    payload.put("sourceUrls", arr);
+                }
+            }
         } catch (JSONException ignored) {
         }
         JSONObject root = core.client.postJsonRootWithTimeout(
                 "/api/admin/ai/syllabus-stage",
                 token,
                 payload,
-                20_000);
+                25_000);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         return EveAdminModels.StagedSyllabusResult.fromJson(data);
     }

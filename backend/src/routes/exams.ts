@@ -31,6 +31,12 @@ import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../ut
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { VALID_EXAM_DIFFICULTIES } from "../util/difficultyEngine";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
+import { sha256Hex } from "../services/adminAiCopilot";
+import {
+  buildExamSyllabusVaultPath,
+  lookupCachedVaultSyllabusByHash,
+  saveCachedVaultSyllabusByHash,
+} from "../services/adminSyllabusCopilot";
 import {
   AccessRule,
   CanonicalMarkingRules,
@@ -2336,7 +2342,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const contentType = c.req.header("content-type") || "";
   const db = c.env.DB;
   const existingExam = await db
-    .prepare("SELECT id, exam_name, syllabus, syllabus_outline, syllabus_hash FROM exams WHERE id = ?")
+    .prepare("SELECT id, exam_name, syllabus, syllabus_outline, syllabus_hash, syllabus_url FROM exams WHERE id = ?")
     .bind(id)
     .first<ExamRow>();
   if (!id || !existingExam) {
@@ -2382,13 +2388,26 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   }
   fileName = safeSyllabusFilename(fileName);
 
-  const storage = new AssetStorage(c.env);
-  // Non-user-controlled keys avoid path injection and timestamp collisions.
-  const path = `syllabi/${crypto.randomUUID()}.pdf`;
-  const storedLocation = await storage.uploadFile(path, pdfBytes, "application/pdf");
+  const pdfBytesU8 = new Uint8Array(pdfBytes);
+  const pdfSha256 = await sha256Hex(pdfBytesU8);
   const uploadedAt = Date.now();
   const syllabusSizeBytes = pdfBytes.byteLength;
-  const refForUrl = storedLocation.startsWith("tg:") ? storedLocation : path;
+  const { vaultPath, displayFileName } = buildExamSyllabusVaultPath(existingExam.exam_name || fileName, pdfSha256);
+
+  const existingExamRef =
+    String(existingExam.syllabus_hash || "").toLowerCase() === pdfSha256
+      ? extractSyllabusStorageRef(String(existingExam.syllabus_url || ""))
+      : "";
+  const cachedDedup = !existingExamRef
+    ? await lookupCachedVaultSyllabusByHash(db, pdfSha256, uploadedAt)
+    : null;
+  let refForUrl = existingExamRef || cachedDedup?.storageRef || "";
+  if (!refForUrl) {
+    const storage = new AssetStorage(c.env);
+    const storedLocation = await storage.uploadFile(vaultPath, pdfBytes, "application/pdf");
+    refForUrl = storedLocation.startsWith("tg:") ? storedLocation : vaultPath;
+    await saveCachedVaultSyllabusByHash(db, pdfSha256, refForUrl, displayFileName, syllabusSizeBytes, uploadedAt);
+  }
   const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
 
   const examCols = await getTableColumns(db, "exams");
