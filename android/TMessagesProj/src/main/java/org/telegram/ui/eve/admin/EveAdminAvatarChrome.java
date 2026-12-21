@@ -26,6 +26,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.RLottieDrawable;
 import org.telegram.ui.Components.VectorAvatarThumbDrawable;
 import org.telegram.ui.eve.auth.EveBackendClient;
 
@@ -441,6 +442,34 @@ public final class EveAdminAvatarChrome {
                 avatarView.invalidate();
             }
         }
+    }
+
+    public static void replayAnimatedVisual(@Nullable BackupImageView avatarView) {
+        if (avatarView == null) {
+            return;
+        }
+        org.telegram.messenger.ImageReceiver ir = avatarView.getImageReceiver();
+        if (ir == null) {
+            return;
+        }
+        android.graphics.drawable.Drawable thumb = ir.getStaticThumb();
+        if (thumb instanceof VectorAvatarThumbDrawable) {
+            VectorAvatarThumbDrawable vec = (VectorAvatarThumbDrawable) thumb;
+            vec.setParent(ir);
+            if (avatarView.isAttachedToWindow()) {
+                ir.onAttachedToWindow();
+                vec.onAttachedToWindow(ir);
+            }
+            vec.restartAnimation();
+        }
+        RLottieDrawable lottie = ir.getLottieAnimation();
+        if (lottie != null) {
+            lottie.setCurrentFrame(0, false, true);
+            lottie.start();
+        } else {
+            ir.startAnimation(true);
+        }
+        avatarView.invalidate();
     }
 
     private static void bindVectorDrawable(

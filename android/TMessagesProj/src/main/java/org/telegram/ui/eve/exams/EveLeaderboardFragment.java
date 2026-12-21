@@ -24,6 +24,9 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -105,6 +108,7 @@ public class EveLeaderboardFragment extends BaseFragment {
     private TextView stickyRankDeltaView;
     private TextView stickyScoreView;
     private TextView stickyGapView;
+    private int navigationBarHeight = 0;
 
     private EveExamModels.LeaderboardBundle bundle;
     private String activePeriod = PERIOD_ALL_TIME;
@@ -246,6 +250,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 this::onThemeColorsUpdated
         );
         listView = chrome.listView;
+        listView.setClipToPadding(false);
         listView.setDisableHighlightState(!isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable()) && bundle != null);
         attachVisibleAnimationLifecycle(listView);
 
@@ -257,9 +262,25 @@ public class EveLeaderboardFragment extends BaseFragment {
         updateHeaderSubtitle();
 
         stickyYourRankBar = buildStickyYourRankBar(context, getResourceProvider());
+        stickyYourRankBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                applyLeaderboardBottomPadding();
+            }
+        });
         chrome.rootView.addView(
                 stickyYourRankBar,
                 LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
+        chrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(v);
+            if (rootInsets != null) {
+                Insets navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
+                int nextNav = navInsets != null ? Math.max(0, navInsets.bottom) : 0;
+                if (nextNav != navigationBarHeight) {
+                    navigationBarHeight = nextNav;
+                    applyLeaderboardBottomPadding();
+                }
+            }
+        });
 
         updateStickyYourRankBar();
         fragmentView = chrome.rootView;
@@ -597,17 +618,42 @@ public class EveLeaderboardFragment extends BaseFragment {
         }
     }
 
+    public static int computeLeaderboardBottomPaddingPx(
+            int stickyVisibility,
+            int stickyHeightPx,
+            int navBarHeightPx) {
+        int safeNav = Math.max(0, navBarHeightPx);
+        if (stickyVisibility == View.VISIBLE) {
+            int effectiveSticky = stickyHeightPx > 0 ? stickyHeightPx : dp(84);
+            return effectiveSticky + safeNav + dp(20);
+        }
+        return safeNav + dp(20);
+    }
+
+    private void applyLeaderboardBottomPadding() {
+        if (listView == null) {
+            return;
+        }
+        listView.setClipToPadding(false);
+        int vis = stickyYourRankBar != null ? stickyYourRankBar.getVisibility() : View.GONE;
+        int stickyH = stickyYourRankBar != null ? stickyYourRankBar.getHeight() : 0;
+        int bottomPad = computeLeaderboardBottomPaddingPx(vis, stickyH, navigationBarHeight);
+        if (listView.getPaddingBottom() != bottomPad) {
+            listView.setPadding(listView.getPaddingLeft(), listView.getPaddingTop(), listView.getPaddingRight(), bottomPad);
+        }
+    }
+
     private void updateStickyYourRankBar() {
         if (stickyYourRankBar == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
         EveExamModels.LeaderboardStats stats = bundle != null ? bundle.stats : null;
         if (adminInspectionMode || stats == null) {
             stickyYourRankBar.setVisibility(View.GONE);
-            if (listView != null) listView.setPadding(0, 0, 0, 0);
+            applyLeaderboardBottomPadding();
             return;
         }
         stickyYourRankBar.setVisibility(View.VISIBLE);
-        if (listView != null) listView.setPadding(0, 0, 0, dp(66));
+        applyLeaderboardBottomPadding();
 
         int bg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
         int dividerColor = Theme.getColor(Theme.key_divider, rp);
@@ -867,6 +913,8 @@ public class EveLeaderboardFragment extends BaseFragment {
             root.setPadding(dp(16), dp(12), dp(16), dp(16));
 
             FrameLayout heroBox = new FrameLayout(context);
+            heroBox.setClickable(true);
+            heroBox.setFocusable(true);
             heroBox.setSoundEffectsEnabled(false);
             BackupImageView heroAnimView = new BackupImageView(context);
             heroAnimView.setAspectFit(true);
@@ -889,27 +937,21 @@ public class EveLeaderboardFragment extends BaseFragment {
                 }
                 v.animate().cancel();
                 v.animate()
-                        .scaleX(0.92f)
-                        .scaleY(0.92f)
-                        .setDuration(90L)
+                        .scaleX(0.91f)
+                        .scaleY(0.91f)
+                        .setDuration(85L)
                         .setInterpolator(CubicBezierInterpolator.EASE_OUT)
                         .withEndAction(() -> v.animate()
-                                .scaleX(1.04f)
-                                .scaleY(1.04f)
-                                .setDuration(140L)
-                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
-                                .withEndAction(() -> v.animate()
-                                        .scaleX(1.0f)
-                                        .scaleY(1.0f)
-                                        .setDuration(120L)
-                                        .setInterpolator(CubicBezierInterpolator.DEFAULT)
-                                        .start())
+                                .scaleX(1.0f)
+                                .scaleY(1.0f)
+                                .setDuration(260L)
+                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_BACK)
                                 .start())
                         .start();
-                if (heroAnimView.getImageReceiver() != null) {
-                    heroAnimView.getImageReceiver().startAnimation();
+                EveAdminAvatarChrome.replayAnimatedVisual(heroAnimView);
+                if (heroEmojiView.getVisibility() == View.VISIBLE) {
+                    heroEmojiView.invalidate();
                 }
-                EveAdminAvatarChrome.pauseAnimatedVisual(heroAnimView, false);
             });
 
             root.addView(heroBox, LayoutHelper.createLinear(HERO_VISUAL_SIZE_DP, HERO_VISUAL_SIZE_DP, Gravity.CENTER_HORIZONTAL));

@@ -24690,7 +24690,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "ffa396fcda440a019c711458dfa94fd3caea0a0860b05560e3c5db34fd3fa719"
+      "eve_sha256": "e83e1e3ad81b91968926b2fea74b335b500736230310e25f42aa0edec94433f7"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannerEditorFragment.java",
@@ -25410,7 +25410,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "69f6cc566215d2a9c17d47d8c765141a0e6e0d1349701746e75fc633d0ce51d9"
+      "eve_sha256": "0dfcdfb44b789393a82ba98917680e50665ce61364bc8a16a3297ad432751987"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EvePdfHelper.java",

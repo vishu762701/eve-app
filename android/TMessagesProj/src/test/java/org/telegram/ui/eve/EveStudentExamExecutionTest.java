@@ -942,8 +942,37 @@ public class EveStudentExamExecutionTest {
         assertNotNull(rowViewsCls.getDeclaredField("deltaBadge"));
         Class<?> heroHeaderViewsCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$HeroHeaderViews");
         assertNotNull(heroHeaderViewsCls.getDeclaredField("heroAnimView"));
+        assertNotNull(heroHeaderViewsCls.getDeclaredField("heroBox"));
         assertNotNull(org.telegram.ui.Components.VectorAvatarThumbDrawable.class.getMethod(
                 "setTransparentBackground", boolean.class, int.class));
+        assertNotNull(org.telegram.ui.Components.VectorAvatarThumbDrawable.class.getMethod("restartAnimation"));
+        assertNotNull(org.telegram.ui.eve.admin.EveAdminAvatarChrome.class.getMethod(
+                "replayAnimatedVisual", org.telegram.ui.Components.BackupImageView.class));
+
+        // R4 D1: Bottom padding clears sticky Your Rank bar + navigationBarHeight + dp(20)
+        int stickyMeasured = 180;
+        int navH = 48;
+        int padVisible = EveLeaderboardFragment.computeLeaderboardBottomPaddingPx(View.VISIBLE, stickyMeasured, navH);
+        assertTrue("Bottom padding must exceed sticky bar height + nav height",
+                padVisible >= stickyMeasured + navH + org.telegram.messenger.AndroidUtilities.dp(20));
+        int padPreLayout = EveLeaderboardFragment.computeLeaderboardBottomPaddingPx(View.VISIBLE, 0, navH);
+        assertTrue("Pre-layout fallback must clear dp(84) + nav + dp(20)",
+                padPreLayout >= org.telegram.messenger.AndroidUtilities.dp(84) + navH + org.telegram.messenger.AndroidUtilities.dp(20));
+
+        // R4 D1 & D2: Synthetic preview leaderboard configures clipToPadding(false), bottom padding, and clickable heroBox
+        EveLeaderboardFragment previewLb = EveLeaderboardFragment.createSyntheticPreview(
+                EveExamModels.LeaderboardTheme.EMPTY, true, "Mock Test");
+        previewLb.createSimpleActionBar(ApplicationProvider.getApplicationContext());
+        android.view.View lbRoot = previewLb.createView(ApplicationProvider.getApplicationContext());
+        assertNotNull(lbRoot);
+        java.lang.reflect.Field lvField = EveLeaderboardFragment.class.getDeclaredField("listView");
+        lvField.setAccessible(true);
+        org.telegram.ui.Components.RecyclerListView lbList =
+                (org.telegram.ui.Components.RecyclerListView) lvField.get(previewLb);
+        assertFalse("Leaderboard listView must disable clipToPadding", lbList.getClipToPadding());
+        assertTrue("Leaderboard listView bottom padding must clear sticky bar",
+                lbList.getPaddingBottom() >= org.telegram.messenger.AndroidUtilities.dp(104));
+        previewLb.onFragmentDestroy();
     }
 
     @Test
