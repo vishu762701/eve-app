@@ -8,7 +8,7 @@ Rule tags: `[CI:<id>]` = machine-enforced by `.github/scripts/verify_agent_gover
 1. **Precedence** `[REVIEW]`: `AGENTS.md` > current mission prompt > all other docs. AI memory never overrides repo truth; if a prompt conflicts with repo truth, repo truth wins.
 2. **Owner Override** `[OWNER]`: Any rule waiver requires an explicit `OWNER-OVERRIDE: <rule id> — <reason>` line in the prompt. Never self-waive.
 3. **Hard STOP (`BLOCKED: <why>`)** `[REVIEW]`: Stop immediately without editing if requirements are ambiguous or unnumbered, repo truth contradicts a blocking invariant, a required upstream symbol is missing at pin `21f7d109da6ab3506c9e9577f98c6a38771ab335`, or completing the task requires edits outside `ALLOWED PATHS`.
-4. **Prompt Gate** `[REVIEW]`: Act ONLY on prompts starting with `MISSION <ID>`, listing numbered requirements `R1..Rn` (max 10) and `ALLOWED PATHS`, and ending with the exact final line `END OF PROMPT`. Otherwise ask for the complete prompt and change nothing.
+4. **Prompt Gate** `[REVIEW]`: Act ONLY on prompts starting with `MISSION <ID>`, listing numbered requirements `R1..Rn` (max 10) and `ALLOWED PATHS`, and ending with the exact final line `END OF PROMPT`. Otherwise ask for the complete prompt and change nothing. Canonical template & checklist: `docs/MISSION_PROMPT_TEMPLATE.md`.
 
 ## 2. Roles & Zero-Trust Reviewer Audit
 5. **Separation of Duties** `[REVIEW]`: The Coding Agent never audits or signs off on its own work.
