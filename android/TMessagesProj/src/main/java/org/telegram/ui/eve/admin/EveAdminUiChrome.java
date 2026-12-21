@@ -305,18 +305,8 @@ public final class EveAdminUiChrome {
             @Nullable RecyclerListView fallbackListView,
             @Nullable View anchor,
             @Nullable Theme.ResourcesProvider rp) {
-        RecyclerListView ownerList = (anchor != null && anchor.getParent() instanceof RecyclerListView)
-                ? (RecyclerListView) anchor.getParent()
-                : fallbackListView;
-        Drawable scrimBg = null;
-        if (ownerList != null && anchor != null) {
-            scrimBg = ownerList.getClipBackground(anchor);
-        }
-        if (scrimBg == null) {
-            scrimBg = Theme.createRoundRectDrawable(
-                    dp(16), Theme.getColor(Theme.key_windowBackgroundWhite, rp));
-        }
-        return scrimBg;
+        return Theme.createRoundRectDrawable(
+                dp(16), Theme.getColor(Theme.key_windowBackgroundWhite, rp));
     }
 
     @NonNull

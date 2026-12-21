@@ -688,4 +688,99 @@ public class EveStartupOptimizationTest {
             if (tempDb.exists()) tempDb.delete();
         }
     }
+
+    @Test
+    public void coldStartSyncHydration_preservesExamAndAnnouncementAvatarRefsBeforeNetwork() throws Exception {
+        File tempDb = new File(appContext.getCacheDir(), "eve_cold_avatar_test_" + System.nanoTime() + ".db");
+        if (tempDb.exists()) tempDb.delete();
+        EveStorage testStorage = EveStorage.createIsolatedForTest(0, tempDb);
+        try {
+            JSONArray examsArr = new JSONArray()
+                    .put(new JSONObject()
+                            .put("id", "ex-av-1")
+                            .put("examName", "1st Grade")
+                            .put("category", "Teaching")
+                            .put("timeLimitMinutes", 150)
+                            .put("questionCount", 150)
+                            .put("publishMode", "live")
+                            .put("avatarUrl", "https://cdn.eve.app/avatars/1st_grade.png")
+                            .put("avatarEmoji", "tg_st:1001:2002:pack_a:3003:FF112233|loop")
+                            .put("avatarColor", 3))
+                    .put(new JSONObject()
+                            .put("id", "ex-av-2")
+                            .put("examName", "JEE Advanced")
+                            .put("category", "Engineering")
+                            .put("timeLimitMinutes", 180)
+                            .put("questionCount", 54)
+                            .put("publishMode", "live")
+                            .put("avatarUrl", "https://cdn.eve.app/avatars/jee_adv.png")
+                            .put("avatarEmoji", "tg_anim:5368324170671202286:FF445566|loop")
+                            .put("avatarColor", 5));
+            JSONObject appCfg = new JSONObject()
+                    .put("maintenanceMode", false)
+                    .put("announcementChannelName", "Announcements")
+                    .put("announcementChannelAvatarUrl", "https://cdn.eve.app/avatars/announcements.png")
+                    .put("announcementChannelAvatarEmoji", "tg_st:4001:5002:pack_b:6003:FF778899|loop");
+            testStorage.applySyncSnapshot(
+                    "v_avatar_1",
+                    examsArr,
+                    new JSONArray(),
+                    new JSONArray(),
+                    new JSONArray(),
+                    new JSONArray(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    appCfg);
+
+            AtomicInteger networkCalls = new AtomicInteger(0);
+            EveExamRepository.BackendGateway countingGateway = new EveExamRepository.BackendGateway() {
+                @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() {
+                    networkCalls.incrementAndGet();
+                    return null;
+                }
+                @Override public JSONObject getPublicJsonRoot(String path) {
+                    networkCalls.incrementAndGet();
+                    return new JSONObject();
+                }
+                @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) {
+                    networkCalls.incrementAndGet();
+                    return new JSONObject();
+                }
+            };
+
+            EveExamRepository coldRepo = new EveExamRepository(
+                    new EveBackendClient(), countingGateway, false, cb -> cb.onComplete(null, ""), testStorage);
+            coldRepo.ensureCatalogHydratedSync();
+
+            assertEquals("Synchronous cold hydration must hit zero network calls", 0, networkCalls.get());
+            EveExamModels.ExamCatalogResult catalog = coldRepo.getCurrentResult();
+            assertEquals(EveExamModels.LoadState.LOADED, catalog.state);
+            assertEquals(2, catalog.exams.size());
+
+            EveExamModels.ExamSummary firstExam = catalog.exams.get(0);
+            assertEquals("1st Grade", firstExam.examName);
+            assertEquals("https://cdn.eve.app/avatars/1st_grade.png", firstExam.avatarUrl);
+            assertEquals("tg_st:1001:2002:pack_a:3003:FF112233|loop", firstExam.avatarEmoji);
+            assertEquals(3, firstExam.avatarColor);
+            org.telegram.ui.Cells.DialogCell.CustomDialog examDialog = EveExamDialogsMapper.toCustomDialog(firstExam);
+            assertTrue(EveExamDialogsMapper.hasCachedAvatarRef(examDialog));
+            assertEquals(firstExam.avatarUrl, examDialog.avatarUrl);
+            assertEquals(firstExam.avatarEmoji, examDialog.avatarEmoji);
+            assertEquals(3, examDialog.avatarColor);
+
+            EveExamRepository.AnnouncementChannelSummary ch = coldRepo.getCachedAnnouncementChannelSummary();
+            assertNotNull("Announcements summary must hydrate synchronously on cold start", ch);
+            assertEquals("https://cdn.eve.app/avatars/announcements.png", ch.channelAvatarUrl);
+            assertEquals("tg_st:4001:5002:pack_b:6003:FF778899|loop", ch.channelAvatarEmoji);
+            org.telegram.ui.Cells.DialogCell.CustomDialog chDialog = EveExamDialogsMapper.toAnnouncementChannelDialog(ch);
+            assertTrue(EveExamDialogsMapper.hasCachedAvatarRef(chDialog));
+            assertEquals(ch.channelAvatarUrl, chDialog.avatarUrl);
+            assertEquals(ch.channelAvatarEmoji, chDialog.avatarEmoji);
+        } finally {
+            testStorage.close();
+            if (tempDb.exists()) tempDb.delete();
+        }
+    }
 }

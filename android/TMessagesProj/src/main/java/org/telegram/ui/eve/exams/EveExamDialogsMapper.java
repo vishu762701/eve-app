@@ -159,6 +159,15 @@ public final class EveExamDialogsMapper {
         return custom;
     }
 
+    public static boolean hasCachedAvatarRef(DialogCell.CustomDialog dialog) {
+        if (dialog == null) {
+            return false;
+        }
+        String url = dialog.avatarUrl != null ? dialog.avatarUrl.trim() : "";
+        String emoji = dialog.avatarEmoji != null ? dialog.avatarEmoji.trim() : "";
+        return !url.isEmpty() || !emoji.isEmpty();
+    }
+
     public static final class EmptyStateSpec {
         public final int iconRes;
         public final int titleRes;

@@ -1356,6 +1356,22 @@ public class EveAdminChromeT7Test {
         android.view.View anchor = new android.view.View(context);
         android.graphics.drawable.Drawable scrim = EveAdminUiChrome.resolvePopupScrimBackground(null, anchor, null);
         assertNotNull("Rounded scrim fallback drawable must not be null", scrim);
+        assertFalse("Scrim must never be an unrounded ColorDrawable",
+                scrim instanceof android.graphics.drawable.ColorDrawable);
+        assertTrue("Scrim must be a rounded ShapeDrawable",
+                scrim instanceof android.graphics.drawable.ShapeDrawable);
+        assertTrue("Scrim shape must be RoundRectShape",
+                ((android.graphics.drawable.ShapeDrawable) scrim).getShape() instanceof android.graphics.drawable.shapes.RoundRectShape);
+
+        org.telegram.ui.Components.UniversalRecyclerView sectionedList = EveAdminUiChrome.createCleanListView(
+                context, 0, 1, (items, adapter) -> {}, null, null, null);
+        sectionedList.setSections();
+        android.graphics.drawable.Drawable sectionedScrim =
+                EveAdminUiChrome.resolvePopupScrimBackground(sectionedList, anchor, null);
+        assertFalse("Sectioned list scrim must never be an unrounded ColorDrawable",
+                sectionedScrim instanceof android.graphics.drawable.ColorDrawable);
+        assertTrue("Sectioned list scrim must be a rounded ShapeDrawable",
+                sectionedScrim instanceof android.graphics.drawable.ShapeDrawable);
     }
 
     @Test

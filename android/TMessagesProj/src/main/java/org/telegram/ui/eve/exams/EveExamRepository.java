@@ -512,11 +512,31 @@ public final class EveExamRepository {
         }
         synchronized (hydrationLock) {
             if (!catalogHydrated) {
-                EveStorage db = storage();
-                hydrateExamCatalogFromDisk();
-                hydrateBannersFromDb(db);
-                hydrateChannelSummaryFromDb(db);
+                try {
+                    EveStorage db = storage();
+                    hydrateExamCatalogFromDisk();
+                    hydrateBannersFromDb(db);
+                    hydrateChannelSummaryFromDb(db);
+                    warmCachedStickerPacks(UserConfig.selectedAccount);
+                } finally {
+                    catalogHydrated = true;
+                }
             }
+        }
+    }
+
+    private static void warmCachedStickerPacks(int account) {
+        try {
+            if (!org.telegram.ui.eve.admin.EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+                return;
+            }
+            org.telegram.messenger.MediaDataController mdc =
+                    org.telegram.messenger.MediaDataController.getInstance(account);
+            if (mdc != null) {
+                mdc.checkStickers(org.telegram.messenger.MediaDataController.TYPE_IMAGE);
+                mdc.checkStickers(org.telegram.messenger.MediaDataController.TYPE_EMOJI);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -604,6 +624,7 @@ public final class EveExamRepository {
                 summaryDepsFuture.get();
             } catch (Throwable ignored) {
             }
+            catalogHydrated = true;
             diskHydrated = true;
             long launchStart = EveAuthManager.getInstance().getLaunchCreateStartElapsedMs();
             if (launchStart > 0L) {
@@ -634,8 +655,6 @@ public final class EveExamRepository {
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "hydrateExamCatalogFromDisk failed", t);
-        } finally {
-            catalogHydrated = true;
         }
     }
 
@@ -3177,9 +3196,11 @@ public final class EveExamRepository {
                     nextLabel,
                     dateSec,
                     pinnedIds != null && pinnedIds.contains(id),
-                    firstNonEmpty(obj, "avatarUrl", "imageUrl"),
-                    firstNonEmpty(obj, "avatarEmoji", ""),
-                    obj.isNull("avatarColor") ? -1 : obj.optInt("avatarColor", -1),
+                    firstNonEmpty(obj, "avatarUrl", firstNonEmpty(obj, "imageUrl", firstNonEmpty(obj, "avatar_url", "image_url"))),
+                    firstNonEmpty(obj, "avatarEmoji", firstNonEmpty(obj, "avatar_emoji", "")),
+                    !obj.isNull("avatarColor")
+                            ? obj.optInt("avatarColor", -1)
+                            : (obj.isNull("avatar_color") ? -1 : obj.optInt("avatar_color", -1)),
                     firstNonEmpty(obj, "syllabusUrl", "syllabus_url"),
                     firstNonEmpty(obj, "syllabusFileName", "syllabus_file_name"),
                     parseCutoffsMap(obj.optJSONObject("cutoffs")),
