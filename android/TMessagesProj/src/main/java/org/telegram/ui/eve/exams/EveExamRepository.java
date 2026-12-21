@@ -165,6 +165,7 @@ public final class EveExamRepository {
     private volatile AnnouncementChannelSummary cachedChannelSummary;
     private volatile Set<String> pinnedExamIds = Collections.emptySet();
     private volatile long lastSuccessLoadMs;
+    private volatile boolean activeLoadForceRefresh;
     private volatile long lastAppConfigSuccessMs;
     private volatile long lastBannersSuccessMs;
     private volatile long lastChannelSummarySuccessMs;
@@ -698,10 +699,12 @@ public final class EveExamRepository {
         }
         if (!loading.compareAndSet(false, true)) {
             if (forceRefresh) {
+                activeLoadForceRefresh = true;
                 pendingForceRefresh.set(true);
             }
             return;
         }
+        activeLoadForceRefresh = forceRefresh;
         if (currentResult.exams.isEmpty() && currentResult.state != EveExamModels.LoadState.LOADING) {
             publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, currentResult.exams, ""));
         }
@@ -756,7 +759,9 @@ public final class EveExamRepository {
                                 ? EveExamModels.LoadState.EMPTY
                                 : EveExamModels.LoadState.LOADED;
                         EveExamModels.ExamCatalogResult prev = currentResult;
-                        boolean sameLoadedCatalog = prev != null
+                        boolean isForce = activeLoadForceRefresh;
+                        boolean sameLoadedCatalog = !isForce
+                                && prev != null
                                 && prev.state == EveExamModels.LoadState.LOADED
                                 && state == EveExamModels.LoadState.LOADED
                                 && EveExamDialogsMapper.hasSameExamAvatarsAndOrder(prev.exams, parsed);
@@ -960,6 +965,7 @@ public final class EveExamRepository {
     }
 
     private void completeCatalogLoading() {
+        activeLoadForceRefresh = false;
         loading.set(false);
         if (pendingForceRefresh.compareAndSet(true, false)) {
             mainHandler.post(() -> loadExams(true));

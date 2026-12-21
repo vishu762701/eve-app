@@ -817,14 +817,14 @@ public class EveStartupOptimizationTest {
 
             EveExamRepository repo = new EveExamRepository(
                     new EveBackendClient(), unchangedGateway, false, cb -> cb.onComplete("jwt-test", ""), testStorage);
-            repo.ensureCatalogHydratedSync();
+            repo.hydrateFromDiskCache();
             assertEquals(EveExamModels.LoadState.LOADED, repo.getCurrentResult().state);
 
             AtomicInteger listenerFires = new AtomicInteger(0);
             repo.addListener(res -> listenerFires.incrementAndGet());
 
-            // Force sync returning unchanged: true must NOT re-publish identical LOADED catalog
-            repo.loadExams(true);
+            // Non-forced sync returning unchanged: true must NOT re-publish identical LOADED catalog
+            repo.loadExams(false);
             long deadline = System.currentTimeMillis() + 3_000L;
             while (syncCalls.get() == 0 && System.currentTimeMillis() < deadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
