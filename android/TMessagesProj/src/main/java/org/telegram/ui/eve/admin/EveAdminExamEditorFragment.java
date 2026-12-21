@@ -4452,11 +4452,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         String category = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
         String syllabusUrl = textOr(syllabusUrlInput, "");
-        String syllabusOutline = textOr(syllabusOutlineInput, "");
-        if (syllabusOutline.isEmpty() && (!sections.isEmpty() || !activeBundleSubExams.isEmpty())) {
-            syllabusOutline = EveAdminExamEditorHelper.synthesizeSyllabusOutline(
-                    "", sections, activeBundleSubExams, name);
-        }
+        String rawSyllabusOutline = textOr(syllabusOutlineInput, "");
+        final String syllabusOutline = rawSyllabusOutline.isEmpty() && (!sections.isEmpty() || !activeBundleSubExams.isEmpty())
+                ? EveAdminExamEditorHelper.synthesizeSyllabusOutline("", sections, activeBundleSubExams, name)
+                : rawSyllabusOutline;
         String prompt = promptInput != null ? textOr(promptInput, "") : "";
         int freeLimit = parseBoundedPositive(textOr(freeLimitInput, "0"), 0);
         int minSample = parseBoundedPositive(textOr(minSampleInput, initialMinSample), 30);
