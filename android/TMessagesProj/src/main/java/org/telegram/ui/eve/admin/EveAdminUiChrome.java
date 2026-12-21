@@ -115,6 +115,7 @@ public final class EveAdminUiChrome {
         private int measuredActionBarHeightPx;
         private int navigationBarHeight;
         private boolean clipListBelowHeader;
+        private boolean manageFadeExternally;
 
         private Chrome(
                 SizeNotifierFrameLayout rootView,
@@ -129,6 +130,10 @@ public final class EveAdminUiChrome {
             this.resourcesProvider = resourcesProvider;
             this.baseListTopPadPx = Math.max(0, baseListTopPadPx);
             this.bgColorKey = bgColorKey;
+        }
+
+        public void setManageFadeExternally(boolean manageFadeExternally) {
+            this.manageFadeExternally = manageFadeExternally;
         }
 
         public void setClipListBelowHeader(boolean clipListBelowHeader) {
@@ -451,7 +456,9 @@ public final class EveAdminUiChrome {
                     holder[0].applyListTopInsets();
                 } else {
                     int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
-                    updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
+                    if (holder[0] == null || !holder[0].manageFadeExternally) {
+                        updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
+                    }
                     int extraPad = holder[0] != null ? holder[0].barCompensationPx : 0;
                     BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop + extraPad, 0);
                 }
@@ -479,7 +486,7 @@ public final class EveAdminUiChrome {
                 int measuredH = bottom - top;
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
                 if (holder[0] != null) {
-                    if (!holder[0].clipListBelowHeader) {
+                    if (!holder[0].clipListBelowHeader && !holder[0].manageFadeExternally) {
                         updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
                     }
                     holder[0].syncMeasuredActionBarHeight(measuredH);
@@ -501,7 +508,7 @@ public final class EveAdminUiChrome {
                 chrome.syncMeasuredActionBarHeight(measuredH);
             }
             chrome.syncInsets(effectiveTop, systemInsets.bottom);
-            if (!chrome.clipListBelowHeader) {
+            if (!chrome.clipListBelowHeader && !chrome.manageFadeExternally) {
                 updateActionBarFadeHeight(actionBarFadeView, effectiveTop, measuredH);
             }
             return WindowInsetsCompat.CONSUMED;
@@ -1109,6 +1116,74 @@ public final class EveAdminUiChrome {
         setViewHeightSafe(actionBarFadeView, height);
     }
 
+    public static void configureTransparentTabSelector(@Nullable ViewPagerFixed.TabsView tabsView) {
+        if (tabsView == null) {
+            return;
+        }
+        tabsView.setColors(
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteBlueText,
+                Theme.key_windowBackgroundWhiteGrayText,
+                0,
+                Theme.key_windowBackgroundWhite);
+        if (tabsView.listView != null) {
+            tabsView.listView.setSelectorType(9);
+            tabsView.listView.setSelectorDrawableColor(0);
+        }
+    }
+
+    public static int computeTabbedListTopPaddingPx(int barBottomPx, boolean tabsVisible) {
+        int safeBarBottom = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
+        return safeBarBottom + (tabsVisible ? dp(TABS_BAR_HEIGHT_DP) : 0) + dp(4);
+    }
+
+    public static void applyFloatingTabbedBackdrop(
+            @Nullable View actionBarFadeView,
+            @Nullable View tabsContainer,
+            @Nullable View dividerView,
+            int fadeBgColorKey,
+            @Nullable Theme.ResourcesProvider rp,
+            int barBottomPx,
+            boolean tabsVisible) {
+        int safeBarBottom = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
+        if (actionBarFadeView != null) {
+            actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(fadeBgColorKey, rp));
+            int fadeHeight = safeBarBottom + (tabsVisible ? dp(TABS_BAR_HEIGHT_DP) : 0) + dp(14);
+            setViewHeightSafe(actionBarFadeView, fadeHeight);
+        }
+        if (tabsContainer != null) {
+            tabsContainer.setBackground(null);
+        }
+        if (dividerView != null) {
+            dividerView.setBackground(null);
+        }
+    }
+
+    public static void applyTabbedPageListInsets(
+            @Nullable UniversalRecyclerView listView,
+            int topPaddingPx,
+            int bottomInsetPx) {
+        if (listView == null) {
+            return;
+        }
+        int safeTop = Math.max(0, topPaddingPx);
+        int safeBottom = Math.max(0, bottomInsetPx);
+        listView.setClipToPadding(false);
+        int oldTop = listView.getPaddingTop();
+        boolean keepAtTop = oldTop != safeTop && !listView.canScrollVertically(-1);
+        if (oldTop != safeTop || listView.getPaddingBottom() != safeBottom) {
+            listView.setPadding(listView.getPaddingLeft(), safeTop, listView.getPaddingRight(), safeBottom);
+            if (keepAtTop && listView.getAdapter() != null && listView.getAdapter().getItemCount() > 0) {
+                listView.post(() -> {
+                    if (listView.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager) {
+                        ((androidx.recyclerview.widget.LinearLayoutManager) listView.getLayoutManager())
+                                .scrollToPositionWithOffset(0, 0);
+                    }
+                });
+            }
+        }
+    }
+
     public static final int TABS_BAR_HEIGHT_DP = 44;
 
     public interface TabItemsFiller {
@@ -1317,7 +1392,7 @@ public final class EveAdminUiChrome {
                 return;
             }
             lastBarBottomPx = safeTop;
-            setViewHeightSafe(chrome.actionBarFadeView, safeTop);
+            applyFloatingTabbedBackdrop(chrome.actionBarFadeView, tabsContainer, dividerView, pageBgColorKey, rp, safeTop, true);
             if (tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
                 if (lp.topMargin != safeTop) {
@@ -1329,16 +1404,11 @@ public final class EveAdminUiChrome {
                     }
                 }
             }
-            if (viewPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-                int pagerTop = safeTop + dp(TABS_BAR_HEIGHT_DP);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) viewPager.getLayoutParams();
-                if (lp.topMargin != pagerTop) {
-                    lp.topMargin = pagerTop;
-                    if (!viewPager.isInLayout()) {
-                        viewPager.setLayoutParams(lp);
-                    } else {
-                        viewPager.requestLayout();
-                    }
+            int topPaddingPx = computeTabbedListTopPaddingPx(safeTop, true);
+            for (int i = 0; i < listViews.length; i++) {
+                applyTabbedPageListInsets(listViews[i], topPaddingPx, lastNavInsetPx);
+                if (emptyViews != null && emptyViews[i] != null) {
+                    emptyViews[i].setPadding(0, topPaddingPx, 0, lastNavInsetPx);
                 }
             }
         }
@@ -1349,29 +1419,20 @@ public final class EveAdminUiChrome {
                 return;
             }
             lastNavInsetPx = safeBottom;
+            int topPaddingPx = computeTabbedListTopPaddingPx(lastBarBottomPx, true);
             for (int i = 0; i < listViews.length; i++) {
-                UniversalRecyclerView lv = listViews[i];
-                if (lv != null) {
-                    lv.setPadding(lv.getPaddingLeft(), 0, lv.getPaddingRight(), safeBottom);
-                }
+                applyTabbedPageListInsets(listViews[i], topPaddingPx, safeBottom);
                 if (emptyViews != null && emptyViews[i] != null) {
-                    emptyViews[i].setPadding(0, dp(12), 0, safeBottom);
+                    emptyViews[i].setPadding(0, topPaddingPx, 0, safeBottom);
                 }
             }
         }
 
         public void updateColors() {
-            int headerBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
             int pageBg = Theme.getColor(pageBgColorKey, rp);
-            chrome.actionBarFadeView.setBackgroundColor(ColorUtils.setAlphaComponent(headerBg, 255));
-            tabsContainer.setBackgroundColor(headerBg);
-            dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-            tabsView.setColors(
-                    Theme.key_windowBackgroundWhiteBlueText,
-                    Theme.key_windowBackgroundWhiteBlueText,
-                    Theme.key_windowBackgroundWhiteGrayText,
-                    Theme.key_listSelector,
-                    Theme.key_windowBackgroundWhite);
+            applyFloatingTabbedBackdrop(
+                    chrome.actionBarFadeView, tabsContainer, dividerView, pageBgColorKey, rp, lastBarBottomPx, true);
+            configureTransparentTabSelector(tabsView);
             tabsView.updateColors();
             for (int i = 0; i < listViews.length; i++) {
                 if (pageContainers[i] != null) {
@@ -1406,14 +1467,13 @@ public final class EveAdminUiChrome {
         final int count = labels.length;
         final int safeInitial = Math.max(0, Math.min(Math.max(0, count - 1), initialTab));
         final int initialBarBottom = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        final int initialTopPadding = computeTabbedListTopPaddingPx(initialBarBottom, true);
 
-        // Solid opaque backdrop behind top bar + hide unused single listView so zero bleed behind Back button
+        // Smooth translucent/fade header backdrop behind floating ActionBar + TabsView
+        chrome.setManageFadeExternally(true);
         chrome.rootView.setClipChildren(true);
         chrome.rootView.setClipToPadding(true);
         chrome.listView.setVisibility(View.GONE);
-        chrome.actionBarFadeView.setBackgroundColor(
-                ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundWhite, rp), 255));
-        setViewHeightSafe(chrome.actionBarFadeView, initialBarBottom);
 
         final int pageBg = Theme.getColor(pageBgColorKey, rp);
         final FrameLayout[] pageContainers = new FrameLayout[count];
@@ -1450,8 +1510,8 @@ public final class EveAdminUiChrome {
                 }
                 pageList.addItemDecoration(new EdgeListDividerDecoration(rp));
             }
-            pageList.setClipToPadding(true);
-            pageList.setPadding(0, 0, 0, Math.max(0, chrome.navigationBarHeight));
+            pageList.setClipToPadding(false);
+            applyTabbedPageListInsets(pageList, initialTopPadding, Math.max(0, chrome.navigationBarHeight));
             pageList.setBackgroundColor(pageBg);
             configureSmoothItemAnimator(pageList);
 
@@ -1530,40 +1590,39 @@ public final class EveAdminUiChrome {
 
         FrameLayout tabsContainer = new FrameLayout(context);
         tabsContainer.setClickable(true);
-        tabsContainer.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
 
-        // Selector type 3 = upstream Telegram animated sliding underline indicator
+        // Selector type 3 = upstream Telegram animated sliding underline indicator (no grey box highlight)
         ViewPagerFixed.TabsView tabsView = viewPager.createTabsView(true, 3);
         tabsView.tabMarginDp = count >= 4 ? 10 : 12;
-        tabsView.setColors(
-                Theme.key_windowBackgroundWhiteBlueText,
-                Theme.key_windowBackgroundWhiteBlueText,
-                Theme.key_windowBackgroundWhiteGrayText,
-                Theme.key_listSelector,
-                Theme.key_windowBackgroundWhite);
+        configureTransparentTabSelector(tabsView);
         tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
         View dividerView = new View(context);
-        dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
         tabsContainer.addView(dividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
 
-        int insertIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
-        if (insertIdx < 0) {
-            insertIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
+        applyFloatingTabbedBackdrop(
+                chrome.actionBarFadeView, tabsContainer, dividerView, pageBgColorKey, rp, initialBarBottom, true);
+
+        int fadeIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
+        if (fadeIdx < 0) {
+            fadeIdx = simpleActionBar != null ? chrome.rootView.indexOfChild(simpleActionBar) : chrome.rootView.getChildCount();
         }
-        if (insertIdx < 0) {
-            insertIdx = chrome.rootView.getChildCount();
+        if (fadeIdx < 0) {
+            fadeIdx = chrome.rootView.getChildCount();
         }
 
         FrameLayout.LayoutParams pagerLp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
-        pagerLp.topMargin = initialBarBottom + dp(TABS_BAR_HEIGHT_DP);
-        chrome.rootView.addView(viewPager, insertIdx, pagerLp);
+        chrome.rootView.addView(viewPager, fadeIdx, pagerLp);
 
+        int tabsInsertIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView) + 1;
+        if (tabsInsertIdx <= 0 || tabsInsertIdx > chrome.rootView.getChildCount()) {
+            tabsInsertIdx = chrome.rootView.getChildCount();
+        }
         FrameLayout.LayoutParams tabsLp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, TABS_BAR_HEIGHT_DP, Gravity.TOP);
         tabsLp.topMargin = initialBarBottom;
-        chrome.rootView.addView(tabsContainer, insertIdx + 1, tabsLp);
+        chrome.rootView.addView(tabsContainer, tabsInsertIdx, tabsLp);
 
         PagerTabs pagerTabs = new PagerTabs(
                 chrome, viewPager, tabsContainer, tabsView, dividerView,

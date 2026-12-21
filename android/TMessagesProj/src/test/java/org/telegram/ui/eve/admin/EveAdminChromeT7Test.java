@@ -636,6 +636,14 @@ public class EveAdminChromeT7Test {
             assertNotNull(tabs.viewPager);
             assertNotNull(tabs.tabsView);
             assertEquals(View.VISIBLE, tabs.dividerView.getVisibility());
+            assertNull("tabsContainer must not paint an opaque flat white patti", tabs.tabsContainer.getBackground());
+            assertNull("dividerView must not paint a hard opaque divider patti", tabs.dividerView.getBackground());
+            assertEquals(0, tabs.viewPager.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams
+                    ? ((android.widget.FrameLayout.LayoutParams) tabs.viewPager.getLayoutParams()).topMargin : -1);
+            assertFalse("Page list must disable clipToPadding so 1st row is never clipped", tabs.getActiveListView().getClipToPadding());
+            assertTrue("Page list topPadding must clear ActionBar + TabsView",
+                    tabs.getActiveListView().getPaddingTop() >= org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
+            assertEquals("Tab selector must have zero grey rectangular touch flash", 0, tabs.tabsView.listView.getSelectorDrawableColor());
             assertEquals(3, tabs.getTabCount());
             assertEquals("Live", tabs.getLabels()[0]);
             assertEquals("Hidden", tabs.getLabels()[1]);
@@ -829,6 +837,9 @@ public class EveAdminChromeT7Test {
             assertNotNull(leafList);
             assertEquals(View.VISIBLE, leafTabsContainer.getVisibility());
             assertEquals(View.VISIBLE, leafDivider.getVisibility());
+            assertNull(leafTabsContainer.getBackground());
+            assertNull(leafDivider.getBackground());
+            assertEquals(0, leafTabsView.listView.getSelectorDrawableColor());
             assertEquals(View.VISIBLE, leafPager.getVisibility());
             assertEquals(View.GONE, leafList.getVisibility());
             assertEquals(3, leafPager.adapter.getItemCount());
