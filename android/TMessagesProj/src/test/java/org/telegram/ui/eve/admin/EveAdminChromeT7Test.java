@@ -1290,8 +1290,15 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void r3CleanToggleRows_useAsCheckAndSuppressRowHighlight() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
         org.telegram.ui.Components.UniversalRecyclerView cleanList = EveAdminUiChrome.createCleanListView(
                 context, 0, 1, (items, adapter) -> {}, null, null, null);
         org.telegram.ui.Cells.TextCheckCell checkCell = new org.telegram.ui.Cells.TextCheckCell(context);
@@ -1325,16 +1332,30 @@ public class EveAdminChromeT7Test {
     }
 
     @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void r4RoundedPopupScrim_resolvesRoundedDrawable() {
         Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
         android.view.View anchor = new android.view.View(context);
         android.graphics.drawable.Drawable scrim = EveAdminUiChrome.resolvePopupScrimBackground(null, anchor, null);
         assertNotNull("Rounded scrim fallback drawable must not be null", scrim);
     }
 
     @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
     public void r5MaintenancePresets_areStrictlyEnglishOnly() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
         EveAdminConfigSubScreens.MaintenanceSubFragment frag = new EveAdminConfigSubScreens.MaintenanceSubFragment(null, null);
         try {
             frag.createSimpleActionBar(context);
