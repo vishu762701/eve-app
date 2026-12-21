@@ -649,15 +649,19 @@ public class EveStartupOptimizationTest {
                         @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
                         @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) throws EveBackendClient.BackendException {
                             syncCalls.incrementAndGet();
-                            return new JSONObject().put("version", "v2:sync")
-                                    .put("exams", new JSONArray().put(new JSONObject()
-                                            .put("id", "ex-new")
-                                            .put("examName", "New Exam Live")
-                                            .put("category", "SSC")
-                                            .put("timeLimitMinutes", 60)
-                                            .put("questionCount", 100)
-                                            .put("publishMode", "live")))
-                                    .put("tests", new JSONArray());
+                            try {
+                                return new JSONObject().put("version", "v2:sync")
+                                        .put("exams", new JSONArray().put(new JSONObject()
+                                                .put("id", "ex-new")
+                                                .put("examName", "New Exam Live")
+                                                .put("category", "SSC")
+                                                .put("timeLimitMinutes", 60)
+                                                .put("questionCount", 100)
+                                                .put("publishMode", "live")))
+                                        .put("tests", new JSONArray());
+                            } catch (org.json.JSONException e) {
+                                throw new RuntimeException(e);
+                            }
                         }
                     },
                     false,
