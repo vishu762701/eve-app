@@ -372,4 +372,31 @@ public class EveExamsMainScreenTest {
         assertTrue(typedShortOnly.stickerset instanceof TLRPC.TL_inputStickerSetShortName);
         assertEquals("FallbackPack", typedShortOnly.stickerset.short_name);
     }
+
+    @Test
+    public void homeExamsDialogsMapper_usesPlainTypeAndStableSearchOffsets() {
+        EveExamModels.ExamSummary exam = new EveExamModels.ExamSummary(
+                "ex-r1", "RAS Prelims", 180, "RPSC", 150, "Mock 1", "1/3", "", "live",
+                1700000000000L, 1, "Mock 1", 1700000000, true,
+                "/api/exams/ex-r1/avatar?v=1", "", 2);
+        DialogCell.CustomDialog examDialog = EveExamDialogsMapper.toCustomDialog(exam);
+        assertEquals("Exam row must use type=0 so DialogCell never prepends 'You: '", 0, examDialog.type);
+
+        EveExamRepository.AnnouncementChannelSummary ch = new EveExamRepository.AnnouncementChannelSummary(
+                "Announcements", "/api/announcement-channel/avatar?v=1", "New live test", 1700000100, 1700000100000L, 2);
+        DialogCell.CustomDialog channelDialog = EveExamDialogsMapper.toAnnouncementChannelDialog(ch);
+        assertEquals("Announcement channel must use type=0 so DialogCell never draws green Secret-Chat lock", 0, channelDialog.type);
+        assertTrue(channelDialog.verified);
+
+        EveExamModels.ExamSummary updatedExamSameAvatar = new EveExamModels.ExamSummary(
+                "ex-r1", "RAS Prelims Updated", 180, "RPSC", 150, "Mock 2", "1/3", "", "live",
+                1700000050000L, 2, "Mock 2", 1700000050, true,
+                "/api/exams/ex-r1/avatar?v=1", "", 2);
+        assertTrue(EveExamDialogsMapper.hasSameExamAvatarsAndOrder(
+                Collections.singletonList(exam), Collections.singletonList(updatedExamSameAvatar)));
+
+        assertEquals(-48f, EveExamDialogsMapper.computeHomeSearchPageOffset(1f, 48, 0f), 0.01f);
+        assertEquals(0f, EveExamDialogsMapper.computeHomeSearchPageOffset(1f, 48, -48f), 0.01f);
+        assertEquals(0f, EveExamDialogsMapper.computeHomeSearchPageOffset(0f, 48, 0f), 0.01f);
+    }
 }

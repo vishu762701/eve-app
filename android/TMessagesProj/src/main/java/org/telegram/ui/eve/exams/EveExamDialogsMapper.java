@@ -1,7 +1,16 @@
 package org.telegram.ui.eve.exams;
 
+import android.animation.AnimatorSet;
+import android.animation.ValueAnimator;
+import android.text.TextUtils;
+import android.view.View;
+
 import org.telegram.messenger.R;
+import org.telegram.messenger.Utilities;
 import org.telegram.ui.Cells.DialogCell;
+import org.telegram.ui.Components.CubicBezierInterpolator;
+
+import me.vkryl.android.animator.BoolAnimator;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -112,7 +121,7 @@ public final class EveExamDialogsMapper {
         custom.message = buildExamSubtitle(exam);
         custom.unread_count = 0;
         custom.date = exam.latestTestTimestampSec;
-        custom.type = 1;
+        custom.type = 0;
         custom.verified = false;
         custom.pinned = exam.isPinned;
         custom.muted = false;
@@ -138,7 +147,7 @@ public final class EveExamDialogsMapper {
         custom.message = preview;
         custom.unread_count = summary != null ? Math.max(0, summary.unreadCount) : 0;
         custom.date = summary != null ? summary.latestTimestampSec : 0;
-        custom.type = 2;
+        custom.type = 0;
         custom.verified = true;
         custom.pinned = true;
         custom.muted = false;
@@ -212,5 +221,80 @@ public final class EveExamDialogsMapper {
                 R.string.EveExamsEmptyHelp,
                 false,
                 "");
+    }
+
+    public interface FloatSupplier {
+        float getAsFloat();
+    }
+
+    public interface IntSupplier {
+        int getAsInt();
+    }
+
+    public static boolean hasSameExamAvatarsAndOrder(
+            List<EveExamModels.ExamSummary> a,
+            List<EveExamModels.ExamSummary> b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            EveExamModels.ExamSummary ea = a.get(i);
+            EveExamModels.ExamSummary eb = b.get(i);
+            if (ea == eb) continue;
+            if (ea == null || eb == null
+                    || ea.avatarColor != eb.avatarColor
+                    || !TextUtils.equals(ea.id, eb.id)
+                    || !TextUtils.equals(ea.avatarUrl, eb.avatarUrl)
+                    || !TextUtils.equals(ea.avatarEmoji, eb.avatarEmoji)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static float computeHomeSearchPageOffset(float progress, int searchFieldHeightPx, float scrollYOffset) {
+        float clampedProgress = Math.max(0f, Math.min(1f, progress));
+        float gap = Math.max(0f, searchFieldHeightPx + scrollYOffset);
+        return -gap * clampedProgress;
+    }
+
+    public static AnimatorSet applyHomeSearchTransition(
+            AnimatorSet existingAnimator,
+            BoolAnimator animatorSearchVisible,
+            boolean show,
+            boolean animated,
+            float currentProgress,
+            View pageView,
+            IntSupplier searchFieldHeightPx,
+            FloatSupplier scrollYOffsetSupplier,
+            Utilities.Callback<Float> onProgress) {
+        if (existingAnimator != null) {
+            existingAnimator.cancel();
+        }
+        if (animatorSearchVisible != null) {
+            animatorSearchVisible.setValue(show, animated);
+        }
+        float target = show ? 1f : 0f;
+        final Utilities.Callback<Float> applyProgress = p -> {
+            float val = p != null ? p : 0f;
+            if (onProgress != null) {
+                onProgress.run(val);
+            }
+            if (pageView != null && searchFieldHeightPx != null && scrollYOffsetSupplier != null) {
+                pageView.setTranslationY(computeHomeSearchPageOffset(
+                        val, searchFieldHeightPx.getAsInt(), scrollYOffsetSupplier.getAsFloat()));
+            }
+        };
+        if (!animated || Math.abs(currentProgress - target) < 0.001f) {
+            applyProgress.run(target);
+            return null;
+        }
+        ValueAnimator valueAnimator = ValueAnimator.ofFloat(currentProgress, target);
+        valueAnimator.addUpdateListener(anim -> applyProgress.run((Float) anim.getAnimatedValue()));
+        AnimatorSet set = new AnimatorSet();
+        set.playTogether(valueAnimator);
+        set.setDuration(show ? 200 : 180);
+        set.setInterpolator(CubicBezierInterpolator.EASE_OUT);
+        set.start();
+        return set;
     }
 }

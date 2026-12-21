@@ -639,6 +639,46 @@ public class EveStartupOptimizationTest {
                             .put("clientAttemptId", "cid-sync")));
             assertEquals(1, parsedSessions.size());
             assertTrue(parsedSessions.get("ex-sync-1__gt-1").isPaused());
+
+            // Admin exam mutation triggers immediate refresh for attached listeners and clears sync version.
+            AtomicInteger syncCalls = new AtomicInteger(0);
+            EveExamRepository liveRepo = new EveExamRepository(
+                    client,
+                    new EveExamRepository.BackendGateway() {
+                        @Override public EveBackendClient.AppConfigResult fetchPublicAppConfig() { return null; }
+                        @Override public JSONObject getPublicJsonRoot(String path) { return new JSONObject(); }
+                        @Override public JSONObject getJsonRoot(String path, String firebaseIdToken) throws EveBackendClient.BackendException {
+                            syncCalls.incrementAndGet();
+                            return new JSONObject().put("version", "v2:sync")
+                                    .put("exams", new JSONArray().put(new JSONObject()
+                                            .put("id", "ex-new")
+                                            .put("examName", "New Exam Live")
+                                            .put("category", "SSC")
+                                            .put("timeLimitMinutes", 60)
+                                            .put("questionCount", 100)
+                                            .put("publishMode", "live")))
+                                    .put("tests", new JSONArray());
+                        }
+                    },
+                    false,
+                    cb -> cb.onComplete("jwt-test", ""),
+                    testStorage);
+            CountDownLatch refreshLatch = new CountDownLatch(1);
+            liveRepo.addListener(res -> {
+                if (res != null && res.exams != null && !res.exams.isEmpty()
+                        && "ex-new".equals(res.exams.get(0).id)) {
+                    refreshLatch.countDown();
+                }
+            });
+            liveRepo.invalidateMemoryCachesOnAdminMutation(false);
+            long deadline = System.currentTimeMillis() + 5_000L;
+            while (refreshLatch.getCount() > 0 && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10L);
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Listener refresh latch must fire on admin mutation", 0, refreshLatch.getCount());
+            assertTrue(syncCalls.get() >= 1);
         } finally {
             testStorage.close();
             if (tempDb.exists()) tempDb.delete();

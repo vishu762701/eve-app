@@ -3640,7 +3640,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                             storyPremiumHint.hide();
                         }
                     }
-                    setScrollY(0);
+                    showSearch(true, false, true); // EVE-SHIM: trigger native search transition on Home Exams focus
                     updateProxyButton(false, false);
                     actionBar.setBackButtonContentDescription(getString(R.string.AccDescrGoBack));
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needCheckSystemBarColors);
@@ -7541,8 +7541,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void showSearch(boolean show, boolean startFromDownloads, boolean animated, boolean forceNotOnlyDialogs) {
-        if (show && isEveExamsMode()) {
-            return;
+        if (isEveExamsMode()) { // EVE-SHIM: native Telegram search expand/collapse without hiding exam list
+            searchIsShowed = show; searchAnimator = EveExamDialogsMapper.applyHomeSearchTransition(searchAnimator, animatorSearchVisible, show, animated, searchAnimationProgress, viewPages != null ? viewPages[0] : null, () -> dp(SEARCH_FIELD_HEIGHT), () -> scrollYOffset, p -> setSearchAnimationProgress(p, false)); return;
         }
         animatorSearchVisible.setValue(show, animated);
 

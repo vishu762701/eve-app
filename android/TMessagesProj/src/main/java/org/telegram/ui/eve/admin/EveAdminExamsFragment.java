@@ -1118,6 +1118,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             @Override
             public void onSuccess(String msg) {
                 if (destroyed) return;
+                org.telegram.ui.eve.exams.EveExamRepository.getInstance().loadExams(true);
                 BulletinFactory.of(EveAdminExamsFragment.this).createSimpleBulletin(R.raw.contact_check, msg).show();
                 reload();
             }

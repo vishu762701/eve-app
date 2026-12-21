@@ -614,6 +614,12 @@ public final class EveAdminAvatarChrome {
             return;
         }
 
+        if (Objects.equals(avatarView.getTag(), tag)
+                && (hasLoadableUrl ? avatarView.getImageReceiver().hasImageSet()
+                : avatarView.getImageReceiver().getStaticThumb() == avatarDrawable)) {
+            return;
+        }
+
         View.OnAttachStateChangeListener prevListener = EXAM_AVATAR_ATTACH_LISTENERS.remove(avatarView);
         if (prevListener != null) {
             avatarView.removeOnAttachStateChangeListener(prevListener);

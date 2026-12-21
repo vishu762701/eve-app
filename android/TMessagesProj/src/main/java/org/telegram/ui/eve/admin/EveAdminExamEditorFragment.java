@@ -4518,6 +4518,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         resetSaveSpinnerState();
                         clearSavedDraftSafely();
                         repo.invalidateCache();
+                        org.telegram.ui.eve.exams.EveExamRepository.getInstance().loadExams(true);
                         if (onSaved != null) onSaved.run();
 
                         if (mode == MODE_CREATE_EXAM && activeBundleSubExams.isEmpty()

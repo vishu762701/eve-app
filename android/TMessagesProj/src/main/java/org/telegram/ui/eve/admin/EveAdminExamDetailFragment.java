@@ -2679,6 +2679,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             public void onSuccess(Void data) {
                 if (isDestroyed.getAsBoolean()) return;
                 repo.invalidateCache();
+                org.telegram.ui.eve.exams.EveExamRepository.getInstance().loadExams(true);
                 BulletinFactory.of(fragment)
                         .createSimpleBulletin(R.raw.ic_delete,
                                 "Deleted " + EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName)).show();

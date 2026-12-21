@@ -131,6 +131,7 @@ public final class EveExamRepository {
     private final java.util.concurrent.atomic.AtomicLong sessionsGeneration = new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile boolean hasAuthoritativeServerSessions = false;
     private final AtomicBoolean loading = new AtomicBoolean(false);
+    private final AtomicBoolean pendingForceRefresh = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();
     private final EveBackendClient backendClient;
     private final BackendGateway backendGateway;
@@ -408,6 +409,9 @@ public final class EveExamRepository {
             } catch (Throwable t) {
                 EveErrorReporter.report("EveExamRepository", "invalidateMemoryCachesOnAdminMutation clearSyncVersion failed", t);
             }
+            if (!listeners.isEmpty()) {
+                mainHandler.post(() -> loadExams(true));
+            }
         }
     }
 
@@ -508,8 +512,65 @@ public final class EveExamRepository {
         }
         synchronized (hydrationLock) {
             if (!catalogHydrated) {
+                EveStorage db = storage();
                 hydrateExamCatalogFromDisk();
+                hydrateBannersFromDb(db);
+                hydrateChannelSummaryFromDb(db);
             }
+        }
+    }
+
+    private void hydrateBannersFromDb(EveStorage db) {
+        try {
+            JSONArray bannersArr = db.loadBannersJson();
+            if (bannersArr.length() > 0) {
+                List<EveAdminModels.BannerItem> bList = EveAdminModels.BannerItem.parseList(bannersArr);
+                List<EveAdminModels.BannerItem> activeBanners = new ArrayList<>();
+                for (EveAdminModels.BannerItem b : bList) {
+                    if (b != null && b.active) activeBanners.add(b);
+                }
+                if (!activeBanners.isEmpty()) {
+                    cachedBanners = Collections.unmodifiableList(activeBanners);
+                }
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateBannersFromDb failed", t);
+        }
+    }
+
+    private void hydrateChannelSummaryFromDb(EveStorage db) {
+        try {
+            String cfgRaw = db.loadKvCache(EveStorage.KV_APP_CONFIG);
+            if (!cfgRaw.isEmpty()) {
+                cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(new JSONObject(cfgRaw));
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateChannelSummaryFromDb appConfig failed", t);
+        }
+        long lastSeenMs = 0L;
+        try {
+            lastSeenMs = getLastSeenAnnouncementMs();
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateChannelSummaryFromDb lastSeen failed", t);
+        }
+        try {
+            List<EveExamModels.BroadcastItem> bcs = getCachedBroadcasts();
+            if (!bcs.isEmpty()) {
+                cachedBroadcasts = Collections.unmodifiableList(bcs);
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateChannelSummaryFromDb broadcasts failed", t);
+        }
+        try {
+            List<EvePollModel> polls = getCachedActivePolls();
+            if (!polls.isEmpty()) {
+                cachedActivePolls = Collections.unmodifiableList(polls);
+            }
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "hydrateChannelSummaryFromDb polls failed", t);
+        }
+        if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
+            cachedChannelSummary = buildChannelSummary(cachedAppConfig, cachedBroadcasts, cachedActivePolls, lastSeenMs);
         }
     }
 
@@ -520,54 +581,9 @@ public final class EveExamRepository {
             }
             long hydrateStartMs = android.os.SystemClock.elapsedRealtime();
             final EveStorage db = storage();
-            Future<?> bannersFuture = fanoutExecutor.submit(() -> {
-                try {
-                    JSONArray bannersArr = db.loadBannersJson();
-                    if (bannersArr.length() > 0) {
-                        List<EveAdminModels.BannerItem> bList = EveAdminModels.BannerItem.parseList(bannersArr);
-                        List<EveAdminModels.BannerItem> activeBanners = new ArrayList<>();
-                        for (EveAdminModels.BannerItem b : bList) {
-                            if (b != null && b.active) activeBanners.add(b);
-                        }
-                        if (!activeBanners.isEmpty()) {
-                            cachedBanners = Collections.unmodifiableList(activeBanners);
-                        }
-                    }
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache banners failed", t);
-                }
-            });
+            Future<?> bannersFuture = fanoutExecutor.submit(() -> hydrateBannersFromDb(db));
             Future<?> summaryDepsFuture = fanoutExecutor.submit(() -> {
-                try {
-                    String cfgRaw = db.loadKvCache(EveStorage.KV_APP_CONFIG);
-                    if (!cfgRaw.isEmpty()) {
-                        cachedAppConfig = EveBackendClient.AppConfigResult.fromJson(new JSONObject(cfgRaw));
-                    }
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache appConfig failed", t);
-                }
-                long lastSeenMs = 0L;
-                try {
-                    lastSeenMs = getLastSeenAnnouncementMs();
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache lastSeen failed", t);
-                }
-                try {
-                    List<EveExamModels.BroadcastItem> bcs = getCachedBroadcasts();
-                    if (!bcs.isEmpty()) {
-                        cachedBroadcasts = Collections.unmodifiableList(bcs);
-                    }
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache broadcasts failed", t);
-                }
-                try {
-                    List<EvePollModel> polls = getCachedActivePolls();
-                    if (!polls.isEmpty()) {
-                        cachedActivePolls = Collections.unmodifiableList(polls);
-                    }
-                } catch (Throwable t) {
-                    EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache polls failed", t);
-                }
+                hydrateChannelSummaryFromDb(db);
                 try {
                     List<EveExamModels.BookmarkedQuestion> bms = parseBookmarkedQuestions(db.loadBookmarksJson());
                     if (!bms.isEmpty()) {
@@ -575,9 +591,6 @@ public final class EveExamRepository {
                     }
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "hydrateFromDiskCache bookmarks failed", t);
-                }
-                if (cachedAppConfig != null || !cachedBroadcasts.isEmpty() || !cachedActivePolls.isEmpty()) {
-                    cachedChannelSummary = buildChannelSummary(cachedAppConfig, cachedBroadcasts, cachedActivePolls, lastSeenMs);
                 }
             });
             hydrateExamCatalogFromDisk();
@@ -665,6 +678,9 @@ public final class EveExamRepository {
             return;
         }
         if (!loading.compareAndSet(false, true)) {
+            if (forceRefresh) {
+                pendingForceRefresh.set(true);
+            }
             return;
         }
         if (currentResult.exams.isEmpty() && currentResult.state != EveExamModels.LoadState.LOADING) {
@@ -685,7 +701,7 @@ public final class EveExamRepository {
     private void fetchCatalogWithActiveAccountToken(int account, boolean forceRefreshToken, boolean allowRetryOn401) {
         ApiCallback<String> onToken = (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
-                loading.set(false);
+                completeCatalogLoading();
                 String err = (errorMessage != null && !errorMessage.trim().isEmpty())
                         ? errorMessage
                         : "Could not verify EVE Cloud session.";
@@ -720,7 +736,7 @@ public final class EveExamRepository {
                         EveExamModels.LoadState state = parsed.isEmpty()
                                 ? EveExamModels.LoadState.EMPTY
                                 : EveExamModels.LoadState.LOADED;
-                        loading.set(false);
+                        completeCatalogLoading();
                         publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
                         return;
                     }
@@ -800,7 +816,7 @@ public final class EveExamRepository {
                         EveExamModels.LoadState state = parsed.isEmpty()
                                 ? EveExamModels.LoadState.EMPTY
                                 : EveExamModels.LoadState.LOADED;
-                        loading.set(false);
+                        completeCatalogLoading();
                         publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
                         return;
                     }
@@ -822,7 +838,7 @@ public final class EveExamRepository {
                         fetchCatalogWithActiveAccountToken(account, true, false);
                         return;
                     }
-                    loading.set(false);
+                    completeCatalogLoading();
                     if (!currentResult.exams.isEmpty()) {
                         publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
                     } else {
@@ -900,12 +916,12 @@ public final class EveExamRepository {
         EveExamModels.LoadState state = parsed.isEmpty()
                 ? EveExamModels.LoadState.EMPTY
                 : EveExamModels.LoadState.LOADED;
-        loading.set(false);
+        completeCatalogLoading();
         publishResult(new EveExamModels.ExamCatalogResult(state, parsed, ""));
     }
 
     private void handleCatalogLoadThrowable(Throwable t) {
-        loading.set(false);
+        completeCatalogLoading();
         FileLog.e("EveExamRepository: failed to load exams", t);
         if (!currentResult.exams.isEmpty()) {
             publishResult(new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADED, currentResult.exams, ""));
@@ -914,6 +930,13 @@ public final class EveExamRepository {
                     EveExamModels.LoadState.ERROR,
                     Collections.emptyList(),
                     "Could not load exams from EVE Cloud."));
+        }
+    }
+
+    private void completeCatalogLoading() {
+        loading.set(false);
+        if (pendingForceRefresh.compareAndSet(true, false)) {
+            mainHandler.post(() -> loadExams(true));
         }
     }
 
