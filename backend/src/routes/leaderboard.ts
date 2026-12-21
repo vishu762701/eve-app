@@ -29,6 +29,41 @@ const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const MONTH_MS = 30 * DAY_MS;
 
+function normalizeLeaderboardPhotoUrl(raw: unknown): string {
+  const val = String(raw || "").trim();
+  if (!val) return "";
+  if (val.startsWith("/api/") || val.startsWith("https://") || val.startsWith("http://")) {
+    return val;
+  }
+  return "";
+}
+
+async function loadUserPhotoUrlMap(db: D1Database, rawUserIds: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = Array.from(new Set(rawUserIds.map((u) => String(u || "").trim()).filter(Boolean)));
+  if (unique.length === 0) return out;
+  try {
+    for (let i = 0; i < unique.length; i += 80) {
+      const chunk = unique.slice(i, i + 80);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const { results } = await db
+        .prepare(`SELECT id, photo_url FROM users WHERE id IN (${placeholders})`)
+        .bind(...chunk)
+        .all<{ id: string; photo_url?: string | null }>();
+      for (const row of results || []) {
+        const uid = String(row?.id || "").trim();
+        const photo = normalizeLeaderboardPhotoUrl(row?.photo_url);
+        if (uid && photo) {
+          out.set(uid, photo);
+        }
+      }
+    }
+  } catch {
+    // Best-effort for legacy/minimal test schemas without users.photo_url
+  }
+  return out;
+}
+
 export function normalizeLeaderboardPeriod(raw?: string | null): LeaderboardPeriod {
   const clean = String(raw || "").trim().toLowerCase();
   if (clean === "weekly" || clean === "week" || clean === "7d") return "weekly";
@@ -900,6 +935,10 @@ leaderboardRoutes.get("/", async (c) => {
         ? globalTheme
         : resolveLeaderboardTheme(examMeta?.leaderboard_theme, globalTheme);
 
+    const photoUrlMap = await loadUserPhotoUrlMap(
+      db,
+      rankedAll.slice(0, limit).map((r) => r.userId)
+    );
     const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
     const list: Array<Record<string, any>> = [];
     for (let i = 0; i < rankedAll.length && i < limit; i++) {
@@ -916,6 +955,7 @@ leaderboardRoutes.get("/", async (c) => {
         examId: r.examId,
         examName: r.examName,
         displayName: r.displayName,
+        photoUrl: photoUrlMap.get(r.userId) || "",
         score: r.score,
         total: r.total,
         accuracy: r.accuracy,
@@ -1050,6 +1090,10 @@ leaderboardRoutes.get("/", async (c) => {
           .all<OverallLeaderboardRow>(),
         resolvePreviousRankMap(db, "overall", "all_time", now),
       ]);
+      const photoUrlMap = await loadUserPhotoUrlMap(
+        db,
+        (results || []).map((r) => r.user_id)
+      );
       const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
       const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
       const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
@@ -1067,6 +1111,7 @@ leaderboardRoutes.get("/", async (c) => {
             examId: "overall",
             examName: "Overall",
             displayName: r.display_name || "Student",
+            photoUrl: photoUrlMap.get(r.user_id) || "",
             score: r.score,
             total: r.total,
             timestamp: r.timestamp,
@@ -1101,6 +1146,10 @@ leaderboardRoutes.get("/", async (c) => {
         db.prepare("SELECT COUNT(*) as count FROM overall_leaderboard").first<{ count: number }>(),
         resolvePreviousRankMap(db, "overall", "all_time", now),
       ]);
+      const photoUrlMap = await loadUserPhotoUrlMap(
+        db,
+        (topRows.results || []).map((r) => r.user_id)
+      );
       const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
       const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
       const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
@@ -1118,6 +1167,7 @@ leaderboardRoutes.get("/", async (c) => {
             examId: "overall",
             examName: "Overall",
             displayName: r.display_name || "Student",
+            photoUrl: photoUrlMap.get(r.user_id) || "",
             score: r.score,
             total: r.total,
             timestamp: r.timestamp,
@@ -1214,6 +1264,10 @@ leaderboardRoutes.get("/", async (c) => {
         : Promise.resolve(null),
       resolvePreviousRankMap(db, examId, "all_time", now),
     ]);
+    const photoUrlMap = await loadUserPhotoUrlMap(
+      db,
+      (results || []).map((r) => r.user_id)
+    );
     const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
     const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
     const snapshotInputs: Array<{ rawUserId: string; publicId: string; rank: number; score: number }> = [];
@@ -1231,6 +1285,7 @@ leaderboardRoutes.get("/", async (c) => {
           examId: r.exam_id,
           examName: r.exam_name,
           displayName: r.display_name || "Student",
+          photoUrl: photoUrlMap.get(r.user_id) || "",
           score: r.score,
           total: r.total,
           timestamp: r.timestamp,
@@ -1289,6 +1344,10 @@ leaderboardRoutes.get("/", async (c) => {
     const agg = aggRows[0] as { participants: number; topperScore: number | null; avgScore: number | null } | undefined;
     prefetchedMyDoc = (myRows[0] || null) as { score: number; time_taken_seconds: number; timestamp: number } | null;
 
+    const photoUrlMap = await loadUserPhotoUrlMap(
+      db,
+      ((topRows || []) as LeaderboardRow[]).map((r) => r.user_id)
+    );
     const showRankDelta = appConfig ? appConfig.showLeaderboardRankDelta : true;
     const globalTheme = appConfig ? appConfig.leaderboardTheme : EMPTY_LEADERBOARD_THEME;
     const theme = resolveLeaderboardTheme(examRow?.leaderboard_theme, globalTheme);
@@ -1307,6 +1366,7 @@ leaderboardRoutes.get("/", async (c) => {
           examId: r.exam_id,
           examName: r.exam_name,
           displayName: r.display_name || "Student",
+          photoUrl: photoUrlMap.get(r.user_id) || "",
           score: r.score,
           total: r.total,
           timestamp: r.timestamp,

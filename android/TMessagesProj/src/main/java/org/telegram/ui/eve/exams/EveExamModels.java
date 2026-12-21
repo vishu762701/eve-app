@@ -1044,6 +1044,8 @@ public final class EveExamModels {
         public final int timeTakenSeconds;
         @Nullable
         public final Integer rankDelta;
+        @NonNull
+        public final String photoUrl;
 
         public LeaderboardEntry(
                 String userId,
@@ -1055,7 +1057,7 @@ public final class EveExamModels {
                 int accuracy,
                 long timestampMs,
                 int timeTakenSeconds) {
-            this(userId, userId, examId, examName, displayName, score, total, accuracy, timestampMs, timeTakenSeconds, null);
+            this(userId, userId, examId, examName, displayName, score, total, accuracy, timestampMs, timeTakenSeconds, null, "");
         }
 
         public LeaderboardEntry(
@@ -1070,6 +1072,22 @@ public final class EveExamModels {
                 long timestampMs,
                 int timeTakenSeconds,
                 @Nullable Integer rankDelta) {
+            this(userId, publicId, examId, examName, displayName, score, total, accuracy, timestampMs, timeTakenSeconds, rankDelta, "");
+        }
+
+        public LeaderboardEntry(
+                String userId,
+                String publicId,
+                String examId,
+                String examName,
+                String displayName,
+                double score,
+                int total,
+                int accuracy,
+                long timestampMs,
+                int timeTakenSeconds,
+                @Nullable Integer rankDelta,
+                @Nullable String photoUrl) {
             String rawUid = userId != null ? userId : "";
             String rawPub = publicId != null && !publicId.trim().isEmpty() ? publicId.trim() : rawUid;
             this.userId = rawUid;
@@ -1083,6 +1101,7 @@ public final class EveExamModels {
             this.timestampMs = timestampMs;
             this.timeTakenSeconds = Math.max(0, timeTakenSeconds);
             this.rankDelta = rankDelta;
+            this.photoUrl = photoUrl != null ? photoUrl.trim() : "";
         }
     }
 

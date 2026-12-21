@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
 import java.util.List;
@@ -76,5 +78,29 @@ public class EvePack12SyllabusAndLeaderboardTest {
         assertEquals(
                 "JEE Advanced Syllabus.pdf",
                 EvePdfHelper.sanitizePublicDownloadFileName("JEE: Advanced / Syllabus?", "Syllabus.pdf"));
+    }
+
+    @Test
+    public void leaderboardEntry_parsesPhotoUrlAndPreservesBackwardCompatibleDefaults() throws Exception {
+        JSONArray arr = new JSONArray();
+        arr.put(new JSONObject()
+                .put("userId", "pub_1")
+                .put("publicId", "pub_1")
+                .put("examId", "ex-1")
+                .put("examName", "NEET UG")
+                .put("displayName", "Aarav")
+                .put("photoUrl", "/api/users/u1/avatar?v=12")
+                .put("score", 680.0)
+                .put("total", 720)
+                .put("accuracy", 95)
+                .put("timestamp", 1770000000000L)
+                .put("timeTakenSeconds", 3600));
+        List<EveExamModels.LeaderboardEntry> parsed = EveExamRepository.parseLeaderboardEntries(arr);
+        assertEquals(1, parsed.size());
+        assertEquals("/api/users/u1/avatar?v=12", parsed.get(0).photoUrl);
+
+        EveExamModels.LeaderboardEntry legacy = new EveExamModels.LeaderboardEntry(
+                "u2", "ex-1", "NEET UG", "Diya", 640.0, 720, 90, 1770000000000L, 3800);
+        assertEquals("", legacy.photoUrl);
     }
 }

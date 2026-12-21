@@ -27,9 +27,13 @@ import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
@@ -56,6 +60,7 @@ import org.telegram.ui.eve.admin.EveAdminRepository;
 import org.telegram.ui.eve.admin.EveAdminStudentDetailFragment;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
+import org.telegram.ui.eve.auth.EveBackendClient;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -616,7 +621,7 @@ public class EveLeaderboardFragment extends BaseFragment {
         if (stickyTopDivider != null) stickyTopDivider.setBackgroundColor(dividerColor);
 
         String rankLabel = stats.myRank != null
-                ? ("Your Rank: #" + stats.myRank + (stats.participants > 0 ? " of " + stats.participants : ""))
+                ? ("Your Rank: " + stats.myRank + (stats.participants > 0 ? " of " + stats.participants : ""))
                 : "Your Rank: Unranked";
         stickyRankTitle.setText(rankLabel);
         stickyRankTitle.setTextColor(black);
@@ -1171,6 +1176,7 @@ public class EveLeaderboardFragment extends BaseFragment {
 
     private static final class RowViews {
         final Theme.ResourcesProvider rp;
+        final int currentAccount;
         final TextView rankBadge;
         final BackupImageView dpImageView;
         final AvatarDrawable dpFallbackDrawable;
@@ -1182,9 +1188,11 @@ public class EveLeaderboardFragment extends BaseFragment {
         final TextView deltaBadge;
         final TextView subView;
         final TextView scorePill;
+        final View dividerView;
 
         RowViews(
                 Theme.ResourcesProvider rp,
+                int currentAccount,
                 TextView rankBadge,
                 BackupImageView dpImageView,
                 AvatarDrawable dpFallbackDrawable,
@@ -1195,8 +1203,10 @@ public class EveLeaderboardFragment extends BaseFragment {
                 TextView selfChip,
                 TextView deltaBadge,
                 TextView subView,
-                TextView scorePill) {
+                TextView scorePill,
+                View dividerView) {
             this.rp = rp;
+            this.currentAccount = currentAccount;
             this.rankBadge = rankBadge;
             this.dpImageView = dpImageView;
             this.dpFallbackDrawable = dpFallbackDrawable;
@@ -1208,10 +1218,15 @@ public class EveLeaderboardFragment extends BaseFragment {
             this.deltaBadge = deltaBadge;
             this.subView = subView;
             this.scorePill = scorePill;
+            this.dividerView = dividerView;
         }
     }
 
-    private static FrameLayout createRankRowView(Context context, Theme.ResourcesProvider rp, boolean inspectable) {
+    private static FrameLayout createRankRowView(
+            Context context,
+            Theme.ResourcesProvider rp,
+            boolean inspectable,
+            int currentAccount) {
         FrameLayout root = new FrameLayout(context);
         root.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.setMinimumHeight(dp(64));
@@ -1309,13 +1324,38 @@ public class EveLeaderboardFragment extends BaseFragment {
         row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
         row.addView(scorePill, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 14, 0));
 
-        row.setTag(new RowViews(rp, rankBadge, dpImageView, dpFallbackDrawable, medalBadgeBox, medalAnimView,
-                medalEmojiView, nameView, selfChip, deltaBadge, subView, scorePill));
+        View dividerView = new View(context);
+        dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        dividerView.setVisibility(View.GONE);
+
+        row.setTag(new RowViews(rp, currentAccount, rankBadge, dpImageView, dpFallbackDrawable, medalBadgeBox, medalAnimView,
+                medalEmojiView, nameView, selfChip, deltaBadge, subView, scorePill, dividerView));
         root.addView(row, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 9, 0, 9));
+        FrameLayout.LayoutParams divLp = LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM, 108, 0, 0, 0);
+        divLp.height = 1;
+        root.addView(dividerView, divLp);
         return root;
     }
 
-    private static void bindRankRowView(View view, UItem item) {
+    private static long parsePositiveTelegramUserId(@Nullable String rawId) {
+        if (TextUtils.isEmpty(rawId)) {
+            return 0L;
+        }
+        String clean = rawId.trim();
+        for (int i = 0; i < clean.length(); i++) {
+            if (!Character.isDigit(clean.charAt(i))) {
+                return 0L;
+            }
+        }
+        try {
+            long val = Long.parseLong(clean);
+            return val > 0L ? val : 0L;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static void bindRankRowView(View view, UItem item, boolean divider) {
         if (!(view instanceof FrameLayout) || !(item.object instanceof RankRowPayload)) {
             return;
         }
@@ -1378,8 +1418,58 @@ public class EveLeaderboardFragment extends BaseFragment {
             EveAdminAvatarChrome.detachAnimatedVisual(views.medalAnimView);
             views.dpImageView.setVisibility(View.VISIBLE);
             long avatarSeed = !TextUtils.isEmpty(entry.publicId) ? Math.abs((long) entry.publicId.hashCode()) : rank;
-            views.dpFallbackDrawable.setInfo(avatarSeed, isSelf ? "You" : entry.displayName, null);
-            views.dpImageView.setImage(null, null, views.dpFallbackDrawable, entry);
+            String labelName = isSelf ? "You" : entry.displayName;
+            boolean boundRealDp = false;
+
+            if (isSelf) {
+                try {
+                    TLRPC.User selfUser = UserConfig.getInstance(views.currentAccount).getCurrentUser();
+                    if (selfUser != null) {
+                        ImageLocation selfLoc = ImageLocation.getForUserOrChat(selfUser, ImageLocation.TYPE_SMALL);
+                        if (selfLoc != null) {
+                            views.dpFallbackDrawable.setInfo(views.currentAccount, selfUser);
+                            views.dpImageView.setImage(selfLoc, "50_50", views.dpFallbackDrawable, selfUser);
+                            boundRealDp = true;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            } else {
+                long tgId = parsePositiveTelegramUserId(entry.userId);
+                if (tgId > 0L) {
+                    try {
+                        TLRPC.User tgUser = MessagesController.getInstance(views.currentAccount).getUser(Long.valueOf(tgId));
+                        if (tgUser != null) {
+                            ImageLocation tgLoc = ImageLocation.getForUserOrChat(tgUser, ImageLocation.TYPE_SMALL);
+                            if (tgLoc != null) {
+                                views.dpFallbackDrawable.setInfo(views.currentAccount, tgUser);
+                                views.dpImageView.setImage(tgLoc, "50_50", views.dpFallbackDrawable, tgUser);
+                                boundRealDp = true;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+
+            if (!boundRealDp) {
+                String resolvedPhoto = !TextUtils.isEmpty(entry.photoUrl)
+                        ? EveBackendClient.resolveMediaUrl(entry.photoUrl)
+                        : "";
+                if (!TextUtils.isEmpty(resolvedPhoto)
+                        && (resolvedPhoto.startsWith("https://") || resolvedPhoto.startsWith("http://"))) {
+                    EveAdminAvatarChrome.bindAvatar(
+                            views.dpImageView,
+                            views.dpFallbackDrawable,
+                            entry.publicId,
+                            labelName,
+                            resolvedPhoto,
+                            44);
+                } else {
+                    views.dpFallbackDrawable.setInfo(avatarSeed, labelName, null);
+                    views.dpImageView.setImageDrawable(views.dpFallbackDrawable);
+                }
+            }
         }
 
         if (p.showRankDelta && entry.rankDelta != null && entry.rankDelta != 0) {
@@ -1411,6 +1501,9 @@ public class EveLeaderboardFragment extends BaseFragment {
         views.scorePill.setTextColor(isSelf ? accent : black);
         views.scorePill.setBackground(null);
         views.scorePill.setPadding(0, 0, 0, 0);
+
+        views.dividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        views.dividerView.setVisibility(divider ? View.VISIBLE : View.GONE);
     }
 
     private static boolean rankPayloadsEqual(UItem a, UItem b) {
@@ -1424,6 +1517,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 && pa.lowPerfOrBatterySaver == pb.lowPerfOrBatterySaver
                 && TextUtils.equals(pa.topSlotIcon, pb.topSlotIcon)
                 && TextUtils.equals(pa.entry.publicId, pb.entry.publicId)
+                && TextUtils.equals(pa.entry.photoUrl, pb.entry.photoUrl)
                 && Objects.equals(pa.entry.rankDelta, pb.entry.rankDelta)
                 && pa.entry.score == pb.entry.score;
     }
@@ -1440,12 +1534,12 @@ public class EveLeaderboardFragment extends BaseFragment {
 
         @Override
         public FrameLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-            return createRankRowView(context, rp, false);
+            return createRankRowView(context, rp, false, currentAccount);
         }
 
         @Override
         public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-            bindRankRowView(view, item);
+            bindRankRowView(view, item, divider);
         }
 
         @Override
@@ -1486,12 +1580,12 @@ public class EveLeaderboardFragment extends BaseFragment {
 
         @Override
         public FrameLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-            return createRankRowView(context, rp, true);
+            return createRankRowView(context, rp, true, currentAccount);
         }
 
         @Override
         public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-            bindRankRowView(view, item);
+            bindRankRowView(view, item, divider);
         }
 
         @Override

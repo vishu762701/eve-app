@@ -2885,7 +2885,8 @@ public final class EveExamRepository {
                     obj.optInt("accuracy", 0),
                     obj.optLong("timestamp", 0L),
                     obj.optInt("timeTakenSeconds", 0),
-                    delta
+                    delta,
+                    obj.optString("photoUrl", "")
             ));
         }
         return list;
