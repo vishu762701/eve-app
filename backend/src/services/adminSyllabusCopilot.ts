@@ -770,12 +770,14 @@ export async function runSyllabusFetchPreview(
           ? { kind: "pdf", pdfBase64: fetched.pdfBase64!, label: fetched.finalUrl }
           : { kind: "html", text: fetched.text!, label: fetched.finalUrl };
       } else {
-        // Fallback: official portal timed out/unreachable from Worker; still populate syllabusOutline/units
+        // Fallback: official portal timed out/unreachable from Worker, but URL came from allowlisted groundingMetadata.
         officialSyllabusUrl = found.url;
         sourceUrls = found.groundingUrls.slice(0, 10);
-        verificationStatus = "unverified";
+        verificationStatus = isAllowlistedOfficialUrl(found.url) ? "verified" : "unverified";
         verificationWarning =
-          "Official portal timed out from server — syllabus outline generated for review. Retry or attach PDF from device.";
+          verificationStatus === "verified"
+            ? "Official domain verified via Google Search grounding, but live portal fetch timed out from server (possible geo-block) — syllabus outline generated for review. Retry or attach PDF from device."
+            : "Official portal timed out from server — syllabus outline generated for review. Retry or attach PDF from device.";
         extractDoc = { kind: "fallback", officialUrl: found.url };
       }
     } else if (req.mode === "url") {

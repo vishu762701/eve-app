@@ -1112,7 +1112,7 @@ export function isCacheableLookupResult(result: Partial<ExamLookupResult> | null
   if (!result || typeof result !== "object" || !result.officialName) return false;
   if (result.verificationStatus !== "verified") return false;
   const sylUrl = sanitizeDisplayUrl(String(result.officialSyllabusUrl || ""));
-  if (!sylUrl || isBareHomepageUrl(sylUrl)) return false;
+  if (!sylUrl || isBareHomepageUrl(sylUrl) || !isAllowlistedOfficialUrl(sylUrl)) return false;
   return hasStructuredSyllabusContent(result);
 }
 
@@ -1812,21 +1812,21 @@ async function runGeminiDeepPdfSearchWithGrounding(
   const cleanExam = examName.replace(/[\r\n]+/g, " ").trim().slice(0, 140);
   if (!cleanExam) return { candidateUrls: [], groundedUrls: [] };
 
-  let domainFilter = "site:gov.in OR site:nic.in";
+  let domainFilter = "(site:gov.in filetype:pdf OR site:nic.in filetype:pdf)";
   try {
     if (knownHomepageUrl) {
       const host = new URL(knownHomepageUrl).hostname.toLowerCase();
       if (host && isAllowlistedOfficialUrl(knownHomepageUrl)) {
-        domainFilter = `site:${host} OR site:gov.in OR site:nic.in`;
+        domainFilter = `(site:${host} filetype:pdf OR site:gov.in filetype:pdf OR site:nic.in filetype:pdf)`;
       }
     }
   } catch {
     // keep default official domain filter
   }
 
-  const deepQuery = `"${cleanExam}" official syllabus pdf (${domainFilter})`;
+  const deepQuery = `"${cleanExam}" official syllabus pdf ${domainFilter}`;
   const fenced = `<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${deepQuery}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`;
-  const deepSchemaPrompt = `Find the direct official .pdf syllabus or detailed notification link for this Indian competitive exam (${domainFilter}). Avoid bare homepage "/" URLs.\nQuery:\n${fenced}\nRespond with ONE JSON object ONLY (no markdown fences): { "officialSyllabusUrl": string, "sourceUrls": [string], "topicsSummary": string }`;
+  const deepSchemaPrompt = `Find the direct official .pdf syllabus or detailed notification link for this Indian competitive exam using ${domainFilter}. Avoid bare homepage "/" URLs.\nQuery:\n${fenced}\nRespond with ONE JSON object ONLY (no markdown fences): { "officialSyllabusUrl": string, "sourceUrls": [string], "topicsSummary": string }`;
 
   const extractDeepUrls = (text: string, groundingUrls: string[]): {
     candidateUrls: string[];
@@ -2236,7 +2236,16 @@ function normalizeAiPayloadToResult(
   }
 
   const officialWebsiteUrl = sanitizeDisplayUrl(d.officialWebsiteUrl) || (verifiedSources[0] || "");
-  const officialSyllabusUrl = sanitizeDisplayUrl(d.officialSyllabusUrl) || verifiedAdminUrl;
+  const rawModelSyllabusUrl = sanitizeDisplayUrl(d.officialSyllabusUrl);
+  const directVerifiedPdf = verifiedSources.find((u) => isDirectPdfUrl(u)) || "";
+  const directModelPdf =
+    [rawModelSyllabusUrl, ...(d.sourceUrls || []).map((u) => sanitizeDisplayUrl(u))]
+      .find((u) => u && isAllowlistedOfficialUrl(u) && isDirectPdfUrl(u)) || "";
+  const officialSyllabusUrl =
+    directVerifiedPdf ||
+    (rawModelSyllabusUrl && !isBareHomepageUrl(rawModelSyllabusUrl) && isAllowlistedOfficialUrl(rawModelSyllabusUrl)
+      ? rawModelSyllabusUrl
+      : directModelPdf || rawModelSyllabusUrl || verifiedAdminUrl);
   const mappedSections = mapRawSections(d.sections || []);
 
   return {
@@ -2527,6 +2536,7 @@ export async function runAdminExamLookup(
           ).slice(0, 10);
           const bestDeepPdf =
             liveDeep.discoveredPdfUrl ||
+            deep.groundedUrls.find((u) => isDirectPdfUrl(u)) ||
             deepCandidates.find((u) => isDirectPdfUrl(u)) ||
             liveDeep.verifiedUrls.find((u) => !isBareHomepageUrl(u)) ||
             deep.groundedUrls.find((u) => !isBareHomepageUrl(u)) ||
@@ -2535,11 +2545,19 @@ export async function runAdminExamLookup(
             liveDeep.verifiedUrls.length > 0 ||
             deep.groundedUrls.length > 0 ||
             baseResult.verificationStatus === "verified";
+          const liveFetchSucceeded = Boolean(baseResult.verifiedByLiveFetch || liveDeep.verifiedUrls.length > 0);
+          const timedOutOrBlocked =
+            !liveFetchSucceeded && Boolean(liveDeep.hadTimeoutOrError || baseResult.workerFetchTimedOut);
           baseResult = {
             ...baseResult,
             verificationStatus: upgradedVerified ? "verified" : baseResult.verificationStatus,
-            verifiedByLiveFetch: baseResult.verifiedByLiveFetch || liveDeep.verifiedUrls.length > 0,
-            verificationWarning: upgradedVerified ? "" : baseResult.verificationWarning,
+            verifiedByLiveFetch: liveFetchSucceeded,
+            workerFetchTimedOut: timedOutOrBlocked,
+            verificationWarning: upgradedVerified
+              ? (timedOutOrBlocked
+                  ? "Official domain verified via Google Search grounding, but live server fetch timed out or was blocked (possible geo-block). Verify or attach the syllabus PDF from device if needed."
+                  : "")
+              : baseResult.verificationWarning,
             sourceUrls: mergedDeepSources,
             officialSyllabusUrl: bestDeepPdf || baseResult.officialSyllabusUrl,
             syllabusOutline: synthesizeSyllabusOutline(

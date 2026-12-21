@@ -727,3 +727,213 @@ test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never ca
   assert.equal(jDeep.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf");
   assert.ok(jDeep.data.syllabusOutline.length > 0);
 });
+
+test("Pack 16 R2: Rajasthan Police Constable geo-blocked/403 portal keeps grounded official verified status, sets workerFetchTimedOut, prefers deep .pdf, bypasses stale bare-homepage cache, and keeps ungrounded/non-official unverified", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_771_000_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
+
+  // Seed stale bare-homepage cache row (even marked verified) and assert bypass
+  const rajBytes = new TextEncoder().encode("rajasthan police constable");
+  const rajDigest = await crypto.subtle.digest("SHA-256", rajBytes);
+  const rajKey = `${PROMPT_VERSION}:search:${Array.from(new Uint8Array(rajDigest)).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  sqlite.prepare(
+    `INSERT INTO ai_copilot_cache (cache_key, kind, response_json, model_used, prompt_version, created_at, expires_at)
+     VALUES (?, 'search', ?, 'gemini-2.5-flash', ?, ?, ?)`
+  ).run(
+    rajKey,
+    JSON.stringify({
+      officialName: "Rajasthan Police Constable",
+      conductingBoard: "Rajasthan Police",
+      category: "Police & Defence",
+      questionCount: 150,
+      totalMarks: 150,
+      timeLimitMinutes: 120,
+      marksPerQuestion: "1",
+      negativeMarkFraction: "1/4",
+      sections: [{ name: "Reasoning", questionCount: 60, marks: 60, timeMinutes: null }],
+      syllabusOutline: "Unit 1: Reasoning",
+      officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+      officialSyllabusUrl: "https://police.rajasthan.gov.in/",
+      sourceUrls: ["https://police.rajasthan.gov.in/"],
+      verificationStatus: "verified",
+      modelUsed: "gemini-2.5-flash",
+      promptVersion: PROMPT_VERSION,
+      fetchedAt: now - 1000,
+    }),
+    PROMPT_VERSION,
+    now - 1000,
+    now + 86_400_000
+  );
+
+  // Case 1: Grounded .gov.in portal + 403/timeout on live Worker fetch, deep search returns .pdf URL (also 403 geo-blocked)
+  const prompts = [];
+  const geoBlockedWithDeepPdf = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          const promptText = String(body?.contents?.[0]?.parts?.[0]?.text || "");
+          prompts.push(promptText);
+          if (promptText.includes("official syllabus pdf")) {
+            return geminiJsonResponse(
+              {
+                officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf",
+                sourceUrls: ["https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf"],
+                topicsSummary: "Unit 1: Reasoning & Computer\nUnit 2: Rajasthan GK",
+              },
+              ["https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf"]
+            );
+          }
+          return geminiJsonResponse(
+            {
+              officialName: "Rajasthan Police Constable",
+              conductingBoard: "Rajasthan Police",
+              category: "Police & Defence",
+              questionCount: 150,
+              totalMarks: 150,
+              timeLimitMinutes: 120,
+              marksPerQuestion: "1",
+              negativeMarkFraction: "1/4",
+              sections: [{ name: "Reasoning & Computer", questionCount: 60, marks: 60, timeMinutes: null }],
+              officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+              officialSyllabusUrl: "https://police.rajasthan.gov.in/",
+              sourceUrls: ["https://police.rajasthan.gov.in/"],
+              officialYear: 2026,
+            },
+            ["https://police.rajasthan.gov.in/"]
+          );
+        }
+        if (s === "https://police.rajasthan.gov.in/") {
+          const err = new Error("Timed out");
+          err.name = "AbortError";
+          throw err;
+        }
+        return new Response("Forbidden - geo-blocked", { status: 403 });
+      },
+    }
+  );
+
+  const r1 = await geoBlockedWithDeepPdf.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Rajasthan Police Constable" }),
+  });
+  assert.equal(r1.status, 200);
+  const j1 = await r1.json();
+  assert.equal(j1.data.cached, false);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1].includes("site:police.rajasthan.gov.in filetype:pdf"));
+  assert.equal(j1.data.verificationStatus, "verified");
+  assert.equal(j1.data.verifiedByLiveFetch, false);
+  assert.equal(j1.data.workerFetchTimedOut, true);
+  assert.equal(j1.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf");
+  assert.ok(j1.data.verificationWarning.includes("geo-block"));
+
+  // Case 2: Grounded bare homepage only (deep search finds no PDF) + 403 -> stays verified, workerFetchTimedOut=true, NOT cached
+  resetGeminiFailoverStateForTests();
+  const bareOnly = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          const promptText = String(body?.contents?.[0]?.parts?.[0]?.text || "");
+          if (promptText.includes("official syllabus pdf")) {
+            return geminiJsonResponse({ officialSyllabusUrl: "", sourceUrls: [], topicsSummary: "" }, []);
+          }
+          return geminiJsonResponse(
+            {
+              officialName: "Rajasthan Police SI",
+              conductingBoard: "RPSC",
+              category: "Police & Defence",
+              questionCount: 200,
+              totalMarks: 400,
+              timeLimitMinutes: 120,
+              marksPerQuestion: "2",
+              negativeMarkFraction: "1/3",
+              officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+              officialSyllabusUrl: "https://police.rajasthan.gov.in/",
+              sourceUrls: ["https://police.rajasthan.gov.in/"],
+            },
+            ["https://police.rajasthan.gov.in/"]
+          );
+        }
+        return new Response("Forbidden - geo-blocked", { status: 403 });
+      },
+    }
+  );
+  const rBare1 = await bareOnly.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Rajasthan Police SI" }),
+  });
+  const jBare1 = await rBare1.json();
+  assert.equal(rBare1.status, 200);
+  assert.equal(jBare1.data.verificationStatus, "verified");
+  assert.equal(jBare1.data.workerFetchTimedOut, true);
+  assert.equal(isCacheableLookupResult(jBare1.data), false);
+
+  const rBare2 = await bareOnly.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Rajasthan Police SI" }),
+  });
+  const jBare2 = await rBare2.json();
+  assert.equal(jBare2.data.cached, false);
+
+  // Case 3: Non-official / ungrounded domain stays unverified even if Gemini mentions a .gov.in URL without grounding
+  resetGeminiFailoverStateForTests();
+  const ungrounded = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          if (Array.isArray(body.tools) && body.tools.length > 0) {
+            return new Response("Search grounding is not supported on this key", { status: 403 });
+          }
+          return geminiJsonResponse({
+            officialName: "Ungrounded Portal Exam",
+            conductingBoard: "State Board",
+            category: "General",
+            questionCount: 100,
+            totalMarks: 100,
+            timeLimitMinutes: 90,
+            marksPerQuestion: "1",
+            negativeMarkFraction: "0",
+            officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+            officialSyllabusUrl: "https://police.rajasthan.gov.in/",
+            sourceUrls: ["https://fake-coaching.example.com/syllabus.pdf"],
+          });
+        }
+        return new Response("Forbidden", { status: 403 });
+      },
+    }
+  );
+  const rUng = await ungrounded.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Ungrounded Portal Exam" }),
+  });
+  const jUng = await rUng.json();
+  assert.equal(rUng.status, 200);
+  assert.equal(jUng.data.verificationStatus, "unverified");
+  assert.equal(jUng.data.workerFetchTimedOut, true);
+  assert.equal(isCacheableLookupResult({ officialName: "Test", verificationStatus: "verified", officialSyllabusUrl: "https://evil.example.com/s.pdf", syllabusOutline: "Unit 1" }), false);
+});
