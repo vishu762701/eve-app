@@ -575,7 +575,7 @@ public class EveExamTestsFragment extends BaseFragment {
             moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
             moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
             if (exam != null && exam.hasSyllabus()) {
-                moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "Download Syllabus PDF");
+                moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
             }
         }
 

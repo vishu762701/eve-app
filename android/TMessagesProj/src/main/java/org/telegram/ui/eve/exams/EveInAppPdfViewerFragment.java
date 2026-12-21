@@ -121,9 +121,9 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             @Nullable String displayTitle,
             @Nullable String suggestedFileName) {
         String safeTitle = !TextUtils.isEmpty(displayTitle) ? displayTitle.trim() : "PDF Document";
-        String safeName = EvePdfHelper.sanitizeFileName(
+        String safeName = EvePdfHelper.sanitizePublicDownloadFileName(
                 !TextUtils.isEmpty(suggestedFileName) ? suggestedFileName : cachedFile.getName(),
-                "document");
+                "document.pdf");
         return new EveInAppPdfViewerFragment(cachedFile, null, null, null, safeTitle, safeName);
     }
 
@@ -133,11 +133,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             @Nullable String syllabusUrl,
             @Nullable String syllabusFileName) {
         String safeTitle = !TextUtils.isEmpty(examName) ? (examName.trim() + " Syllabus") : "Syllabus PDF";
-        String safeName = EvePdfHelper.sanitizeFileName(
-                !TextUtils.isEmpty(syllabusFileName)
-                        ? syllabusFileName
-                        : ((!TextUtils.isEmpty(examName) ? examName.trim() : "exam") + "_syllabus"),
-                "exam_syllabus");
+        String safeName = EvePdfHelper.resolveSyllabusDownloadFileName(examName, syllabusFileName);
         return new EveInAppPdfViewerFragment(null, examId, examName, syllabusUrl, safeTitle, safeName);
     }
 
@@ -187,9 +183,16 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         int barH = lastMeasuredBarHeightPx > 0
                 ? lastMeasuredBarHeightPx
                 : (effectiveTop + ActionBar.getCurrentActionBarHeight());
-        int topContentPad = Math.max(effectiveTop + ActionBar.getCurrentActionBarHeight(), barH) + dp(8);
+        int topContentPad = Math.max(effectiveTop + ActionBar.getCurrentActionBarHeight() + dp(12), barH + dp(10));
         if (listView != null) {
-            listView.setPadding(dp(8), topContentPad, dp(8), lastNavInsetPx + dp(24));
+            boolean atTop = layoutManager == null || layoutManager.findFirstVisibleItemPosition() <= 0;
+            listView.setClipToPadding(false);
+            if (listView.getPaddingTop() != topContentPad || listView.getPaddingBottom() != lastNavInsetPx + dp(24)) {
+                listView.setPadding(dp(8), topContentPad, dp(8), lastNavInsetPx + dp(24));
+                if (atTop && layoutManager != null && pageCount > 0) {
+                    layoutManager.scrollToPositionWithOffset(0, 0);
+                }
+            }
         }
         if (loadingContainer != null) {
             loadingContainer.setPadding(dp(24), topContentPad, dp(24), lastNavInsetPx + dp(24));
@@ -636,8 +639,12 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         if (zoomContainer != null) zoomContainer.setVisibility(View.VISIBLE);
         if (downloadItem != null) downloadItem.setVisibility(View.VISIBLE);
         if (shareItem != null) shareItem.setVisibility(View.VISIBLE);
+        applyContentInsets();
         if (listView != null && listView.getAdapter() != null) {
             listView.getAdapter().notifyDataSetChanged();
+            if (layoutManager != null) {
+                layoutManager.scrollToPositionWithOffset(0, 0);
+            }
         }
         updatePageCounterSubtitle();
     }
@@ -690,7 +697,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         if (localPdfFile == null || !localPdfFile.exists()) {
             return;
         }
-        EvePdfHelper.sharePdfFile(this, localPdfFile, displayTitle);
+        EvePdfHelper.sharePdfFile(this, localPdfFile, displayTitle, suggestedFileName);
     }
 
     private void requestPageBitmap(int pageIndex, @NonNull ImageView targetView) {

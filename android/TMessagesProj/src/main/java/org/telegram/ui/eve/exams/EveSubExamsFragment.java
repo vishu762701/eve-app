@@ -208,7 +208,7 @@ public class EveSubExamsFragment extends BaseFragment {
             moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
             moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
             if (parentExam.hasSyllabus()) {
-                moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "Download Syllabus PDF");
+                moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
             }
             if (EveAdminUiChrome.hasCachedAdminRight(EveAdminModels.RIGHT_MANAGE_EXAMS)) {
                 moreItem.addSubItem(SUB_MANAGE_EXAM, R.drawable.msg_settings, "Manage Exam");

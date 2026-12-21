@@ -61,4 +61,20 @@ public class EvePack12SyllabusAndLeaderboardTest {
         assertEquals("RPSC RAS Prelims Syllabus.pdf", EvePdfHelper.buildReadableExamSyllabusFileName("RPSC RAS Prelims Syllabus.pdf"));
         assertEquals("Official Exam Syllabus.pdf", EvePdfHelper.buildReadableExamSyllabusFileName("   "));
     }
+
+    @Test
+    public void downloadAndShareFilenames_useExactExamNameNeverUuid() {
+        assertEquals(
+                "NEET UG Syllabus.pdf",
+                EvePdfHelper.resolveSyllabusDownloadFileName("NEET UG", "3a12f4c8-9999-4111-8888-abcdef123456.pdf"));
+        assertEquals(
+                "Rajasthan Police Constable Syllabus.pdf",
+                EvePdfHelper.resolveSyllabusDownloadFileName("Rajasthan Police Constable", "official-syllabus.pdf"));
+        assertEquals(
+                "SSC CGL Tier 1.pdf",
+                EvePdfHelper.resolveSyllabusDownloadFileName(null, "SSC CGL Tier 1"));
+        assertEquals(
+                "JEE Advanced Syllabus.pdf",
+                EvePdfHelper.sanitizePublicDownloadFileName("JEE: Advanced / Syllabus?", "Syllabus.pdf"));
+    }
 }

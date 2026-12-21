@@ -8,6 +8,7 @@
 
 package org.telegram.ui.eve.exams;
 
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -117,6 +118,19 @@ public final class EvePdfHelper {
         return pdfDir;
     }
 
+    /**
+     * Private app cache directory exposed by {@code provider_paths.xml} ({@code cache_exports} -> {@code exports/})
+     * for sharing PDFs via {@link FileProvider}.
+     */
+    @NonNull
+    public static File getShareExportDir(@NonNull Context context) {
+        File exportDir = new File(context.getCacheDir(), "exports");
+        if (!exportDir.exists()) {
+            exportDir.mkdirs();
+        }
+        return exportDir;
+    }
+
     public static String sanitizeFileName(String raw, String fallback) {
         String base = raw != null && !raw.trim().isEmpty() ? raw.trim() : fallback;
         String cleaned = base.replaceAll("[^A-Za-z0-9._-]+", "_");
@@ -124,6 +138,43 @@ public final class EvePdfHelper {
             cleaned += ".pdf";
         }
         return cleaned;
+    }
+
+    /**
+     * Sanitizes a human-readable PDF filename for sharing / {@code Downloads/EVE} while preserving spaces.
+     */
+    @NonNull
+    public static String sanitizePublicDownloadFileName(@Nullable String raw, @NonNull String fallback) {
+        String base = raw != null && !raw.trim().isEmpty() ? raw.trim() : fallback;
+        String cleaned = base.replaceAll("[\\r\\n/\\\\:*?\"<>|]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (cleaned.isEmpty()) {
+            cleaned = fallback;
+        }
+        if (cleaned.length() > 110) {
+            cleaned = cleaned.substring(0, 110).trim();
+        }
+        if (!cleaned.toLowerCase(Locale.US).endsWith(".pdf")) {
+            cleaned += ".pdf";
+        }
+        return cleaned;
+    }
+
+    /**
+     * Resolves exact readable download/share filename from exam title (never UUID when exam title is present).
+     */
+    @NonNull
+    public static String resolveSyllabusDownloadFileName(
+            @Nullable String examName,
+            @Nullable String syllabusFileName) {
+        if (examName != null && !examName.trim().isEmpty()) {
+            return buildReadableExamSyllabusFileName(examName);
+        }
+        if (syllabusFileName != null && !syllabusFileName.trim().isEmpty()) {
+            return sanitizePublicDownloadFileName(syllabusFileName, "Official Syllabus.pdf");
+        }
+        return "Official Syllabus.pdf";
     }
 
     /**
@@ -818,9 +869,9 @@ public final class EvePdfHelper {
             return;
         }
         final Context appCtx = fragment.getParentActivity().getApplicationContext();
-        final String safeName = sanitizeFileName(
+        final String safeName = sanitizePublicDownloadFileName(
                 !TextUtils.isEmpty(suggestedFileName) ? suggestedFileName : sourceFile.getName(),
-                "eve_document");
+                "EVE Document.pdf");
         Utilities.globalQueue.postRunnable(() -> {
             boolean ok = false;
             String msg;
@@ -887,20 +938,78 @@ public final class EvePdfHelper {
     }
 
     public static void sharePdfFile(@NonNull BaseFragment fragment, @NonNull File file, @Nullable String chooserTitle) {
+        sharePdfFile(fragment, file, chooserTitle, null);
+    }
+
+    public static void sharePdfFile(
+            @NonNull BaseFragment fragment,
+            @NonNull File file,
+            @Nullable String chooserTitle,
+            @Nullable String suggestedFileName) {
         Context context = fragment.getParentActivity();
         if (context == null || !file.exists()) {
             return;
         }
-        try {
-            Uri uri = FileProvider.getUriForFile(context, ApplicationLoader.getApplicationId() + ".provider", file);
-            Intent shareIntent = new Intent(Intent.ACTION_SEND);
-            shareIntent.setType("application/pdf");
-            shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
-            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            context.startActivity(Intent.createChooser(shareIntent, !TextUtils.isEmpty(chooserTitle) ? chooserTitle : "Share PDF"));
-        } catch (Throwable t) {
-            BulletinFactory.of(fragment).createErrorBulletin("Unable to share PDF file.").show();
-        }
+        final Context appCtx = context.getApplicationContext();
+        final String rawDisplayName = !TextUtils.isEmpty(suggestedFileName)
+                ? suggestedFileName
+                : (!TextUtils.isEmpty(chooserTitle) ? chooserTitle : file.getName());
+        final String safeExamPdfName = sanitizePublicDownloadFileName(rawDisplayName, "Syllabus.pdf");
+        Utilities.globalQueue.postRunnable(() -> {
+            File exportFile = null;
+            try {
+                if (!isValidPdfFile(file)) {
+                    throw new IllegalStateException("Invalid PDF file.");
+                }
+                File exportDir = getShareExportDir(appCtx);
+                File target = new File(exportDir, safeExamPdfName);
+                if (!file.getAbsolutePath().equals(target.getAbsolutePath())) {
+                    try (FileInputStream in = new FileInputStream(file);
+                         FileOutputStream out = new FileOutputStream(target)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                }
+                exportFile = target;
+            } catch (Throwable ignored) {
+                exportFile = null;
+            }
+            final File finalExportFile = exportFile;
+            AndroidUtilities.runOnUIThread(() -> {
+                Context act = fragment.getParentActivity();
+                if (act == null) {
+                    return;
+                }
+                if (finalExportFile == null || !finalExportFile.exists()) {
+                    if (BulletinFactory.canShowBulletin(fragment)) {
+                        BulletinFactory.of(fragment).createErrorBulletin("Unable to share PDF file.").show();
+                    }
+                    return;
+                }
+                try {
+                    Uri uri = FileProvider.getUriForFile(
+                            act, ApplicationLoader.getApplicationId() + ".provider", finalExportFile);
+                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                    shareIntent.setType("application/pdf");
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    shareIntent.putExtra(Intent.EXTRA_SUBJECT, safeExamPdfName);
+                    shareIntent.setClipData(ClipData.newRawUri(safeExamPdfName, uri));
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(
+                            shareIntent, !TextUtils.isEmpty(chooserTitle) ? chooserTitle : "Share PDF");
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    act.startActivity(chooser);
+                } catch (Throwable t) {
+                    if (BulletinFactory.canShowBulletin(fragment)) {
+                        BulletinFactory.of(fragment).createErrorBulletin("Unable to share PDF file.").show();
+                    }
+                }
+            });
+        });
     }
 
     private static void drawPageFooter(Canvas canvas, TextPaint paint, int pageNum) {
