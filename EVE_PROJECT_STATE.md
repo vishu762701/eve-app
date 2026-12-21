@@ -1,13 +1,13 @@
 # EVE Project State
 
-Verified-at: d077d025
+Verified-at: 4042a639
 
 ## Current Work Position
-**MISSION 12 COMPLETE (`f5f7650d`..`d077d025`) ON TOP OF `GOV-1` (`6a638644`, CI `50637313091` GREEN) & PACKS 1–11 (`9e851a3e`).**
+**PACK-12 COMPLETE (`5539fc49`..`4042a639`) ON TOP OF `MISSION 12` (`329e6b3e`) & `GOV-1` (`6a638644`).**
+- `PACK-12` (`5539fc49`..`4042a639`): Prompt Template v2, `.gov.in` verify + India-IP fallback + vault dedup, Exam Name + syllabus UX fixes, Leaderboard dividers & DPs.
 - `GOV-1` (`c6fb1152`..`6a638644`, CI `50637313091` GREEN): Canonical `AGENTS.md` v3, retired `HANDOFF.md`, `verify_agent_governance.py` + `build.yml` gate.
-- `MISSION 12` (`f5f7650d`..`d25e04d9`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
-- `MISSION 12` CI Fix: `d25e04d9` (run `50644620557`) failed at `EveAdminSystemHealthFragment.java:281` (`forceRefresh`); fixed via `false`.
-- Next planned engineering batch: **Pack 12** (known backlog items verified against `9e851a3e` below).
+- `MISSION 12` (`f5f7650d`..`329e6b3e`): Contract-First + `[CI:gate_integrity]` + base-commit gate check; Android/Backend dead-code cleanup; UI debt `-> 0`.
+- Next planned step: Deploy updated Worker (`deploy-worker.yml`) for Pack 12 backend changes and verify Packs 8–12 on device.
 
 ## A. Project Identity
 - Repo: `https://github.com/vishu762701/eve-app` (`main`). Pinned Telegram upstream: `21f7d109da6ab3506c9e9577f98c6a38771ab335`.
@@ -16,7 +16,9 @@ Verified-at: d077d025
 - Backend (`backend/`): Cloudflare Worker (`eve-backend`) + D1 (`eve-database`, migrations up to `0068`) + `AssetStorage` (`/mcp`, `/oauth/*`, REST APIs, Telegram Webhook & Mini App).
 - Live Worker: `https://eve-backend.anyqueairdrop.workers.dev`.
 
-## B. Recent Phases (Packs 8–11; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
+## B. Recent Phases (Packs 8–12; Packs 1–7B archived in `docs/archive/EVE_PROJECT_STATE_ARCHIVE.md`)
+- **Pack 12: Prompt Template v2, Official `.gov.in` Verify + India-IP Fallback & UX Polish** (`5539fc49`..`4042a639`):
+  - Added `docs/MISSION_PROMPT_TEMPLATE.md`, vault dedup + exam filenames, `.pdf` discovery + India-IP fallback, `"View Syllabus"` + Share/Header fixes, Leaderboard dividers/DPs.
 - **Pack 11: Syllabus PDF Root Fix, Whole-App `ViewPagerFixed` Tabs & Clean Leaderboard** (`f552c317`, `7017bdcc`, `9e851a3e`, CI `50626612922` GREEN, Worker `50628270255` GREEN):
   - Fixed syllabus PDF vault ref handling & glass PDF header, migrated remaining screens to `ViewPagerFixed` tabs, cleaned leaderboard UI, updated vault syllabus fixtures & Lottie shadows.
 - **Pack 10D: `EditTextEmoji` `EmojiView` Fix Across 5 Admin Screens** (`916704a2`, `344a99fc`, `0eff868a`):
@@ -34,13 +36,12 @@ Verified-at: d077d025
 - **Pack 8A–8C: Admin AI Copilot, Official Syllabus Clusters & 4-Key Failover** (`9b1473e1`, `5db46c20`, `4670f5ec`, `b05b3861`):
   - Migrations `0066` & `0067`, `/api/admin` exam-lookup & exam-suggest autocomplete, official syllabus auto-fetch/attach & weighted topic clusters, 4-key Gemini failover.
 
-## C. Known Pack 12 Backlog (Verified at `9e851a3e`)
-1. `EveLeaderboardFragment.java:1447-1448,1493-1494`: `bindView(..., boolean divider, ...)` calls `bindRankRowView(view, item)` ignoring `divider` (missing native Telegram row divider lines).
-2. `EveLeaderboardFragment.java:1382`: `dpImageView.setImage(null, null, ...)` hardcodes `null`; `backend/src/routes/leaderboard.ts` lacks `photo_url` (use `UserConfig` for `You`).
-3. `EveLeaderboardFragment.java:619`: sticky bottom bar still renders `"Your Rank: #"` with `#`.
-4. `EveAdminExamsFragment.java:598,645`: checks raw `exam.syllabusFileName`/`exam.syllabusUrl` emptiness instead of `EvePdfHelper.isValidStoredSyllabusPdfRef(...)`.
+## C. Pack 12 Verification Notes
+1. `EveLeaderboardFragment` dividers (`boolean divider` + `Theme.key_divider`), real Telegram/profile DPs (`photoUrl` + `UserConfig`/`MessagesController`), and `#` removal completed (`4042a639`).
+2. `EveAdminExamsFragment` now validates syllabus refs via `EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl)` (`6357c077`).
+3. `backend/src/services/adminAiCopilot.ts`, `adminSyllabusCopilot.ts`, `routes/exams.ts`, and `routes/leaderboard.ts` updated — run `deploy-worker.yml` to publish Worker changes.
 
 ## D. Deployment Secrets & Next for Owner
 - Active Worker secrets (`deploy-worker.yml`): `OWNER_EMAILS`, `EVE_MCP_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MEDIA_CHANNEL_ID`, `TELEGRAM_OWNER_ID`, `TELEGRAM_WEBHOOK_SECRET`, `DIAGNOSTIC_KEY`.
 - Play & billing secrets: `PREMIUM_WEBHOOK_SECRET`, optional `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`, `GOOGLE_PLAY_PACKAGE_NAME`, `GOOGLE_PLAY_RTDN_TOKEN`, plus Firebase/JWT/OAuth secrets.
-- **Next for Owner**: Verify remote D1 migrations `0056`–`0068` status if needed, smoke-test Packs 8–11 on device, and run Pack 12 mission for the 4 leaderboard/syllabus items above.
+- **Next for Owner**: Dispatch `deploy-worker.yml` for Pack 12 backend routes/services, verify remote D1 migrations `0056`–`0068` status if needed, and smoke-test Pack 12 on device.
