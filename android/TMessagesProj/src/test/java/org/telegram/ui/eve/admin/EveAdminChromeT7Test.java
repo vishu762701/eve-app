@@ -611,7 +611,7 @@ public class EveAdminChromeT7Test {
             promptFrag.onFragmentDestroy();
         }
 
-        // 2. EveAdminGeneratedTestsFragment title = "Tests" & PinnedTabs hides dividerView
+        // 2. EveAdminGeneratedTestsFragment title = "Tests" & PagerTabs clears ActionBar + TabsView cleanly
         EveAdminGeneratedTestsFragment testsFrag = new EveAdminGeneratedTestsFragment(defaultExam);
         try {
             java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
@@ -635,14 +635,26 @@ public class EveAdminChromeT7Test {
             assertNotNull(tabs);
             assertNotNull(tabs.viewPager);
             assertNotNull(tabs.tabsView);
-            assertEquals(View.VISIBLE, tabs.dividerView.getVisibility());
-            assertNull("tabsContainer must not paint an opaque flat white patti", tabs.tabsContainer.getBackground());
-            assertNull("dividerView must not paint a hard opaque divider patti", tabs.dividerView.getBackground());
-            assertEquals(0, tabs.viewPager.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams
-                    ? ((android.widget.FrameLayout.LayoutParams) tabs.viewPager.getLayoutParams()).topMargin : -1);
+            assertTrue("tabsContainer must paint a solid pageBg backdrop",
+                    tabs.tabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            int expectedBarBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(dirFrag.getSimpleActionBar(), 0);
+            int tabsBarHeightPx = org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+            android.widget.FrameLayout.LayoutParams tabsLp =
+                    (android.widget.FrameLayout.LayoutParams) tabs.tabsContainer.getLayoutParams();
+            android.widget.FrameLayout.LayoutParams pagerLp =
+                    (android.widget.FrameLayout.LayoutParams) tabs.viewPager.getLayoutParams();
+            assertEquals("tabsLp.topMargin must match barBottom on frame 0", expectedBarBottom, tabsLp.topMargin);
+            assertEquals("pagerLp.topMargin must equal barBottom + tabs height on frame 0",
+                    expectedBarBottom + tabsBarHeightPx, pagerLp.topMargin);
             assertFalse("Page list must disable clipToPadding so 1st row is never clipped", tabs.getActiveListView().getClipToPadding());
-            assertTrue("Page list topPadding must clear ActionBar + TabsView",
-                    tabs.getActiveListView().getPaddingTop() >= org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
+            assertEquals("Page list topPadding must be light 4dp breathing room when viewPager uses topMargin",
+                    org.telegram.messenger.AndroidUtilities.dp(4), tabs.getActiveListView().getPaddingTop());
+
+            int updatedBarBottom = expectedBarBottom + org.telegram.messenger.AndroidUtilities.dp(24);
+            tabs.applyTopMargin(updatedBarBottom);
+            assertEquals("tabsLp.topMargin must update after layout change", updatedBarBottom, tabsLp.topMargin);
+            assertEquals("pagerLp.topMargin must update after layout change",
+                    updatedBarBottom + tabsBarHeightPx, pagerLp.topMargin);
             assertEquals("Tab selector must have zero grey rectangular touch flash", 0, tabs.tabsView.listView.getSelectorDrawableColor());
             assertEquals(3, tabs.getTabCount());
             assertEquals("Live", tabs.getLabels()[0]);
@@ -1396,6 +1408,67 @@ public class EveAdminChromeT7Test {
             }
         } finally {
             frag.onFragmentDestroy();
+        }
+    }
+
+    @Test
+    @Config(shadows = {
+            EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+            EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+            EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+    })
+    public void r1TabMargins_examDetailAndExamTestsClearTabsBarOnFrame0AndRelayout() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        ensureTestApplicationLoader(context);
+        int tabsBarHeightPx = org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
+
+        EveAdminModels.AdminExamItem leafExam = new EveAdminModels.AdminExamItem(
+                "leaf-r1", "RAS", "State PSC", 180, 150, "Test 1", "1/3", "live", "");
+        EveAdminExamDetailFragment detailFrag = new EveAdminExamDetailFragment(
+                leafExam, java.util.Collections.emptyList(), null);
+        try {
+            detailFrag.createSimpleActionBar(context);
+            assertNotNull(detailFrag.createView(context));
+            java.lang.reflect.Field tabsContF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
+            tabsContF.setAccessible(true);
+            View tabsCont = (View) tabsContF.get(detailFrag);
+            java.lang.reflect.Field pagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
+            pagerF.setAccessible(true);
+            View pager = (View) pagerF.get(detailFrag);
+            int expectedBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(detailFrag.getSimpleActionBar(), 0);
+            android.widget.FrameLayout.LayoutParams tabsLp = (android.widget.FrameLayout.LayoutParams) tabsCont.getLayoutParams();
+            android.widget.FrameLayout.LayoutParams pagerLp = (android.widget.FrameLayout.LayoutParams) pager.getLayoutParams();
+            assertEquals(expectedBottom, tabsLp.topMargin);
+            assertEquals(expectedBottom + tabsBarHeightPx, pagerLp.topMargin);
+            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+        } finally {
+            detailFrag.onFragmentDestroy();
+        }
+
+        org.telegram.ui.eve.exams.EveExamModels.ExamSummary studentExam =
+                new org.telegram.ui.eve.exams.EveExamModels.ExamSummary(
+                        "leaf-r1", "RAS", 180, "State PSC", 150, "Test 1", "1/3",
+                        "", "live", 0L, 1, "Mock 1", 0, false);
+        org.telegram.ui.eve.exams.EveExamTestsFragment testsFrag =
+                new org.telegram.ui.eve.exams.EveExamTestsFragment(studentExam);
+        try {
+            testsFrag.createSimpleActionBar(context);
+            assertNotNull(testsFrag.createView(context));
+            java.lang.reflect.Field tabsContF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("tabsContainer");
+            tabsContF.setAccessible(true);
+            View tabsCont = (View) tabsContF.get(testsFrag);
+            java.lang.reflect.Field pagerF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("viewPager");
+            pagerF.setAccessible(true);
+            View pager = (View) pagerF.get(testsFrag);
+            int expectedBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(testsFrag.getSimpleActionBar(), 0);
+            android.widget.FrameLayout.LayoutParams tabsLp = (android.widget.FrameLayout.LayoutParams) tabsCont.getLayoutParams();
+            android.widget.FrameLayout.LayoutParams pagerLp = (android.widget.FrameLayout.LayoutParams) pager.getLayoutParams();
+            assertEquals(expectedBottom, tabsLp.topMargin);
+            assertEquals(expectedBottom + tabsBarHeightPx, pagerLp.topMargin);
+            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+        } finally {
+            testsFrag.onFragmentDestroy();
         }
     }
 }

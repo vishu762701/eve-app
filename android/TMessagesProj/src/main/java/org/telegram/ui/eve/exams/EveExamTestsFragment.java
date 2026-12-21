@@ -116,8 +116,6 @@ public class EveExamTestsFragment extends BaseFragment {
     @Nullable
     private ViewPagerFixed.TabsView tabsView;
     @Nullable
-    private View tabsDividerView;
-    @Nullable
     private ViewPagerFixed viewPager;
     @Nullable
     private StickerEmptyView errorEmptyView;
@@ -640,15 +638,7 @@ public class EveExamTestsFragment extends BaseFragment {
         }
         testKindFilter = visibleTabFilters.isEmpty() ? TEST_FILTER_ALL : visibleTabFilters.get(0);
 
-        lastActionBarBottomPx = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
-        if (simpleActionBar != null) {
-            int barBottom = simpleActionBar.getBottom() > 0
-                    ? simpleActionBar.getBottom()
-                    : simpleActionBar.getMeasuredHeight();
-            if (barBottom > 0) {
-                lastActionBarBottomPx = Math.max(lastActionBarBottomPx, barBottom);
-            }
-        }
+        lastActionBarBottomPx = EveAdminUiChrome.resolveTabbedActionBarBottomPx(simpleActionBar, 0);
 
         // Hide the unused single base listView since each tab owns its own swipeable UniversalRecyclerView.
         setupChrome.setManageFadeExternally(true);
@@ -656,8 +646,9 @@ public class EveExamTestsFragment extends BaseFragment {
             listView.setVisibility(View.GONE);
         }
 
+        boolean tabsInitiallyVisible = !visibleTabFilters.isEmpty();
         int initialTopPadding = EveAdminUiChrome.computeTabbedListTopPaddingPx(
-                lastActionBarBottomPx, !visibleTabFilters.isEmpty());
+                lastActionBarBottomPx, tabsInitiallyVisible);
         int[] allKinds = new int[] { TEST_FILTER_FULL, TEST_FILTER_TOPIC, TEST_FILTER_PYQ };
         for (int kind : allKinds) {
             UniversalRecyclerView pageList = EveAdminUiChrome.createCleanListView(
@@ -754,12 +745,9 @@ public class EveExamTestsFragment extends BaseFragment {
         EveAdminUiChrome.configureTransparentTabSelector(tabsView);
         tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        tabsDividerView = new View(context);
-        tabsContainer.addView(tabsDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
-
         EveAdminUiChrome.applyFloatingTabbedBackdrop(
-                setupChrome.actionBarFadeView, tabsContainer, tabsDividerView,
-                Theme.key_windowBackgroundWhite, rp, lastActionBarBottomPx, !visibleTabFilters.isEmpty());
+                setupChrome.actionBarFadeView, tabsContainer,
+                Theme.key_windowBackgroundWhite, rp, lastActionBarBottomPx, tabsInitiallyVisible);
 
         errorEmptyView = new StickerEmptyView(context, null, StickerEmptyView.STICKER_TYPE_NO_CONTACTS, rp);
         errorEmptyView.setVisibility(View.GONE);
@@ -775,12 +763,15 @@ public class EveExamTestsFragment extends BaseFragment {
             fadeInsertIdx = setupChrome.rootView.getChildCount();
         }
 
+        int pagerTopMargin = EveAdminUiChrome.computeTabbedPagerTopMarginPx(lastActionBarBottomPx, tabsInitiallyVisible);
         FrameLayout.LayoutParams pagerLp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        pagerLp.topMargin = pagerTopMargin;
         setupChrome.rootView.addView(viewPager, fadeInsertIdx, pagerLp);
 
         FrameLayout.LayoutParams emptyLp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        emptyLp.topMargin = pagerTopMargin;
         setupChrome.rootView.addView(errorEmptyView, fadeInsertIdx + 1, emptyLp);
 
         int tabsInsertIdx = setupChrome.rootView.indexOfChild(setupChrome.actionBarFadeView) + 1;
@@ -792,12 +783,12 @@ public class EveExamTestsFragment extends BaseFragment {
         tabsLp.topMargin = lastActionBarBottomPx;
         setupChrome.rootView.addView(tabsContainer, tabsInsertIdx, tabsLp);
 
-        tabsContainer.setVisibility(visibleTabFilters.isEmpty() ? View.GONE : View.VISIBLE);
+        tabsContainer.setVisibility(tabsInitiallyVisible ? View.VISIBLE : View.GONE);
         setupChrome.setExtraTopInsetPx(0);
 
         if (simpleActionBar != null) {
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                int topY = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), bottom);
+                int topY = EveAdminUiChrome.resolveTabbedActionBarBottomPx(simpleActionBar, 0);
                 if (topY != lastActionBarBottomPx) {
                     lastActionBarBottomPx = topY;
                     applyTabsAndPagerTopMargins();
@@ -810,36 +801,63 @@ public class EveExamTestsFragment extends BaseFragment {
                 return;
             }
             Insets navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
+            int navTop = navInsets != null ? Math.max(0, navInsets.top) : 0;
             int navBottom = navInsets != null ? Math.max(0, navInsets.bottom) : 0;
-            if (navBottom != lastNavBarInsetPx) {
+            int topY = EveAdminUiChrome.resolveTabbedActionBarBottomPx(simpleActionBar, navTop);
+            if (navBottom != lastNavBarInsetPx || topY != lastActionBarBottomPx) {
                 lastNavBarInsetPx = navBottom;
-                int topPadding = EveAdminUiChrome.computeTabbedListTopPaddingPx(
-                        lastActionBarBottomPx, !visibleTabFilters.isEmpty());
-                for (UniversalRecyclerView lv : tabListViews.values()) {
-                    EveAdminUiChrome.applyTabbedPageListInsets(lv, topPadding, lastNavBarInsetPx);
-                }
-                if (errorEmptyView != null) {
-                    errorEmptyView.setPadding(0, topPadding, 0, lastNavBarInsetPx);
-                }
+                lastActionBarBottomPx = topY;
+                applyTabsAndPagerTopMargins();
             }
         });
     }
 
     private void applyTabsAndPagerTopMargins() {
         boolean tabsVisible = !visibleTabFilters.isEmpty();
+        int pagerTopMargin = EveAdminUiChrome.computeTabbedPagerTopMarginPx(lastActionBarBottomPx, tabsVisible);
         if (tabsContainer != null && tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams tabsLp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
             if (tabsLp.topMargin != lastActionBarBottomPx) {
                 tabsLp.topMargin = lastActionBarBottomPx;
-                tabsContainer.post(() -> {
-                    if (tabsContainer != null && tabsContainer.getParent() != null) {
-                        tabsContainer.requestLayout();
-                    }
-                });
+                if (!tabsContainer.isInLayout()) {
+                    tabsContainer.setLayoutParams(tabsLp);
+                } else {
+                    tabsContainer.post(() -> {
+                        if (tabsContainer != null && tabsContainer.getParent() != null) {
+                            tabsContainer.requestLayout();
+                        }
+                    });
+                }
+            }
+        }
+        if (viewPager != null && viewPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams pagerLp = (FrameLayout.LayoutParams) viewPager.getLayoutParams();
+            if (pagerLp.topMargin != pagerTopMargin) {
+                pagerLp.topMargin = pagerTopMargin;
+                if (!viewPager.isInLayout()) {
+                    viewPager.setLayoutParams(pagerLp);
+                } else {
+                    viewPager.post(() -> {
+                        if (viewPager != null && viewPager.getParent() != null) {
+                            viewPager.requestLayout();
+                        }
+                    });
+                }
+            }
+        }
+        if (errorEmptyView != null && errorEmptyView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams emptyLp = (FrameLayout.LayoutParams) errorEmptyView.getLayoutParams();
+            if (emptyLp.topMargin != pagerTopMargin) {
+                emptyLp.topMargin = pagerTopMargin;
+                if (!errorEmptyView.isInLayout()) {
+                    errorEmptyView.setLayoutParams(emptyLp);
+                } else {
+                    errorEmptyView.requestLayout();
+                }
             }
         }
         EveAdminUiChrome.applyFloatingTabbedBackdrop(
-                chrome != null ? chrome.actionBarFadeView : null, tabsContainer, tabsDividerView,
+                chrome != null ? chrome.actionBarFadeView : null, tabsContainer,
                 Theme.key_windowBackgroundWhite, getResourceProvider(), lastActionBarBottomPx, tabsVisible);
         int topPadding = EveAdminUiChrome.computeTabbedListTopPaddingPx(lastActionBarBottomPx, tabsVisible);
         for (UniversalRecyclerView lv : tabListViews.values()) {
@@ -879,7 +897,7 @@ public class EveExamTestsFragment extends BaseFragment {
             listView.setBackgroundColor(bgColor);
         }
         EveAdminUiChrome.applyFloatingTabbedBackdrop(
-                chrome != null ? chrome.actionBarFadeView : null, tabsContainer, tabsDividerView,
+                chrome != null ? chrome.actionBarFadeView : null, tabsContainer,
                 Theme.key_windowBackgroundWhite, rp, lastActionBarBottomPx, !visibleTabFilters.isEmpty());
         if (tabsView != null) {
             EveAdminUiChrome.configureTransparentTabSelector(tabsView);

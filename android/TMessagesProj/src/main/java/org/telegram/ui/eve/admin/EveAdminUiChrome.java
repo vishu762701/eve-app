@@ -1185,33 +1185,54 @@ public final class EveAdminUiChrome {
         if (tabsView.listView != null) {
             tabsView.listView.setSelectorType(9);
             tabsView.listView.setSelectorDrawableColor(0);
+            tabsView.listView.setPadding(dp(12), 0, dp(12), 0);
+            tabsView.listView.setClipToPadding(false);
+            tabsView.listView.setHorizontalFadingEdgeEnabled(true);
+            tabsView.listView.setFadingEdgeLength(dp(16));
         }
     }
 
-    public static int computeTabbedListTopPaddingPx(int barBottomPx, boolean tabsVisible) {
+    public static int resolveTabbedActionBarBottomPx(@Nullable SimpleActionBar simpleActionBar, int insetTop) {
+        int fallback = Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight();
+        if (simpleActionBar != null) {
+            int bottom = simpleActionBar.getBottom();
+            if (bottom > 0) {
+                return Math.max(fallback, bottom);
+            }
+            int measured = simpleActionBar.getMeasuredHeight();
+            if (measured > 0) {
+                return Math.max(fallback, measured);
+            }
+        }
+        return fallback;
+    }
+
+    public static int computeTabbedPagerTopMarginPx(int barBottomPx, boolean tabsVisible) {
         int safeBarBottom = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
-        return safeBarBottom + (tabsVisible ? dp(TABS_BAR_HEIGHT_DP) : 0) + dp(4);
+        return safeBarBottom + (tabsVisible ? dp(TABS_BAR_HEIGHT_DP) : 0);
+    }
+
+    public static int computeTabbedListTopPaddingPx(int barBottomPx, boolean tabsVisible) {
+        // viewPager already starts cleanly below ActionBar + TabsView via topMargin, so keep only light breathing room.
+        return dp(4);
     }
 
     public static void applyFloatingTabbedBackdrop(
             @Nullable View actionBarFadeView,
             @Nullable View tabsContainer,
-            @Nullable View dividerView,
             int fadeBgColorKey,
             @Nullable Theme.ResourcesProvider rp,
             int barBottomPx,
             boolean tabsVisible) {
         int safeBarBottom = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
+        int solidBg = ColorUtils.setAlphaComponent(Theme.getColor(fadeBgColorKey, rp), 255);
         if (actionBarFadeView != null) {
-            actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(fadeBgColorKey, rp));
-            int fadeHeight = safeBarBottom + (tabsVisible ? dp(TABS_BAR_HEIGHT_DP) : 0) + dp(14);
+            actionBarFadeView.setBackgroundColor(solidBg);
+            int fadeHeight = safeBarBottom + (tabsVisible ? dp(TABS_BAR_HEIGHT_DP) : 0);
             setViewHeightSafe(actionBarFadeView, fadeHeight);
         }
         if (tabsContainer != null) {
-            tabsContainer.setBackground(null);
-        }
-        if (dividerView != null) {
-            dividerView.setBackground(null);
+            tabsContainer.setBackgroundColor(tabsVisible ? solidBg : Color.TRANSPARENT);
         }
     }
 
@@ -1266,7 +1287,6 @@ public final class EveAdminUiChrome {
         public final ViewPagerFixed viewPager;
         public final FrameLayout tabsContainer;
         public final ViewPagerFixed.TabsView tabsView;
-        public final View dividerView;
         public final FrameLayout[] pageContainers;
         public final UniversalRecyclerView[] listViews;
         @Nullable private final StickerEmptyView[] emptyViews;
@@ -1284,7 +1304,6 @@ public final class EveAdminUiChrome {
                 @NonNull ViewPagerFixed viewPager,
                 @NonNull FrameLayout tabsContainer,
                 @NonNull ViewPagerFixed.TabsView tabsView,
-                @NonNull View dividerView,
                 @NonNull FrameLayout[] pageContainers,
                 @NonNull UniversalRecyclerView[] listViews,
                 @Nullable Theme.ResourcesProvider rp,
@@ -1297,7 +1316,6 @@ public final class EveAdminUiChrome {
             this.viewPager = viewPager;
             this.tabsContainer = tabsContainer;
             this.tabsView = tabsView;
-            this.dividerView = dividerView;
             this.pageContainers = pageContainers;
             this.listViews = listViews;
             this.emptyViews = new StickerEmptyView[listViews.length];
@@ -1406,7 +1424,7 @@ public final class EveAdminUiChrome {
             if (emptyView == null) {
                 emptyView = new StickerEmptyView(pageContainers[tabIndex].getContext(), null, stickerType, rp);
                 emptyView.setVisibility(View.GONE);
-                emptyView.setPadding(0, dp(12), 0, lastNavInsetPx);
+                emptyView.setPadding(0, dp(4), 0, lastNavInsetPx);
                 pageContainers[tabIndex].addView(
                         emptyView,
                         LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
@@ -1444,19 +1462,30 @@ public final class EveAdminUiChrome {
 
         public void applyTopMargin(int barBottomPx) {
             int safeTop = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
-            if (safeTop == lastBarBottomPx) {
-                return;
+            int pagerTop = computeTabbedPagerTopMarginPx(safeTop, true);
+            if (safeTop != lastBarBottomPx) {
+                lastBarBottomPx = safeTop;
+                applyFloatingTabbedBackdrop(chrome.actionBarFadeView, tabsContainer, pageBgColorKey, rp, safeTop, true);
+                if (tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
+                    if (lp.topMargin != safeTop) {
+                        lp.topMargin = safeTop;
+                        if (!tabsContainer.isInLayout()) {
+                            tabsContainer.setLayoutParams(lp);
+                        } else {
+                            tabsContainer.requestLayout();
+                        }
+                    }
+                }
             }
-            lastBarBottomPx = safeTop;
-            applyFloatingTabbedBackdrop(chrome.actionBarFadeView, tabsContainer, dividerView, pageBgColorKey, rp, safeTop, true);
-            if (tabsContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tabsContainer.getLayoutParams();
-                if (lp.topMargin != safeTop) {
-                    lp.topMargin = safeTop;
-                    if (!tabsContainer.isInLayout()) {
-                        tabsContainer.setLayoutParams(lp);
+            if (viewPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams pagerLp = (FrameLayout.LayoutParams) viewPager.getLayoutParams();
+                if (pagerLp.topMargin != pagerTop) {
+                    pagerLp.topMargin = pagerTop;
+                    if (!viewPager.isInLayout()) {
+                        viewPager.setLayoutParams(pagerLp);
                     } else {
-                        tabsContainer.requestLayout();
+                        viewPager.requestLayout();
                     }
                 }
             }
@@ -1487,7 +1516,7 @@ public final class EveAdminUiChrome {
         public void updateColors() {
             int pageBg = Theme.getColor(pageBgColorKey, rp);
             applyFloatingTabbedBackdrop(
-                    chrome.actionBarFadeView, tabsContainer, dividerView, pageBgColorKey, rp, lastBarBottomPx, true);
+                    chrome.actionBarFadeView, tabsContainer, pageBgColorKey, rp, lastBarBottomPx, true);
             configureTransparentTabSelector(tabsView);
             tabsView.updateColors();
             for (int i = 0; i < listViews.length; i++) {
@@ -1522,7 +1551,7 @@ public final class EveAdminUiChrome {
             @NonNull Utilities.Callback<Integer> onTabSelected) {
         final int count = labels.length;
         final int safeInitial = Math.max(0, Math.min(Math.max(0, count - 1), initialTab));
-        final int initialBarBottom = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
+        final int initialBarBottom = resolveTabbedActionBarBottomPx(simpleActionBar, chrome.topInset);
         final int initialTopPadding = computeTabbedListTopPaddingPx(initialBarBottom, true);
 
         // Smooth translucent/fade header backdrop behind floating ActionBar + TabsView
@@ -1653,11 +1682,8 @@ public final class EveAdminUiChrome {
         configureTransparentTabSelector(tabsView);
         tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        View dividerView = new View(context);
-        tabsContainer.addView(dividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.BOTTOM));
-
         applyFloatingTabbedBackdrop(
-                chrome.actionBarFadeView, tabsContainer, dividerView, pageBgColorKey, rp, initialBarBottom, true);
+                chrome.actionBarFadeView, tabsContainer, pageBgColorKey, rp, initialBarBottom, true);
 
         int fadeIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
         if (fadeIdx < 0) {
@@ -1669,6 +1695,7 @@ public final class EveAdminUiChrome {
 
         FrameLayout.LayoutParams pagerLp = LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
+        pagerLp.topMargin = computeTabbedPagerTopMarginPx(initialBarBottom, true);
         chrome.rootView.addView(viewPager, fadeIdx, pagerLp);
 
         int tabsInsertIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView) + 1;
@@ -1681,7 +1708,7 @@ public final class EveAdminUiChrome {
         chrome.rootView.addView(tabsContainer, tabsInsertIdx, tabsLp);
 
         PagerTabs pagerTabs = new PagerTabs(
-                chrome, viewPager, tabsContainer, tabsView, dividerView,
+                chrome, viewPager, tabsContainer, tabsView,
                 pageContainers, listViews, rp, pageBgColorKey, labels,
                 safeInitial, initialBarBottom, onTabSelected);
         holder[0] = pagerTabs;
@@ -1693,7 +1720,7 @@ public final class EveAdminUiChrome {
         if (simpleActionBar != null) {
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 if (bottom > 0) {
-                    pagerTabs.applyTopMargin(bottom);
+                    pagerTabs.applyTopMargin(resolveTabbedActionBarBottomPx(simpleActionBar, chrome.topInset));
                 }
             });
         }
@@ -1704,6 +1731,7 @@ public final class EveAdminUiChrome {
                 navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
             }
             if (navInsets != null) {
+                pagerTabs.applyTopMargin(resolveTabbedActionBarBottomPx(simpleActionBar, Math.max(0, navInsets.top)));
                 pagerTabs.applyBottomInset(Math.max(0, navInsets.bottom));
             }
         });
