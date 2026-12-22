@@ -16,6 +16,7 @@ import {
   enforceQuotaOrThrow,
   executeGeminiWithFailover,
   extractCandidatePdfUrlsFromHtml,
+  extractCandidateSubPageUrlsFromHtml,
   extractGeminiText,
   extractGroundingUrls,
   fetchOfficialUrlSafe,
@@ -34,6 +35,7 @@ import {
   resolveModelName,
   sanitizeDisplayUrl,
   sha256Hex,
+  upgradeAllowlistedHttpToHttps,
   validateOfficialUrl,
   validatePdfBase64,
   writeGenericCacheEntry,
@@ -1686,7 +1688,7 @@ async function tryDiscoverPdfFromHtml(
   timeoutMs: number
 ) {
   if (htmlDoc.kind !== "html" || !htmlDoc.rawHtml) return null;
-  const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 3);
+  const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 5);
   for (const pdfUrl of pdfLinks) {
     try {
       const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, timeoutMs);
@@ -1694,6 +1696,33 @@ async function tryDiscoverPdfFromHtml(
       const validated = await validatePdfBase64(candidate.pdfBase64);
       if (validated.bytes.byteLength > MAX_PDF_BYTES) continue;
       return candidate;
+    } catch {
+      continue;
+    }
+  }
+  const subPages = extractCandidateSubPageUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 2);
+  for (const subUrl of subPages) {
+    try {
+      const subDoc = await fetchOfficialUrlSafe(subUrl, fetchImpl, timeoutMs);
+      if (subDoc.kind === "pdf" && subDoc.pdfBase64) {
+        const validated = await validatePdfBase64(subDoc.pdfBase64);
+        if (validated.bytes.byteLength <= MAX_PDF_BYTES) return subDoc;
+        continue;
+      }
+      if (subDoc.kind === "html" && subDoc.rawHtml) {
+        const nestedPdfs = extractCandidatePdfUrlsFromHtml(subDoc.rawHtml, subDoc.finalUrl, hintKeywords).slice(0, 3);
+        for (const pdfUrl of nestedPdfs) {
+          try {
+            const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, timeoutMs);
+            if (candidate.kind !== "pdf" || !candidate.pdfBase64) continue;
+            const validated = await validatePdfBase64(candidate.pdfBase64);
+            if (validated.bytes.byteLength > MAX_PDF_BYTES) continue;
+            return candidate;
+          } catch {
+            continue;
+          }
+        }
+      }
     } catch {
       continue;
     }
@@ -1783,7 +1812,9 @@ export async function stageOfficialSyllabusPdf(
       if (validated.bytes.byteLength > MAX_PDF_BYTES) {
         return { staged: false, reason: "Official syllabus PDF exceeds the 5 MB limit." };
       }
-      const officialUrl = sanitizeDisplayUrl(parsed.data.officialSyllabusUrl || parsed.data.officialWebsiteUrl);
+      const officialUrl = sanitizeDisplayUrl(
+        upgradeAllowlistedHttpToHttps(parsed.data.officialSyllabusUrl || parsed.data.officialWebsiteUrl)
+      );
       const safeOfficialUrl = officialUrl && isAllowlistedOfficialUrl(officialUrl) ? officialUrl : "";
       return await finalizeStagedPdf(validated.bytes, validated.sha256, safeOfficialUrl);
     } catch (err: any) {
@@ -1797,7 +1828,7 @@ export async function stageOfficialSyllabusPdf(
   const rawCandidates = Array.from(
     new Set(
       [parsed.data.officialSyllabusUrl, ...(parsed.data.sourceUrls || []), parsed.data.officialWebsiteUrl]
-        .map((u) => sanitizeDisplayUrl(u))
+        .map((u) => sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(u)))
         .filter((u) => u && isAllowlistedOfficialUrl(u))
     )
   );

@@ -329,6 +329,21 @@ export function isAllowlistedOfficialUrl(rawUrl: string): boolean {
   }
 }
 
+export function upgradeAllowlistedHttpToHttps(rawUrl: string): string {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" && isAllowlistedOfficialHost(parsed.hostname)) {
+      parsed.protocol = "https:";
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
 export function sanitizeDisplayUrl(rawUrl: string): string {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return "";
@@ -502,10 +517,40 @@ function decodeBasicHtmlEntities(input: string): string {
     .replace(/&nbsp;/gi, " ");
 }
 
+const SUBPAGE_KEYWORD_RE = /\b(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|recruitment|notification|advt|advertisement|constable|vacancy|vacancies|download|downloads|circular|press[\s_-]*note|exam)\b/i;
+
+function resolveAllowlistedCandidateUrl(rawHref: string, parsedBase: URL): URL | null {
+  const cleaned = decodeBasicHtmlEntities(rawHref).replace(/ /g, "%20").trim();
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+  if (
+    lower.startsWith("#") ||
+    lower.startsWith("javascript:") ||
+    lower.startsWith("mailto:") ||
+    lower.startsWith("tel:") ||
+    lower.startsWith("data:")
+  ) {
+    return null;
+  }
+  let resolved: URL;
+  try {
+    resolved = new URL(cleaned, parsedBase);
+  } catch {
+    return null;
+  }
+  if (resolved.protocol !== "https:" && resolved.protocol !== "http:") return null;
+  if (resolved.protocol === "http:" && isAllowlistedOfficialHost(resolved.hostname)) {
+    resolved.protocol = "https:";
+  }
+  resolved.hash = "";
+  if (!isAllowlistedOfficialUrl(resolved.toString())) return null;
+  return resolved;
+}
+
 /**
  * Extracts and ranks candidate PDF links from an official HTML page.
- * Strictly resolves relative links against baseUrl and enforces isAllowlistedOfficialUrl()
- * so callers can safely fetch candidates via fetchOfficialUrlSafe().
+ * Scans anchors, data-href/data-url/data-file attributes, iframe/embed/object tags, and inline PDF refs.
+ * Strictly resolves relative links against baseUrl, upgrades allowlisted HTTP->HTTPS, and enforces isAllowlistedOfficialUrl().
  */
 export function extractCandidatePdfUrlsFromHtml(
   rawHtml: string,
@@ -525,54 +570,31 @@ export function extractCandidatePdfUrlsFromHtml(
     .filter((tok) => tok.length >= 3 && !["pdf", "official", "syllabus", "exam", "the", "and", "for"].includes(tok));
   const uniqueHints = Array.from(new Set(normHints));
 
-  const anchorRe = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>([\s\S]*?)<\/a>/gi;
   const bestScores = new Map<string, number>();
-
-  let match: RegExpExecArray | null;
-  while ((match = anchorRe.exec(rawHtml)) !== null) {
-    const rawHref = decodeBasicHtmlEntities((match[1] ?? match[2] ?? match[3] ?? "").trim());
-    if (!rawHref) continue;
-    const lowerHref = rawHref.toLowerCase();
-    if (
-      lowerHref.startsWith("#") ||
-      lowerHref.startsWith("javascript:") ||
-      lowerHref.startsWith("mailto:") ||
-      lowerHref.startsWith("tel:") ||
-      lowerHref.startsWith("data:")
-    ) {
-      continue;
-    }
-
-    let resolved: URL;
-    try {
-      resolved = new URL(rawHref, parsedBase);
-    } catch {
-      continue;
-    }
-    if (resolved.protocol !== "https:" && resolved.protocol !== "http:") continue;
-    resolved.hash = "";
+  const considerCandidate = (rawHref: string, labelText: string) => {
+    const resolved = resolveAllowlistedCandidateUrl(rawHref, parsedBase);
+    if (!resolved) return;
+    if (IGNORED_LINK_EXT_RE.test(resolved.pathname + resolved.search)) return;
     const candidateUrl = resolved.toString();
-    if (!isAllowlistedOfficialUrl(candidateUrl)) continue;
-    if (IGNORED_LINK_EXT_RE.test(resolved.pathname + resolved.search)) continue;
 
-    const anchorText = decodeBasicHtmlEntities(String(match[4] || "").replace(/<[^>]+>/g, " "))
+    const cleanText = decodeBasicHtmlEntities(labelText.replace(/<[^>]+>/g, " "))
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
     const hrefLower = candidateUrl.toLowerCase();
-    const combined = `${hrefLower} ${anchorText}`;
+    const combined = `${hrefLower} ${cleanText}`;
 
     const isDirectPdf =
       /\.pdf(\?|$)/i.test(resolved.pathname) ||
       /\.pdf(\b|&|$)/i.test(resolved.search) ||
-      /[?&](file|doc|document|download)=[^&]*\.pdf/i.test(resolved.search);
+      /[?&](file|doc|document|download|pdf)=[^&]*\.pdf/i.test(resolved.search);
     const hasPdfSignalInText =
-      /\bpdf\b/.test(anchorText) && (SYLLABUS_KEYWORD_RE.test(combined) || /\bdownload\b/.test(combined));
-    if (!isDirectPdf && !hasPdfSignalInText) continue;
+      /\bpdf\b/.test(cleanText) && (SYLLABUS_KEYWORD_RE.test(combined) || /\bdownload\b/.test(combined));
+    if (!isDirectPdf && !hasPdfSignalInText) return;
 
     let score = isDirectPdf ? 100 : 40;
     if (SYLLABUS_KEYWORD_RE.test(hrefLower)) score += 60;
-    if (SYLLABUS_KEYWORD_RE.test(anchorText)) score += 50;
+    if (SYLLABUS_KEYWORD_RE.test(cleanText)) score += 50;
     if (/\b(download|document|notification|advt|advertisement|scheme)\b/.test(combined)) score += 15;
     if (resolved.hostname.toLowerCase() === parsedBase.hostname.toLowerCase()) score += 10;
     if (NEGATIVE_LINK_RE.test(combined) && !SYLLABUS_KEYWORD_RE.test(combined)) score -= 45;
@@ -581,7 +603,93 @@ export function extractCandidatePdfUrlsFromHtml(
       if (combined.includes(tok)) score += 25;
     }
 
-    if (score < 50) continue;
+    if (score < 50) return;
+    const prev = bestScores.get(candidateUrl);
+    if (prev === undefined || score > prev) {
+      bestScores.set(candidateUrl, score);
+    }
+  };
+
+  let match: RegExpExecArray | null;
+  const anchorRe = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>([\s\S]*?)<\/a>/gi;
+  while ((match = anchorRe.exec(rawHtml)) !== null) {
+    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", String(match[4] || ""));
+  }
+
+  const attrRe = /\b(?:data-href|data-url|data-file|data-pdf)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  while ((match = attrRe.exec(rawHtml)) !== null) {
+    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", "download pdf");
+  }
+
+  const embedRe = /<(?:iframe|embed|object)\b[^>]*\b(?:src|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi;
+  while ((match = embedRe.exec(rawHtml)) !== null) {
+    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", "embedded pdf");
+  }
+
+  const inlinePdfRe = /["'(]((?:https?:\/\/[^"'()\s<>]+|\/[^"'()\s<>]+|[A-Za-z0-9._/-]+)\.pdf(?:\?[^"'()\s<>]*)?)["')]/gi;
+  while ((match = inlinePdfRe.exec(rawHtml)) !== null) {
+    considerCandidate(match[1] || "", "inline pdf");
+  }
+
+  return Array.from(bestScores.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
+    .slice(0, 8)
+    .map(([url]) => url);
+}
+
+/**
+ * Extracts ranked 1-hop same-host HTML sub-page URLs (syllabus, recruitment, notification, downloads)
+ * from an official portal page so callers can follow one level to locate the official syllabus PDF.
+ */
+export function extractCandidateSubPageUrlsFromHtml(
+  rawHtml: string,
+  baseUrl: string,
+  hintKeywords: string[] = []
+): string[] {
+  if (!rawHtml || !baseUrl) return [];
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(baseUrl);
+  } catch {
+    return [];
+  }
+  const baseHost = parsedBase.hostname.toLowerCase();
+  const normBaseStr = parsedBase.toString().replace(/#.*$/, "");
+
+  const normHints = hintKeywords
+    .flatMap((h) => String(h || "").toLowerCase().split(/[^a-z0-9]+/))
+    .filter((tok) => tok.length >= 3 && !["pdf", "official", "syllabus", "exam", "the", "and", "for"].includes(tok));
+  const uniqueHints = Array.from(new Set(normHints));
+
+  const anchorRe = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>([\s\S]*?)<\/a>/gi;
+  const bestScores = new Map<string, number>();
+
+  let match: RegExpExecArray | null;
+  while ((match = anchorRe.exec(rawHtml)) !== null) {
+    const resolved = resolveAllowlistedCandidateUrl(match[1] ?? match[2] ?? match[3] ?? "", parsedBase);
+    if (!resolved) continue;
+    if (resolved.hostname.toLowerCase() !== baseHost) continue;
+    const candidateUrl = resolved.toString();
+    if (candidateUrl === normBaseStr || isBareHomepageUrl(candidateUrl)) continue;
+    if (isDirectPdfUrl(candidateUrl) || IGNORED_LINK_EXT_RE.test(resolved.pathname + resolved.search)) continue;
+
+    const anchorText = decodeBasicHtmlEntities(String(match[4] || "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    const combined = `${candidateUrl.toLowerCase()} ${anchorText}`;
+    if (NEGATIVE_LINK_RE.test(combined) && !SYLLABUS_KEYWORD_RE.test(combined)) continue;
+    if (!SUBPAGE_KEYWORD_RE.test(combined)) continue;
+
+    let score = 10;
+    if (SYLLABUS_KEYWORD_RE.test(candidateUrl.toLowerCase())) score += 50;
+    if (SYLLABUS_KEYWORD_RE.test(anchorText)) score += 45;
+    if (/\b(recruitment|notification|advt|advertisement|vacancy|vacancies)\b/.test(combined)) score += 30;
+    if (/\b(download|downloads|circular)\b/.test(combined)) score += 15;
+    for (const tok of uniqueHints) {
+      if (combined.includes(tok)) score += 20;
+    }
+
     const prev = bestScores.get(candidateUrl);
     if (prev === undefined || score > prev) {
       bestScores.set(candidateUrl, score);
@@ -590,7 +698,7 @@ export function extractCandidatePdfUrlsFromHtml(
 
   return Array.from(bestScores.entries())
     .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
-    .slice(0, 5)
+    .slice(0, 4)
     .map(([url]) => url);
 }
 
@@ -606,6 +714,12 @@ export async function fetchOfficialUrlSafe(
   try {
     let response: Response | null = null;
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      let referer = "";
+      try {
+        referer = new URL(currentUrl).origin + "/";
+      } catch {
+        referer = "";
+      }
       try {
         response = await fetchImpl(currentUrl, {
           method: "GET",
@@ -614,6 +728,8 @@ export async function fetchOfficialUrlSafe(
           headers: {
             Accept: "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
+            "Upgrade-Insecure-Requests": "1",
+            ...(referer ? { Referer: referer } : {}),
             "User-Agent":
               "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
           },
@@ -635,7 +751,7 @@ export async function fetchOfficialUrlSafe(
         }
         let nextRaw: string;
         try {
-          nextRaw = new URL(location, currentUrl).toString();
+          nextRaw = upgradeAllowlistedHttpToHttps(new URL(location, currentUrl).toString());
         } catch {
           throw new CopilotError(400, "INVALID_OFFICIAL_URL", "Official URL redirected to a malformed address.");
         }
@@ -1836,12 +1952,13 @@ async function runGeminiDeepPdfSearchWithGrounding(
     const out: string[] = [];
     let outline = "";
     const pushIfClean = (raw: unknown) => {
-      const s = sanitizeDisplayUrl(typeof raw === "string" ? raw : "");
+      const cleaned = typeof raw === "string" ? raw.replace(/[),.;]+$/, "").trim() : "";
+      const s = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(cleaned));
       if (s && isAllowlistedOfficialUrl(s) && !out.includes(s)) out.push(s);
     };
     const groundedAllowlisted: string[] = [];
     for (const gu of groundingUrls) {
-      const s = sanitizeDisplayUrl(gu);
+      const s = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(gu));
       if (s && isAllowlistedOfficialUrl(s)) {
         if (!groundedAllowlisted.includes(s)) groundedAllowlisted.push(s);
         pushIfClean(s);
@@ -1917,6 +2034,23 @@ async function runGeminiDeepPdfSearchWithGrounding(
       );
       if (step1.ok) {
         return extractDeepUrls(extractGeminiText(step1.data), extractGroundingUrls(step1.data));
+      }
+    }
+    // Fallback for Free Tier keys where google_search grounding is unavailable/cooling down:
+    // still ask for the direct allowlisted official .pdf URL so live fetch / Android India-IP fallback can verify & attach it.
+    if (first.status === 429 || isGroundingUnavailableResponse(first.status, first.bodyText)) {
+      const nonGroundedDeep = await executeGeminiWithFailover({
+        env,
+        fetchImpl,
+        nowMs,
+        errorLabel: "Gemini deep PDF search fallback",
+        payload: {
+          contents: [{ role: "user", parts: [{ text: deepSchemaPrompt }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
+        },
+      });
+      if (nonGroundedDeep.ok) {
+        return extractDeepUrls(extractGeminiText(nonGroundedDeep.data), []);
       }
     }
   } catch {
@@ -2460,7 +2594,7 @@ export async function runAdminExamLookup(
           ...baseResult.sourceUrls.filter((u) => u.toLowerCase().includes(".pdf")),
           baseResult.officialWebsiteUrl,
           ...baseResult.sourceUrls,
-        ];
+        ].map((u) => upgradeAllowlistedHttpToHttps(u));
         const live = await verifyCandidateOfficialUrlsLive(
           allCandidates,
           fetchImpl,
@@ -2476,37 +2610,72 @@ export async function runAdminExamLookup(
             verificationWarning: "",
             sourceUrls: mergedSources,
             officialWebsiteUrl:
-              baseResult.officialWebsiteUrl && isAllowlistedOfficialUrl(baseResult.officialWebsiteUrl)
-                ? baseResult.officialWebsiteUrl
+              baseResult.officialWebsiteUrl && isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl))
+                ? upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl)
                 : live.verifiedUrls[0],
             officialSyllabusUrl:
               live.discoveredPdfUrl ||
-              (baseResult.officialSyllabusUrl && isAllowlistedOfficialUrl(baseResult.officialSyllabusUrl)
-                ? baseResult.officialSyllabusUrl
+              (baseResult.officialSyllabusUrl && isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(baseResult.officialSyllabusUrl))
+                ? upgradeAllowlistedHttpToHttps(baseResult.officialSyllabusUrl)
                 : live.verifiedUrls[0] || ""),
           };
         } else if (live.hadTimeoutOrError) {
-          baseResult = {
-            ...baseResult,
-            workerFetchTimedOut: true,
-          };
+          const upgradedSyl = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(baseResult.officialSyllabusUrl));
+          const upgradedWeb = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl));
+          const hasDeepOfficialSyllabusUrl = Boolean(
+            upgradedSyl && isAllowlistedOfficialUrl(upgradedSyl) && !isBareHomepageUrl(upgradedSyl)
+          );
+          if (hasDeepOfficialSyllabusUrl) {
+            const mergedAllowlisted = Array.from(
+              new Set([
+                upgradedSyl,
+                ...(upgradedWeb && isAllowlistedOfficialUrl(upgradedWeb) ? [upgradedWeb] : []),
+                ...baseResult.sourceUrls.filter((u) => isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(u))),
+                ...baseResult.sourceUrls,
+              ])
+            ).slice(0, 10);
+            baseResult = {
+              ...baseResult,
+              verificationStatus: "verified",
+              verifiedByLiveFetch: false,
+              workerFetchTimedOut: true,
+              verificationWarning:
+                "Official domain verified (.gov.in / board allowlist), but live server fetch timed out or was blocked (possible geo-block). Verify or attach the syllabus PDF from device if needed.",
+              sourceUrls: mergedAllowlisted,
+              officialWebsiteUrl:
+                upgradedWeb && isAllowlistedOfficialUrl(upgradedWeb) ? upgradedWeb : upgradedSyl,
+              officialSyllabusUrl: upgradedSyl,
+            };
+          } else {
+            baseResult = {
+              ...baseResult,
+              workerFetchTimedOut: true,
+            };
+          }
         }
       }
-      // R5 D2: When lookup returns only a bare homepage ("/") with zero direct .pdf links,
-      // trigger a targeted 2nd Gemini grounded search for deep official .pdf links.
+      // R5 D2 / PACK-17 R1: When lookup lacks a direct .pdf and either returns only a bare homepage ("/"),
+      // hit a Worker 403/timeout, or is still unverified, trigger a targeted 2nd Gemini grounded search for deep official .pdf links.
       const currentUrls = [
         baseResult.officialSyllabusUrl,
         baseResult.officialWebsiteUrl,
         ...(baseResult.sourceUrls || []),
       ]
-        .map((u) => sanitizeDisplayUrl(u))
+        .map((u) => sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(u)))
         .filter(Boolean);
       const hasDirectPdf = currentUrls.some((u) => isDirectPdfUrl(u));
       const hasDeepOfficialPath = currentUrls.some(
         (u) => isAllowlistedOfficialUrl(u) && !isBareHomepageUrl(u)
       );
       const hasBareHomepage = currentUrls.some((u) => isBareHomepageUrl(u));
-      if (!hasDirectPdf && !hasDeepOfficialPath && hasBareHomepage) {
+      const hasAnyOfficialCandidateUrl = currentUrls.some((u) => isAllowlistedOfficialUrl(u));
+      if (
+        !hasDirectPdf &&
+        hasAnyOfficialCandidateUrl &&
+        ((!hasDeepOfficialPath && hasBareHomepage) ||
+          baseResult.workerFetchTimedOut ||
+          baseResult.verificationStatus !== "verified")
+      ) {
         const deep = await runGeminiDeepPdfSearchWithGrounding(
           env,
           nowMs,
@@ -2541,9 +2710,13 @@ export async function runAdminExamLookup(
             liveDeep.verifiedUrls.find((u) => !isBareHomepageUrl(u)) ||
             deep.groundedUrls.find((u) => !isBareHomepageUrl(u)) ||
             "";
+          const hasAllowlistedDeepPdf = deepCandidates.some(
+            (u) => isAllowlistedOfficialUrl(u) && isDirectPdfUrl(u)
+          );
           const upgradedVerified =
             liveDeep.verifiedUrls.length > 0 ||
             deep.groundedUrls.length > 0 ||
+            hasAllowlistedDeepPdf ||
             baseResult.verificationStatus === "verified";
           const liveFetchSucceeded = Boolean(baseResult.verifiedByLiveFetch || liveDeep.verifiedUrls.length > 0);
           const timedOutOrBlocked =

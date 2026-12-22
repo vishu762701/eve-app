@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.ts";
 import {
+  extractCandidatePdfUrlsFromHtml,
+  extractCandidateSubPageUrlsFromHtml,
   fetchOfficialUrlSafe,
   isAllowlistedOfficialHost,
   isBareHomepageUrl,
@@ -14,6 +16,7 @@ import {
   MAX_PDF_BYTES,
   resetGeminiFailoverStateForTests,
 } from "../src/services/adminAiCopilot.ts";
+import { stageOfficialSyllabusPdf } from "../src/services/adminSyllabusCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
@@ -937,3 +940,217 @@ test("Pack 16 R2: Rajasthan Police Constable geo-blocked/403 portal keeps ground
   assert.equal(jUng.data.workerFetchTimedOut, true);
   assert.equal(isCacheableLookupResult({ officialName: "Test", verificationStatus: "verified", officialSyllabusUrl: "https://evil.example.com/s.pdf", syllabusOutline: "Unit 1" }), false);
 });
+
+test("examLookup_deepGovInHtmlPathWithWorker403_returnsVerifiedAndTriggersDeepPdfSearch", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_771_100_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
+
+  const deepPrompts = [];
+  const h = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          const promptText = String(body?.contents?.[0]?.parts?.[0]?.text || "");
+          deepPrompts.push(promptText);
+          if (Array.isArray(body.tools) && body.tools.length > 0 && !promptText.includes("official syllabus pdf")) {
+            return new Response("Search grounding is not supported on this key", { status: 403 });
+          }
+          if (promptText.includes("official syllabus pdf")) {
+            return geminiJsonResponse(
+              {
+                officialSyllabusUrl: "http://police.rajasthan.gov.in/raj/police/constable_syllabus_2026.pdf",
+                sourceUrls: ["http://police.rajasthan.gov.in/raj/police/constable_syllabus_2026.pdf"],
+                topicsSummary: "Unit 1: Reasoning\nUnit 2: Rajasthan GK",
+              },
+              []
+            );
+          }
+          return geminiJsonResponse({
+            officialName: "Rajasthan Police Constable",
+            conductingBoard: "Rajasthan Police Recruitment and Promotion Board",
+            category: "Police & Defence",
+            questionCount: 150,
+            totalMarks: 150,
+            timeLimitMinutes: 120,
+            marksPerQuestion: "1",
+            negativeMarkFraction: "1/4",
+            sections: [{ name: "Reasoning & Computer", questionCount: 60, marks: 60, timeMinutes: null }],
+            officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+            officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police/constable-syllabus",
+            sourceUrls: ["https://police.rajasthan.gov.in/raj/police/constable-syllabus"],
+          });
+        }
+        return new Response("Forbidden - geo-blocked", { status: 403 });
+      },
+    }
+  );
+
+  const res = await h.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Rajasthan Police Constable" }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.data.verificationStatus, "verified");
+  assert.equal(json.data.workerFetchTimedOut, true);
+  assert.ok(deepPrompts.some((p) => p.includes("site:police.rajasthan.gov.in filetype:pdf")));
+  assert.equal(json.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/raj/police/constable_syllabus_2026.pdf");
+});
+
+test("syllabusDiscovery_govInHtmlAttrsIframeAndSubPage_extractsAndStagesPdf", async () => {
+  const html = `
+    <html><body>
+      <a href="/raj/police/recruitment-syllabus">Constable Recruitment Syllabus</a>
+      <button data-href="http://police.rajasthan.gov.in/uploads/constable syllabus.pdf">Download</button>
+      <iframe src="/embed/viewer.pdf?doc=syllabus"></iframe>
+      <a href="https://evil.example.com/syllabus.pdf">Fake</a>
+      <a href="/tender/tender_notice.pdf">Tender</a>
+    </body></html>
+  `;
+  const pdfLinks = extractCandidatePdfUrlsFromHtml(
+    html,
+    "https://police.rajasthan.gov.in/raj/police/home",
+    ["Rajasthan Police Constable"]
+  );
+  assert.ok(pdfLinks.includes("https://police.rajasthan.gov.in/uploads/constable%20syllabus.pdf"));
+  assert.ok(pdfLinks.includes("https://police.rajasthan.gov.in/embed/viewer.pdf?doc=syllabus"));
+  assert.equal(pdfLinks.some((u) => u.includes("evil.example.com")), false);
+
+  const subPages = extractCandidateSubPageUrlsFromHtml(
+    html,
+    "https://police.rajasthan.gov.in/raj/police/home",
+    ["Rajasthan Police Constable"]
+  );
+  assert.deepEqual(subPages, ["https://police.rajasthan.gov.in/raj/police/recruitment-syllabus"]);
+
+  // Verify 1-hop sub-page HTML->PDF extraction and safe HTTP->HTTPS redirect upgrade in stageOfficialSyllabusPdf
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_771_150_000_000;
+  seedAdmins(sqlite, now);
+  const env = {
+    DB: d1,
+    OWNER_EMAILS: OWNER_EMAIL,
+    TELEGRAM_BOT_TOKEN: "123:TOK",
+    TELEGRAM_MEDIA_CHANNEL_ID: "-1001",
+  };
+  const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("api.telegram.org") && String(url).includes("/sendDocument")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 888, document: { file_id: "TG_PACK17_888" } } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return origFetch(url);
+  };
+  let staged;
+  try {
+    staged = await stageOfficialSyllabusPdf(
+      env,
+      { uid: "u1", email: OWNER_EMAIL, isAdmin: true },
+      {
+        officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police/home",
+        officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+        examName: "Rajasthan Police Constable",
+      },
+      {
+        now: () => now,
+        fetchImpl: async (url) => {
+          const s = String(url);
+          if (s === "https://police.rajasthan.gov.in/raj/police/home") {
+            return new Response(
+              `<html><body><a href="/raj/police/constable-recruitment">Constable Recruitment</a></body></html>`,
+              { status: 200, headers: { "Content-Type": "text/html" } }
+            );
+          }
+          if (s === "https://police.rajasthan.gov.in/raj/police/constable-recruitment") {
+            return new Response(null, {
+              status: 302,
+              headers: { Location: "http://police.rajasthan.gov.in/raj/police/recruitment-details" },
+            });
+          }
+          if (s === "https://police.rajasthan.gov.in/raj/police/recruitment-details") {
+            return new Response(
+              `<html><body><button data-url="/uploads/raj_constable_syllabus.pdf">Syllabus</button></body></html>`,
+              { status: 200, headers: { "Content-Type": "text/html" } }
+            );
+          }
+          if (s === "https://police.rajasthan.gov.in/uploads/raj_constable_syllabus.pdf") {
+            return new Response(pdfBytes, {
+              status: 200,
+              headers: { "Content-Type": "application/pdf" },
+            });
+          }
+          return new Response("Not found", { status: 404 });
+        },
+      }
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.equal(staged.staged, true);
+  assert.equal(staged.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/raj_constable_syllabus.pdf");
+  assert.ok(String(staged.syllabusUrl || "").includes("/api/admin/ai/syllabus-stage/preview?k="));
+});
+
+test("examLookup_nonOfficialDomainWithWorker403_staysUnverified", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_771_200_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
+
+  const h = createHarness(
+    d1,
+    actor,
+    {},
+    {
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          if (Array.isArray(body.tools) && body.tools.length > 0) {
+            return new Response("Search grounding is not supported on this key", { status: 403 });
+          }
+          return geminiJsonResponse({
+            officialName: "Unofficial Coaching Mock Exam",
+            conductingBoard: "Private Coaching",
+            category: "General",
+            questionCount: 100,
+            totalMarks: 100,
+            timeLimitMinutes: 60,
+            marksPerQuestion: "1",
+            negativeMarkFraction: "0",
+            officialWebsiteUrl: "https://unofficial-coaching.example.com/",
+            officialSyllabusUrl: "https://unofficial-coaching.example.com/syllabus/constable.pdf",
+            sourceUrls: ["https://unofficial-coaching.example.com/syllabus/constable.pdf"],
+          });
+        }
+        return new Response("Forbidden", { status: 403 });
+      },
+    }
+  );
+
+  const res = await h.req("/api/admin/ai/exam-lookup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "search", query: "Unofficial Coaching Mock Exam" }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.data.verificationStatus, "unverified");
+  assert.equal(isCacheableLookupResult(json.data), false);
+});
+
