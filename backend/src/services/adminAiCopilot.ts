@@ -9,6 +9,7 @@ import { z } from "zod";
 import { AuthUser, Env } from "../types";
 import { recordAdminAction } from "../util/auditLog";
 import { formatRationalLabel, parseRationalInput, reduceRational } from "../util/examScoring";
+import { checkPreAiDenyList, isPrioritizedOfficialSyllabusUrl } from "./officialDocGate";
 
 export const PROMPT_VERSION = "pack14-v1";
 export const SUGGEST_PROMPT_VERSION = "pack10a-suggest-v1";
@@ -622,7 +623,7 @@ function decodeBasicHtmlEntities(input: string): string {
     .replace(/&nbsp;/gi, " ");
 }
 
-export const SUBPAGE_KEYWORD_RE = /(?:^|[^a-z0-9\u0900-\u097f])(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|recruitment|notification|advt|advertisement|vigyapti|standing[\s_-]*order|pathyakram|पाठ्यक्रम|विज्ञप्ति|constable|vacancy|vacancies|download|downloads|circular|press[\s_-]*note|exam)(?:$|[^a-z0-9\u0900-\u097f])/i;
+export const SUBPAGE_KEYWORD_RE = /(?:^|[^a-z0-9\u0900-\u097f])(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|recruitment|notification|advt|advertisement|vigyapti|standing[\s_-]*order|pathyakram|पाठ्यक्रम|विज्ञप्ति|constable|vacancy|vacancies|download|downloads|circular|exam)(?:$|[^a-z0-9\u0900-\u097f])/i;
 
 function resolveAllowlistedCandidateUrl(rawHref: string, parsedBase: URL): URL | null {
   const cleaned = decodeBasicHtmlEntities(rawHref).replace(/ /g, "%20").trim();
@@ -655,7 +656,9 @@ function resolveAllowlistedCandidateUrl(rawHref: string, parsedBase: URL): URL |
 /**
  * Extracts and ranks candidate PDF links from an official HTML page.
  * Scans anchors, data-href/data-url/data-file attributes, iframe/embed/object tags, and inline PDF refs.
- * Strictly resolves relative links against baseUrl, upgrades allowlisted HTTP->HTTPS, and enforces isAllowlistedOfficialUrl().
+ * Strictly resolves relative links against baseUrl, upgrades allowlisted HTTP->HTTPS,
+ * denies press notes / interviews / admit cards / results / answer keys / cutoffs,
+ * and requires a positive syllabus/notification/scheme/vigyapti signal in URL path or link text.
  */
 export function extractCandidatePdfUrlsFromHtml(
   rawHtml: string,
@@ -686,8 +689,8 @@ export function extractCandidatePdfUrlsFromHtml(
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
-    const hrefLower = candidateUrl.toLowerCase();
-    const combined = `${hrefLower} ${cleanText}`;
+    const hrefLower = (resolved.pathname + resolved.search).toLowerCase();
+    const combined = `${candidateUrl.toLowerCase()} ${cleanText}`;
 
     const isDirectPdf =
       /\.pdf(\?|$)/i.test(resolved.pathname) ||
@@ -697,12 +700,22 @@ export function extractCandidatePdfUrlsFromHtml(
       /\bpdf\b/.test(cleanText) && (SYLLABUS_KEYWORD_RE.test(combined) || /\bdownload\b/.test(combined));
     if (!isDirectPdf && !hasPdfSignalInText) return;
 
-    let score = isDirectPdf ? 100 : 40;
-    if (SYLLABUS_KEYWORD_RE.test(hrefLower)) score += 60;
-    if (SYLLABUS_KEYWORD_RE.test(cleanText)) score += 50;
+    // Cheap pre-AI deny check on URL path, filename, and anchor link text ONLY (never PDF body text)
+    if (checkPreAiDenyList({ url: candidateUrl, linkText: cleanText }).denied) return;
+
+    // Require an explicit positive syllabus/notification/scheme/vigyapti signal in URL path or link text
+    const isPrioritizedPath = isPrioritizedOfficialSyllabusUrl(candidateUrl);
+    const hasPositiveHrefSignal = SYLLABUS_KEYWORD_RE.test(hrefLower) || isPrioritizedPath;
+    const hasPositiveTextSignal = SYLLABUS_KEYWORD_RE.test(cleanText);
+    if (!hasPositiveHrefSignal && !hasPositiveTextSignal) return;
+
+    let score = isDirectPdf ? 30 : 20;
+    if (hasPositiveHrefSignal) score += 60;
+    if (hasPositiveTextSignal) score += 50;
+    if (isPrioritizedPath) score += 40;
     if (/\b(download|document|notification|advt|advertisement|scheme)\b/.test(combined)) score += 15;
     if (resolved.hostname.toLowerCase() === parsedBase.hostname.toLowerCase()) score += 10;
-    if (NEGATIVE_LINK_RE.test(combined) && !SYLLABUS_KEYWORD_RE.test(combined)) score -= 45;
+    if (NEGATIVE_LINK_RE.test(combined) && !hasPositiveHrefSignal && !hasPositiveTextSignal) score -= 45;
 
     for (const tok of uniqueHints) {
       if (combined.includes(tok)) score += 25;
@@ -723,17 +736,17 @@ export function extractCandidatePdfUrlsFromHtml(
 
   const attrRe = /\b(?:data-href|data-url|data-file|data-pdf)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
   while ((match = attrRe.exec(rawHtml)) !== null) {
-    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", "download pdf");
+    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", "");
   }
 
   const embedRe = /<(?:iframe|embed|object)\b[^>]*\b(?:src|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi;
   while ((match = embedRe.exec(rawHtml)) !== null) {
-    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", "embedded pdf");
+    considerCandidate(match[1] ?? match[2] ?? match[3] ?? "", "");
   }
 
   const inlinePdfRe = /["'(]((?:https?:\/\/[^"'()\s<>]+|\/[^"'()\s<>]+|[A-Za-z0-9._/-]+)\.pdf(?:\?[^"'()\s<>]*)?)["')]/gi;
   while ((match = inlinePdfRe.exec(rawHtml)) !== null) {
-    considerCandidate(match[1] || "", "inline pdf");
+    considerCandidate(match[1] || "", "");
   }
 
   return Array.from(bestScores.entries())
@@ -783,12 +796,14 @@ export function extractCandidateSubPageUrlsFromHtml(
       .trim()
       .toLowerCase();
     const combined = `${candidateUrl.toLowerCase()} ${anchorText}`;
+    if (checkPreAiDenyList({ url: candidateUrl, linkText: anchorText }).denied) continue;
     if (NEGATIVE_LINK_RE.test(combined) && !SYLLABUS_KEYWORD_RE.test(combined)) continue;
     if (!SUBPAGE_KEYWORD_RE.test(combined)) continue;
 
     let score = 10;
     if (SYLLABUS_KEYWORD_RE.test(candidateUrl.toLowerCase())) score += 50;
     if (SYLLABUS_KEYWORD_RE.test(anchorText)) score += 45;
+    if (isPrioritizedOfficialSyllabusUrl(candidateUrl)) score += 40;
     if (/\b(recruitment|notification|advt|advertisement|vacancy|vacancies)\b/.test(combined)) score += 30;
     if (/\b(download|downloads|circular)\b/.test(combined)) score += 15;
     for (const tok of uniqueHints) {

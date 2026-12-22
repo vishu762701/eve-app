@@ -667,6 +667,131 @@ async function deleteGeminiUploadedFile(
   }
 }
 
+// ---------- Cheap Pre-AI Deny-List (URL path, filename & link text ONLY) ----------
+
+const PRE_AI_DENY_RULES: ReadonlyArray<{ id: string; re: RegExp; reason: string }> = [
+  {
+    id: "press_note",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:press[\s_-]*notes?|प्रेस[\s_-]*नोट)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be a press note, not a syllabus.",
+  },
+  {
+    id: "interview",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:interviews?|साक्षात्कार)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be an interview schedule, not a syllabus.",
+  },
+  {
+    id: "admit_card",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:admit(?:[\s_-]*cards?)?|प्रवेश[\s_-]*पत्र)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be an admit card, not a syllabus.",
+  },
+  {
+    id: "result",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:results?|परिणाम)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be a result notice, not a syllabus.",
+  },
+  {
+    id: "answer_key",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:answer[\s_-]*keys?|उत्तर[\s_-]*कुंजी)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be an answer key, not a syllabus.",
+  },
+  {
+    id: "cut_off",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:cut[\s_-]*offs?)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be a cutoff notice, not a syllabus.",
+  },
+];
+
+export interface PreAiDenyResult {
+  denied: boolean;
+  reason?: string;
+  matchedRule?: string;
+}
+
+function safeDecodeUrlComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Cheap pre-AI deny check applied strictly to URL path, filename, and link text.
+ * NEVER run this against PDF body text (full recruitment notifications legitimately
+ * mention interviews, admit cards, and results).
+ */
+export function checkPreAiDenyList(input: {
+  url?: string;
+  fileName?: string;
+  linkText?: string;
+}): PreAiDenyResult {
+  const rawUrl = String(input.url || "").trim();
+  let urlPath = "";
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      urlPath = safeDecodeUrlComponent(parsed.pathname + (parsed.search ? ` ${parsed.search}` : ""));
+      if (host === "rpsc.rajasthan.gov.in" || host.endsWith(".rpsc.rajasthan.gov.in")) {
+        const lowerPath = urlPath.toLowerCase();
+        if (lowerPath.includes("/static/pressnotes/")) {
+          return {
+            denied: true,
+            matchedRule: "rpsc_press_notes_path",
+            reason: "This RPSC Press Notes link is not an official syllabus.",
+          };
+        }
+        if (lowerPath.includes("/static/result/")) {
+          return {
+            denied: true,
+            matchedRule: "rpsc_result_path",
+            reason: "This RPSC Result link is not an official syllabus.",
+          };
+        }
+      }
+    } catch {
+      urlPath = safeDecodeUrlComponent(rawUrl);
+    }
+  }
+
+  const haystacks = [
+    urlPath,
+    safeDecodeUrlComponent(String(input.fileName || "")),
+    String(input.linkText || ""),
+  ]
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const h of haystacks) {
+    for (const rule of PRE_AI_DENY_RULES) {
+      if (rule.re.test(h)) {
+        return { denied: true, matchedRule: rule.id, reason: rule.reason };
+      }
+    }
+  }
+  return { denied: false };
+}
+
+export function isPrioritizedOfficialSyllabusUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const pathLower = safeDecodeUrlComponent(parsed.pathname).toLowerCase();
+    if (
+      (host === "rpsc.rajasthan.gov.in" || host.endsWith(".rpsc.rajasthan.gov.in")) &&
+      pathLower.includes("/static/syllabus/")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Classifies raw PDF bytes BLIND via Gemini Files API (no base64 inflation,
  * no target exam name in prompt) and runs the deterministic gatekeeper.
@@ -684,6 +809,17 @@ export async function runOfficialDocGate(
     return rejectResult("Invalid or empty PDF payload.", sourceUrl, undefined, {
       errorCode: "INVALID_PDF_BYTES",
     });
+  }
+
+  // Cheap pre-AI deny check on URL path and filename only (never PDF body text)
+  const deny = checkPreAiDenyList({ url: sourceUrl, fileName: params.fileName });
+  if (deny.denied) {
+    return rejectResult(
+      deny.reason || "This document URL or filename is not an official syllabus.",
+      sourceUrl,
+      undefined,
+      { errorCode: `PRE_AI_DENY_${(deny.matchedRule || "MATCH").toUpperCase()}` }
+    );
   }
 
   // Test/injected classifier path
