@@ -1,5 +1,6 @@
 package org.telegram.ui.eve.admin;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
@@ -1947,6 +1948,9 @@ public final class EveAdminModels {
         public final String officialWebsiteUrl;
         public final String officialSyllabusUrl;
         public final List<String> sourceUrls;
+        public final String verificationStatus;
+        public final String captureMethod;
+        public final String failureReason;
         public final boolean isVerified;
         public final boolean verifiedByLiveFetch;
         public final String verificationWarning;
@@ -2090,6 +2094,59 @@ public final class EveAdminModels {
                 boolean cached,
                 long fetchedAt,
                 String syllabusOutline) {
+            this(officialName, conductingBoard, category, isBundle, subExams,
+                    questionCount, totalMarks, timeLimitMinutes, baseTimeLimitMinutes,
+                    omrFifthOptionExtraMinutes, totalsUnknown,
+                    marksPerQuestion, marksPerQuestionNum, marksPerQuestionDen,
+                    negativeMarkFraction, negativeMarkNum, negativeMarkDen,
+                    sections, officialWebsiteUrl, officialSyllabusUrl, sourceUrls,
+                    isVerified, verifiedByLiveFetch, verificationWarning, scannedOrGarbled,
+                    officialYear, advisoryFifthOptionSuggested, advisoryFifthOptionReason,
+                    existingMatch, groundingUnavailable, message, modelUsed,
+                    promptVersion, cached, fetchedAt, syllabusOutline,
+                    isVerified ? "verified_official" : "unverified", "", "");
+        }
+
+        public AiExamLookupResult(
+                String officialName,
+                String conductingBoard,
+                String category,
+                boolean isBundle,
+                List<AiExamSubPaper> subExams,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                int baseTimeLimitMinutes,
+                int omrFifthOptionExtraMinutes,
+                boolean totalsUnknown,
+                String marksPerQuestion,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                String negativeMarkFraction,
+                int negativeMarkNum,
+                int negativeMarkDen,
+                List<AiExamSection> sections,
+                String officialWebsiteUrl,
+                String officialSyllabusUrl,
+                List<String> sourceUrls,
+                boolean isVerified,
+                boolean verifiedByLiveFetch,
+                String verificationWarning,
+                boolean scannedOrGarbled,
+                int officialYear,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                @Nullable AiExistingExamMatch existingMatch,
+                boolean groundingUnavailable,
+                String message,
+                String modelUsed,
+                String promptVersion,
+                boolean cached,
+                long fetchedAt,
+                String syllabusOutline,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String failureReason) {
             this.officialName = officialName != null ? officialName.trim() : "";
             this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
@@ -2112,7 +2169,11 @@ public final class EveAdminModels {
             this.officialWebsiteUrl = officialWebsiteUrl != null ? officialWebsiteUrl.trim() : "";
             this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
             this.sourceUrls = sourceUrls != null ? Collections.unmodifiableList(new ArrayList<>(sourceUrls)) : Collections.emptyList();
-            this.isVerified = isVerified;
+            String normVer = normalizeOfficialVerificationStatus(verificationStatus);
+            this.verificationStatus = normVer;
+            this.captureMethod = captureMethod != null ? captureMethod.trim() : "";
+            this.failureReason = failureReason != null ? failureReason.trim() : "";
+            this.isVerified = "verified_official".equals(normVer);
             this.verifiedByLiveFetch = verifiedByLiveFetch;
             this.verificationWarning = verificationWarning != null ? verificationWarning.trim() : "";
             this.scannedOrGarbled = scannedOrGarbled;
@@ -2184,6 +2245,9 @@ public final class EveAdminModels {
                     : (advSuggested ? 10 : 0);
             int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
             String verStatus = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
+            String normVerStatus = normalizeOfficialVerificationStatus(verStatus);
+            String capMethod = EveAdminSystemModels.clean(o, "captureMethod", "");
+            String failReason = EveAdminSystemModels.clean(o, "failureReason", "");
             boolean verifiedLive = o.optBoolean("verifiedByLiveFetch", false);
             String outline = EveAdminSystemModels.clean(o, "syllabusOutline", "");
             if (outline.isEmpty()) {
@@ -2205,7 +2269,7 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "officialWebsiteUrl", ""),
                     EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
                     srcUrls,
-                    "verified".equalsIgnoreCase(verStatus),
+                    "verified_official".equals(normVerStatus),
                     verifiedLive,
                     EveAdminSystemModels.clean(o, "verificationWarning", ""),
                     o.optBoolean("scannedOrGarbled", false),
@@ -2219,11 +2283,29 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "promptVersion", ""),
                     o.optBoolean("cached", false),
                     o.optLong("fetchedAt", 0L),
-                    outline);
+                    outline,
+                    normVerStatus,
+                    capMethod,
+                    failReason);
         }
     }
 
-    /** Pack 10A: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
+    @NonNull
+    public static String normalizeOfficialVerificationStatus(@Nullable String raw) {
+        if (raw == null) {
+            return "unverified";
+        }
+        String lower = raw.trim().toLowerCase(Locale.US);
+        if ("verified_official".equals(lower) || "verified".equals(lower)) {
+            return "verified_official";
+        }
+        if ("admin_uploaded".equals(lower)) {
+            return "admin_uploaded";
+        }
+        return "unverified";
+    }
+
+    /** Pack 10A/18.1: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
     public static final class StagedSyllabusResult {
         public final boolean staged;
         public final String syllabusUrl;
@@ -2232,6 +2314,14 @@ public final class EveAdminModels {
         public final long sizeBytes;
         public final String sha256;
         public final String reason;
+        public final String verificationStatus;
+        public final String captureMethod;
+        public final String syllabusPageRange;
+        public final String boardName;
+        public final int officialYear;
+        public final String sourceUrl;
+        public final String failureReason;
+        public final boolean reusedFromVault;
 
         public StagedSyllabusResult(
                 boolean staged,
@@ -2241,6 +2331,26 @@ public final class EveAdminModels {
                 long sizeBytes,
                 @Nullable String sha256,
                 @Nullable String reason) {
+            this(staged, syllabusUrl, syllabusFileName, officialSyllabusUrl, sizeBytes, sha256, reason,
+                    "unverified", "", "", "", 0, officialSyllabusUrl, "", false);
+        }
+
+        public StagedSyllabusResult(
+                boolean staged,
+                @Nullable String syllabusUrl,
+                @Nullable String syllabusFileName,
+                @Nullable String officialSyllabusUrl,
+                long sizeBytes,
+                @Nullable String sha256,
+                @Nullable String reason,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String syllabusPageRange,
+                @Nullable String boardName,
+                int officialYear,
+                @Nullable String sourceUrl,
+                @Nullable String failureReason,
+                boolean reusedFromVault) {
             this.staged = staged;
             this.syllabusUrl = syllabusUrl != null ? syllabusUrl.trim() : "";
             this.syllabusFileName = syllabusFileName != null ? syllabusFileName.trim() : "";
@@ -2248,12 +2358,21 @@ public final class EveAdminModels {
             this.sizeBytes = Math.max(0L, sizeBytes);
             this.sha256 = sha256 != null ? sha256.trim() : "";
             this.reason = reason != null ? reason.trim() : "";
+            this.verificationStatus = normalizeOfficialVerificationStatus(verificationStatus);
+            this.captureMethod = captureMethod != null ? captureMethod.trim() : "";
+            this.syllabusPageRange = syllabusPageRange != null ? syllabusPageRange.trim() : "";
+            this.boardName = boardName != null ? boardName.trim() : "";
+            this.officialYear = Math.max(0, officialYear);
+            this.sourceUrl = sourceUrl != null ? sourceUrl.trim() : "";
+            this.failureReason = failureReason != null ? failureReason.trim() : "";
+            this.reusedFromVault = reusedFromVault;
         }
 
         public static StagedSyllabusResult fromJson(@Nullable JSONObject o) {
             if (o == null) {
                 return new StagedSyllabusResult(false, "", "", "", 0L, "", "No staging response.");
             }
+            int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
             return new StagedSyllabusResult(
                     o.optBoolean("staged", false),
                     EveAdminSystemModels.clean(o, "syllabusUrl", ""),
@@ -2261,7 +2380,62 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
                     o.optLong("sizeBytes", 0L),
                     EveAdminSystemModels.clean(o, "sha256", ""),
-                    EveAdminSystemModels.clean(o, "reason", ""));
+                    EveAdminSystemModels.clean(o, "reason", ""),
+                    EveAdminSystemModels.clean(o, "verificationStatus", "unverified"),
+                    EveAdminSystemModels.clean(o, "captureMethod", ""),
+                    EveAdminSystemModels.clean(o, "syllabusPageRange", ""),
+                    EveAdminSystemModels.clean(o, "boardName", ""),
+                    year,
+                    EveAdminSystemModels.clean(o, "sourceUrl", ""),
+                    EveAdminSystemModels.clean(o, "failureReason", ""),
+                    o.optBoolean("reusedFromVault", false));
+        }
+    }
+
+    /** Pack 18/19: Result of POST /api/admin/ai/pdf-metadata (strictly from attached PDF bytes). */
+    public static final class PdfMetadataResult {
+        public final String boardName;
+        public final String examName;
+        public final int officialYear;
+        public final String syllabusPageRange;
+        public final String syllabusOutline;
+        public final boolean isNotificationPdf;
+        public final boolean scannedOrGarbled;
+        public final String sha256;
+
+        public PdfMetadataResult(
+                @Nullable String boardName,
+                @Nullable String examName,
+                int officialYear,
+                @Nullable String syllabusPageRange,
+                @Nullable String syllabusOutline,
+                boolean isNotificationPdf,
+                boolean scannedOrGarbled,
+                @Nullable String sha256) {
+            this.boardName = boardName != null ? boardName.trim() : "";
+            this.examName = examName != null ? examName.trim() : "";
+            this.officialYear = Math.max(0, officialYear);
+            this.syllabusPageRange = syllabusPageRange != null ? syllabusPageRange.trim() : "";
+            this.syllabusOutline = syllabusOutline != null ? syllabusOutline.trim() : "";
+            this.isNotificationPdf = isNotificationPdf;
+            this.scannedOrGarbled = scannedOrGarbled;
+            this.sha256 = sha256 != null ? sha256.trim() : "";
+        }
+
+        public static PdfMetadataResult fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new PdfMetadataResult("", "", 0, "", "", false, false, "");
+            }
+            int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
+            return new PdfMetadataResult(
+                    EveAdminSystemModels.clean(o, "boardName", ""),
+                    EveAdminSystemModels.clean(o, "examName", ""),
+                    year,
+                    EveAdminSystemModels.clean(o, "syllabusPageRange", ""),
+                    EveAdminSystemModels.clean(o, "syllabusOutline", ""),
+                    o.optBoolean("isNotificationPdf", false),
+                    o.optBoolean("scannedOrGarbled", false),
+                    EveAdminSystemModels.clean(o, "sha256", ""));
         }
     }
 

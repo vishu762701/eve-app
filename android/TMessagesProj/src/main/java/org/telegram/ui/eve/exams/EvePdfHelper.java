@@ -75,7 +75,8 @@ public final class EvePdfHelper {
     private static final int MARGIN = 36;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 20_000;
-    private static final int FALLBACK_MAX_PDF_BYTES = 5 * 1024 * 1024;
+    public static final int OFFICIAL_MAX_PDF_BYTES = 15 * 1024 * 1024;
+    private static final int FALLBACK_MAX_PDF_BYTES = OFFICIAL_MAX_PDF_BYTES;
     private static final int MAX_PDF_BYTES = 25 * 1024 * 1024;
     private static final String BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -800,6 +801,35 @@ public final class EvePdfHelper {
             }
         }
         return true;
+    }
+
+    /**
+     * Validates PDF bytes against the Pack 18.1 / 19 upload contract (15 MB cap + {@code %PDF-} header).
+     * Returns {@code ""} when valid, or an exact failure code ({@code "too_large"} / {@code "invalid_pdf_magic"}).
+     */
+    @NonNull
+    public static String validateOfficialPdfBytes(@Nullable byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return "invalid_pdf_magic";
+        }
+        if (bytes.length > OFFICIAL_MAX_PDF_BYTES) {
+            return "too_large";
+        }
+        return hasPdfMagicBytes(bytes) ? "" : "invalid_pdf_magic";
+    }
+
+    @NonNull
+    public static String formatPdfFileSize(long sizeBytes) {
+        if (sizeBytes <= 0L) {
+            return "0 B";
+        }
+        if (sizeBytes >= 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f MB", sizeBytes / (1024.0 * 1024.0));
+        }
+        if (sizeBytes >= 1024L) {
+            return String.format(Locale.US, "%d KB", Math.round(sizeBytes / 1024.0));
+        }
+        return sizeBytes + " B";
     }
 
     /**

@@ -1570,6 +1570,129 @@ public final class EveBackendClient {
         }
     }
 
+    public JSONObject postMultipartPdfRootWithTimeout(
+            String path,
+            String firebaseIdToken,
+            byte[] pdfBytes,
+            String fileName,
+            java.util.Map<String, String> textFields,
+            int connectTimeoutMs,
+            int readTimeoutMs) throws BackendException {
+        requireToken(firebaseIdToken, path);
+        byte[] fileData = pdfBytes != null ? pdfBytes : new byte[0];
+        if (fileData.length > 15 * 1024 * 1024) {
+            throw new BackendException(413, path, "PAYLOAD_TOO_LARGE",
+                    ErrorKind.CLIENT_BAD_REQUEST, "PDF exceeds 15 MB limit.");
+        }
+        String safeFileName = (fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "official-syllabus.pdf")
+                .replace("\r", "")
+                .replace("\n", "")
+                .replace("\"", "_");
+        if (!safeFileName.toLowerCase(java.util.Locale.US).endsWith(".pdf")) {
+            safeFileName = safeFileName + ".pdf";
+        }
+        String boundary = "----EvePdfBoundary" + System.currentTimeMillis();
+        java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        java.util.List<byte[]> prefixParts = new java.util.ArrayList<>();
+        if (textFields != null && !textFields.isEmpty()) {
+            for (java.util.Map.Entry<String, String> entry : textFields.entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k == null || v == null) {
+                    continue;
+                }
+                String cleanKey = k.trim().replace("\r", "").replace("\n", "").replace("\"", "");
+                String cleanVal = v.trim();
+                if (cleanKey.isEmpty() || cleanVal.isEmpty()) {
+                    continue;
+                }
+                String part = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"" + cleanKey + "\"\r\n"
+                        + "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+                        + cleanVal + "\r\n";
+                prefixParts.add(part.getBytes(utf8));
+            }
+        }
+        byte[] fileHeader = ("--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"file\"; filename=\"" + safeFileName + "\"\r\n"
+                + "Content-Type: application/pdf\r\n\r\n").getBytes(utf8);
+        byte[] footer = ("\r\n--" + boundary + "--\r\n").getBytes(utf8);
+        long totalLength = fileHeader.length + (long) fileData.length + footer.length;
+        for (byte[] p : prefixParts) {
+            totalLength += p.length;
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + path);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(Math.max(3_000, connectTimeoutMs));
+            conn.setReadTimeout(Math.max(5_000, readTimeoutMs));
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty(HEADER_EVE_CLIENT, EVE_CLIENT_VERSION);
+            conn.setRequestProperty("Authorization", "Bearer " + firebaseIdToken);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setDoOutput(true);
+            if (totalLength <= Integer.MAX_VALUE) {
+                conn.setFixedLengthStreamingMode((int) totalLength);
+            } else {
+                conn.setChunkedStreamingMode(64 * 1024);
+            }
+            // Stream parts directly without allocating a base64 string or second 15 MB buffer.
+            try (OutputStream os = conn.getOutputStream()) {
+                for (byte[] p : prefixParts) {
+                    os.write(p);
+                }
+                os.write(fileHeader);
+                int offset = 0;
+                int chunkSize = 64 * 1024;
+                while (offset < fileData.length) {
+                    int count = Math.min(chunkSize, fileData.length - offset);
+                    os.write(fileData, offset, count);
+                    offset += count;
+                }
+                os.write(footer);
+                os.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String bodyText = UrlConnectionTransport.readStream(conn, stream);
+            if (code >= 200 && code < 300) {
+                return new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
+            }
+            JSONObject parsedErr = null;
+            try {
+                if (!bodyText.isEmpty()) parsedErr = new JSONObject(bodyText);
+            } catch (JSONException ignored) {}
+            String serverCode = parsedErr != null ? optCleanString(parsedErr, "code", "") : "";
+            String errMsg = parsedErr != null ? optCleanString(parsedErr, "error", "") : "";
+            if (code == 401) {
+                throw new BackendException(401, path, serverCode.isEmpty() ? "AUTH_REQUIRED" : serverCode,
+                        ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg);
+            }
+            if (code == 503 && isMaintenance503Code(serverCode)) {
+                throw handleMaintenance503(path, serverCode, parsedErr);
+            }
+            if (errMsg.isEmpty()) errMsg = "Upload failed (" + code + ").";
+            throw new BackendException(code, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, errMsg);
+        } catch (BackendException be) {
+            throw be;
+        } catch (IOException e) {
+            throw new BackendException(0, path, "UPLOAD_IO_ERROR", ErrorKind.NETWORK_OFFLINE,
+                    e.getMessage() != null ? e.getMessage() : "Upload failed due to network error.");
+        } catch (JSONException e) {
+            throw new BackendException(502, path, "INVALID_JSON", ErrorKind.INVALID_RESPONSE, "Invalid response from EVE Cloud.");
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
     public JSONObject putJsonRoot(String path, String firebaseIdToken, JSONObject body) throws BackendException {
         requireToken(firebaseIdToken, path);
         return executeRootJsonRequest("PUT", path, firebaseIdToken, body != null ? body.toString() : "{}");

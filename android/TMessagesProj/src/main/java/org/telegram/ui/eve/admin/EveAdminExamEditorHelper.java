@@ -874,6 +874,54 @@ public final class EveAdminExamEditorHelper {
         sb.append(')');
     }
 
+    @NonNull
+    public static String formatVerificationBadgeLabel(
+            @Nullable String verificationStatus,
+            @Nullable String captureMethod) {
+        String norm = EveAdminModels.normalizeOfficialVerificationStatus(verificationStatus);
+        if ("verified_official".equals(norm)) {
+            return "\u2713 Verified Official";
+        }
+        if ("admin_uploaded".equals(norm)) {
+            String cap = captureMethod != null ? captureMethod.trim().toLowerCase(java.util.Locale.US) : "";
+            if ("webview_capture".equals(cap)) {
+                return "Captured from Official Site \u00b7 Admin Uploaded";
+            }
+            return "Admin Uploaded";
+        }
+        return "Unverified";
+    }
+
+    @NonNull
+    public static String formatOfficialFetchFailureMessage(@Nullable String failureReason) {
+        String code = failureReason != null ? failureReason.trim().toLowerCase(java.util.Locale.US) : "";
+        if ("http_403_waf".equals(code)) {
+            return "Official portal blocked automated fetch (403/WAF) \u2014 tap 'Open Official Site' to capture PDF";
+        }
+        if ("http_404".equals(code)) {
+            return "Official PDF link returned 404 \u2014 tap 'Open Official Site'";
+        }
+        if ("ssl_error".equals(code)) {
+            return "Portal SSL certificate error \u2014 open in Chrome & upload manually";
+        }
+        if ("too_large".equals(code)) {
+            return "PDF exceeds 15 MB limit";
+        }
+        if ("timeout".equals(code)) {
+            return "Portal timed out \u2014 tap 'Open Official Site'";
+        }
+        if ("non_pdf_html".equals(code)) {
+            return "Portal opened a web page instead of a direct PDF \u2014 tap 'Open Official Site'";
+        }
+        if ("invalid_pdf_magic".equals(code)) {
+            return "Selected file is not a valid PDF (%PDF- header missing)";
+        }
+        if ("http_5xx".equals(code)) {
+            return "Official portal returned a server error \u2014 tap 'Open Official Site' to retry";
+        }
+        return "Could not fetch official PDF \u2014 tap 'Open Official Site' or upload manually";
+    }
+
     private static int[] reduceLongFraction(long num, long den) {
         if (num <= 0 || den <= 0) {
             return new int[] { 1, 1 };

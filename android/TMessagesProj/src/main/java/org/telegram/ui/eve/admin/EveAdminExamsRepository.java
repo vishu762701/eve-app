@@ -1,5 +1,6 @@
 package org.telegram.ui.eve.admin;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
@@ -350,6 +351,74 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.StagedSyllabusResult.fromJson(data);
     }
 
+    /** Pack 19: Binary multipart/form-data staging (up to 15 MB, zero base64). */
+    public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdfMultipart(
+            String token,
+            @NonNull byte[] pdfBytes,
+            @Nullable String fileName,
+            @Nullable String sourceUrl,
+            @Nullable String captureMethod,
+            @Nullable String boardName,
+            @Nullable String examName,
+            int officialYear,
+            @Nullable String syllabusPageRange,
+            @Nullable String examId) throws EveBackendClient.BackendException {
+        java.util.Map<String, String> fields = new java.util.LinkedHashMap<>();
+        String safeName = fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "official-syllabus.pdf";
+        fields.put("fileName", safeName);
+        if (sourceUrl != null && !sourceUrl.trim().isEmpty()) {
+            fields.put("sourceUrl", sourceUrl.trim());
+        }
+        if (captureMethod != null && !captureMethod.trim().isEmpty()) {
+            fields.put("captureMethod", captureMethod.trim());
+        }
+        if (boardName != null && !boardName.trim().isEmpty()) {
+            fields.put("boardName", boardName.trim());
+        }
+        if (examName != null && !examName.trim().isEmpty()) {
+            fields.put("examName", examName.trim());
+        }
+        if (officialYear >= 1990 && officialYear <= 2100) {
+            fields.put("officialYear", String.valueOf(officialYear));
+        }
+        if (syllabusPageRange != null && !syllabusPageRange.trim().isEmpty()) {
+            fields.put("syllabusPageRange", syllabusPageRange.trim());
+        }
+        if (examId != null && !examId.trim().isEmpty()) {
+            fields.put("examId", examId.trim());
+        }
+        JSONObject root = core.client.postMultipartPdfRootWithTimeout(
+                "/api/admin/ai/syllabus-stage",
+                token,
+                pdfBytes,
+                safeName,
+                fields,
+                15_000,
+                60_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.StagedSyllabusResult.fromJson(data);
+    }
+
+    /** Pack 19: Binary multipart/form-data Gemini metadata inspection strictly from attached PDF bytes. */
+    public EveAdminModels.PdfMetadataResult inspectPdfMetadataMultipart(
+            String token,
+            @NonNull byte[] pdfBytes,
+            @Nullable String fileName) throws EveBackendClient.BackendException {
+        java.util.Map<String, String> fields = new java.util.LinkedHashMap<>();
+        String safeName = fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "official-syllabus.pdf";
+        fields.put("fileName", safeName);
+        JSONObject root = core.client.postMultipartPdfRootWithTimeout(
+                "/api/admin/ai/pdf-metadata",
+                token,
+                pdfBytes,
+                safeName,
+                fields,
+                15_000,
+                45_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.PdfMetadataResult.fromJson(data);
+    }
+
     /** Pack 10A: Download staged PDF strictly into private cacheDir with %PDF- magic-byte check. */
     public java.io.File downloadStagedSyllabusToCache(
             android.content.Context context,
@@ -380,11 +449,11 @@ public final class EveAdminExamsRepository {
             byte[] buf = new byte[8192];
             int n;
             int total = 0;
-            int maxBytes = 5 * 1024 * 1024;
+            int maxBytes = org.telegram.ui.eve.exams.EvePdfHelper.OFFICIAL_MAX_PDF_BYTES;
             while ((n = is.read(buf)) >= 0) {
                 total += n;
                 if (total > maxBytes) {
-                    throw new IllegalStateException("PDF exceeds 5 MB limit.");
+                    throw new IllegalStateException("PDF exceeds 15 MB limit.");
                 }
                 baos.write(buf, 0, n);
             }
