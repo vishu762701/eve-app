@@ -128,6 +128,26 @@ export type FetchFailureReason =
   | "invalid_pdf_magic"
   | "network_error";
 
+const FAILURE_REASON_PRIORITY: Record<FetchFailureReason, number> = {
+  http_403_waf: 9,
+  http_404: 8,
+  ssl_error: 7,
+  timeout: 6,
+  too_large: 5,
+  invalid_pdf_magic: 4,
+  http_5xx: 3,
+  network_error: 2,
+  non_pdf_html: 1,
+};
+
+export function pickMoreSpecificFailureReason(
+  current: FetchFailureReason | undefined,
+  next: FetchFailureReason
+): FetchFailureReason {
+  if (!current) return next;
+  return FAILURE_REASON_PRIORITY[next] > FAILURE_REASON_PRIORITY[current] ? next : current;
+}
+
 export type VerificationStatus = "verified_official" | "admin_uploaded" | "unverified";
 
 export function classifyHttpStatusFailureReason(status: number): FetchFailureReason {
@@ -2212,7 +2232,7 @@ export async function verifyCandidateOfficialUrlsLive(
       }
     } else if (res.status === "rejected") {
       hadTimeoutOrError = true;
-      lastFailureReason = classifyFetchFailureReason(res.reason);
+      lastFailureReason = pickMoreSpecificFailureReason(lastFailureReason, classifyFetchFailureReason(res.reason));
     }
   }
   if (!discoveredPdfUrl && htmlCandidates.length > 0) {
@@ -2228,9 +2248,10 @@ export async function verifyCandidateOfficialUrlsLive(
             }
             break;
           }
+          lastFailureReason = pickMoreSpecificFailureReason(lastFailureReason, "non_pdf_html");
         } catch (err) {
           hadTimeoutOrError = true;
-          lastFailureReason = classifyFetchFailureReason(err);
+          lastFailureReason = pickMoreSpecificFailureReason(lastFailureReason, classifyFetchFailureReason(err));
         }
       }
       if (discoveredPdfUrl) break;
@@ -2376,6 +2397,8 @@ function normalizeAiPayloadToResult(
       ? rawModelSyllabusUrl
       : directModelPdf || rawModelSyllabusUrl || verifiedAdminUrl);
   const mappedSections = mapRawSections(d.sections || []);
+  const hasPdfBytes =
+    verificationStatus === "verified_official" || verificationStatus === "admin_uploaded";
 
   return {
     officialName: d.officialName,
@@ -2396,12 +2419,14 @@ function normalizeAiPayloadToResult(
     negativeMarkNum: neg.num,
     negativeMarkDen: neg.den,
     sections: mappedSections,
-    syllabusOutline: synthesizeSyllabusOutline(
-      d.syllabusOutline || d.topicsSummary,
-      mappedSections,
-      subExams,
-      d.officialName
-    ),
+    syllabusOutline: hasPdfBytes
+      ? synthesizeSyllabusOutline(
+          d.syllabusOutline || d.topicsSummary,
+          mappedSections,
+          subExams,
+          d.officialName
+        )
+      : "",
     officialWebsiteUrl,
     officialSyllabusUrl,
     sourceUrls,
@@ -2440,7 +2465,7 @@ function buildGroundingUnavailableResponse(query: string, modelUsed: string, now
     negativeMarkNum: 0,
     negativeMarkDen: 1,
     sections: [],
-    syllabusOutline: synthesizeSyllabusOutline("", [], [], query.slice(0, 140)),
+    syllabusOutline: "",
     officialWebsiteUrl: "",
     officialSyllabusUrl: "",
     sourceUrls: [],
@@ -2650,14 +2675,12 @@ export async function runAdminExamLookup(
       baseResult.conductingBoard
     );
 
+    const hasPdfBytes =
+      baseResult.verificationStatus === "verified_official" ||
+      baseResult.verificationStatus === "admin_uploaded";
     const finalResult: ExamLookupResult = {
       ...baseResult,
-      syllabusOutline: synthesizeSyllabusOutline(
-        baseResult.syllabusOutline,
-        baseResult.sections,
-        baseResult.subExams,
-        baseResult.officialName
-      ),
+      syllabusOutline: hasPdfBytes ? baseResult.syllabusOutline : "",
       omrFifthOptionEnabled: false,
       existingMatch,
       cached: false,
