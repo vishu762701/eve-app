@@ -31,8 +31,8 @@ export const MAX_GEMINI_FAILOVER_ATTEMPTS = 8; // Cap attempts per request for W
 export const OFFICIAL_FETCH_TIMEOUT_MS = 10_000;
 export const GEMINI_FETCH_TIMEOUT_MS = 25_000;
 export const SUGGEST_FETCH_TIMEOUT_MS = 12_000;
-export const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5 MB
-export const MAX_URL_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_URL_RESPONSE_BYTES = 15 * 1024 * 1024; // 15 MB
 export const MAX_REDIRECT_HOPS = 3;
 export const MAX_HTML_TEXT_CHARS = 60_000;
 export const SUGGEST_ENDPOINT = "/api/admin/ai/exam-suggest";
@@ -389,7 +389,9 @@ function decodeBase64Strict(rawBase64: string): Uint8Array {
   // Quick size guard before decoding to avoid Worker memory spikes
   const estimatedBytes = Math.floor((stripped.length * 3) / 4);
   if (estimatedBytes > MAX_PDF_BYTES + 4) {
-    throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "PDF exceeds the 5 MB limit.");
+    throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "PDF exceeds the 15 MB limit.", {
+      extra: { failureReason: "too_large" },
+    });
   }
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
     throw new CopilotError(400, "INVALID_PDF", "PDF base64 encoding is invalid.");
@@ -415,20 +417,34 @@ export function hasPdfMagicBytes(bytes: Uint8Array): boolean {
   return true;
 }
 
-export async function validatePdfBase64(rawBase64: string): Promise<{ bytes: Uint8Array; base64: string; sha256: string }> {
-  const bytes = decodeBase64Strict(rawBase64);
+export async function validatePdfBytes(bytes: Uint8Array): Promise<{ bytes: Uint8Array; sha256: string }> {
+  if (!bytes || bytes.byteLength === 0) {
+    throw new CopilotError(400, "INVALID_PDF", "PDF payload is empty.", {
+      extra: { failureReason: "invalid_pdf_magic" },
+    });
+  }
   if (bytes.byteLength > MAX_PDF_BYTES) {
-    throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "PDF exceeds the 5 MB limit.");
+    throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "PDF exceeds the 15 MB limit.", {
+      extra: { failureReason: "too_large" },
+    });
   }
   if (!hasPdfMagicBytes(bytes)) {
-    throw new CopilotError(400, "INVALID_PDF_MAGIC", "Uploaded file is not a valid PDF (missing %PDF- header).");
+    throw new CopilotError(400, "INVALID_PDF_MAGIC", "Uploaded file is not a valid PDF (missing %PDF- header).", {
+      extra: { failureReason: "invalid_pdf_magic" },
+    });
   }
   const sha256 = await sha256Hex(bytes);
+  return { bytes, sha256 };
+}
+
+export async function validatePdfBase64(rawBase64: string): Promise<{ bytes: Uint8Array; base64: string; sha256: string }> {
+  const bytes = decodeBase64Strict(rawBase64);
+  const validated = await validatePdfBytes(bytes);
   const cleanBase64 = rawBase64
     .trim()
     .replace(/^data:application\/pdf;base64,/i, "")
     .replace(/\s+/g, "");
-  return { bytes, base64: cleanBase64, sha256 };
+  return { bytes: validated.bytes, base64: cleanBase64, sha256: validated.sha256 };
 }
 
 // ---------- Safe Fetch with Redirect Hop Validation, Timeout & Size Cap ----------
@@ -438,7 +454,9 @@ async function readResponseBytesWithCap(response: Response, maxBytes: number): P
   if (contentLengthHeader) {
     const contentLength = Number(contentLengthHeader);
     if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "Official document exceeds the 5 MB limit.");
+      throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "Official document exceeds the 15 MB limit.", {
+        extra: { failureReason: "too_large" },
+      });
     }
   }
   if (response.body && typeof response.body.getReader === "function") {
@@ -453,7 +471,9 @@ async function readResponseBytesWithCap(response: Response, maxBytes: number): P
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel().catch(() => {});
-          throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "Official document exceeds the 5 MB limit.");
+          throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "Official document exceeds the 15 MB limit.", {
+            extra: { failureReason: "too_large" },
+          });
         }
         chunks.push(value);
       }
@@ -470,7 +490,9 @@ async function readResponseBytesWithCap(response: Response, maxBytes: number): P
   }
   const buf = new Uint8Array(await response.arrayBuffer());
   if (buf.byteLength > maxBytes) {
-    throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "Official document exceeds the 5 MB limit.");
+    throw new CopilotError(413, "PAYLOAD_TOO_LARGE", "Official document exceeds the 15 MB limit.", {
+      extra: { failureReason: "too_large" },
+    });
   }
   return buf;
 }
@@ -503,8 +525,8 @@ export interface FetchedOfficialDocument {
 }
 
 const IGNORED_LINK_EXT_RE = /\.(png|jpe?g|gif|svg|webp|ico|css|js|woff2?|ttf|eot|zip|rar|7z|mp3|mp4|webm|avi|docx?|xlsx?|pptx?)(\?|$|#)/i;
-const SYLLABUS_KEYWORD_RE = /\b(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content)\b/i;
-const NEGATIVE_LINK_RE = /\b(login|signin|sign-in|register|logout|forgot|tender|rti|contact|feedback|gallery|privacy|terms|disclaimer)\b/i;
+export const SYLLABUS_KEYWORD_RE = /(?:^|[^a-z0-9\u0900-\u097f])(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content|vigyapti|advertisement|advt|standing[\s_-]*order|notification|pathyakram|पाठ्यक्रम|विज्ञप्ति)(?:$|[^a-z0-9\u0900-\u097f])/i;
+const NEGATIVE_LINK_RE = /(?:^|[^a-z0-9])(login|signin|sign-in|register|logout|forgot|tender|rti|contact|feedback|gallery|privacy|terms|disclaimer)(?:$|[^a-z0-9])/i;
 
 function decodeBasicHtmlEntities(input: string): string {
   return input
@@ -517,7 +539,7 @@ function decodeBasicHtmlEntities(input: string): string {
     .replace(/&nbsp;/gi, " ");
 }
 
-const SUBPAGE_KEYWORD_RE = /\b(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|recruitment|notification|advt|advertisement|constable|vacancy|vacancies|download|downloads|circular|press[\s_-]*note|exam)\b/i;
+export const SUBPAGE_KEYWORD_RE = /(?:^|[^a-z0-9\u0900-\u097f])(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|recruitment|notification|advt|advertisement|vigyapti|standing[\s_-]*order|pathyakram|पाठ्यक्रम|विज्ञप्ति|constable|vacancy|vacancies|download|downloads|circular|press[\s_-]*note|exam)(?:$|[^a-z0-9\u0900-\u097f])/i;
 
 function resolveAllowlistedCandidateUrl(rawHref: string, parsedBase: URL): URL | null {
   const cleaned = decodeBasicHtmlEntities(rawHref).replace(/ /g, "%20").trim();

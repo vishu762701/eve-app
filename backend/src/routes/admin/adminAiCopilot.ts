@@ -16,15 +16,29 @@ import {
 import {
   applySyllabusTopicsUpsert,
   commitSyllabusAttach,
+  OfficialCaptureMethod,
   runSyllabusFetchPreview,
   runSyllabusTopicsPreview,
   safeSyllabusFileName,
+  stageBinaryOfficialSyllabusPdf,
   stageOfficialSyllabusPdf,
 } from "../../services/adminSyllabusCopilot";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
-const MAX_REQUEST_BODY_BYTES = Math.ceil((MAX_PDF_BYTES * 4) / 3) + 64 * 1024;
+const MAX_REQUEST_BODY_BYTES = Math.ceil((MAX_PDF_BYTES * 4) / 3) + 128 * 1024;
+
+function parseOptionalYear(raw: unknown): number | null {
+  const num = Number(String(raw ?? "").trim());
+  if (Number.isInteger(num) && num >= 1990 && num <= 2100) return num;
+  return null;
+}
+
+function parseOptionalCaptureMethod(raw: unknown): OfficialCaptureMethod | undefined {
+  const s = String(raw ?? "").trim();
+  if (s === "worker_fetch" || s === "webview_capture" || s === "admin_upload") return s;
+  return undefined;
+}
 
 async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
   const contentLengthHeader = c.req.header("content-length");
@@ -33,7 +47,9 @@ async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true;
     if (Number.isFinite(len) && len > MAX_REQUEST_BODY_BYTES) {
       return {
         ok: false,
-        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 5 MB PDF limit."),
+        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 15 MB PDF limit.", {
+          failureReason: "too_large",
+        }),
       };
     }
   }
@@ -42,7 +58,9 @@ async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true;
     if (rawText.length > MAX_REQUEST_BODY_BYTES) {
       return {
         ok: false,
-        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 5 MB PDF limit."),
+        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 15 MB PDF limit.", {
+          failureReason: "too_large",
+        }),
       };
     }
     return { ok: true, body: rawText ? JSON.parse(rawText) : {} };
@@ -105,11 +123,60 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     }
   });
 
-  // Pack 10A: POST /api/admin/ai/syllabus-stage (Pre-create PDF staging — never blocks exam creation)
+  // Pack 10A/18: POST /api/admin/ai/syllabus-stage (Pre-create PDF staging — multipart/form-data, raw PDF, or JSON/base64)
   router.post("/syllabus-stage", requirePermission("manage_exams"), async (c) => {
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
+    const contentType = String(c.req.header("content-type") || "").toLowerCase();
     try {
+      if (contentType.includes("multipart/form-data")) {
+        const formData = await c.req.formData();
+        const file = formData.get("file");
+        if (!file || typeof file === "string" || typeof (file as { arrayBuffer?: unknown }).arrayBuffer !== "function") {
+          return adminError(c, 400, "INVALID_PDF", "Expected binary PDF file in 'file' form field.");
+        }
+        const pdfFile = file as unknown as File;
+        const bytes = new Uint8Array(await pdfFile.arrayBuffer());
+        const result = await stageBinaryOfficialSyllabusPdf(
+          c.env,
+          c.get("user"),
+          {
+            bytes,
+            fileName: String(formData.get("fileName") || pdfFile.name || ""),
+            sourceUrl: String(formData.get("sourceUrl") || formData.get("officialSyllabusUrl") || ""),
+            captureMethod: parseOptionalCaptureMethod(formData.get("captureMethod")),
+            boardName: String(formData.get("boardName") || ""),
+            examName: String(formData.get("examName") || ""),
+            officialYear: parseOptionalYear(formData.get("officialYear")),
+            syllabusPageRange: String(formData.get("syllabusPageRange") || ""),
+            examId: String(formData.get("examId") || ""),
+          },
+          deps
+        );
+        c.header("Cache-Control", "no-store");
+        return c.json({ success: true, data: result });
+      }
+      if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
+        const bytes = new Uint8Array(await c.req.arrayBuffer());
+        const result = await stageBinaryOfficialSyllabusPdf(
+          c.env,
+          c.get("user"),
+          {
+            bytes,
+            fileName: String(c.req.header("x-file-name") || ""),
+            sourceUrl: String(c.req.header("x-source-url") || ""),
+            captureMethod: parseOptionalCaptureMethod(c.req.header("x-capture-method")),
+            boardName: String(c.req.header("x-board-name") || ""),
+            examName: String(c.req.header("x-exam-name") || ""),
+            officialYear: parseOptionalYear(c.req.header("x-official-year")),
+            syllabusPageRange: String(c.req.header("x-syllabus-page-range") || ""),
+            examId: String(c.req.header("x-exam-id") || ""),
+          },
+          deps
+        );
+        c.header("Cache-Control", "no-store");
+        return c.json({ success: true, data: result });
+      }
+      const parsed = await readBoundedJsonBody(c);
+      if (!parsed.ok) return parsed.response;
       const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), parsed.body, deps);
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: result });

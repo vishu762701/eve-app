@@ -38,6 +38,7 @@ import {
   upgradeAllowlistedHttpToHttps,
   validateOfficialUrl,
   validatePdfBase64,
+  validatePdfBytes,
   writeGenericCacheEntry,
 } from "./adminAiCopilot";
 
@@ -2323,13 +2324,13 @@ export async function stageOfficialSyllabusPdf(
     try {
       validatedPdf = await validatePdfBase64(fetched.pdfBase64);
     } catch (err: any) {
-      lastReason = err instanceof CopilotError ? err.message : "Fetched file is not a valid PDF within 5 MB.";
+      lastReason = err instanceof CopilotError ? err.message : "Fetched file is not a valid PDF within 15 MB.";
       continue;
     }
 
     const pdfBytes = validatedPdf.bytes;
     if (pdfBytes.byteLength > MAX_PDF_BYTES) {
-      lastReason = "Official syllabus PDF exceeds the 5 MB limit.";
+      lastReason = "Official syllabus PDF exceeds the 15 MB limit.";
       continue;
     }
 
@@ -2341,4 +2342,103 @@ export async function stageOfficialSyllabusPdf(
   }
 
   return { staged: false, reason: lastReason };
+}
+
+/**
+ * Pack 18 R2: Direct binary PDF staging path (multipart/form-data or raw application/pdf).
+ * Validates %PDF- magic bytes + 15 MB cap, hashes raw Uint8Array with SHA-256, and stores
+ * in Telegram Media Vault + permanent official_documents table with zero base64 round-tripping.
+ */
+export async function stageBinaryOfficialSyllabusPdf(
+  env: Env,
+  _user: AuthUser,
+  params: {
+    bytes: Uint8Array;
+    fileName?: string;
+    sourceUrl?: string;
+    captureMethod?: OfficialCaptureMethod;
+    boardName?: string;
+    examName?: string;
+    officialYear?: number | null;
+    syllabusPageRange?: string;
+    examId?: string;
+  },
+  deps?: CopilotDeps
+): Promise<StageSyllabusResult> {
+  const nowMs = deps?.now ? deps.now() : Date.now();
+  let validated: { bytes: Uint8Array; sha256: string };
+  try {
+    validated = await validatePdfBytes(params.bytes);
+  } catch (err: any) {
+    const failureReason =
+      err instanceof CopilotError && err.code === "PAYLOAD_TOO_LARGE"
+        ? "too_large"
+        : "invalid_pdf_magic";
+    return {
+      staged: false,
+      failureReason,
+      reason: err instanceof CopilotError ? err.message : "Uploaded file is not a valid PDF within 15 MB.",
+    };
+  }
+
+  const normalizedSourceUrl = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(params.sourceUrl || ""));
+  const isOfficialSource = Boolean(normalizedSourceUrl && isAllowlistedOfficialUrl(normalizedSourceUrl));
+  const rawMethod = params.captureMethod || "admin_upload";
+  const captureMethod: OfficialCaptureMethod =
+    rawMethod === "worker_fetch" || rawMethod === "webview_capture" || rawMethod === "admin_upload"
+      ? rawMethod
+      : "admin_upload";
+  const verificationStatus: OfficialDocVerificationStatus =
+    (captureMethod === "worker_fetch" || captureMethod === "webview_capture") && isOfficialSource
+      ? "verified_official"
+      : "admin_uploaded";
+
+  const safeOfficialUrl = isOfficialSource ? normalizedSourceUrl : "";
+  const originalName = params.fileName
+    ? safeSyllabusFileName(params.fileName)
+    : safeOfficialUrl
+      ? fileNameFromUrl(safeOfficialUrl)
+      : "official-syllabus.pdf";
+  const { vaultPath } = buildExamSyllabusVaultPath(params.examName || originalName, validated.sha256);
+
+  try {
+    const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+      db: env.DB,
+      env,
+      sha256: validated.sha256,
+      pdfBytes: validated.bytes,
+      vaultPath,
+      fileName: originalName,
+      nowMs,
+      boardName: params.boardName,
+      examName: params.examName,
+      officialYear: params.officialYear ?? null,
+      sourceUrl: safeOfficialUrl,
+      captureMethod,
+      verificationStatus,
+      syllabusPageRange: params.syllabusPageRange,
+    });
+    const doc = vaultRes.officialDoc;
+    const finalName = doc?.fileName || originalName;
+    const stagedUrl =
+      `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
+    return {
+      staged: true,
+      syllabusUrl: stagedUrl,
+      syllabusFileName: finalName,
+      officialSyllabusUrl: doc?.sourceUrl || safeOfficialUrl,
+      sourceUrl: doc?.sourceUrl || safeOfficialUrl,
+      sizeBytes: validated.bytes.byteLength,
+      sha256: validated.sha256,
+      deduplicated: vaultRes.deduplicated,
+      reusedFromVault: vaultRes.deduplicated,
+      verificationStatus: doc?.verificationStatus || verificationStatus,
+      captureMethod: doc?.captureMethod || captureMethod,
+      syllabusPageRange: doc?.syllabusPageRange || sanitizePageRange(params.syllabusPageRange),
+      boardName: doc?.boardName || String(params.boardName || "").trim(),
+      officialYear: doc?.officialYear ?? params.officialYear ?? null,
+    };
+  } catch {
+    return { staged: false, reason: "Failed to store uploaded PDF in Media Vault." };
+  }
 }

@@ -31,7 +31,7 @@ import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../ut
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { VALID_EXAM_DIFFICULTIES } from "../util/difficultyEngine";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
-import { sha256Hex } from "../services/adminAiCopilot";
+import { isAllowlistedOfficialUrl, sha256Hex } from "../services/adminAiCopilot";
 import {
   buildExamSyllabusVaultPath,
   deleteCachedVaultSyllabusByHash,
@@ -2352,6 +2352,20 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
 
   let fileName = "syllabus.pdf";
   let pdfBytes: ArrayBuffer;
+  let sourceUrl = "";
+  let captureMethod: "worker_fetch" | "webview_capture" | "admin_upload" = "admin_upload";
+  let boardName = "";
+  let officialYear: number | null = null;
+  let syllabusPageRange = "";
+
+  const parseYearMeta = (raw: unknown): number | null => {
+    const n = Number(String(raw ?? "").trim());
+    return Number.isInteger(n) && n >= 1990 && n <= 2100 ? n : null;
+  };
+  const parseCaptureMeta = (raw: unknown): "worker_fetch" | "webview_capture" | "admin_upload" => {
+    const s = String(raw ?? "").trim();
+    return s === "worker_fetch" || s === "webview_capture" || s === "admin_upload" ? s : "admin_upload";
+  };
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await c.req.formData();
@@ -2361,16 +2375,31 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     }
     fileName = file.name || "syllabus.pdf";
     pdfBytes = await file.arrayBuffer();
+    sourceUrl = String(formData.get("sourceUrl") || "").trim();
+    captureMethod = parseCaptureMeta(formData.get("captureMethod"));
+    boardName = String(formData.get("boardName") || "").trim();
+    officialYear = parseYearMeta(formData.get("officialYear"));
+    syllabusPageRange = String(formData.get("syllabusPageRange") || "").trim();
   } else if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
     fileName = c.req.header("x-file-name") || "syllabus.pdf";
     pdfBytes = await c.req.arrayBuffer();
+    sourceUrl = String(c.req.header("x-source-url") || "").trim();
+    captureMethod = parseCaptureMeta(c.req.header("x-capture-method"));
+    boardName = String(c.req.header("x-board-name") || "").trim();
+    officialYear = parseYearMeta(c.req.header("x-official-year"));
+    syllabusPageRange = String(c.req.header("x-syllabus-page-range") || "").trim();
   } else {
-    // Alternatively accept base64 JSON payload
+    // Alternatively accept base64 JSON payload (backward compatible)
     const body = await c.req.json().catch(() => ({}));
     if (!body.base64) {
       return c.json({ success: false, error: "Expected PDF file upload or base64 payload" }, 400);
     }
     fileName = String(body.fileName || "syllabus.pdf");
+    sourceUrl = String(body.sourceUrl || "").trim();
+    captureMethod = parseCaptureMeta(body.captureMethod);
+    boardName = String(body.boardName || "").trim();
+    officialYear = parseYearMeta(body.officialYear);
+    syllabusPageRange = String(body.syllabusPageRange || "").trim();
     if (typeof body.base64 !== "string" ||
         body.base64.length > Math.ceil(20 * 1024 * 1024 * 4 / 3) + 4) {
       return c.json({ success: false, error: "Invalid or oversized PDF payload" }, 400);
@@ -2393,9 +2422,13 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const pdfSha256 = await sha256Hex(pdfBytesU8);
   const uploadedAt = Date.now();
   const syllabusSizeBytes = pdfBytes.byteLength;
-  const { vaultPath, displayFileName } = buildExamSyllabusVaultPath(existingExam.exam_name || fileName, pdfSha256);
+  const { vaultPath } = buildExamSyllabusVaultPath(existingExam.exam_name || fileName, pdfSha256);
+  const verificationStatus: "verified_official" | "admin_uploaded" =
+    (captureMethod === "worker_fetch" || captureMethod === "webview_capture") && isAllowlistedOfficialUrl(sourceUrl)
+      ? "verified_official"
+      : "admin_uploaded";
 
-  // Content-addressed Media Vault dedup via PDF SHA-256 cache and single-flight coalescing.
+  // Content-addressed permanent Media Vault dedup via official_documents SHA-256 and single-flight coalescing.
   const cachedDedup = await lookupCachedVaultSyllabusByHash(db, pdfSha256, uploadedAt);
   let refForUrl = cachedDedup?.storageRef || "";
   let uploadedNewToVault = false;
@@ -2406,8 +2439,15 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       sha256: pdfSha256,
       pdfBytes: pdfBytesU8,
       vaultPath,
-      fileName: displayFileName,
+      fileName,
       nowMs: uploadedAt,
+      boardName,
+      examName: existingExam.exam_name || "",
+      officialYear,
+      sourceUrl,
+      captureMethod,
+      verificationStatus,
+      syllabusPageRange,
     });
     refForUrl = vaultRes.storageRef;
     uploadedNewToVault = !vaultRes.deduplicated;
@@ -2456,6 +2496,9 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       uploadedAt,
       extractedChars: ingestResult.extractedChars,
       ingestMethod: ingestResult.method,
+      captureMethod,
+      verificationStatus,
+      syllabusPageRange,
     },
   });
 
@@ -2486,6 +2529,10 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       syllabusHash: nextSyllabusHash,
       extractedChars: ingestResult.extractedChars,
       ingestMethod: ingestResult.method,
+      verificationStatus: cachedDedup?.verificationStatus || verificationStatus,
+      captureMethod: cachedDedup?.captureMethod || captureMethod,
+      syllabusPageRange: cachedDedup?.syllabusPageRange || syllabusPageRange,
+      sha256: pdfSha256,
     },
   });
 });
