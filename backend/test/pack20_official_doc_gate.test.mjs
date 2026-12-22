@@ -9,6 +9,7 @@ import {
   extractCandidateSubPageUrlsFromHtml,
   GEMINI_MODEL_LADDER,
   isAllowlistedOfficialUrl,
+  isKeyModelCoolingDown,
   resetGeminiFailoverStateForTests,
   SUBPAGE_KEYWORD_RE,
 } from "../src/services/adminAiCopilot.ts";
@@ -536,9 +537,10 @@ test("Pack20A_R1_classifierTimeoutErrorAndInvalidJsonAlwaysRejectAndFilesApiIsBl
   });
   assert.equal(badJsonGate.decision, "REJECT");
 
-  // Gemini Files API path: sends raw bytes (no base64), prompt does NOT contain target exam name, deletes file after!
+  // Gemini Files API path: header auth (no ?key=), single uploadType=media protocol, raw bytes, blind prompt, deletes file after!
   const calls = [];
   let deleted = false;
+  resetGeminiFailoverStateForTests();
   const filesApiGate = await runOfficialDocGate({
     env,
     pdfBytes: SAMPLE_PDF_BYTES,
@@ -547,11 +549,17 @@ test("Pack20A_R1_classifierTimeoutErrorAndInvalidJsonAlwaysRejectAndFilesApiIsBl
     fileName: "Sanskrit_2025.pdf",
     fetchImpl: async (url, init) => {
       const s = String(url);
+      const headers = new Headers(init?.headers);
+      assert.equal(s.includes("key="), false, `API key must NOT appear in URL query string: ${s}`);
+      assert.equal(headers.get("x-goog-api-key"), env.GEMINI_API_KEY_1, `Expected x-goog-api-key header on ${s}`);
       calls.push({ url: s, method: init?.method || "GET", body: init?.body });
       if (s.includes("/upload/v1beta/files")) {
+        assert.equal(s, "https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media");
+        assert.equal(headers.get("x-goog-upload-protocol"), null, "Must not mix uploadType=media with X-Goog-Upload-Protocol");
+        assert.equal(headers.get("x-goog-upload-command"), null, "Must not mix uploadType=media with X-Goog-Upload-Command");
         assert.ok(init?.body instanceof ArrayBuffer, "Files API upload must send raw bytes, not base64 JSON");
         return new Response(
-          JSON.stringify({ file: { name: "files/abc123", uri: "https://generativelanguage.googleapis.com/v1beta/files/abc123", mimeType: "application/pdf" } }),
+          JSON.stringify({ file: { name: "files/abc123", uri: "https://generativelanguage.googleapis.com/v1beta/files/abc123", mimeType: "application/pdf", state: "ACTIVE" } }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       }
@@ -577,6 +585,203 @@ test("Pack20A_R1_classifierTimeoutErrorAndInvalidJsonAlwaysRejectAndFilesApiIsBl
   assert.equal(filesApiGate.decision, "NEEDS_CONFIRM");
   assert.equal(filesApiGate.approved, true);
   assert.equal(deleted, true);
+});
+
+test("Pack22_R1_filesApiPollsUntilActiveHandlesFailedExpiredTimeoutAndMarksCooldowns", async () => {
+  const nowMs = 1_774_000_000_000;
+  const { env } = makeApp(undefined);
+
+  // 1. PROCESSING -> PROCESSING -> ACTIVE succeeds and deletes file
+  resetGeminiFailoverStateForTests();
+  let pollCount = 0;
+  let deleted1 = false;
+  const polledOk = await runOfficialDocGate({
+    env,
+    pdfBytes: SAMPLE_PDF_BYTES,
+    targetExam: { examName: "RPSC Assistant Professor Sanskrit" },
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",
+    nowMs,
+    pollIntervalMs: 0,
+    maxPollAttempts: 5,
+    fetchImpl: async (url, init) => {
+      const s = String(url);
+      const method = init?.method || "GET";
+      assert.equal(s.includes("key="), false);
+      if (s.includes("/upload/v1beta/files")) {
+        return new Response(
+          JSON.stringify({ file: { name: "files/proc1", uri: "https://generativelanguage.googleapis.com/v1beta/files/proc1", mimeType: "application/pdf", state: "PROCESSING" } }),
+          { status: 200 }
+        );
+      }
+      if (method === "GET" && s.endsWith("/v1beta/files/proc1")) {
+        pollCount++;
+        const state = pollCount >= 2 ? "ACTIVE" : "PROCESSING";
+        return new Response(
+          JSON.stringify({ name: "files/proc1", uri: "https://generativelanguage.googleapis.com/v1beta/files/proc1", mimeType: "application/pdf", state }),
+          { status: 200 }
+        );
+      }
+      if (s.includes(":generateContent")) {
+        assert.equal(pollCount, 2, "Must wait until state is ACTIVE before calling generateContent");
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(VALID_SANSKRIT_SYLLABUS) }] } }] }),
+          { status: 200 }
+        );
+      }
+      if (method === "DELETE" && s.endsWith("/v1beta/files/proc1")) {
+        deleted1 = true;
+        return new Response("{}", { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    },
+  });
+  assert.equal(polledOk.decision, "NEEDS_CONFIRM");
+  assert.equal(pollCount, 2);
+  assert.equal(deleted1, true);
+
+  // 2. FAILED state rejects cleanly without calling generateContent
+  resetGeminiFailoverStateForTests();
+  let genCalledOnFail = false;
+  let deleted2 = false;
+  const failedGate = await runOfficialDocGate({
+    env,
+    pdfBytes: SAMPLE_PDF_BYTES,
+    targetExam: { examName: "RPSC Assistant Professor Sanskrit" },
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",
+    nowMs,
+    pollIntervalMs: 0,
+    fetchImpl: async (url, init) => {
+      const s = String(url);
+      if (s.includes("/upload/v1beta/files")) {
+        return new Response(
+          JSON.stringify({ file: { name: "files/fail1", uri: "https://generativelanguage.googleapis.com/v1beta/files/fail1", state: "PROCESSING" } }),
+          { status: 200 }
+        );
+      }
+      if ((init?.method || "GET") === "GET" && s.endsWith("/v1beta/files/fail1")) {
+        return new Response(JSON.stringify({ name: "files/fail1", state: "FAILED" }), { status: 200 });
+      }
+      if (s.includes(":generateContent")) genCalledOnFail = true;
+      if (init?.method === "DELETE") deleted2 = true;
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(failedGate.decision, "REJECT");
+  assert.equal(failedGate.errorCode, "FILES_API_FAILED");
+  assert.equal(genCalledOnFail, false);
+  assert.equal(deleted2, true);
+
+  // 3. Expired expirationTime rejects cleanly
+  resetGeminiFailoverStateForTests();
+  const expiredGate = await runOfficialDocGate({
+    env,
+    pdfBytes: SAMPLE_PDF_BYTES,
+    targetExam: { examName: "RPSC Assistant Professor Sanskrit" },
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",
+    nowMs,
+    pollIntervalMs: 0,
+    fetchImpl: async (url) => {
+      if (String(url).includes("/upload/v1beta/files")) {
+        return new Response(
+          JSON.stringify({
+            file: {
+              name: "files/exp1",
+              uri: "https://generativelanguage.googleapis.com/v1beta/files/exp1",
+              state: "ACTIVE",
+              expirationTime: new Date(nowMs - 10_000).toISOString(),
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(expiredGate.decision, "REJECT");
+  assert.equal(expiredGate.errorCode, "FILES_API_EXPIRED");
+
+  // 4. Stuck PROCESSING hits bounded maxPollAttempts -> AI_TIMEOUT
+  resetGeminiFailoverStateForTests();
+  let stuckPolls = 0;
+  const timeoutGate = await runOfficialDocGate({
+    env,
+    pdfBytes: SAMPLE_PDF_BYTES,
+    targetExam: { examName: "RPSC Assistant Professor Sanskrit" },
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",
+    nowMs,
+    pollIntervalMs: 0,
+    maxPollAttempts: 3,
+    fetchImpl: async (url, init) => {
+      const s = String(url);
+      if (s.includes("/upload/v1beta/files")) {
+        return new Response(
+          JSON.stringify({ file: { name: "files/stuck1", uri: "https://generativelanguage.googleapis.com/v1beta/files/stuck1", state: "PROCESSING" } }),
+          { status: 200 }
+        );
+      }
+      if ((init?.method || "GET") === "GET" && s.endsWith("/v1beta/files/stuck1")) {
+        stuckPolls++;
+        return new Response(JSON.stringify({ name: "files/stuck1", state: "PROCESSING" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(timeoutGate.decision, "REJECT");
+  assert.equal(timeoutGate.errorCode, "AI_TIMEOUT");
+  assert.equal(stuckPolls, 3);
+
+  // 5. Upload 429 & 403 trigger markKeyModelCooldown and fail over to next key
+  resetGeminiFailoverStateForTests();
+  const multiKeyEnv = { ...env, GEMINI_API_KEY_1: "k1", GEMINI_API_KEY_2: "k2" };
+  let uploadAttempt = 0;
+  const failover429 = await runOfficialDocGate({
+    env: multiKeyEnv,
+    pdfBytes: SAMPLE_PDF_BYTES,
+    targetExam: { examName: "RPSC Assistant Professor Sanskrit" },
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",
+    nowMs,
+    pollIntervalMs: 0,
+    fetchImpl: async (url, init) => {
+      const s = String(url);
+      const headers = new Headers(init?.headers);
+      if (s.includes("/upload/v1beta/files")) {
+        uploadAttempt++;
+        if (headers.get("x-goog-api-key") === "k1") {
+          return new Response("rate limited", { status: 429 });
+        }
+        return new Response(
+          JSON.stringify({ file: { name: "files/ok2", uri: "https://generativelanguage.googleapis.com/v1beta/files/ok2", state: "ACTIVE" } }),
+          { status: 200 }
+        );
+      }
+      if (s.includes(":generateContent")) {
+        assert.equal(headers.get("x-goog-api-key"), "k2");
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(VALID_SANSKRIT_SYLLABUS) }] } }] }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(failover429.decision, "NEEDS_CONFIRM");
+  assert.equal(uploadAttempt, 2);
+  assert.equal(isKeyModelCoolingDown("key_1", DEFAULT_GEMINI_MODEL, nowMs), true);
+
+  // Subsequent upload 401/403 marks auth cooldown on key_2
+  resetGeminiFailoverStateForTests();
+  const authFail = await runOfficialDocGate({
+    env: { ...env, GEMINI_API_KEY_1: "bad-key" },
+    pdfBytes: SAMPLE_PDF_BYTES,
+    targetExam: { examName: "RPSC Assistant Professor Sanskrit" },
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",
+    nowMs,
+    fetchImpl: async () => new Response("forbidden", { status: 403 }),
+  });
+  assert.equal(authFail.decision, "REJECT");
+  assert.equal(authFail.errorCode, "FILES_API_403");
+  assert.equal(isKeyModelCoolingDown("key_1", DEFAULT_GEMINI_MODEL, nowMs), true);
+  resetGeminiFailoverStateForTests();
 });
 
 test("Pack20A_R4_allowlistHostsModelLadderAndPromptVersion", () => {

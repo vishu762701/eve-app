@@ -42,7 +42,19 @@ export function maybeHandleGeminiGateFetch(url, init, overrides = {}) {
           name: "files/recorded_gate_pdf",
           uri: "https://generativelanguage.googleapis.com/v1beta/files/recorded_gate_pdf",
           mimeType: "application/pdf",
+          state: "ACTIVE",
         },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  if ((init?.method || "GET") === "GET" && s.includes("/v1beta/files/recorded_gate_pdf")) {
+    return new Response(
+      JSON.stringify({
+        name: "files/recorded_gate_pdf",
+        uri: "https://generativelanguage.googleapis.com/v1beta/files/recorded_gate_pdf",
+        mimeType: "application/pdf",
+        state: "ACTIVE",
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );

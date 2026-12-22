@@ -122,6 +122,8 @@ export interface RunOfficialDocGateParams {
   fetchImpl?: typeof fetch;
   nowMs?: number;
   timeoutMs?: number;
+  pollIntervalMs?: number;
+  maxPollAttempts?: number;
   classifier?: OfficialPdfClassifierFn;
 }
 
@@ -719,18 +721,38 @@ export function evaluateOfficialDocGate(
 
 // ---------- Gemini Files API Upload + Blind Classification ----------
 
+const FILES_API_DEFAULT_POLL_INTERVAL_MS = 500;
+const FILES_API_DEFAULT_MAX_POLL_ATTEMPTS = 10;
+
+interface UploadedGeminiFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+  state: string;
+  expirationTime: string;
+}
+
+function isGeminiFileExpired(expirationTime: string, effectiveNowMs: number): boolean {
+  if (!expirationTime) return false;
+  const expMs = Date.parse(expirationTime);
+  return Number.isFinite(expMs) && expMs <= effectiveNowMs;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function uploadPdfToGeminiFilesApi(
   apiKey: string,
   pdfBytes: Uint8Array,
-  fileName: string,
   fetchImpl: typeof fetch,
   timeoutMs: number
-): Promise<{ uri: string; name: string; mimeType: string } | { error: string; status: number }> {
-  const url = `https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media&key=${encodeURIComponent(apiKey)}`;
+): Promise<UploadedGeminiFile | { error: string; status: number }> {
+  const url = "https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const safeName = (fileName || "official-document.pdf").replace(/[\r\n"\\]+/g, "_").slice(0, 120);
     const body = pdfBytes.buffer.slice(
       pdfBytes.byteOffset,
       pdfBytes.byteOffset + pdfBytes.byteLength
@@ -738,12 +760,8 @@ async function uploadPdfToGeminiFilesApi(
     const res = await fetchImpl(url, {
       method: "POST",
       headers: {
+        "x-goog-api-key": apiKey,
         "Content-Type": "application/pdf",
-        "X-Goog-Upload-Protocol": "raw",
-        "X-Goog-Upload-Command": "start, upload, finalize",
-        "X-Goog-Upload-Header-Content-Length": String(pdfBytes.byteLength),
-        "X-Goog-Upload-Header-Content-Type": "application/pdf",
-        "X-Goog-Upload-File-Name": safeName,
       },
       body,
       signal: controller.signal,
@@ -757,10 +775,12 @@ async function uploadPdfToGeminiFilesApi(
     const uri = String(fileObj?.uri || "").trim();
     const name = String(fileObj?.name || "").trim();
     const mimeType = String(fileObj?.mimeType || "application/pdf").trim();
+    const state = String(fileObj?.state || "").trim().toUpperCase();
+    const expirationTime = String(fileObj?.expirationTime || "").trim();
     if (!uri) {
       return { error: "Gemini Files API response missing file uri.", status: 502 };
     }
-    return { uri, name, mimeType };
+    return { uri, name, mimeType, state, expirationTime };
   } catch (err: any) {
     if (err?.name === "AbortError" || controller.signal.aborted) {
       return { error: "timeout", status: 504 };
@@ -771,6 +791,169 @@ async function uploadPdfToGeminiFilesApi(
   }
 }
 
+async function waitForGeminiFileActive(
+  apiKey: string,
+  file: UploadedGeminiFile,
+  fetchImpl: typeof fetch,
+  opts: { nowMs: number; timeoutMs: number; maxPolls: number; pollIntervalMs: number }
+): Promise<
+  | { ok: true; uri: string; mimeType: string }
+  | { ok: false; status: number; errorCode: string; error: string }
+> {
+  const startedRealMs = Date.now();
+  const effectiveNow = () => opts.nowMs + (Date.now() - startedRealMs);
+
+  if (isGeminiFileExpired(file.expirationTime, effectiveNow())) {
+    return {
+      ok: false,
+      status: 410,
+      errorCode: "FILES_API_EXPIRED",
+      error: "Uploaded PDF expired before syllabus verification completed.",
+    };
+  }
+  if (file.state === "ACTIVE") {
+    return { ok: true, uri: file.uri, mimeType: file.mimeType || "application/pdf" };
+  }
+  if (file.state === "FAILED") {
+    return {
+      ok: false,
+      status: 422,
+      errorCode: "FILES_API_FAILED",
+      error: "Gemini failed to process the uploaded PDF.",
+    };
+  }
+  if (!file.name) {
+    return {
+      ok: false,
+      status: 502,
+      errorCode: "FILES_API_MISSING_NAME",
+      error: "Gemini Files API response missing file name for processing check.",
+    };
+  }
+
+  const cleanName = file.name.replace(/^\/+/, "");
+  const pollUrl = `https://generativelanguage.googleapis.com/v1beta/${cleanName}`;
+  const maxPolls = Math.max(1, Math.min(20, opts.maxPolls));
+
+  for (let attempt = 0; attempt < maxPolls; attempt++) {
+    const elapsedMs = Date.now() - startedRealMs;
+    const remainingMs = opts.timeoutMs - elapsedMs;
+    if (remainingMs <= 0) {
+      return {
+        ok: false,
+        status: 504,
+        errorCode: "AI_TIMEOUT",
+        error: "Syllabus verification timed out while processing PDF. Please retry.",
+      };
+    }
+
+    if (attempt > 0 && opts.pollIntervalMs > 0) {
+      await sleepMs(Math.min(opts.pollIntervalMs, remainingMs));
+    }
+
+    const reqRemainingMs = opts.timeoutMs - (Date.now() - startedRealMs);
+    if (reqRemainingMs <= 0) {
+      return {
+        ok: false,
+        status: 504,
+        errorCode: "AI_TIMEOUT",
+        error: "Syllabus verification timed out while processing PDF. Please retry.",
+      };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), reqRemainingMs);
+    let res: Response;
+    try {
+      res = await fetchImpl(pollUrl, {
+        method: "GET",
+        headers: { "x-goog-api-key": apiKey },
+        signal: controller.signal,
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      if (err?.name === "AbortError" || controller.signal.aborted) {
+        return {
+          ok: false,
+          status: 504,
+          errorCode: "AI_TIMEOUT",
+          error: "Syllabus verification timed out while processing PDF. Please retry.",
+        };
+      }
+      return {
+        ok: false,
+        status: 502,
+        errorCode: "FILES_API_POLL_ERROR",
+        error: "Could not check uploaded PDF processing status.",
+      };
+    }
+    clearTimeout(timer);
+
+    const text = await res.text().catch(() => "");
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        errorCode: `FILES_API_${res.status}`,
+        error:
+          res.status === 404
+            ? "Uploaded PDF expired before syllabus verification completed."
+            : res.status === 429
+            ? "Syllabus verification is temporarily rate-limited. Please retry."
+            : res.status === 401 || res.status === 403
+            ? "Syllabus verification authentication failed."
+            : "Could not check uploaded PDF processing status.",
+      };
+    }
+
+    let fileObj: any;
+    try {
+      const parsed = JSON.parse(text);
+      fileObj = parsed?.file ?? parsed;
+    } catch {
+      return {
+        ok: false,
+        status: 502,
+        errorCode: "FILES_API_INVALID_STATUS",
+        error: "Gemini Files API returned invalid status metadata.",
+      };
+    }
+
+    const state = String(fileObj?.state || "").trim().toUpperCase();
+    const expirationTime = String(fileObj?.expirationTime || file.expirationTime || "").trim();
+    if (isGeminiFileExpired(expirationTime, effectiveNow())) {
+      return {
+        ok: false,
+        status: 410,
+        errorCode: "FILES_API_EXPIRED",
+        error: "Uploaded PDF expired before syllabus verification completed.",
+      };
+    }
+    if (state === "ACTIVE") {
+      return {
+        ok: true,
+        uri: String(fileObj?.uri || file.uri).trim(),
+        mimeType: String(fileObj?.mimeType || file.mimeType || "application/pdf").trim(),
+      };
+    }
+    if (state === "FAILED") {
+      return {
+        ok: false,
+        status: 422,
+        errorCode: "FILES_API_FAILED",
+        error: "Gemini failed to process the uploaded PDF.",
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    status: 504,
+    errorCode: "AI_TIMEOUT",
+    error: "Syllabus verification timed out while processing PDF. Please retry.",
+  };
+}
+
 async function deleteGeminiUploadedFile(
   apiKey: string,
   fileName: string,
@@ -778,9 +961,12 @@ async function deleteGeminiUploadedFile(
 ): Promise<void> {
   if (!fileName) return;
   const cleanName = fileName.replace(/^\/+/, "");
-  const url = `https://generativelanguage.googleapis.com/v1beta/${cleanName}?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/${cleanName}`;
   try {
-    await fetchImpl(url, { method: "DELETE" });
+    await fetchImpl(url, {
+      method: "DELETE",
+      headers: { "x-goog-api-key": apiKey },
+    });
   } catch {
     // Best-effort cleanup only.
   }
@@ -988,12 +1174,20 @@ export async function runOfficialDocGate(
   let lastErrorCode = "AI_ERROR";
   let lastErrorMsg = "Could not verify PDF contents with Gemini.";
 
-  // Upload raw bytes once per key we try, classify blind via file_data.file_uri, then delete.
+  const pollIntervalMs = params.pollIntervalMs ?? FILES_API_DEFAULT_POLL_INTERVAL_MS;
+  const maxPollAttempts = params.maxPollAttempts ?? FILES_API_DEFAULT_MAX_POLL_ATTEMPTS;
+
+  // Upload raw bytes once per key we try, poll until ACTIVE, classify blind via file_data.file_uri, then delete.
   for (const keyEntry of keys) {
+    if (models.every((m) => isKeyModelCoolingDown(keyEntry.slot, m, nowMs))) {
+      lastErrorCode = "AI_RATE_LIMIT";
+      lastErrorMsg = "Syllabus verification is temporarily rate-limited. Please retry.";
+      continue;
+    }
+
     const uploaded = await uploadPdfToGeminiFilesApi(
       keyEntry.key,
       params.pdfBytes,
-      params.fileName || "official-document.pdf",
       fetchImpl,
       timeoutMs
     );
@@ -1002,17 +1196,51 @@ export async function runOfficialDocGate(
       lastErrorMsg =
         uploaded.status === 504
           ? "Syllabus verification timed out. Please retry."
+          : uploaded.status === 429
+          ? "Syllabus verification is temporarily rate-limited. Please retry."
+          : uploaded.status === 401 || uploaded.status === 403
+          ? "Syllabus verification authentication failed."
           : "Could not upload PDF for syllabus verification.";
       if (uploaded.status === 401 || uploaded.status === 403) {
+        for (const model of models) {
+          markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_AUTH_MS, nowMs);
+        }
         continue;
       }
       if (uploaded.status === 429) {
+        for (const model of models) {
+          markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, nowMs);
+        }
         continue;
       }
       return rejectResult(lastErrorMsg, sourceUrl, undefined, { errorCode: lastErrorCode, ...mirrorExtra });
     }
 
     try {
+      const activeFile = await waitForGeminiFileActive(keyEntry.key, uploaded, fetchImpl, {
+        nowMs,
+        timeoutMs,
+        maxPolls: maxPollAttempts,
+        pollIntervalMs,
+      });
+      if (!activeFile.ok) {
+        lastErrorCode = activeFile.errorCode;
+        lastErrorMsg = activeFile.error;
+        if (activeFile.status === 401 || activeFile.status === 403) {
+          for (const model of models) {
+            markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_AUTH_MS, nowMs);
+          }
+          continue;
+        }
+        if (activeFile.status === 429) {
+          for (const model of models) {
+            markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, nowMs);
+          }
+          continue;
+        }
+        return rejectResult(lastErrorMsg, sourceUrl, undefined, { errorCode: lastErrorCode, ...mirrorExtra });
+      }
+
       const payload = {
         contents: [
           {
@@ -1021,8 +1249,8 @@ export async function runOfficialDocGate(
               { text: BLIND_OFFICIAL_DOC_CLASSIFIER_PROMPT },
               {
                 file_data: {
-                  mime_type: uploaded.mimeType || "application/pdf",
-                  file_uri: uploaded.uri,
+                  mime_type: activeFile.mimeType || "application/pdf",
+                  file_uri: activeFile.uri,
                 },
               },
             ],
@@ -1036,14 +1264,17 @@ export async function runOfficialDocGate(
 
       for (const model of models) {
         if (isKeyModelCoolingDown(keyEntry.slot, model, nowMs)) continue;
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(keyEntry.key)}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         let res: Response;
         try {
           res = await fetchImpl(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": keyEntry.key,
+            },
             body: JSON.stringify(payload),
             signal: controller.signal,
           });
