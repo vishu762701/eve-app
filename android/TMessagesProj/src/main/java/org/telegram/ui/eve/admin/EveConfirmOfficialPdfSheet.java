@@ -109,7 +109,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         int gray = Theme.getColor(Theme.key_dialogTextGray3, rp);
         int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
         int orange = Theme.getColor(Theme.key_color_orange, rp);
-        int red = Theme.getColor(Theme.key_windowBackgroundWhiteRedText, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
         int divider = Theme.getColor(Theme.key_divider, rp);

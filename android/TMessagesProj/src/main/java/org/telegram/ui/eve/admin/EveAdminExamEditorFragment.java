@@ -93,7 +93,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private static final int MENU_EXTRACT_PDF = 4;
     private static final int REQ_PICK_SYLLABUS_PDF = 6402;
     private static final int REQ_PICK_AI_PDF = 6403;
-    private static final int MAX_SYLLABUS_PDF_BYTES = 18 * 1024 * 1024;
+    private static final int MAX_SYLLABUS_PDF_BYTES = EvePdfHelper.OFFICIAL_MAX_PDF_BYTES;
     private static final int MAX_AI_PDF_BYTES = 5 * 1024 * 1024;
 
     private static final int ID_CLEAR_BUNDLE = 106;
@@ -110,6 +110,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private static final int ID_SYLLABUS_PDF = 301;
     private static final int ID_TARGET_DATE = 302;
     private static final int ID_SYLLABUS_CARD = 303;
+    private static final int ID_OPEN_OFFICIAL_SITE = 304;
 
     private static final int ID_PUBLISH_MODE = 400;
     private static final int ID_LANGUAGE_MODE = 401;
@@ -334,6 +335,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String linkedOfficialName = "";
     private String linkedConductingBoard = "";
     private boolean linkedOfficialVerified = false;
+    private String linkedVerificationStatus = "unverified";
+    private String linkedCaptureMethod = "";
     private String aiFillBannerBoard = "";
     @Nullable private String aiFillBannerDuplicateName;
     private boolean aiFillBannerOptionEAdvisory = false;
@@ -347,7 +350,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private boolean suppressTimeSync = false;
     @Nullable private TextView omrTimeBreakdownView;
 
-    // Pack 10A: Pre-create official syllabus PDF auto-staging & instant auto-swap
+    // Pack 10A/19: Pre-create official syllabus PDF auto-staging & honest provenance tracking
     private int stagedPdfSeq = 0;
     private boolean stagingSyllabusBusy = false;
     private String stagedInFlightKey = "";
@@ -356,6 +359,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String stagedOfficialSyllabusUrl = "";
     private long stagedSyllabusSizeBytes = 0L;
     private String stagedSyllabusSha256 = "";
+    private String stagedVerificationStatus = "unverified";
+    private String stagedCaptureMethod = "";
+    private String stagedSyllabusPageRange = "";
+    private String stagedFailureReason = "";
     private String stagedSyllabusStatusNote = "";
     private final List<String> stagedSourceUrls = new ArrayList<>();
     @Nullable private String pendingDeviceFallbackOfficialUrl;
@@ -995,20 +1002,24 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     if (destroyed) return;
                     if (bytes == null || bytes.length == 0) {
                         if (BulletinFactory.canShowBulletin(this)) {
-                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 18 MB.").show();
+                            BulletinFactory.of(this).createErrorBulletin(
+                                    EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large")).show();
                         }
                         return;
                     }
-                    pendingSyllabusBytes = bytes;
-                    pendingSyllabusFileName = TextUtils.isEmpty(name) ? "syllabus.pdf" : name;
-                    clearPendingSyllabus = false;
-                    expandSyllabus = true;
-                    persistDraftSafely();
-                    updateList();
-                    if (BulletinFactory.canShowBulletin(this)) {
-                        BulletinFactory.of(this).createSimpleBulletin(
-                                R.raw.contact_check, "Selected PDF: " + pendingSyllabusFileName).show();
+                    String validationCode = EvePdfHelper.validateOfficialPdfBytes(bytes);
+                    if (!validationCode.isEmpty()) {
+                        if (BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin(
+                                    EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(validationCode)).show();
+                        }
+                        return;
                     }
+                    String safeName = TextUtils.isEmpty(name) ? "syllabus.pdf" : name;
+                    String initialUrl = !TextUtils.isEmpty(textOr(syllabusUrlInput, ""))
+                            ? textOr(syllabusUrlInput, "")
+                            : stagedOfficialSyllabusUrl;
+                    openConfirmOfficialPdfSheet(bytes, safeName, initialUrl, "admin_upload");
                 });
             } catch (Throwable t) {
                 AndroidUtilities.runOnUIThread(() -> {
@@ -1018,6 +1029,150 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 });
             }
         });
+    }
+
+    private void launchOfficialPortalWebView() {
+        if (destroyed || saving) return;
+        String currentExamName = nameInput != null && nameInput.getText() != null
+                ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                : "";
+        if (currentExamName.isEmpty()) {
+            currentExamName = linkedOfficialName;
+        }
+        String typedUrl = textOr(syllabusUrlInput, "");
+        String preferredUrl = EveOfficialBoardRegistry.isHttpsUrl(typedUrl)
+                ? typedUrl
+                : stagedOfficialSyllabusUrl;
+        String portalUrl = EveOfficialBoardRegistry.resolveUrlOrFallback(
+                preferredUrl, currentExamName, linkedConductingBoard);
+        if (portalUrl.isEmpty()) {
+            expandSyllabus = true;
+            updateList();
+            if (BulletinFactory.canShowBulletin(this)) {
+                BulletinFactory.of(this).createErrorBulletin(
+                        "No official portal URL found — paste an https:// URL in Syllabus URL or pick PDF manually.").show();
+            }
+            return;
+        }
+        String titleHint = !currentExamName.isEmpty() ? currentExamName : linkedConductingBoard;
+        EveOfficialPortalWebViewSheet sheet = new EveOfficialPortalWebViewSheet(
+                this,
+                portalUrl,
+                titleHint,
+                new EveOfficialPortalWebViewSheet.PdfCaptureListener() {
+                    @Override
+                    public void onPdfCaptured(
+                            @NonNull byte[] pdfBytes,
+                            @NonNull String fileName,
+                            @NonNull String sourceUrl,
+                            @NonNull String captureMethod) {
+                        if (destroyed) return;
+                        openConfirmOfficialPdfSheet(pdfBytes, fileName, sourceUrl, captureMethod);
+                    }
+
+                    @Override
+                    public void onCaptureError(@NonNull String failureReason, @NonNull String message) {
+                        if (destroyed) return;
+                        stagedFailureReason = failureReason;
+                        stagedSyllabusStatusNote = EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(failureReason);
+                        expandSyllabus = true;
+                        updateStagedPdfBarUi();
+                        updateList();
+                    }
+                });
+        sheet.show();
+    }
+
+    private void openConfirmOfficialPdfSheet(
+            @NonNull byte[] pdfBytes,
+            @NonNull String fileName,
+            @Nullable String sourceUrl,
+            @NonNull String captureMethod) {
+        if (destroyed) return;
+        String currentExamName = !linkedOfficialName.isEmpty()
+                ? linkedOfficialName
+                : (nameInput != null && nameInput.getText() != null
+                        ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                        : "");
+        int parsedYear = parseBoundedPositive(textOr(officialYearInput, ""), 0);
+        String editExamId = mode == MODE_EDIT_EXAM && existing != null ? existing.id : "";
+        EveConfirmOfficialPdfSheet sheet = new EveConfirmOfficialPdfSheet(
+                this,
+                repo,
+                pdfBytes,
+                fileName,
+                sourceUrl,
+                captureMethod,
+                linkedConductingBoard,
+                currentExamName,
+                parsedYear,
+                editExamId,
+                new EveConfirmOfficialPdfSheet.ConfirmListener() {
+                    @Override
+                    public void onConfirmed(
+                            @NonNull EveAdminModels.StagedSyllabusResult staged,
+                            @NonNull byte[] confirmedBytes,
+                            @NonNull String confirmedFileName,
+                            @NonNull String confirmedSourceUrl,
+                            @NonNull String confirmedCaptureMethod,
+                            @NonNull String boardName,
+                            @NonNull String examName,
+                            int officialYear,
+                            @NonNull String syllabusPageRange,
+                            @NonNull String extractedOutline) {
+                        if (destroyed) return;
+                        stagedPdfSeq++;
+                        stagingSyllabusBusy = false;
+                        stagedInFlightKey = "";
+                        stagedSyllabusUrl = staged.syllabusUrl;
+                        stagedSyllabusFileName = !staged.syllabusFileName.isEmpty()
+                                ? staged.syllabusFileName : confirmedFileName;
+                        stagedOfficialSyllabusUrl = !staged.officialSyllabusUrl.isEmpty()
+                                ? staged.officialSyllabusUrl : confirmedSourceUrl;
+                        stagedSyllabusSizeBytes = staged.sizeBytes > 0L ? staged.sizeBytes : confirmedBytes.length;
+                        stagedSyllabusSha256 = staged.sha256;
+                        stagedVerificationStatus = EveAdminModels.normalizeOfficialVerificationStatus(staged.verificationStatus);
+                        stagedCaptureMethod = !staged.captureMethod.isEmpty() ? staged.captureMethod : confirmedCaptureMethod;
+                        stagedSyllabusPageRange = !staged.syllabusPageRange.isEmpty()
+                                ? staged.syllabusPageRange : syllabusPageRange;
+                        stagedFailureReason = "";
+                        stagedSyllabusStatusNote = "";
+                        cachedStagedPdfFile = null;
+                        clearPendingSyllabus = false;
+                        expandSyllabus = true;
+                        if (mode == MODE_CREATE_EXAM) {
+                            // Already uploaded via binary multipart to /syllabus-stage — avoid re-uploading on Create.
+                            pendingSyllabusBytes = null;
+                            pendingSyllabusFileName = "";
+                        } else {
+                            pendingSyllabusBytes = confirmedBytes;
+                            pendingSyllabusFileName = stagedSyllabusFileName;
+                        }
+                        if (!confirmedSourceUrl.isEmpty() && syllabusUrlInput != null) {
+                            syllabusUrlInput.setText(confirmedSourceUrl);
+                        }
+                        if (!extractedOutline.isEmpty() && syllabusOutlineInput != null) {
+                            syllabusOutlineInput.setText(extractedOutline);
+                        }
+                        if (linkedConductingBoard.isEmpty() && !boardName.isEmpty()) {
+                            linkedConductingBoard = boardName;
+                        }
+                        if (!"verified_official".equals(linkedVerificationStatus)) {
+                            updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
+                        }
+                        updateStagedPdfBarUi();
+                        persistDraftSafely();
+                        updateList();
+                        if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                            String badge = EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                                    stagedVerificationStatus, stagedCaptureMethod);
+                            BulletinFactory.of(EveAdminExamEditorFragment.this).createSimpleBulletin(
+                                    R.raw.contact_check,
+                                    "PDF attached (" + badge + "): " + stagedSyllabusFileName).show();
+                        }
+                    }
+                });
+        sheet.show();
     }
 
     @Override
@@ -1364,21 +1519,36 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         body.setPadding(dp(18), dp(8), dp(18), dp(8));
         scroll.addView(body);
 
-        // 1. Verification Status Chip
+        // 1. Honest Verification Status Chip (synced with Pack 18.1 backend)
+        int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
         TextView verChip = new TextView(act);
         verChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
         verChip.setTypeface(AndroidUtilities.bold());
         verChip.setPadding(dp(10), dp(6), dp(10), dp(6));
-        if (result.isVerified) {
-            verChip.setText("\u2713 Verified Official");
+        String chipLabel = EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                result.verificationStatus, result.captureMethod);
+        if ("verified_official".equals(result.verificationStatus)) {
+            verChip.setText(chipLabel);
             verChip.setTextColor(green);
             verChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(green, 0.14f)));
+        } else if ("admin_uploaded".equals(result.verificationStatus)) {
+            verChip.setText(chipLabel);
+            verChip.setTextColor(blue);
+            verChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(blue, 0.14f)));
         } else {
-            verChip.setText("\u26a0 Unverified — Check Official Site");
+            verChip.setText("\u26a0 " + chipLabel);
             verChip.setTextColor(orange);
             verChip.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(orange, 0.14f)));
         }
         body.addView(verChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+
+        if (!result.failureReason.isEmpty()) {
+            TextView failTv = new TextView(act);
+            failTv.setText(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(result.failureReason));
+            failTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+            failTv.setTextColor(orange);
+            body.addView(failTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+        }
 
         if (!result.verificationWarning.isEmpty()) {
             TextView warn = new TextView(act);
@@ -1555,9 +1725,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 linkedExamActive = true;
                 linkedOfficialName = result.officialName;
                 linkedConductingBoard = result.conductingBoard;
-                linkedOfficialVerified = isVerifiedOfficialLookup(result)
-                        || (pendingDeviceFallbackOfficialUrl != null
-                                && EvePdfHelper.isAllowlistedOfficialUrl(pendingDeviceFallbackOfficialUrl));
+                linkedVerificationStatus = EveAdminModels.normalizeOfficialVerificationStatus(result.verificationStatus);
+                linkedCaptureMethod = result.captureMethod;
+                linkedOfficialVerified = isVerifiedOfficialLookup(result);
             }
             if (nameInput != null && shouldSetShortName) {
                 String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(result.officialName);
@@ -1699,9 +1869,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     startStageOfficialSyllabusPdf(
                             sylCandidate, webCandidate, shortName, srcList, result.officialName, pendingDeviceFallbackPdfBytes);
                 }
-            }
-            if (pendingDeviceFallbackOfficialUrl != null && EvePdfHelper.isAllowlistedOfficialUrl(pendingDeviceFallbackOfficialUrl)) {
-                markOfficialVerifiedAndRefreshUi();
             }
         }
         pendingDeviceFallbackOfficialUrl = null;
@@ -2052,28 +2219,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private boolean isVerifiedOfficialLookup(@NonNull EveAdminModels.AiExamLookupResult result) {
-        if (result.isVerified) {
-            return true;
-        }
-        if (EvePdfHelper.isDeepAllowlistedOfficialUrl(result.officialSyllabusUrl)) {
-            return true;
-        }
-        if (result.sourceUrls != null) {
-            for (String u : result.sourceUrls) {
-                if (EvePdfHelper.isDeepAllowlistedOfficialUrl(u)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return result.isVerified && "verified_official".equals(result.verificationStatus);
     }
 
-    private void markOfficialVerifiedAndRefreshUi() {
-        linkedOfficialVerified = true;
+    private void updateVerificationStatusAndRefreshUi(@Nullable String status, @Nullable String captureMethod) {
+        linkedVerificationStatus = EveAdminModels.normalizeOfficialVerificationStatus(status);
+        linkedCaptureMethod = captureMethod != null ? captureMethod.trim() : "";
+        linkedOfficialVerified = "verified_official".equals(linkedVerificationStatus);
         updateLinkedCredentialBar();
         if (aiFillBannerContainer != null && aiFillBannerContainer.getVisibility() == View.VISIBLE) {
             String boardLabel = !aiFillBannerBoard.isEmpty() ? aiFillBannerBoard : linkedConductingBoard;
-            showAiFillBanner(boardLabel, true, aiFillBannerDuplicateName, aiFillBannerOptionEAdvisory);
+            showAiFillBanner(
+                    boardLabel,
+                    linkedVerificationStatus,
+                    linkedCaptureMethod,
+                    aiFillBannerDuplicateName,
+                    aiFillBannerOptionEAdvisory);
         }
     }
 
@@ -2082,17 +2243,36 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             boolean isVerified,
             @Nullable String duplicateName,
             boolean optionEAdvisory) {
+        showAiFillBanner(
+                board,
+                isVerified ? "verified_official" : linkedVerificationStatus,
+                linkedCaptureMethod,
+                duplicateName,
+                optionEAdvisory);
+    }
+
+    private void showAiFillBanner(
+            @NonNull String board,
+            @Nullable String verificationStatus,
+            @Nullable String captureMethod,
+            @Nullable String duplicateName,
+            boolean optionEAdvisory) {
         aiFillBannerBoard = board;
         aiFillBannerDuplicateName = duplicateName;
         aiFillBannerOptionEAdvisory = optionEAdvisory;
         if (aiFillBannerContainer == null || aiFillBannerTextView == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
+        String normStatus = EveAdminModels.normalizeOfficialVerificationStatus(verificationStatus);
         String sourceLabel = !board.trim().isEmpty() ? board.trim() : "Online AI";
-        String verLabel = isVerified ? "\u2713 Verified Official" : "Unverified";
+        String verLabel = EveAdminExamEditorHelper.formatVerificationBadgeLabel(normStatus, captureMethod);
         aiFillBannerTextView.setText("Filled from " + sourceLabel + " \u2022 " + verLabel + " \u2014 Review & tap \u2713 to save");
         aiFillBannerTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        int accentTint = Theme.getColor(
-                isVerified ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_featuredStickers_addButton, rp);
+        int accentKey = "verified_official".equals(normStatus)
+                ? Theme.key_windowBackgroundWhiteGreenText
+                : ("admin_uploaded".equals(normStatus)
+                        ? Theme.key_windowBackgroundWhiteBlueText
+                        : Theme.key_color_orange);
+        int accentTint = Theme.getColor(accentKey, rp);
         aiFillBannerContainer.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accentTint, 0.14f)));
 
         if (aiFillBannerExtraView != null) {
@@ -2495,6 +2675,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         linkedOfficialName = "";
         linkedConductingBoard = "";
         linkedOfficialVerified = false;
+        linkedVerificationStatus = "unverified";
+        linkedCaptureMethod = "";
         aiFillBannerBoard = "";
         aiFillBannerDuplicateName = null;
         aiFillBannerOptionEAdvisory = false;
@@ -2518,7 +2700,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             return;
         }
         Theme.ResourcesProvider rp = getResourceProvider();
-        String verLabel = linkedOfficialVerified ? "\u2713 Verified Official" : "Unverified";
+        String verStatus = linkedOfficialVerified ? "verified_official" : linkedVerificationStatus;
+        String verLabel = EveAdminExamEditorHelper.formatVerificationBadgeLabel(verStatus, linkedCaptureMethod);
         StringBuilder sb = new StringBuilder();
         sb.append(linkedOfficialName);
         if (!linkedConductingBoard.isEmpty()) {
@@ -2527,9 +2710,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         sb.append(" \u2022 ").append(verLabel);
         linkedCredentialTextView.setText(sb.toString());
         linkedCredentialTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        int accent = Theme.getColor(
-                linkedOfficialVerified ? Theme.key_windowBackgroundWhiteGreenText : Theme.key_featuredStickers_addButton,
-                rp);
+        int accentKey = "verified_official".equals(verStatus)
+                ? Theme.key_windowBackgroundWhiteGreenText
+                : ("admin_uploaded".equals(verStatus)
+                        ? Theme.key_windowBackgroundWhiteBlueText
+                        : Theme.key_color_orange);
+        int accent = Theme.getColor(accentKey, rp);
         linkedCredentialBar.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.12f)));
         if (linkedCredentialSwitchBtn != null) {
             linkedCredentialSwitchBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
@@ -2607,6 +2793,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedOfficialSyllabusUrl = "";
         stagedSyllabusSizeBytes = 0L;
         stagedSyllabusSha256 = "";
+        stagedVerificationStatus = "unverified";
+        stagedCaptureMethod = "";
+        stagedSyllabusPageRange = "";
+        stagedFailureReason = "";
         cachedStagedPdfFile = null;
         viewingStagedPdf = false;
         if (clearNote) {
@@ -2674,9 +2864,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         updateStagedPdfBarUi();
 
         final String safeFileName = EvePdfHelper.buildReadableExamSyllabusFileName(effectiveExamName);
-        final String preFetchedB64 = preFetchedPdfBytes != null && EvePdfHelper.hasPdfMagicBytes(preFetchedPdfBytes)
-                ? Base64.encodeToString(preFetchedPdfBytes, Base64.NO_WRAP)
-                : null;
+        final boolean hasPreFetchedPdf = preFetchedPdfBytes != null
+                && EvePdfHelper.validateOfficialPdfBytes(preFetchedPdfBytes).isEmpty();
 
         EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
@@ -2691,24 +2880,30 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     ? result.officialSyllabusUrl : stagedOfficialSyllabusUrl;
                             stagedSyllabusSizeBytes = result.sizeBytes;
                             stagedSyllabusSha256 = result.sha256;
+                            stagedVerificationStatus = EveAdminModels.normalizeOfficialVerificationStatus(result.verificationStatus);
+                            stagedCaptureMethod = result.captureMethod;
+                            stagedSyllabusPageRange = result.syllabusPageRange;
+                            stagedFailureReason = "";
                             stagedSyllabusStatusNote = "";
                             expandSyllabus = true;
-                            if (EvePdfHelper.isAllowlistedOfficialUrl(stagedOfficialSyllabusUrl)) {
-                                markOfficialVerifiedAndRefreshUi();
-                            }
+                            updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
                             updateStagedPdfBarUi();
                             updateList();
                             return;
                         }
-                        if (preFetchedB64 == null && hasAnyAllowlistedUrl(candidateUrls)) {
-                            attemptDeviceIndiaIpSyllabusFallback(seq, candidateUrls, webUrl, effectiveExamName, safeFileName);
+                        String serverFailReason = result != null ? result.failureReason : "";
+                        if (!hasPreFetchedPdf && hasAnyAllowlistedUrl(candidateUrls)) {
+                            attemptDeviceIndiaIpSyllabusFallback(seq, candidateUrls, webUrl, effectiveExamName, safeFileName, serverFailReason);
                             return;
                         }
                         stagingSyllabusBusy = false;
                         stagedInFlightKey = "";
-                        stagedSyllabusStatusNote = (result != null && !result.reason.isEmpty())
-                                ? result.reason
-                                : "Official syllabus PDF not directly reachable (you can upload manually later).";
+                        stagedFailureReason = serverFailReason;
+                        stagedSyllabusStatusNote = !serverFailReason.isEmpty()
+                                ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(serverFailReason)
+                                : ((result != null && !result.reason.isEmpty())
+                                        ? result.reason
+                                        : EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(""));
                         updateStagedPdfBarUi();
                         updateList();
                     }
@@ -2716,21 +2911,34 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     @Override
                     public void onError(String message, int httpStatus) {
                         if (destroyed || seq != stagedPdfSeq) return;
-                        if (preFetchedB64 == null && hasAnyAllowlistedUrl(candidateUrls)) {
-                            attemptDeviceIndiaIpSyllabusFallback(seq, candidateUrls, webUrl, effectiveExamName, safeFileName);
+                        String inferredReason = httpStatus == 413 ? "too_large" : (httpStatus == 403 ? "http_403_waf" : (httpStatus == 404 ? "http_404" : ""));
+                        if (!hasPreFetchedPdf && hasAnyAllowlistedUrl(candidateUrls)) {
+                            attemptDeviceIndiaIpSyllabusFallback(seq, candidateUrls, webUrl, effectiveExamName, safeFileName, inferredReason);
                             return;
                         }
                         stagingSyllabusBusy = false;
                         stagedInFlightKey = "";
-                        stagedSyllabusStatusNote = "Could not auto-stage PDF (exam creation still works).";
+                        stagedFailureReason = inferredReason;
+                        stagedSyllabusStatusNote = !inferredReason.isEmpty()
+                                ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(inferredReason)
+                                : "Could not auto-stage PDF — tap 'Open Official Site' to capture manually.";
                         updateStagedPdfBarUi();
                     }
                 };
-        repo.runWithAdminToken(cb, token -> {
-            EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdf(
-                    token, sylUrl, webUrl, safeFileName, candidateUrls, effectiveExamName, preFetchedB64);
-            repo.postSuccess(cb, res);
-        });
+        if (hasPreFetchedPdf) {
+            repo.runWithAdminToken(cb, token -> {
+                EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
+                        token, preFetchedPdfBytes, safeFileName, sylUrl, "webview_capture",
+                        linkedConductingBoard, effectiveExamName, 0, "", "");
+                repo.postSuccess(cb, res);
+            });
+        } else {
+            repo.runWithAdminToken(cb, token -> {
+                EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdf(
+                        token, sylUrl, webUrl, safeFileName, candidateUrls, effectiveExamName, null);
+                repo.postSuccess(cb, res);
+            });
+        }
     }
 
     private static boolean hasAnyAllowlistedUrl(@NonNull List<String> urls) {
@@ -2745,7 +2953,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @NonNull List<String> candidateUrls,
             @NonNull String webUrl,
             @NonNull String examName,
-            @NonNull String safeFileName) {
+            @NonNull String safeFileName,
+            @Nullable String serverFailureReason) {
         if (destroyed || seq != stagedPdfSeq) return;
         if (stagedPdfStatusView != null) {
             stagedPdfStatusView.setText("Checking official portal from device...");
@@ -2754,14 +2963,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchOfficialPdfFromDevice(candidateUrls, examName);
             AndroidUtilities.runOnUIThread(() -> {
                 if (destroyed || seq != stagedPdfSeq) return;
-                if (fetched == null || !EvePdfHelper.hasPdfMagicBytes(fetched.bytes)) {
+                if (fetched == null || !EvePdfHelper.validateOfficialPdfBytes(fetched.bytes).isEmpty()) {
                     stagingSyllabusBusy = false;
                     stagedInFlightKey = "";
-                    stagedSyllabusStatusNote = "Official portal unreachable from server & device (you can upload PDF manually).";
+                    stagedFailureReason = serverFailureReason != null ? serverFailureReason : "";
+                    stagedSyllabusStatusNote = EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(stagedFailureReason);
                     updateStagedPdfBarUi();
                     return;
                 }
-                final String b64 = Base64.encodeToString(fetched.bytes, Base64.NO_WRAP);
                 EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult> fallbackCb =
                         new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
                             @Override
@@ -2776,17 +2985,25 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                             ? result.officialSyllabusUrl : fetched.finalUrl;
                                     stagedSyllabusSizeBytes = result.sizeBytes;
                                     stagedSyllabusSha256 = result.sha256;
+                                    stagedVerificationStatus = EveAdminModels.normalizeOfficialVerificationStatus(result.verificationStatus);
+                                    stagedCaptureMethod = !result.captureMethod.isEmpty() ? result.captureMethod : "webview_capture";
+                                    stagedSyllabusPageRange = result.syllabusPageRange;
+                                    stagedFailureReason = "";
                                     stagedSyllabusStatusNote = "";
                                     expandSyllabus = true;
-                                    markOfficialVerifiedAndRefreshUi();
+                                    updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
                                     if (syllabusUrlInput != null && TextUtils.isEmpty(textOr(syllabusUrlInput, ""))) {
                                         syllabusUrlInput.setText(stagedOfficialSyllabusUrl);
                                     }
                                 } else {
                                     stagedInFlightKey = "";
-                                    stagedSyllabusStatusNote = (result != null && !result.reason.isEmpty())
-                                            ? result.reason
-                                            : "Official PDF fetched on device, but vault staging failed.";
+                                    String failCode = result != null ? result.failureReason : "";
+                                    stagedFailureReason = failCode;
+                                    stagedSyllabusStatusNote = !failCode.isEmpty()
+                                            ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(failCode)
+                                            : ((result != null && !result.reason.isEmpty())
+                                                    ? result.reason
+                                                    : "Official PDF fetched on device, but vault staging failed.");
                                 }
                                 updateStagedPdfBarUi();
                                 updateList();
@@ -2797,13 +3014,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 if (destroyed || seq != stagedPdfSeq) return;
                                 stagingSyllabusBusy = false;
                                 stagedInFlightKey = "";
-                                stagedSyllabusStatusNote = "Could not stage device-fetched PDF (exam creation still works).";
+                                stagedSyllabusStatusNote = httpStatus == 413
+                                        ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large")
+                                        : "Could not stage device-fetched PDF — tap 'Open Official Site' to capture manually.";
                                 updateStagedPdfBarUi();
                             }
                         };
                 repo.runWithAdminToken(fallbackCb, token -> {
-                    EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdf(
-                            token, fetched.finalUrl, webUrl, safeFileName, candidateUrls, examName, b64);
+                    EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
+                            token, fetched.bytes, safeFileName, fetched.finalUrl, "webview_capture",
+                            linkedConductingBoard, examName, 0, "", "");
                     repo.postSuccess(fallbackCb, res);
                 });
             });
@@ -2833,12 +3053,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             }
             if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.VISIBLE);
             String sizeLabel = stagedSyllabusSizeBytes > 0L
-                    ? (" (" + AndroidUtilities.formatFileSize(stagedSyllabusSizeBytes) + ")")
+                    ? (" (" + EvePdfHelper.formatPdfFileSize(stagedSyllabusSizeBytes) + ")")
                     : "";
-            stagedPdfStatusView.setText("Official PDF ready: " + stagedSyllabusFileName + sizeLabel);
+            String badgeLabel = EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                    stagedVerificationStatus, stagedCaptureMethod);
+            String pageRangeSuffix = !stagedSyllabusPageRange.isEmpty()
+                    ? (" \u2022 " + stagedSyllabusPageRange)
+                    : "";
+            stagedPdfStatusView.setText(badgeLabel + ": " + stagedSyllabusFileName + sizeLabel + pageRangeSuffix);
             stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+            int bgKey = "verified_official".equals(stagedVerificationStatus)
+                    ? Theme.key_windowBackgroundWhiteGreenText
+                    : ("admin_uploaded".equals(stagedVerificationStatus)
+                            ? Theme.key_windowBackgroundWhiteBlueText
+                            : Theme.key_color_orange);
             stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
-                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp), 0.12f)));
+                    dp(10), Theme.multAlpha(Theme.getColor(bgKey, rp), 0.12f)));
             return;
         }
         if (!stagedSyllabusStatusNote.isEmpty()) {
@@ -3771,6 +4001,27 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 "Upload Syllabus PDF",
                 sylStatus,
                 !pendingSyllabusFileName.isEmpty() || !stagedSyllabusUrl.isEmpty() || !initialSyllabusFileName.isEmpty() ? "Replace" : "Pick PDF"));
+        String currentEditorName = !linkedOfficialName.isEmpty()
+                ? linkedOfficialName
+                : (nameInput != null && nameInput.getText() != null
+                        ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                        : "");
+        String resolvedPortalUrl = EveOfficialBoardRegistry.resolveUrlOrFallback(
+                EveOfficialBoardRegistry.isHttpsUrl(textOr(syllabusUrlInput, ""))
+                        ? textOr(syllabusUrlInput, "")
+                        : stagedOfficialSyllabusUrl,
+                currentEditorName,
+                linkedConductingBoard);
+        String portalSub = !resolvedPortalUrl.isEmpty()
+                ? resolvedPortalUrl
+                : "Browse official .gov.in portal & auto-catch PDF";
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_OPEN_OFFICIAL_SITE,
+                IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                R.drawable.msg_openin,
+                "Open Official Site",
+                portalSub,
+                "Open"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_TARGET_DATE,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
@@ -3890,6 +4141,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             updateList();
         } else if (item.id == ID_SYLLABUS_PDF) {
             launchSyllabusPdfPicker();
+        } else if (item.id == ID_OPEN_OFFICIAL_SITE) {
+            launchOfficialPortalWebView();
         } else if (item.id == ID_TARGET_DATE) {
             openTargetDatePicker();
         } else if (item.id == ID_PUBLISH_MODE) {
