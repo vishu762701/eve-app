@@ -14,7 +14,6 @@ import {
   assembleTestFromBank,
   InsufficientBankQuestionsError,
 } from "../services/questionBank";
-import { retiredAiEndpointResponse } from "../util/retiredAi";
 import { cleanupMedia } from "../services/mediaCleanup";
 import { isTelegramOwner } from "../services/telegramAdminAlerts";
 import { AssetStorage } from "../storage";
@@ -777,10 +776,6 @@ telegramMiniAppApi.put("/exams/:id/prompt", async (c) => {
   await db.batch([updateStmt, auditStmt]);
   await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({ success: true });
-});
-
-telegramMiniAppApi.post("/exams/:id/generate", async (c) => {
-  return retiredAiEndpointResponse(c, "Server-side AI test generation");
 });
 
 telegramMiniAppApi.post("/exams/:id/assemble", async (c) => {

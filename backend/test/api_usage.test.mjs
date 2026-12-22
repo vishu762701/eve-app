@@ -223,19 +223,3 @@ test("API Usage: refreshed rights and membership are required for each read", as
     assert.equal((await app.request("/api/admin/api-usage")).status, 403);
   } finally { sqlite.close(); }
 });
-
-test("Route POST /api/admin/questions/reformat-explanation returns 410 Gone", async () => {
-  const { d1 } = isolatedD1();
-  const adminUser = { uid: "admin1", email: "own.keni@gmail.com", email_verified: true, role: "admin", isAdmin: true };
-  const appAdmin = createAdminApp(d1, adminUser);
-
-  const res = await appAdmin.request("/api/admin/questions/reformat-explanation", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ questionText: "What is capital of India?", explanation: "New Delhi" }),
-  });
-  assert.equal(res.status, 410);
-  const body = await res.json();
-  assert.equal(body.success, false);
-  assert.equal(body.code, "AI_GENERATION_RETIRED");
-});

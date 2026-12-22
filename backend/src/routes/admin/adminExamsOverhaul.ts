@@ -17,7 +17,6 @@ import {
   normalizeExamBlueprint,
   parseNegativeMarking,
 } from "../../util/questionValidation";
-import { retiredAiEndpointResponse } from "../../util/retiredAi";
 import { AdminAppEnv, adminError } from "./common";
 
 const VALID_TOPIC_DIFFICULTY_OVERRIDES = new Set(["", "easy", "medium", "hard", "extra_hard", "mixed", "random", "adaptive"]);
@@ -172,11 +171,6 @@ function parseGeneratedQuestionKey(questionId: string): { testId: string; index:
   if (!Number.isInteger(qIndex) || qIndex < 0) return null;
   return { testId, index: qIndex };
 }
-
-// POST /api/admin/exams/ai-discover - Retired
-adminExamsOverhaulRoutes.post("/exams/ai-discover", requirePermission("manage_exams"), async (c) => {
-  return retiredAiEndpointResponse(c, "AI exam discovery");
-});
 
 // POST /api/admin/exams/ai-import
 adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exams"), async (c) => {
@@ -437,11 +431,6 @@ adminExamsOverhaulRoutes.get(
   return c.json({ success: true, data: { examId, topics } });
 });
 
-// POST /api/admin/exams/:id/topics/auto-generate - Retired
-adminExamsOverhaulRoutes.post("/exams/:id/topics/auto-generate", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
-  return retiredAiEndpointResponse(c, "AI topic auto-generation");
-});
-
 // POST /api/admin/exams/:id/topics
 adminExamsOverhaulRoutes.post("/exams/:id/topics", requireAnyPermission("manage_exams", "manage_syllabus"), async (c) => {
   const examId = c.req.param("id") || "";
@@ -635,11 +624,6 @@ adminExamsOverhaulRoutes.post(
       message: result.message,
     },
   });
-});
-
-// POST /api/admin/exams/:id/topics/fill-missing - Retired
-adminExamsOverhaulRoutes.post("/exams/:id/topics/fill-missing", requirePermission("manage_exams"), async (c) => {
-  return retiredAiEndpointResponse(c, "Server-side topic-wise AI test generation");
 });
 
 // GET /api/admin/exams/:id/health - Per-Exam Health Summary

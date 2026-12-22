@@ -75,11 +75,11 @@ function seed(db: LocalD1, n = 3, status = 'published') {
 const picks = (n = 3) => ({ examId: 'exam__test', clientAttemptId: 'attempt-one', answers: Array.from({ length: n }, (_, i) => ({ questionId: `test_${i}`, selected: i === 0 ? 'B' : i === 1 ? 'A' : '', number: i + 1, timeTakenSeconds: 1 })) });
 for (const [label, value] of [['malformed', 'broken'], ['empty', '[]'], ['invalid answer', JSON.stringify([{ ...q(), correctAnswer: '9' }])], ['duplicates', JSON.stringify([q(), q()])], ['missing fields', '[{"questionText":"Missing"}]'], ['duplicate options', JSON.stringify([{ ...q(), optionB: 'one' }])]]) test(`real parser rejects ${label}`, () => assert.throws(() => parseAndValidateQuestions(value)));
 test('real parser accepts fences and recognized answer aliases', () => assert.equal(parseAndValidateQuestions('```json\n' + JSON.stringify([{ ...q(), correctAnswer: '2' }]) + '\n```')[0].correctAnswer, 'B'));
-test('retired generate-now and job retry routes return 410 Gone for permitted admins while blocking unpermitted callers with 403', async () => {
+test('removed generate-now and job retry routes return 404 while read operations enforce RBAC', async () => {
   const db = new LocalD1();
   const adminReq = harness(db, true);
-  assert.equal((await adminReq('/api/generated-tests/generate-now', { examId: 'exam', questionCount: 1 })).status, 410);
-  assert.equal((await adminReq('/api/generated-tests/generate', { examId: 'exam', questionCount: 1 })).status, 410);
+  assert.equal((await adminReq('/api/generated-tests/generate-now', { examId: 'exam', questionCount: 1 })).status, 404);
+  assert.equal((await adminReq('/api/generated-tests/generate', { examId: 'exam', questionCount: 1 })).status, 404);
 
   const email = 'readonly-monitor@example.test';
   db.sqlite.prepare('INSERT INTO admins (email, created_at) VALUES (?, ?)').run(email, 1);
@@ -93,20 +93,12 @@ test('retired generate-now and job retry routes return 410 Gone for permitted ad
   app.route('/api/admin/system', monitoringRoutes as any);
   const env = envFor(db);
   assert.equal((await app.request('/api/admin/system/operations', {}, env)).status, 200);
-  const retry = () => app.request('/api/admin/system/jobs/missing/retry', { method: 'POST' }, env);
-  assert.equal((await retry()).status, 403);
-  db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
-    .run(JSON.stringify(['view_analytics_logs', 'manage_generated_tests']), email);
-  assert.equal((await retry()).status, 410);
-  db.sqlite.prepare('UPDATE admin_rights SET rights = ? WHERE email = ?')
-    .run(JSON.stringify(['manage_exams']), email);
-  assert.equal((await retry()).status, 403);
+  assert.equal((await app.request('/api/admin/system/jobs/missing/retry', { method: 'POST' }, env)).status, 404);
 });
 
-test('students cannot generate or use admin monitors; unauthenticated submit rejected', async () => {
+test('students cannot use admin monitors; unauthenticated submit rejected', async () => {
   const db = new LocalD1(); const request = harness(db);
   for (const name of ['overview', 'health', 'operations']) assert.equal((await request(`/api/admin/system/${name}`)).status, 403);
-  assert.equal((await request('/api/generated-tests/generate-now', { examId: 'exam' })).status, 403);
   assert.equal((await worker.fetch(new Request('https://example.test/api/attempts/submit', { method: 'POST' }), envFor(db), {} as any)).status, 401);
 });
 test('manual and timer expiry use server scores that match history', async () => {

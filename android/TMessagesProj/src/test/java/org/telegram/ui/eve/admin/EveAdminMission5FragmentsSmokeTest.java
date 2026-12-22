@@ -168,7 +168,6 @@ public class EveAdminMission5FragmentsSmokeTest {
         fragments.add(new EveAdminExamDetailFragment(animatedExam, Collections.emptyList(), null));
         fragments.add(new EveAdminInsightsAndSystemFragment(profile));
         fragments.add(new EveAdminPremiumHubFragment());
-        fragments.add(new EveAdminPollsFragment());
         fragments.add(new EveAdminGeneratedTestsFragment(sampleExam));
         fragments.add(new EveAdminExamPromptFragment(sampleExam, Collections.singletonList(sampleExam), null));
         fragments.add(EveAdminExamEditorFragment.forCreateExam(null));

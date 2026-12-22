@@ -4,7 +4,6 @@ import { requireAnyPermission, requirePermission } from '../middleware/authMiddl
 import { AuthUser, Env } from '../types';
 import { prepareAdminAuditLog, runBatch } from '../util/auditLog';
 import { checkFcmAuthHealth } from '../util/fcmPush';
-import { retiredAiEndpointResponse } from '../util/retiredAi';
 import { getMonthlyApiUsage } from '../util/usageTracker';
 
 export const monitoringRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -292,10 +291,6 @@ monitoringRoutes.get('/operations', requireAnyPermission("manage_generated_tests
     db.prepare('SELECT id, exam_name, timestamp, counted FROM attempts ORDER BY timestamp DESC, id DESC LIMIT 25 OFFSET ?').bind(offset).all(),
   ]);
   return c.json({ success: true, data: { jobs: jobs.results || [], failures: failures.results || [], submissions: submissions.results || [], nextOffset: [jobs, failures, submissions].some((r) => r.results?.length === 25) && offset < 10000 ? offset + 25 : null } });
-});
-
-monitoringRoutes.post('/jobs/:id/retry', requirePermission("manage_generated_tests"), async (c) => {
-  return retiredAiEndpointResponse(c, 'Server-side AI generation job retry');
 });
 
 // ----------------------------------------------------------------------------

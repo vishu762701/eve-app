@@ -44,7 +44,7 @@ test('retired public route no longer bypasses authentication', async () => {
   assert.equal(response.status, 401);
 });
 
-test('retired legacy server-side AI endpoints return 410 Gone JSON', async () => {
+test('removed legacy server-side AI endpoints return 404 Not Found', async () => {
   for (const path of [
     '/api/generated-tests/generate-now',
     '/api/generated-tests/generate',
@@ -64,11 +64,7 @@ test('retired legacy server-side AI endpoints return 410 Gone JSON', async () =>
       },
       body: '{}',
     }), env, {});
-    assert.equal(response.status, 410, `POST ${path}`);
-    const payload = await response.json();
-    assert.equal(payload.success, false);
-    assert.equal(payload.code, 'AI_GENERATION_RETIRED');
-    assert.ok(String(payload.error || '').includes('EVE Remote MCP'));
+    assert.equal(response.status, 404, `POST ${path}`);
   }
 });
 

@@ -749,8 +749,7 @@ test("Mini App modular JS compiles cleanly with zero syntax errors and all parit
       method: "POST",
       headers: h,
     });
-    assert.equal(miniGenRes.status, 410);
-    assert.equal((await miniGenRes.json()).code, "AI_GENERATION_RETIRED");
+    assert.equal(miniGenRes.status, 404);
   });
 });
 

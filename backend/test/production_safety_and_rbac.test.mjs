@@ -450,15 +450,7 @@ test("Multi-role RBAC matrix enforces exact granular permissions across all alig
     }
   };
 
-  // 1. POST /api/admin/ai-health -> manage_config_maintenance | view_analytics_logs | manage_questions
-  for (const r of ["owner", "config", "analytics", "questions"]) {
-    await checkRole(r, "POST", "/api/admin/ai-health", { provider: "invalid_test" }, true); // reaches 400 validation
-  }
-  for (const r of ["exams", "syllabus", "genTests", "premium", "moderator", "broadcaster"]) {
-    await checkRole(r, "POST", "/api/admin/ai-health", { provider: "invalid_test" }, false);
-  }
-
-  // 2. GET /api/admin/exams/:id/topics -> manage_exams | manage_syllabus | manage_generated_tests | manage_questions
+  // 1. GET /api/admin/exams/:id/topics -> manage_exams | manage_syllabus | manage_generated_tests | manage_questions
   for (const r of ["owner", "exams", "syllabus", "genTests", "questions"]) {
     await checkRole(r, "GET", "/api/admin/exams/ex_rbac/topics", null, true);
   }
@@ -502,12 +494,6 @@ test("Multi-role RBAC matrix enforces exact granular permissions across all alig
   for (const r of ["syllabus", "questions", "premium", "config", "moderator", "broadcaster"]) {
     await checkRole(r, "GET", "/api/admin/system/operations", null, false);
     await checkRole(r, "GET", "/api/generated-tests/failures", null, false);
-  }
-  for (const r of ["owner", "genTests"]) {
-    await checkRole(r, "POST", "/api/admin/system/jobs/nonexistent/retry", {}, true); // reaches 404 job lookup
-  }
-  for (const r of ["analytics", "exams", "syllabus", "questions", "premium", "config", "moderator", "broadcaster"]) {
-    await checkRole(r, "POST", "/api/admin/system/jobs/nonexistent/retry", {}, false);
   }
 
   // 7. Audit/Config history read -> view_analytics_logs | manage_config_maintenance

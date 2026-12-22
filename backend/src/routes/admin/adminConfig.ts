@@ -37,7 +37,6 @@ import {
   parseAvatarUploadPayload,
 } from "../../util/avatarMedia";
 import { purgeEdgeCache } from "../../util/edgeCache";
-import { retiredAiEndpointResponse } from "../../util/retiredAi";
 import { getMonthlyApiUsage } from "../../util/usageTracker";
 import {
   AdminAppEnv,
@@ -1346,13 +1345,6 @@ adminConfigRoutes.put("/floating-link", requirePermission("manage_content"), asy
   }
 });
 
-// POST /api/admin/ai-health - Retired (external server-side AI replaced by EVE Remote MCP)
-adminConfigRoutes.post(
-  "/ai-health",
-  requireAnyPermission("manage_config_maintenance", "view_analytics_logs", "manage_questions"),
-  async (c) => retiredAiEndpointResponse(c, "Server-side AI health probe")
-);
-
 // GET /api/admin/api-usage - Truthful server-side API usage & cost monitor metrics
 adminConfigRoutes.get("/api-usage", requirePermission("view_analytics_logs"), async (c) => {
   const monthParam = c.req.query("month")?.trim();
@@ -1367,9 +1359,4 @@ adminConfigRoutes.get("/api-usage", requirePermission("view_analytics_logs"), as
     console.error("[admin/api-usage] query failed:", err);
     return adminError(c, 500, "API_USAGE_FAILED", "Failed to retrieve monthly API usage");
   }
-});
-
-// POST /api/admin/questions/reformat-explanation - Retired (external server-side AI replaced by EVE Remote MCP)
-adminConfigRoutes.post("/questions/reformat-explanation", requirePermission("manage_questions"), async (c) => {
-  return retiredAiEndpointResponse(c, "AI explanation reformat");
 });

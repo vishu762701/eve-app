@@ -168,13 +168,6 @@ test("/api/admin/exams/:id/health, topicCount in /api/exams & /dashboard, and re
     )
     .run();
 
-  const fillRes = await app.fetch(
-    new Request(`https://example.test/api/admin/exams/${examId}/topics/fill-missing`, { method: "POST" }),
-    env,
-    {}
-  );
-  assert.equal(fillRes.status, 410);
-
   const healthRes = await app.fetch(new Request(`https://example.test/api/admin/exams/${examId}/health`), env, {});
   assert.equal(healthRes.status, 200);
   const health = (await healthRes.json()).data;

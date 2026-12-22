@@ -338,7 +338,6 @@ public class EveAdminControlCenterTest {
                 "org.telegram.ui.eve.exams.EveBannerPopupController",
                 "org.telegram.ui.eve.exams.EveSubExamsFragment",
                 "org.telegram.ui.eve.admin.EveAdminUiChrome$AutoSyncController",
-                "org.telegram.ui.eve.admin.EveAdminPollsFragment",
                 "org.telegram.ui.eve.admin.EveAdminPollCreateFragment",
                 "org.telegram.ui.eve.admin.EveAdminBroadcastsFragment",
                 "org.telegram.ui.eve.admin.EveAdminBannersFragment",

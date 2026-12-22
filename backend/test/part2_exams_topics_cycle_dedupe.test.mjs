@@ -177,20 +177,6 @@ test("ai-discover returns 410 Gone while ai-import creates exam, sub-exams, bili
   const app = buildTestApp(activeUser);
   const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL };
 
-  const discoverRes = await app.fetch(
-    new Request("https://example.test/api/admin/exams/ai-discover", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "RAS", category: "RPSC", count: 3 }),
-    }),
-    env,
-    {}
-  );
-  assert.equal(discoverRes.status, 410);
-  const discoverJson = await discoverRes.json();
-  assert.equal(discoverJson.success, false);
-  assert.equal(discoverJson.code, "AI_GENERATION_RETIRED");
-
   const bp = {
     examName: "RAS Combined Competitive Exam",
     category: "RPSC",
@@ -299,23 +285,6 @@ test("exam_topics CRUD, retired generate 410 contract, student tests list, and f
     {}
   );
   assert.equal(reorderRes.status, 200);
-
-  const genTopicRes = await app.fetch(
-    new Request("https://example.test/api/generated-tests/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        examId,
-        topicId: trigId,
-        testKind: "topic",
-        testNumber: "Test 2",
-        questionCount: 2,
-      }),
-    }),
-    env,
-    {}
-  );
-  assert.equal(genTopicRes.status, 410);
 
   // Seed a topic-wise generated test (e.g. uploaded via EVE Remote MCP) and verify student endpoint
   await d1

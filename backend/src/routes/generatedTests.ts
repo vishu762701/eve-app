@@ -22,7 +22,6 @@ import { getPremiumGates } from "../services/premiumGates";
 import { matchPublicJsonCache, purgeEdgeCache, storePublicJsonCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
 import { isExamRowVisibleToStudents, loadVisibleExamIdSet } from "../util/publishMode";
-import { retiredAiEndpointResponse } from "../util/retiredAi";
 import {
   buildAvatarProxyUrl,
   detectAvatarImage,
@@ -987,17 +986,4 @@ generatedTestRoutes.post("/assemble-from-bank", requirePermission("manage_genera
     }
     return c.json({ success: false, error: err?.message || "Failed to assemble test from bank" }, 500);
   }
-});
-
-// POST /api/generated-tests/generate-now (and alias /generate) - Retired
-generatedTestRoutes.post("/generate-now", requirePermission("manage_generated_tests"), async (c) => {
-  return retiredAiEndpointResponse(c, "On-demand server-side AI test generation");
-});
-generatedTestRoutes.post("/generate", requirePermission("manage_generated_tests"), async (c) => {
-  return retiredAiEndpointResponse(c, "On-demand server-side AI test generation");
-});
-
-// POST /api/generated-tests/:id/regenerate - Retired
-generatedTestRoutes.post("/:id/regenerate", requirePermission("manage_generated_tests"), async (c) => {
-  return retiredAiEndpointResponse(c, "Server-side AI test regeneration");
 });
