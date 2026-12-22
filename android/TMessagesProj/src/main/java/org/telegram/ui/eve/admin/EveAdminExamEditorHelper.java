@@ -878,11 +878,22 @@ public final class EveAdminExamEditorHelper {
     public static String formatVerificationBadgeLabel(
             @Nullable String verificationStatus,
             @Nullable String captureMethod) {
+        return formatVerificationBadgeLabel(verificationStatus, captureMethod, "");
+    }
+
+    @NonNull
+    public static String formatVerificationBadgeLabel(
+            @Nullable String verificationStatus,
+            @Nullable String captureMethod,
+            @Nullable String mirrorSourceUrl) {
         String norm = EveAdminModels.normalizeOfficialVerificationStatus(verificationStatus);
         if ("verified_official".equals(norm)) {
             return "\u2713 Verified Official";
         }
         if ("admin_uploaded".equals(norm)) {
+            if (mirrorSourceUrl != null && !mirrorSourceUrl.trim().isEmpty()) {
+                return "Official PDF (via Mirror) \u00b7 Review & Confirm";
+            }
             String cap = captureMethod != null ? captureMethod.trim().toLowerCase(java.util.Locale.US) : "";
             if ("webview_capture".equals(cap)) {
                 return "Captured from Official Site \u00b7 Admin Uploaded";
@@ -893,8 +904,41 @@ public final class EveAdminExamEditorHelper {
     }
 
     @NonNull
+    public static String formatDocTypeLabel(@Nullable String docType) {
+        String clean = docType != null ? docType.trim().toLowerCase(java.util.Locale.US) : "";
+        if ("syllabus".equals(clean)) return "Official Syllabus";
+        if ("notification_with_syllabus".equals(clean)) return "Notification with Syllabus";
+        if ("training_course".equals(clean)) return "Training Course";
+        if ("amendment".equals(clean)) return "Amendment Notice";
+        if ("press_note".equals(clean)) return "Press Note";
+        if ("interview_schedule".equals(clean)) return "Interview Schedule";
+        if ("admit_card".equals(clean)) return "Admit Card";
+        if ("result".equals(clean)) return "Result Notice";
+        if ("answer_key".equals(clean)) return "Answer Key";
+        if ("cutoff".equals(clean)) return "Cutoff Notice";
+        return clean.replace('_', ' ');
+    }
+
+    @NonNull
     public static String formatOfficialFetchFailureMessage(@Nullable String failureReason) {
+        return formatOfficialFetchFailureMessage(failureReason, "");
+    }
+
+    @NonNull
+    public static String formatOfficialFetchFailureMessage(
+            @Nullable String failureReason,
+            @Nullable String detailReason) {
         String code = failureReason != null ? failureReason.trim().toLowerCase(java.util.Locale.US) : "";
+        String detail = detailReason != null ? detailReason.trim() : "";
+        if (("doc_gate_rejected".equals(code) || "needs_subject".equals(code)) && !detail.isEmpty()) {
+            return detail;
+        }
+        if ("doc_gate_rejected".equals(code)) {
+            return "PDF rejected by verification gate \u2014 upload the official recruitment exam syllabus PDF";
+        }
+        if ("needs_subject".equals(code)) {
+            return "This PDF is subject-specific \u2014 specify the subject before attaching";
+        }
         if ("http_403_waf".equals(code)) {
             return "Official portal blocked automated fetch (403/WAF) \u2014 tap 'Open Official Site' to capture PDF";
         }
@@ -919,7 +963,7 @@ public final class EveAdminExamEditorHelper {
         if ("http_5xx".equals(code)) {
             return "Official portal returned a server error \u2014 tap 'Open Official Site' to retry";
         }
-        return "Could not fetch official PDF \u2014 tap 'Open Official Site' or upload manually";
+        return !detail.isEmpty() ? detail : "Could not fetch official PDF \u2014 tap 'Open Official Site' or upload manually";
     }
 
     private static int[] reduceLongFraction(long num, long den) {

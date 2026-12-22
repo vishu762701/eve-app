@@ -227,8 +227,8 @@ public class EvePack10ANewExamOverhaulTest {
             assertEquals("360", marksEt.getText().toString());
             assertEquals("360", minsEt.getText().toString());
             assertEquals(View.VISIBLE, linkedBar.getVisibility());
-            assertTrue("Syllabus Outline must auto-populate from bundle/sections when blank",
-                    syllabusOutlineEt.getText().toString().contains("Paper 1"));
+            assertEquals("Syllabus Outline must remain empty without a real PDF",
+                    "", syllabusOutlineEt.getText().toString());
 
             // 2. Editing short display name while linked preserves credentials and does NOT schedule suggest
             nameEt.setText("JEE Adv 2026");

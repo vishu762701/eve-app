@@ -30,9 +30,9 @@ public class EvePack19OfficialCaptureTest {
                 EveOfficialBoardRegistry.resolveUrl("Rajasthan Police Constable", ""));
         assertEquals("https://police.rajasthan.gov.in/",
                 EveOfficialBoardRegistry.resolveUrl("राजस्थान पुलिस कांस्टेबल 2025", ""));
-        assertEquals("https://rpsc.rajasthan.gov.in/",
+        assertEquals("https://rpsc.rajasthan.gov.in/syllabus",
                 EveOfficialBoardRegistry.resolveUrl("RPSC RAS Prelims", "RPSC"));
-        assertEquals("https://rpsc.rajasthan.gov.in/",
+        assertEquals("https://rpsc.rajasthan.gov.in/syllabus",
                 EveOfficialBoardRegistry.resolveUrl("2nd Grade Teacher", ""));
         assertEquals("https://rssb.rajasthan.gov.in/",
                 EveOfficialBoardRegistry.resolveUrl("Rajasthan Patwari", "RSMSSB"));
@@ -48,7 +48,7 @@ public class EvePack19OfficialCaptureTest {
                 EveOfficialBoardRegistry.resolveUrl("RRB NTPC", "रेलवे भर्ती बोर्ड"));
         assertEquals("https://www.ibps.in/",
                 EveOfficialBoardRegistry.resolveUrl("IBPS PO", ""));
-        assertEquals("https://sbi.co.in/web/careers",
+        assertEquals("https://sbi.bank.in/web/careers",
                 EveOfficialBoardRegistry.resolveUrl("SBI Clerk", ""));
         assertEquals("https://rajeduboard.rajasthan.gov.in/",
                 EveOfficialBoardRegistry.resolveUrl("REET Level 2", "RBSE"));
@@ -57,7 +57,7 @@ public class EvePack19OfficialCaptureTest {
         assertNull(EveOfficialBoardRegistry.findBoard("Physics Olympiad", "Custom Institute"));
         assertEquals("", EveOfficialBoardRegistry.resolveUrl("Unknown Local Test", ""));
 
-        // Fallback logic: prefer valid https:// URL, reject http:// and fall back to registry.
+        // Fallback logic: prefer valid non-PDF https:// URL, reject http:// and direct .pdf URLs.
         assertEquals("https://police.rajasthan.gov.in/recruitment.html",
                 EveOfficialBoardRegistry.resolveUrlOrFallback(
                         "https://police.rajasthan.gov.in/recruitment.html",
@@ -66,6 +66,16 @@ public class EvePack19OfficialCaptureTest {
                 EveOfficialBoardRegistry.resolveUrlOrFallback(
                         "http://insecure.example.com/",
                         "Rajasthan Police Constable", ""));
+        assertEquals("https://police.rajasthan.gov.in/",
+                EveOfficialBoardRegistry.resolveUrlOrFallback(
+                        "https://police.rajasthan.gov.in/uploads/Constable_Syllabus.pdf?v=2#page=1",
+                        "Rajasthan Police Constable", "Rajasthan Police"));
+        assertEquals("https://example-board.gov.in/",
+                EveOfficialBoardRegistry.resolveUrlOrFallback(
+                        "https://example-board.gov.in/docs/dead_syllabus.pdf",
+                        "Unknown State Exam", "Unknown Board"));
+        assertTrue(EveOfficialBoardRegistry.isPdfUrl("https://police.rajasthan.gov.in/a.PDF?dl=1#top"));
+        assertFalse(EveOfficialBoardRegistry.isPdfUrl("https://rpsc.rajasthan.gov.in/syllabus"));
         assertNotNull(EveOfficialBoardRegistry.findBoard("Constable", "Rajasthan Police"));
     }
 
@@ -77,6 +87,10 @@ public class EvePack19OfficialCaptureTest {
                 EveAdminExamEditorHelper.formatVerificationBadgeLabel("verified", "worker_fetch"));
         assertEquals("Captured from Official Site \u00b7 Admin Uploaded",
                 EveAdminExamEditorHelper.formatVerificationBadgeLabel("admin_uploaded", "webview_capture"));
+        assertEquals("Official PDF (via Mirror) \u00b7 Review & Confirm",
+                EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                        "admin_uploaded", "worker_fetch",
+                        "https://www.sarkariresult.com/rpsc/rajasthan-police-constable-apr25/"));
         assertEquals("Admin Uploaded",
                 EveAdminExamEditorHelper.formatVerificationBadgeLabel("admin_uploaded", "admin_upload"));
         assertEquals("Unverified",
@@ -105,6 +119,11 @@ public class EvePack19OfficialCaptureTest {
                 .contains("%PDF-"));
         assertFalse(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("http_403_waf")
                 .toLowerCase().contains("unreachable"));
+        assertEquals("This is an interview schedule, not a syllabus.",
+                EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(
+                        "doc_gate_rejected", "This is an interview schedule, not a syllabus."));
+        assertEquals("Training Course",
+                EveAdminExamEditorHelper.formatDocTypeLabel("training_course"));
     }
 
     @Test
@@ -156,14 +175,46 @@ public class EvePack19OfficialCaptureTest {
         stageJson.put("boardName", "Rajasthan Police");
         stageJson.put("officialYear", 2025);
         stageJson.put("sourceUrl", "https://police.rajasthan.gov.in/a.pdf");
-        stageJson.put("reusedFromVault", true);
+        stageJson.put("mirrorSourceUrl", "https://www.sarkariresult.com/rpsc/rajasthan-police-constable-apr25/");
+        stageJson.put("sourceMirrorHost", "doc.sarkariresults.org.in");
+        stageJson.put("docType", "syllabus");
+        stageJson.put("page1Heading", "Rajasthan Police Constable Recruitment 2025 Syllabus");
+        stageJson.put("reusedFromVault", false);
         EveAdminModels.StagedSyllabusResult staged = EveAdminModels.StagedSyllabusResult.fromJson(stageJson);
         assertEquals("admin_uploaded", staged.verificationStatus);
         assertEquals("webview_capture", staged.captureMethod);
         assertEquals("Pages 11-15", staged.syllabusPageRange);
         assertEquals("Rajasthan Police", staged.boardName);
         assertEquals(2025, staged.officialYear);
-        assertTrue(staged.reusedFromVault);
+        assertFalse(staged.reusedFromVault);
+        assertEquals("syllabus", staged.docType);
+        assertEquals("Rajasthan Police Constable Recruitment 2025 Syllabus", staged.page1Heading);
+        assertEquals("https://www.sarkariresult.com/rpsc/rajasthan-police-constable-apr25/", staged.mirrorSourceUrl);
+        assertEquals("doc.sarkariresults.org.in", staged.sourceMirrorHost);
+
+        JSONObject rejectJson = new JSONObject();
+        rejectJson.put("staged", false);
+        rejectJson.put("failureReason", "doc_gate_rejected");
+        rejectJson.put("reason", "This is a training/basic course syllabus, not a recruitment exam syllabus.");
+        rejectJson.put("doc_type", "training_course");
+        EveAdminModels.StagedSyllabusResult rejected = EveAdminModels.StagedSyllabusResult.fromJson(rejectJson);
+        assertFalse(rejected.staged);
+        assertEquals("training_course", rejected.docType);
+        assertEquals("This is a training/basic course syllabus, not a recruitment exam syllabus.", rejected.gateRejectReason);
+
+        JSONObject recheckJson = new JSONObject();
+        recheckJson.put("examId", "ex_1");
+        recheckJson.put("rechecked", true);
+        recheckJson.put("revoked", true);
+        recheckJson.put("gateDecision", "REJECT");
+        recheckJson.put("reason", "This is a press note, not a syllabus.");
+        recheckJson.put("docType", "press_note");
+        recheckJson.put("verifierVersion", "pack20b-blind-v2");
+        EveAdminModels.SyllabusRecheckResult recheck = EveAdminModels.SyllabusRecheckResult.fromJson(recheckJson);
+        assertTrue(recheck.rechecked);
+        assertTrue(recheck.revoked);
+        assertEquals("REJECT", recheck.gateDecision);
+        assertEquals("press_note", recheck.docType);
 
         JSONObject metaJson = new JSONObject();
         metaJson.put("boardName", "Rajasthan Police");

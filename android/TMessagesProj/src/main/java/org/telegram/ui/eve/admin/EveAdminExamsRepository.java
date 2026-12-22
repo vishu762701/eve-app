@@ -312,6 +312,19 @@ public final class EveAdminExamsRepository {
             @Nullable List<String> sourceUrls,
             @Nullable String examName,
             @Nullable String pdfBase64) throws EveBackendClient.BackendException {
+        return stageOfficialSyllabusPdf(
+                token, officialSyllabusUrl, officialWebsiteUrl, preferredFileName, sourceUrls, examName, null, pdfBase64);
+    }
+
+    public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdf(
+            String token,
+            @Nullable String officialSyllabusUrl,
+            @Nullable String officialWebsiteUrl,
+            @Nullable String preferredFileName,
+            @Nullable List<String> sourceUrls,
+            @Nullable String examName,
+            @Nullable String boardName,
+            @Nullable String pdfBase64) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
@@ -325,6 +338,9 @@ public final class EveAdminExamsRepository {
             }
             if (examName != null && !examName.trim().isEmpty()) {
                 payload.put("examName", examName.trim());
+            }
+            if (boardName != null && !boardName.trim().isEmpty()) {
+                payload.put("boardName", boardName.trim());
             }
             if (pdfBase64 != null && !pdfBase64.trim().isEmpty()) {
                 payload.put("pdfBase64", pdfBase64.trim());
@@ -346,9 +362,27 @@ public final class EveAdminExamsRepository {
                 "/api/admin/ai/syllabus-stage",
                 token,
                 payload,
-                25_000);
+                35_000);
         JSONObject data = root != null ? root.optJSONObject("data") : null;
         return EveAdminModels.StagedSyllabusResult.fromJson(data);
+    }
+
+    /** Pack 20A/20B: Re-run BLIND gate on an existing exam's attached syllabus PDF. */
+    public EveAdminModels.SyllabusRecheckResult recheckAttachedSyllabus(
+            String token,
+            @NonNull String examId) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", examId.trim());
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-recheck",
+                token,
+                payload,
+                45_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.SyllabusRecheckResult.fromJson(data);
     }
 
     /** Pack 19: Binary multipart/form-data staging (up to 15 MB, zero base64). */

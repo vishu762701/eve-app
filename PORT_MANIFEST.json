@@ -24842,7 +24842,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "0d5cfb79c335385fedb4dd8a712c5d5229cbc74ec8dad26bc20357bb3446ce05"
+      "eve_sha256": "06dd89f1c649a17db4ad34a1267749099182e933e660a2f75d1bcf71f25afd51"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -24850,7 +24850,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 5A Exam Editor validation, rational marking simulator, cutoff normalization, and draft helper",
-      "eve_sha256": "5b61ced60263f3c1af2c970ef8f3aae77b18f23d49f591b2be4b4a74f706b28e"
+      "eve_sha256": "d4a5b0c7808a82c197dc8bf95d284ac43a2a220fff7d0ddcad67b3fc118a40cb"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamModels.java",
@@ -24898,7 +24898,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "98aca3d49a7a6ccb2f06c86726f274b2af93b5f0fdec734518070a7ef1c9ef91"
+      "eve_sha256": "f95deb3cafa74dbae573e74ea82a5ec7e2db9abff4c8caf21db64734302fcd63"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminFeedbackFragment.java",
@@ -24986,7 +24986,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "ae61659a8291a702da21a1acb031105a3312f8eef9002f4ea0321c9a5c9f13c7"
+      "eve_sha256": "889fc3522422a284216f934d00068da5688bcdd9d376c41a629b52204bc91303"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
@@ -25234,7 +25234,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 Telegram-native BottomSheet confirming official PDF metadata before binary multipart upload",
-      "eve_sha256": "52652e6542a880125c730cea81ee8d51c7397c984a97d3d285bd867e652b6ce2"
+      "eve_sha256": "eac34de3e475fff3e755665b9b85052ac3a417b6868e6d3a422faaee422786ad"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveErrorReporter.java",
@@ -25258,7 +25258,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 curated HTTPS official Indian/Rajasthan board registry with Hindi-friendly matching",
-      "eve_sha256": "21e6313d1ac8ec3929ed5117c7b781bf5ce2d2e379ea7f8c6b1db7de0427abef"
+      "eve_sha256": "0e55d46f9865cd4e6859b4bf99ea23bd3f066026f2de3b82c21cf0e0352f6a0d"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialPortalWebViewSheet.java",

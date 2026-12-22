@@ -2305,7 +2305,7 @@ public final class EveAdminModels {
         return "unverified";
     }
 
-    /** Pack 10A/18.1: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
+    /** Pack 10A/18.1/20A/20B: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
     public static final class StagedSyllabusResult {
         public final boolean staged;
         public final String syllabusUrl;
@@ -2322,6 +2322,12 @@ public final class EveAdminModels {
         public final String sourceUrl;
         public final String failureReason;
         public final boolean reusedFromVault;
+        public final String docType;
+        public final String page1Heading;
+        public final String gateDecision;
+        public final String gateRejectReason;
+        public final String mirrorSourceUrl;
+        public final String sourceMirrorHost;
 
         public StagedSyllabusResult(
                 boolean staged,
@@ -2332,7 +2338,8 @@ public final class EveAdminModels {
                 @Nullable String sha256,
                 @Nullable String reason) {
             this(staged, syllabusUrl, syllabusFileName, officialSyllabusUrl, sizeBytes, sha256, reason,
-                    "unverified", "", "", "", 0, officialSyllabusUrl, "", false);
+                    "unverified", "", "", "", 0, officialSyllabusUrl, "", false,
+                    "", "", "", "", "", "");
         }
 
         public StagedSyllabusResult(
@@ -2351,6 +2358,33 @@ public final class EveAdminModels {
                 @Nullable String sourceUrl,
                 @Nullable String failureReason,
                 boolean reusedFromVault) {
+            this(staged, syllabusUrl, syllabusFileName, officialSyllabusUrl, sizeBytes, sha256, reason,
+                    verificationStatus, captureMethod, syllabusPageRange, boardName, officialYear,
+                    sourceUrl, failureReason, reusedFromVault, "", "", "", "", "", "");
+        }
+
+        public StagedSyllabusResult(
+                boolean staged,
+                @Nullable String syllabusUrl,
+                @Nullable String syllabusFileName,
+                @Nullable String officialSyllabusUrl,
+                long sizeBytes,
+                @Nullable String sha256,
+                @Nullable String reason,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String syllabusPageRange,
+                @Nullable String boardName,
+                int officialYear,
+                @Nullable String sourceUrl,
+                @Nullable String failureReason,
+                boolean reusedFromVault,
+                @Nullable String docType,
+                @Nullable String page1Heading,
+                @Nullable String gateDecision,
+                @Nullable String gateRejectReason,
+                @Nullable String mirrorSourceUrl,
+                @Nullable String sourceMirrorHost) {
             this.staged = staged;
             this.syllabusUrl = syllabusUrl != null ? syllabusUrl.trim() : "";
             this.syllabusFileName = syllabusFileName != null ? syllabusFileName.trim() : "";
@@ -2366,6 +2400,12 @@ public final class EveAdminModels {
             this.sourceUrl = sourceUrl != null ? sourceUrl.trim() : "";
             this.failureReason = failureReason != null ? failureReason.trim() : "";
             this.reusedFromVault = reusedFromVault;
+            this.docType = docType != null ? docType.trim() : "";
+            this.page1Heading = page1Heading != null ? page1Heading.trim() : "";
+            this.gateDecision = gateDecision != null ? gateDecision.trim() : "";
+            this.gateRejectReason = gateRejectReason != null ? gateRejectReason.trim() : "";
+            this.mirrorSourceUrl = mirrorSourceUrl != null ? mirrorSourceUrl.trim() : "";
+            this.sourceMirrorHost = sourceMirrorHost != null ? sourceMirrorHost.trim() : "";
         }
 
         public static StagedSyllabusResult fromJson(@Nullable JSONObject o) {
@@ -2373,6 +2413,45 @@ public final class EveAdminModels {
                 return new StagedSyllabusResult(false, "", "", "", 0L, "", "No staging response.");
             }
             int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
+            String reason = EveAdminSystemModels.clean(o, "reason", "");
+            String failReason = EveAdminSystemModels.clean(o, "failureReason", "");
+            String gateDecision = EveAdminSystemModels.clean(o, "gateDecision", "");
+            String docType = EveAdminSystemModels.clean(o, "docType", "");
+            if (docType.isEmpty()) {
+                docType = EveAdminSystemModels.clean(o, "doc_type", "");
+            }
+            String page1Heading = EveAdminSystemModels.clean(o, "page1Heading", "");
+            if (page1Heading.isEmpty()) {
+                page1Heading = EveAdminSystemModels.clean(o, "page1_heading", "");
+            }
+            String mirrorSourceUrl = EveAdminSystemModels.clean(o, "mirrorSourceUrl", "");
+            String sourceMirrorHost = EveAdminSystemModels.clean(o, "sourceMirrorHost", "");
+            String gateRejectReason = EveAdminSystemModels.clean(o, "gateRejectReason", "");
+            JSONObject gateObj = o.optJSONObject("gateResult");
+            if (gateObj != null) {
+                if (gateDecision.isEmpty()) {
+                    gateDecision = EveAdminSystemModels.clean(gateObj, "decision", "");
+                }
+                if (docType.isEmpty()) {
+                    docType = EveAdminSystemModels.clean(gateObj, "doc_type", "");
+                }
+                if (page1Heading.isEmpty()) {
+                    page1Heading = EveAdminSystemModels.clean(gateObj, "page1_heading", "");
+                }
+                if (sourceMirrorHost.isEmpty()) {
+                    sourceMirrorHost = EveAdminSystemModels.clean(gateObj, "sourceMirrorHost", "");
+                }
+                if (gateRejectReason.isEmpty() && ("REJECT".equalsIgnoreCase(gateDecision) || "NEEDS_SUBJECT".equalsIgnoreCase(gateDecision))) {
+                    gateRejectReason = EveAdminSystemModels.clean(gateObj, "reason", "");
+                }
+            }
+            if (gateRejectReason.isEmpty() && !o.optBoolean("staged", false)
+                    && ("doc_gate_rejected".equalsIgnoreCase(failReason)
+                    || "needs_subject".equalsIgnoreCase(failReason)
+                    || "REJECT".equalsIgnoreCase(gateDecision)
+                    || "NEEDS_SUBJECT".equalsIgnoreCase(gateDecision))) {
+                gateRejectReason = reason;
+            }
             return new StagedSyllabusResult(
                     o.optBoolean("staged", false),
                     EveAdminSystemModels.clean(o, "syllabusUrl", ""),
@@ -2380,15 +2459,69 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
                     o.optLong("sizeBytes", 0L),
                     EveAdminSystemModels.clean(o, "sha256", ""),
-                    EveAdminSystemModels.clean(o, "reason", ""),
+                    reason,
                     EveAdminSystemModels.clean(o, "verificationStatus", "unverified"),
                     EveAdminSystemModels.clean(o, "captureMethod", ""),
                     EveAdminSystemModels.clean(o, "syllabusPageRange", ""),
                     EveAdminSystemModels.clean(o, "boardName", ""),
                     year,
                     EveAdminSystemModels.clean(o, "sourceUrl", ""),
-                    EveAdminSystemModels.clean(o, "failureReason", ""),
-                    o.optBoolean("reusedFromVault", false));
+                    failReason,
+                    o.optBoolean("reusedFromVault", false),
+                    docType,
+                    page1Heading,
+                    gateDecision,
+                    gateRejectReason,
+                    mirrorSourceUrl,
+                    sourceMirrorHost);
+        }
+    }
+
+    /** Pack 20A/20B: Result of POST /api/admin/ai/syllabus-recheck. */
+    public static final class SyllabusRecheckResult {
+        public final String examId;
+        public final boolean rechecked;
+        public final boolean revoked;
+        public final String gateDecision;
+        public final String reason;
+        public final String docType;
+        public final String page1Heading;
+        public final String verifierVersion;
+
+        public SyllabusRecheckResult(
+                @Nullable String examId,
+                boolean rechecked,
+                boolean revoked,
+                @Nullable String gateDecision,
+                @Nullable String reason,
+                @Nullable String docType,
+                @Nullable String page1Heading,
+                @Nullable String verifierVersion) {
+            this.examId = examId != null ? examId.trim() : "";
+            this.rechecked = rechecked;
+            this.revoked = revoked;
+            this.gateDecision = gateDecision != null ? gateDecision.trim() : "";
+            this.reason = reason != null ? reason.trim() : "";
+            this.docType = docType != null ? docType.trim() : "";
+            this.page1Heading = page1Heading != null ? page1Heading.trim() : "";
+            this.verifierVersion = verifierVersion != null ? verifierVersion.trim() : "";
+        }
+
+        public static SyllabusRecheckResult fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new SyllabusRecheckResult("", false, false, "", "No re-check response.", "", "", "");
+            }
+            JSONObject gateObj = o.optJSONObject("gateResult");
+            String page1Heading = gateObj != null ? EveAdminSystemModels.clean(gateObj, "page1_heading", "") : "";
+            return new SyllabusRecheckResult(
+                    EveAdminSystemModels.clean(o, "examId", ""),
+                    o.optBoolean("rechecked", false),
+                    o.optBoolean("revoked", false),
+                    EveAdminSystemModels.clean(o, "gateDecision", ""),
+                    EveAdminSystemModels.clean(o, "reason", ""),
+                    EveAdminSystemModels.clean(o, "docType", ""),
+                    page1Heading,
+                    EveAdminSystemModels.clean(o, "verifierVersion", ""));
         }
     }
 

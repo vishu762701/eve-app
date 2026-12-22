@@ -72,6 +72,11 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
     private LinearLayout metaStatusRow;
     private RadialProgressView metaSpinner;
     private TextView metaStatusText;
+    private TextView badgeTv;
+    private LinearLayout gateInfoContainer;
+    private TextView gateDocTypeView;
+    private TextView gateHeadingView;
+    private TextView mirrorProvenanceView;
     private LinearLayout outlineContainer;
     private TextView outlineTextView;
     private TextView errorView;
@@ -140,7 +145,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         root.addView(fileMetaTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         // Honest capture label — never spoofs Verified Official on client-uploaded bytes.
-        TextView badgeTv = new TextView(context);
+        badgeTv = new TextView(context);
         badgeTv.setText(EveAdminExamEditorHelper.formatVerificationBadgeLabel("admin_uploaded", this.captureMethod));
         badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
         badgeTv.setTypeface(AndroidUtilities.bold());
@@ -238,6 +243,30 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         pageRangeHintView.setPadding(0, dp(4), 0, 0);
         pageRangeCard.addView(pageRangeHintView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         form.addView(pageRangeCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        gateInfoContainer = new LinearLayout(context);
+        gateInfoContainer.setOrientation(LinearLayout.VERTICAL);
+        gateInfoContainer.setPadding(dp(10), dp(8), dp(10), dp(8));
+        gateInfoContainer.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(blue, 0.08f)));
+        gateInfoContainer.setVisibility(View.GONE);
+        gateDocTypeView = new TextView(context);
+        gateDocTypeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        gateDocTypeView.setTypeface(AndroidUtilities.bold());
+        gateDocTypeView.setTextColor(blue);
+        gateInfoContainer.addView(gateDocTypeView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
+        gateHeadingView = new TextView(context);
+        gateHeadingView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        gateHeadingView.setTextColor(black);
+        gateHeadingView.setMaxLines(3);
+        gateHeadingView.setEllipsize(TextUtils.TruncateAt.END);
+        gateHeadingView.setVisibility(View.GONE);
+        gateInfoContainer.addView(gateHeadingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
+        mirrorProvenanceView = new TextView(context);
+        mirrorProvenanceView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+        mirrorProvenanceView.setTextColor(gray);
+        mirrorProvenanceView.setVisibility(View.GONE);
+        gateInfoContainer.addView(mirrorProvenanceView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        form.addView(gateInfoContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
         outlineContainer = new LinearLayout(context);
         outlineContainer.setOrientation(LinearLayout.VERTICAL);
@@ -442,6 +471,9 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                         confirmSpinner.setVisibility(View.GONE);
                         confirmButton.setText("Confirm & Upload");
                         confirmButton.setEnabled(true);
+                        if (result != null) {
+                            renderGateInfo(result);
+                        }
                         if (result != null && result.staged && !result.syllabusUrl.isEmpty()) {
                             dismiss();
                             listener.onConfirmed(
@@ -458,10 +490,13 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                             return;
                         }
                         String failCode = result != null ? result.failureReason : "";
+                        String detail = result != null
+                                ? (!result.gateRejectReason.isEmpty() ? result.gateRejectReason : result.reason)
+                                : "";
                         String msg = !failCode.isEmpty()
-                                ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(failCode)
-                                : (result != null && !result.reason.isEmpty()
-                                        ? result.reason
+                                ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(failCode, detail)
+                                : (!detail.isEmpty()
+                                        ? detail
                                         : "Failed to upload PDF to Media Vault.");
                         showError(msg);
                     }
@@ -494,6 +529,49 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
             errorView.setText(message);
             errorView.setVisibility(View.VISIBLE);
         }
+    }
+
+    private void renderGateInfo(@NonNull EveAdminModels.StagedSyllabusResult result) {
+        if (badgeTv != null && !result.mirrorSourceUrl.isEmpty()) {
+            badgeTv.setText(EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                    result.verificationStatus, result.captureMethod, result.mirrorSourceUrl));
+        }
+        if (gateInfoContainer == null) {
+            return;
+        }
+        boolean hasDocType = !result.docType.isEmpty();
+        boolean hasHeading = !result.page1Heading.isEmpty();
+        boolean hasMirror = !result.mirrorSourceUrl.isEmpty();
+        if (!hasDocType && !hasHeading && !hasMirror) {
+            gateInfoContainer.setVisibility(View.GONE);
+            return;
+        }
+        if (gateDocTypeView != null) {
+            if (hasDocType) {
+                gateDocTypeView.setText("Detected Document: " + EveAdminExamEditorHelper.formatDocTypeLabel(result.docType));
+                gateDocTypeView.setVisibility(View.VISIBLE);
+            } else {
+                gateDocTypeView.setVisibility(View.GONE);
+            }
+        }
+        if (gateHeadingView != null) {
+            if (hasHeading) {
+                gateHeadingView.setText(result.page1Heading);
+                gateHeadingView.setVisibility(View.VISIBLE);
+            } else {
+                gateHeadingView.setVisibility(View.GONE);
+            }
+        }
+        if (mirrorProvenanceView != null) {
+            if (hasMirror) {
+                String hostLabel = !result.sourceMirrorHost.isEmpty() ? result.sourceMirrorHost : "trusted mirror";
+                mirrorProvenanceView.setText("Source: Official PDF via " + hostLabel + " \u2022 Review & Confirm");
+                mirrorProvenanceView.setVisibility(View.VISIBLE);
+            } else {
+                mirrorProvenanceView.setVisibility(View.GONE);
+            }
+        }
+        gateInfoContainer.setVisibility(View.VISIBLE);
     }
 
     @Override

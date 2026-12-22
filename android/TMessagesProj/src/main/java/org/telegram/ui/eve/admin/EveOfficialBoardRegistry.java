@@ -60,7 +60,7 @@ public final class EveOfficialBoardRegistry {
             new BoardEntry(
                     "rpsc",
                     "RPSC Rajasthan",
-                    "https://rpsc.rajasthan.gov.in/",
+                    "https://rpsc.rajasthan.gov.in/syllabus",
                     Arrays.asList(
                             "rpsc",
                             "rajasthan public service commission",
@@ -168,7 +168,7 @@ public final class EveOfficialBoardRegistry {
             new BoardEntry(
                     "sbi",
                     "SBI Careers",
-                    "https://sbi.co.in/web/careers",
+                    "https://sbi.bank.in/web/careers",
                     Arrays.asList(
                             "sbi",
                             "state bank of india",
@@ -247,9 +247,51 @@ public final class EveOfficialBoardRegistry {
             @Nullable String examName,
             @Nullable String boardName) {
         if (isHttpsUrl(preferredUrl)) {
-            return preferredUrl.trim();
+            String trimmed = preferredUrl.trim();
+            if (!isPdfUrl(trimmed)) {
+                return trimmed;
+            }
+            String curated = resolveUrl(examName, boardName);
+            if (!curated.isEmpty()) {
+                return curated;
+            }
+            return extractHttpsOriginRoot(trimmed);
         }
         return resolveUrl(examName, boardName);
+    }
+
+    public static boolean isPdfUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) {
+            return false;
+        }
+        String trimmed = rawUrl.trim();
+        int hashIdx = trimmed.indexOf('#');
+        if (hashIdx >= 0) {
+            trimmed = trimmed.substring(0, hashIdx);
+        }
+        int queryIdx = trimmed.indexOf('?');
+        if (queryIdx >= 0) {
+            trimmed = trimmed.substring(0, queryIdx);
+        }
+        return trimmed.toLowerCase(Locale.US).endsWith(".pdf");
+    }
+
+    @NonNull
+    static String extractHttpsOriginRoot(@NonNull String rawUrl) {
+        String trimmed = rawUrl.trim();
+        if (!isHttpsUrl(trimmed)) {
+            return "";
+        }
+        String rest = trimmed.substring(8);
+        int slash = rest.indexOf('/');
+        int q = rest.indexOf('?');
+        int h = rest.indexOf('#');
+        int end = rest.length();
+        if (slash >= 0 && slash < end) end = slash;
+        if (q >= 0 && q < end) end = q;
+        if (h >= 0 && h < end) end = h;
+        String host = rest.substring(0, end).trim();
+        return host.isEmpty() ? "" : ("https://" + host + "/");
     }
 
     public static boolean isHttpsUrl(@Nullable String rawUrl) {
