@@ -607,7 +607,7 @@ export function createEveMcpServer(
           .string()
           .max(128)
           .optional()
-          .describe("Model identifier used to generate the test (e.g. 'gemini-2.5-pro')."),
+          .describe("Model identifier used to generate the test (e.g. 'gemini-3.8-flash')."),
         publishModeOverride: z
           .enum(["live", "draft"])
           .optional()

@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { decodeBase64Bounded, examRoutes } from "../src/routes/exams.ts";
 import { telegramMiniAppApi } from "../src/routes/telegramMiniApp.ts";
 import { telegramWebhookRoutes } from "../src/routes/telegramWebhook.ts";
 import workerModule from "../src/index.ts";
-import { resetGeminiFailoverStateForTests } from "../src/services/adminAiCopilot.ts";
+import { isAllowlistedOfficialHost, resetGeminiFailoverStateForTests } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const worker = workerModule.default || workerModule;
@@ -315,5 +316,50 @@ test("Pack22_R3_scheduledPromotesDueRoomMessagesAndPrunesExpiredRateLimits", asy
 
   const remainingKeys = sqlite.prepare("SELECT key FROM rate_limits ORDER BY key").all().map((r) => r.key);
   assert.deepEqual(remainingKeys, ["ip:active"]);
+  sqlite.close();
+});
+
+test("Pack22_R4_diagReadOnlyTimingSafeKeyRestrictedAllowlistAndActiveModel", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const executedSql = [];
+  const trackingDb = {
+    prepare(sql) {
+      executedSql.push(sql);
+      return d1.prepare(sql);
+    },
+    batch: (stmts) => d1.batch(stmts),
+  };
+  const env = { DB: trackingDb, FIREBASE_PROJECT_ID: "test-project", DIAGNOSTIC_KEY: "super-secret-diag-key-42" };
+
+  const badRes = await worker.fetch(
+    new Request("https://eve.test/api/diag/d1", { headers: { "X-Diagnostic-Key": "super-secret-diag-key-43" } }),
+    env,
+    {}
+  );
+  assert.equal(badRes.status, 401);
+
+  const okRes = await worker.fetch(
+    new Request("https://eve.test/api/diag/d1", { headers: { "X-Diagnostic-Key": env.DIAGNOSTIC_KEY } }),
+    env,
+    {}
+  );
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.readOnlyTest, "PASS");
+  assert.equal(okBody.mode, "read-only");
+  assert.equal(executedSql.some((s) => /\b(INSERT|UPDATE|DELETE|ALTER|DROP)\b/i.test(s)), false, "diag/d1 must perform zero writes");
+
+  const indexSrc = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  assert.ok(indexSrc.includes("timingSafeEqualStrings("));
+
+  assert.equal(isAllowlistedOfficialHost("evilcollege.ac.in"), false);
+  assert.equal(isAllowlistedOfficialHost("fakeuniversity.edu.in"), false);
+  assert.equal(isAllowlistedOfficialHost("nta.ac.in"), true);
+  assert.equal(isAllowlistedOfficialHost("jeeadv.ac.in"), true);
+  assert.equal(isAllowlistedOfficialHost("rpsc.rajasthan.gov.in"), true);
+
+  const mcpSrc = readFileSync(new URL("../src/mcp/mcpHandler.ts", import.meta.url), "utf8");
+  assert.equal(mcpSrc.includes("gemini-2.5-pro"), false);
+  assert.equal(mcpSrc.includes("gemini-3.8-flash"), true);
   sqlite.close();
 });

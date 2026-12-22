@@ -42,7 +42,7 @@ import { TelegramMediaVault, TelegramMediaVaultError } from "./telegramMediaVaul
 import { AuthUser, Env } from "./types";
 import { getAdminPermissions, verifyFirebaseIdToken } from "./auth";
 import { handleMcpRequest } from "./mcp/mcpHandler";
-import { mcpOAuthRoutes } from "./mcp/mcpOAuth";
+import { mcpOAuthRoutes, timingSafeEqualStrings } from "./mcp/mcpOAuth";
 import { runPremiumExpiryReminders } from "./services/premiumExpiryCron";
 import { promoteDueScheduledRoomMessages } from "./services/roomScheduler";
 import { runDailySyllabusFreshnessCheck } from "./services/syllabusFreshnessMonitor";
@@ -181,7 +181,7 @@ async function isDiagnosticAuthorized(c: AppContext): Promise<boolean> {
   const authHeader = c.req.header("Authorization");
   const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.substring(7).trim() : null;
   const diagKey = c.req.header("X-Diagnostic-Key") || c.req.header("x-diagnostic-key") || bearerToken;
-  if (diagKey && c.env.DIAGNOSTIC_KEY && diagKey.trim() === c.env.DIAGNOSTIC_KEY.trim()) {
+  if (diagKey && c.env.DIAGNOSTIC_KEY && timingSafeEqualStrings(diagKey.trim(), c.env.DIAGNOSTIC_KEY.trim())) {
     return true;
   }
 
@@ -203,7 +203,7 @@ async function isDiagnosticAuthorized(c: AppContext): Promise<boolean> {
   }
 }
 
-// Diagnostic Handler for D1
+// Diagnostic Handler for D1 (strictly read-only — zero writes to production tables)
 async function handleD1Diagnostic(c: AppContext) {
   if (!await isDiagnosticAuthorized(c)) {
     return c.json(
@@ -231,19 +231,20 @@ async function handleD1Diagnostic(c: AppContext) {
       .prepare("SELECT name FROM sqlite_master WHERE type='trigger';")
       .all<{ name: string }>();
 
-    // Test safe write & immediate cleanup
-    const testId = `diag-${Date.now()}`;
-    await db.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").bind(testId, Date.now()).run();
-    await db.prepare("DELETE FROM admins WHERE email = ?").bind(testId).run();
+    const ping = await db.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+    if (ping?.ok !== 1) {
+      throw new Error("D1 read probe failed");
+    }
 
     return c.json({
       success: true,
       status: "connected",
+      mode: "read-only",
       tableCount: (tables || []).length,
       tables: (tables || []).map((t: any) => t.name),
       indexCount: (indexes || []).length,
       triggerCount: (triggers || []).length,
-      readWriteTest: "PASS",
+      readOnlyTest: "PASS",
     });
   } catch (err: any) {
     return c.json({ success: false, error: err.message }, 500);

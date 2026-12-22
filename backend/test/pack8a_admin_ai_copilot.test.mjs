@@ -95,15 +95,19 @@ test("SSRF domain allowlist accepts official Indian exam hosts and rejects spoof
     "https://cbse.gov.in/",
     "https://ctet.nic.in/",
     "https://iitk.ac.in/gate",
-    "https://du.edu.in/admission",
+    "https://jeeadv.ac.in/",
+    "https://iimcat.ac.in/",
   ]) {
     assert.doesNotThrow(() => validateOfficialUrl(url), `Should allow ${url}`);
   }
 
-  // Rejected hosts / protocols / credentials / IPs
+  // Rejected hosts / protocols / credentials / IPs / arbitrary .ac.in or .edu.in
   for (const bad of [
     "https://rpsc.rajasthan.gov.in.evil.com/x",
     "https://fakeibps.in/",
+    "https://random-college.ac.in/syllabus.pdf",
+    "https://du.edu.in/admission",
+    "https://arbitrary-school.edu.in/notice.pdf",
     "http://rpsc.rajasthan.gov.in/syllabus",
     "https://127.0.0.1/admin",
     "https://169.254.169.254/latest/meta-data",

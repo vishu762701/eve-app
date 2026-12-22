@@ -49,9 +49,15 @@ test("diagnostics require signed Firebase identity, verified email, D1 membershi
 
     sqlite.prepare("UPDATE admin_rights SET rights=? WHERE email=?")
       .run(JSON.stringify(["view_analytics_logs"]), email);
+    const adminsBefore = sqlite.prepare("SELECT COUNT(*) AS n FROM admins").get().n;
     const authorized = await request({ Authorization: "Bearer " + verified });
     assert.equal(authorized.status, 200);
-    assert.equal((await authorized.json()).readWriteTest, "PASS");
+    const diagBody = await authorized.json();
+    assert.equal(diagBody.readOnlyTest, "PASS");
+    assert.equal(diagBody.mode, "read-only");
+    assert.equal(diagBody.readWriteTest, undefined);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM admins").get().n, adminsBefore,
+      "/api/diag/d1 must NOT mutate the admins table");
 
     // Rights and membership are resolved on every diagnostic request. A
     // previously valid signed token must lose access immediately on revocation.

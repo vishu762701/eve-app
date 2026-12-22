@@ -61,7 +61,7 @@ export const SUPPORTED_EXAM_CATEGORIES = [
 
 export type SupportedExamCategory = (typeof SUPPORTED_EXAM_CATEGORIES)[number];
 
-const OFFICIAL_DOMAIN_SUFFIXES = ["gov.in", "nic.in", "ac.in", "edu.in"] as const;
+const OFFICIAL_DOMAIN_SUFFIXES = ["gov.in", "nic.in"] as const;
 const OFFICIAL_EXACT_HOSTS = [
   "ibps.in",
   "sbi.bank.in",
@@ -70,6 +70,22 @@ const OFFICIAL_EXACT_HOSTS = [
   "nmc.org.in",
   "cbse.gov.in",
   "nta.ac.in",
+  "jeeadv.ac.in",
+  "iimcat.ac.in",
+  "consortiumofnlus.ac.in",
+  "aiimsexams.ac.in",
+  "iitb.ac.in",
+  "iitd.ac.in",
+  "iitg.ac.in",
+  "iitk.ac.in",
+  "iitkgp.ac.in",
+  "iitm.ac.in",
+  "iitr.ac.in",
+  "iisc.ac.in",
+  "ignou.ac.in",
+  "du.ac.in",
+  "jnu.ac.in",
+  "bhu.ac.in",
 ] as const;
 
 const PDF_MAGIC = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]); // "%PDF-"
@@ -405,7 +421,7 @@ export function validateOfficialUrl(rawUrl: string): URL {
     throw new CopilotError(
       400,
       "DISALLOWED_DOMAIN",
-      `Domain '${parsed.hostname}' is not in the official Indian exam allowlist (.gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in, cbse.gov.in, nta.ac.in).`
+      `Domain '${parsed.hostname}' is not in the official Indian exam allowlist (.gov.in, .nic.in, or verified official exam authorities).`
     );
   }
   return parsed;
