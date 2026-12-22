@@ -500,9 +500,10 @@ export async function upsertOfficialDocument(
       ? Math.round(params.officialYear)
       : existing?.officialYear ?? null;
   const incomingCapture: OfficialCaptureMethod = params.captureMethod || "admin_upload";
+  // Pack 18.1 R2: Only server-executed worker_fetch from an allowlisted official URL can mint verified_official.
   const incomingStatus: OfficialDocVerificationStatus =
     params.verificationStatus === "verified_official" &&
-    (incomingCapture === "worker_fetch" || incomingCapture === "webview_capture") &&
+    incomingCapture === "worker_fetch" &&
     Boolean(sourceUrl && isAllowlistedOfficialUrl(sourceUrl))
       ? "verified_official"
       : "admin_uploaded";
@@ -2281,9 +2282,10 @@ export async function stageOfficialSyllabusPdf(
     }
   ): Promise<StageSyllabusResult> => {
     const captureMethod: OfficialCaptureMethod = opts?.captureMethod || "worker_fetch";
+    // Pack 18.1 R2: verified_official requires server-executed worker_fetch from an allowlisted official host.
     const verificationStatus: OfficialDocVerificationStatus =
       opts?.verificationStatus === "verified_official" &&
-      (captureMethod === "worker_fetch" || captureMethod === "webview_capture") &&
+      captureMethod === "worker_fetch" &&
       Boolean(resolvedOfficialUrl && isAllowlistedOfficialUrl(resolvedOfficialUrl))
         ? "verified_official"
         : "admin_uploaded";
@@ -2393,12 +2395,19 @@ export async function stageOfficialSyllabusPdf(
         upgradeAllowlistedHttpToHttps(parsed.data.officialSyllabusUrl || parsed.data.officialWebsiteUrl)
       );
       const safeOfficialUrl = officialUrl && isAllowlistedOfficialUrl(officialUrl) ? officialUrl : "";
-      const captureMethod: OfficialCaptureMethod = parsed.data.captureMethod || (safeOfficialUrl ? "webview_capture" : "admin_upload");
-      const verificationStatus: OfficialDocVerificationStatus =
-        captureMethod === "webview_capture" && Boolean(safeOfficialUrl) ? "verified_official" : "admin_uploaded";
+      const requestedMethod = parsed.data.captureMethod;
+      // Pack 18.1 R2: Clients can never claim server worker_fetch or mint verified_official on uploaded bytes.
+      const captureMethod: OfficialCaptureMethod =
+        requestedMethod === "webview_capture"
+          ? "webview_capture"
+          : requestedMethod === "admin_upload"
+            ? "admin_upload"
+            : safeOfficialUrl
+              ? "webview_capture"
+              : "admin_upload";
       return await finalizeStagedPdf(validated.bytes, validated.sha256, safeOfficialUrl, {
         captureMethod,
-        verificationStatus,
+        verificationStatus: "admin_uploaded",
       });
     } catch (err: any) {
       return {
@@ -2574,14 +2583,11 @@ export async function stageBinaryOfficialSyllabusPdf(
   const normalizedSourceUrl = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(params.sourceUrl || ""));
   const isOfficialSource = Boolean(normalizedSourceUrl && isAllowlistedOfficialUrl(normalizedSourceUrl));
   const rawMethod = params.captureMethod || "admin_upload";
+  // Pack 18.1 R2: Client-uploaded bytes (including webview_capture) are always admin_uploaded;
+  // never allow clients to spoof worker_fetch or mint verified_official.
   const captureMethod: OfficialCaptureMethod =
-    rawMethod === "worker_fetch" || rawMethod === "webview_capture" || rawMethod === "admin_upload"
-      ? rawMethod
-      : "admin_upload";
-  const verificationStatus: OfficialDocVerificationStatus =
-    (captureMethod === "worker_fetch" || captureMethod === "webview_capture") && isOfficialSource
-      ? "verified_official"
-      : "admin_uploaded";
+    rawMethod === "webview_capture" ? "webview_capture" : "admin_upload";
+  const verificationStatus: OfficialDocVerificationStatus = "admin_uploaded";
 
   const safeOfficialUrl = isOfficialSource ? normalizedSourceUrl : "";
   const originalName = params.fileName

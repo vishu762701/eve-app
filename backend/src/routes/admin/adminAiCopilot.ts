@@ -28,6 +28,7 @@ import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
 const MAX_REQUEST_BODY_BYTES = Math.ceil((MAX_PDF_BYTES * 4) / 3) + 128 * 1024;
+const MAX_MULTIPART_BODY_BYTES = MAX_PDF_BYTES + 256 * 1024;
 
 function parseOptionalYear(raw: unknown): number | null {
   const num = Number(String(raw ?? "").trim());
@@ -35,35 +36,105 @@ function parseOptionalYear(raw: unknown): number | null {
   return null;
 }
 
-function parseOptionalCaptureMethod(raw: unknown): OfficialCaptureMethod | undefined {
+function parseOptionalClientCaptureMethod(raw: unknown): OfficialCaptureMethod | undefined {
   const s = String(raw ?? "").trim();
-  if (s === "worker_fetch" || s === "webview_capture" || s === "admin_upload") return s;
+  // Pack 18.1 R2: Never accept client-claimed worker_fetch on upload endpoints.
+  if (s === "webview_capture" || s === "admin_upload") return s;
+  if (s === "worker_fetch") return "admin_upload";
   return undefined;
 }
 
-async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
-  const contentLengthHeader = c.req.header("content-length");
+function payloadTooLargeResponse(c: Context<AdminAppEnv>): Response {
+  return adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 15 MB PDF limit.", {
+    failureReason: "too_large",
+  });
+}
+
+async function readBoundedRawBodyBytes(
+  c: Context<AdminAppEnv>,
+  maxBytes: number
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; response: Response }> {
+  const contentLengthHeader = String(c.req.header("content-length") || "").trim();
   if (contentLengthHeader) {
     const len = Number(contentLengthHeader);
-    if (Number.isFinite(len) && len > MAX_REQUEST_BODY_BYTES) {
-      return {
-        ok: false,
-        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 15 MB PDF limit.", {
-          failureReason: "too_large",
-        }),
-      };
+    if (Number.isFinite(len) && len > maxBytes) {
+      return { ok: false, response: payloadTooLargeResponse(c) };
     }
   }
-  try {
-    const rawText = await c.req.text();
-    if (rawText.length > MAX_REQUEST_BODY_BYTES) {
-      return {
-        ok: false,
-        response: adminError(c, 413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 15 MB PDF limit.", {
-          failureReason: "too_large",
-        }),
-      };
+  const bodyStream = c.req.raw.body;
+  if (bodyStream && typeof bodyStream.getReader === "function") {
+    const reader = bodyStream.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, response: payloadTooLargeResponse(c) };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
     }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes: merged };
+  }
+  const buf = new Uint8Array(await c.req.raw.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    return { ok: false, response: payloadTooLargeResponse(c) };
+  }
+  return { ok: true, bytes: buf };
+}
+
+async function readBoundedMultipartPdf(
+  c: Context<AdminAppEnv>,
+  rawContentType: string
+): Promise<{ ok: true; formData: FormData; pdfFile: File; bytes: Uint8Array } | { ok: false; response: Response }> {
+  const raw = await readBoundedRawBodyBytes(c, MAX_MULTIPART_BODY_BYTES);
+  if (!raw.ok) return raw;
+  let formData: FormData;
+  try {
+    const buf = raw.bytes.buffer.slice(raw.bytes.byteOffset, raw.bytes.byteOffset + raw.bytes.byteLength) as ArrayBuffer;
+    formData = await new Response(buf, { headers: { "Content-Type": rawContentType } }).formData();
+  } catch {
+    return {
+      ok: false,
+      response: adminError(c, 400, "INVALID_REQUEST", "Malformed multipart/form-data upload."),
+    };
+  }
+  const file = formData.get("file");
+  if (!file || typeof file === "string" || typeof (file as { arrayBuffer?: unknown }).arrayBuffer !== "function") {
+    return {
+      ok: false,
+      response: adminError(c, 400, "INVALID_PDF", "Expected binary PDF file in 'file' form field."),
+    };
+  }
+  const pdfFile = file as unknown as File;
+  if (typeof pdfFile.size === "number" && pdfFile.size > MAX_PDF_BYTES) {
+    return { ok: false, response: payloadTooLargeResponse(c) };
+  }
+  const bytes = new Uint8Array(await pdfFile.arrayBuffer());
+  if (bytes.byteLength > MAX_PDF_BYTES) {
+    return { ok: false, response: payloadTooLargeResponse(c) };
+  }
+  return { ok: true, formData, pdfFile, bytes };
+}
+
+async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+  const raw = await readBoundedRawBodyBytes(c, MAX_REQUEST_BODY_BYTES);
+  if (!raw.ok) return raw;
+  try {
+    const rawText = new TextDecoder().decode(raw.bytes);
     return { ok: true, body: rawText ? JSON.parse(rawText) : {} };
   } catch {
     return {
@@ -126,16 +197,13 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
 
   // Pack 10A/18: POST /api/admin/ai/syllabus-stage (Pre-create PDF staging — multipart/form-data, raw PDF, or JSON/base64)
   router.post("/syllabus-stage", requirePermission("manage_exams"), async (c) => {
-    const contentType = String(c.req.header("content-type") || "").toLowerCase();
+    const rawContentType = String(c.req.header("content-type") || "");
+    const contentType = rawContentType.toLowerCase();
     try {
       if (contentType.includes("multipart/form-data")) {
-        const formData = await c.req.formData();
-        const file = formData.get("file");
-        if (!file || typeof file === "string" || typeof (file as { arrayBuffer?: unknown }).arrayBuffer !== "function") {
-          return adminError(c, 400, "INVALID_PDF", "Expected binary PDF file in 'file' form field.");
-        }
-        const pdfFile = file as unknown as File;
-        const bytes = new Uint8Array(await pdfFile.arrayBuffer());
+        const parsedMp = await readBoundedMultipartPdf(c, rawContentType);
+        if (!parsedMp.ok) return parsedMp.response;
+        const { formData, pdfFile, bytes } = parsedMp;
         const result = await stageBinaryOfficialSyllabusPdf(
           c.env,
           c.get("user"),
@@ -143,7 +211,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
             bytes,
             fileName: String(formData.get("fileName") || pdfFile.name || ""),
             sourceUrl: String(formData.get("sourceUrl") || formData.get("officialSyllabusUrl") || ""),
-            captureMethod: parseOptionalCaptureMethod(formData.get("captureMethod")),
+            captureMethod: parseOptionalClientCaptureMethod(formData.get("captureMethod")),
             boardName: String(formData.get("boardName") || ""),
             examName: String(formData.get("examName") || ""),
             officialYear: parseOptionalYear(formData.get("officialYear")),
@@ -156,15 +224,16 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         return c.json({ success: true, data: result });
       }
       if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
-        const bytes = new Uint8Array(await c.req.arrayBuffer());
+        const raw = await readBoundedRawBodyBytes(c, MAX_PDF_BYTES);
+        if (!raw.ok) return raw.response;
         const result = await stageBinaryOfficialSyllabusPdf(
           c.env,
           c.get("user"),
           {
-            bytes,
+            bytes: raw.bytes,
             fileName: String(c.req.header("x-file-name") || ""),
             sourceUrl: String(c.req.header("x-source-url") || ""),
-            captureMethod: parseOptionalCaptureMethod(c.req.header("x-capture-method")),
+            captureMethod: parseOptionalClientCaptureMethod(c.req.header("x-capture-method")),
             boardName: String(c.req.header("x-board-name") || ""),
             examName: String(c.req.header("x-exam-name") || ""),
             officialYear: parseOptionalYear(c.req.header("x-official-year")),
@@ -263,16 +332,13 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
 
   // Pack 18 R4: POST /api/admin/ai/pdf-metadata (Inspect attached PDF bytes ONLY — zero memory fabrication)
   router.post("/pdf-metadata", requirePermission("manage_exams"), async (c) => {
-    const contentType = String(c.req.header("content-type") || "").toLowerCase();
+    const rawContentType = String(c.req.header("content-type") || "");
+    const contentType = rawContentType.toLowerCase();
     try {
       if (contentType.includes("multipart/form-data")) {
-        const formData = await c.req.formData();
-        const file = formData.get("file");
-        if (!file || typeof file === "string" || typeof (file as { arrayBuffer?: unknown }).arrayBuffer !== "function") {
-          return adminError(c, 400, "INVALID_PDF", "Expected binary PDF file in 'file' form field.");
-        }
-        const pdfFile = file as unknown as File;
-        const bytes = new Uint8Array(await pdfFile.arrayBuffer());
+        const parsedMp = await readBoundedMultipartPdf(c, rawContentType);
+        if (!parsedMp.ok) return parsedMp.response;
+        const { formData, pdfFile, bytes } = parsedMp;
         const result = await inspectOfficialPdfMetadata(
           c.env.DB,
           c.env,
@@ -284,12 +350,13 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         return c.json({ success: true, data: result });
       }
       if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
-        const bytes = new Uint8Array(await c.req.arrayBuffer());
+        const raw = await readBoundedRawBodyBytes(c, MAX_PDF_BYTES);
+        if (!raw.ok) return raw.response;
         const result = await inspectOfficialPdfMetadata(
           c.env.DB,
           c.env,
           c.get("user"),
-          { bytes, fileName: String(c.req.header("x-file-name") || "") },
+          { bytes: raw.bytes, fileName: String(c.req.header("x-file-name") || "") },
           deps
         );
         c.header("Cache-Control", "no-store");
