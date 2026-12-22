@@ -18,6 +18,7 @@ import {
 } from "../src/services/adminAiCopilot.ts";
 import { stageOfficialSyllabusPdf } from "../src/services/adminSyllabusCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const LIMITED_ADMIN_EMAIL = "mod@eve.test";
@@ -1060,6 +1061,7 @@ test("syllabusDiscovery_govInHtmlAttrsIframeAndSubPage_extractsAndStagesPdf", as
       },
       {
         now: () => now,
+        classifyOfficialPdf: approvedClassifier(),
         fetchImpl: async (url) => {
           const s = String(url);
           if (s === "https://police.rajasthan.gov.in/raj/police/home") {

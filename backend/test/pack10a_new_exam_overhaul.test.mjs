@@ -11,6 +11,7 @@ import {
 } from "../src/services/adminAiCopilot.ts";
 import { resolveCanonicalMarkingRules } from "../src/util/examScoring.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const TEST_KEY = "test-gemini-secret-key-pack10a";
@@ -256,6 +257,7 @@ test("Pack 10A: syllabus-stage rejects non-PDF/non-allowlisted URLs and stages v
       actor,
       { TELEGRAM_BOT_TOKEN: "12345:TESTTOKEN", TELEGRAM_MEDIA_CHANNEL_ID: "-1001234567890" },
       {
+        classifyOfficialPdf: approvedClassifier(),
         fetchImpl: async (url) => {
           const s = String(url);
           if (s === "https://rpsc.rajasthan.gov.in/valid.pdf") {

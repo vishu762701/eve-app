@@ -6,6 +6,7 @@ import { examRoutes } from "../src/routes/exams.ts";
 import { questionRoutes } from "../src/routes/questions.ts";
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { maybeHandleGeminiGateFetch } from "./support/recordedDocGate.mjs";
 
 function makeR2Mock() {
   const objects = new Map();
@@ -41,6 +42,7 @@ function makeApp(d1, sqlite, user = { uid: "u-owner", email: "pronlike9@gmail.co
       EMOJI_BUCKET: r2,
       OWNER_EMAILS: "pronlike9@gmail.com",
       FIREBASE_PROJECT_ID: "test-project",
+      GEMINI_API_KEY_1: "test-batch2-gemini-key",
     };
     if (user) c.set("user", user);
     await next();
@@ -155,11 +157,22 @@ test("Batch 2 Exams & Syllabus: PUT /api/exams/reorder persists order and syllab
 
   // Upload syllabus PDF -> sizeBytes & uploadedAt returned and persisted
   const pdfHeader = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF");
-  const upRes = await app.request(`http://localhost/api/exams/${idA}/syllabus`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileName: "ssc_cgl_syllabus.pdf", base64: Buffer.from(pdfHeader).toString("base64") }),
-  });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const gateResp = maybeHandleGeminiGateFetch(url, init);
+    if (gateResp) return gateResp;
+    return origFetch(url, init);
+  };
+  let upRes;
+  try {
+    upRes = await app.request(`http://localhost/api/exams/${idA}/syllabus`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: "ssc_cgl_syllabus.pdf", base64: Buffer.from(pdfHeader).toString("base64") }),
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
   assert.equal(upRes.status, 200);
   const upBody = await upRes.json();
   assert.equal(upBody.data.syllabusFileName, "ssc_cgl_syllabus.pdf");

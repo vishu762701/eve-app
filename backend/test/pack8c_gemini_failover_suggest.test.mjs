@@ -16,6 +16,7 @@ import {
   SUGGEST_ENDPOINT,
 } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const LIMITED_ADMIN_EMAIL = "mod@eve.test";
@@ -101,15 +102,15 @@ test("resolveGeminiKeys orders GEMINI_API_KEY_1..4 then legacy fallback, trims b
 
   assert.deepEqual(
     resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test" }),
-    ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash"]
+    ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
   );
   assert.deepEqual(
-    resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test", GEMINI_MODEL: "gemini-2.5-flash" }),
-    ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash"]
+    resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test", GEMINI_MODEL: "gemini-3.8-flash" }),
+    ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
   );
   assert.deepEqual(
     resolveGeminiModelLadder({ DB: {}, FIREBASE_PROJECT_ID: "test", GEMINI_MODEL: "gemini-3.9-flash" }),
-    ["gemini-3.9-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash"]
+    ["gemini-3.9-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
   );
 });
 
@@ -120,7 +121,7 @@ test("Failover rotates keys on the SAME highest model on non-grounded 429/401/40
   seedAdmins(sqlite, now);
   const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } };
 
-  // 1. Genuine non-grounded 429 on key_1 -> rotates to key_2 on SAME gemini-2.5-flash!
+  // 1. Genuine non-grounded 429 on key_1 -> rotates to key_2 on SAME gemini-3.8-flash!
   const calls1 = [];
   const h1 = createHarness(
     d1,
@@ -131,7 +132,7 @@ test("Failover rotates keys on the SAME highest model on non-grounded 429/401/40
       fetchImpl: async (url) => {
         const info = parseGeminiCall(url);
         calls1.push(info);
-        if (info.key === KEY_1 && info.model === "gemini-2.5-flash") {
+        if (info.key === KEY_1 && info.model === "gemini-3.8-flash") {
           return new Response("RESOURCE_EXHAUSTED", { status: 429 });
         }
         return geminiJsonResponse({
@@ -149,19 +150,19 @@ test("Failover rotates keys on the SAME highest model on non-grounded 429/401/40
   });
   assert.equal(r1.status, 200);
   const j1 = await r1.json();
-  assert.equal(j1.data.modelUsed, "gemini-2.5-flash");
+  assert.equal(j1.data.modelUsed, "gemini-3.8-flash");
   assert.equal(j1.data.keySlot, "key_2");
   assert.equal(calls1.length, 2);
-  assert.equal(calls1[0].model, "gemini-2.5-flash");
-  assert.equal(calls1[1].model, "gemini-2.5-flash");
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-2.5-flash", now + COOLDOWN_429_MS - 1), true);
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-2.5-flash", now + COOLDOWN_429_MS + 1), false);
+  assert.equal(calls1[0].model, "gemini-3.8-flash");
+  assert.equal(calls1[1].model, "gemini-3.8-flash");
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_429_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_429_MS + 1), false);
   const body1Str = JSON.stringify(j1);
   for (const k of [KEY_1, KEY_2, KEY_3, KEY_4]) {
     assert.equal(body1Str.includes(k), false, "Response must never leak raw API keys");
   }
 
-  // 2. 404 on gemini-2.5-flash MUST break inner key loop immediately (only 1 call on 2.5-flash!) and step down to gemini-2.5-flash-lite
+  // 2. 404 on gemini-3.8-flash MUST break inner key loop immediately (only 1 call on 2.5-flash!) and step down to gemini-3.6-flash
   resetGeminiFailoverStateForTests();
   const calls2 = [];
   const h2 = createHarness(
@@ -173,8 +174,8 @@ test("Failover rotates keys on the SAME highest model on non-grounded 429/401/40
       fetchImpl: async (url) => {
         const info = parseGeminiCall(url);
         calls2.push(info);
-        if (info.model === "gemini-2.5-flash") {
-          return new Response("models/gemini-2.5-flash is not found", { status: 404 });
+        if (info.model === "gemini-3.8-flash") {
+          return new Response("models/gemini-3.8-flash is not found", { status: 404 });
         }
         return geminiJsonResponse({
           suggestions: [
@@ -191,9 +192,9 @@ test("Failover rotates keys on the SAME highest model on non-grounded 429/401/40
   });
   assert.equal(r2.status, 200);
   const j2 = await r2.json();
-  assert.equal(j2.data.modelUsed, "gemini-2.5-flash-lite");
+  assert.equal(j2.data.modelUsed, "gemini-3.6-flash");
   assert.equal(j2.data.keySlot, "key_1");
-  assert.equal(calls2.filter((c) => c.model === "gemini-2.5-flash").length, 1, "404 must not retry all 4 keys on dead model");
+  assert.equal(calls2.filter((c) => c.model === "gemini-3.8-flash").length, 1, "404 must not retry all 4 keys on dead model");
   assert.equal(calls2.length, 2);
 
   // 3. 401/403 puts key on 15-min cooldown and rotates to next key on same model
@@ -222,8 +223,8 @@ test("Failover rotates keys on the SAME highest model on non-grounded 429/401/40
   assert.equal(r3.status, 200);
   const j3 = await r3.json();
   assert.equal(j3.data.keySlot, "key_3");
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-2.5-flash", now + COOLDOWN_AUTH_MS - 1), true);
-  assert.equal(isKeyModelCoolingDown("key_2", "gemini-2.5-flash", now + COOLDOWN_AUTH_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_AUTH_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_2", "gemini-3.8-flash", now + COOLDOWN_AUTH_MS - 1), true);
 
   // 4. All 4 keys return non-grounded 429 -> crisp diagnostic message without leaking any key
   resetGeminiFailoverStateForTests();
@@ -340,7 +341,7 @@ test("exam-suggest enforces RBAC, validation, runs directly WITHOUT google_searc
   assert.equal(jOk.data.cached, false);
   assert.equal(jOk.data.grounded, false);
   assert.equal(jOk.data.keySlot, "key_1");
-  assert.equal(jOk.data.modelUsed, "gemini-2.5-flash");
+  assert.equal(jOk.data.modelUsed, "gemini-3.8-flash");
   assert.equal(jOk.data.suggestions.length, 3, "Duplicate suggestion must be deduped");
   assert.equal(jOk.data.suggestions[0].shortMeta, "54 Qs \u2022 Medical & Engineering");
   assert.equal(jOk.data.suggestions[0].verificationStatus, "unverified");
@@ -363,7 +364,7 @@ test("exam-suggest enforces RBAC, validation, runs directly WITHOUT google_searc
   assert.equal(audits.length, 2);
   const meta0 = JSON.parse(audits[0].metadata);
   assert.equal(meta0.keySlot, "key_1");
-  assert.equal(meta0.modelUsed, "gemini-2.5-flash");
+  assert.equal(meta0.modelUsed, "gemini-3.8-flash");
   for (const k of [KEY_1, KEY_2, KEY_3, KEY_4]) {
     assert.equal(audits[0].metadata.includes(k), false);
   }
@@ -373,7 +374,7 @@ test("exam-suggest enforces RBAC, validation, runs directly WITHOUT google_searc
     "INSERT INTO ai_copilot_usage (id, admin_email, endpoint, mode, status, model_used, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
   );
   for (let i = 0; i < PER_ADMIN_HOURLY_LIMIT + 5; i++) {
-    insertUsage.run(`sug-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-2.5-flash", now - 1000);
+    insertUsage.run(`sug-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-3.8-flash", now - 1000);
   }
   const rHeavy = await h.req("/api/admin/ai/exam-lookup", {
     method: "POST",
@@ -387,7 +388,7 @@ test("exam-suggest enforces RBAC, validation, runs directly WITHOUT google_searc
     .prepare("SELECT COUNT(*) AS cnt FROM ai_copilot_usage WHERE endpoint = ? AND status NOT IN ('cache_hit', 'rate_limited')")
     .get(SUGGEST_ENDPOINT).cnt;
   for (let i = currentSugCount; i < PER_ADMIN_SUGGEST_HOURLY_LIMIT; i++) {
-    insertUsage.run(`sug-fill-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-2.5-flash", now - 1000);
+    insertUsage.run(`sug-fill-${i}`, OWNER_EMAIL, SUGGEST_ENDPOINT, "search", "ok", "gemini-3.8-flash", now - 1000);
   }
   const rSug429 = await h.req(SUGGEST_ENDPOINT, {
     method: "POST",
@@ -414,6 +415,7 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
     {},
     {
       now: () => now,
+      classifyOfficialPdf: approvedClassifier(),
       fetchImpl: async (url) => {
         const u = String(url);
         if (u.startsWith("https://rpsc.rajasthan.gov.in")) {
@@ -426,7 +428,7 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
         if (info.key === KEY_1) {
           return new Response("RESOURCE_EXHAUSTED", { status: 429 });
         }
-        if (info.model === "gemini-2.5-flash" && u.includes(":generateContent")) {
+        if (info.model === "gemini-3.8-flash" && u.includes(":generateContent")) {
           return geminiJsonResponse({
             syllabusOutline: "Unit 1: Rajasthan History\nUnit 2: Polity",
             units: [
@@ -450,7 +452,7 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
   assert.equal(rFetch.status, 200);
   const jFetch = await rFetch.json();
   assert.equal(jFetch.data.keySlot, "key_2");
-  assert.equal(jFetch.data.modelUsed, "gemini-2.5-flash");
+  assert.equal(jFetch.data.modelUsed, "gemini-3.8-flash");
 });
 
 test("Pack 9A: free-tier grounding 429 separates grounding cooldown from regular cooldown and falls back seamlessly on SAME key_1", async () => {
@@ -486,7 +488,7 @@ test("Pack 9A: free-tier grounding 429 separates grounding cooldown from regular
         }
         plainCalls++;
         assert.equal(info.key, KEY_1, "Non-grounded fallback must reuse SAME fresh key_1");
-        assert.equal(info.model, "gemini-2.5-flash");
+        assert.equal(info.model, "gemini-3.8-flash");
         return geminiJsonResponse({
           officialName: "RRB NTPC",
           conductingBoard: "RRB",
@@ -510,12 +512,12 @@ test("Pack 9A: free-tier grounding 429 separates grounding cooldown from regular
   assert.equal(r1.status, 200);
   const j1 = await r1.json();
   assert.equal(j1.data.keySlot, "key_1");
-  assert.equal(j1.data.modelUsed, "gemini-2.5-flash");
+  assert.equal(j1.data.modelUsed, "gemini-3.8-flash");
   assert.equal(j1.data.verificationStatus, "unverified");
   assert.equal(groundedCalls, 1);
   assert.equal(plainCalls, 1);
-  assert.equal(isKeyModelCoolingDown("key_1", "gemini-2.5-flash", now + 1000), false, "Regular cooldown MUST stay clear");
-  assert.equal(isGroundingCoolingDown("key_1", "gemini-2.5-flash", now + COOLDOWN_GROUNDING_MS - 1), true);
+  assert.equal(isKeyModelCoolingDown("key_1", "gemini-3.8-flash", now + 1000), false, "Regular cooldown MUST stay clear");
+  assert.equal(isGroundingCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_GROUNDING_MS - 1), true);
 
   // Second lookup during grounding cooldown skips doomed grounded call completely (0 extra groundedCalls!)
   const r2 = await h.req("/api/admin/ai/exam-lookup", {
@@ -528,5 +530,5 @@ test("Pack 9A: free-tier grounding 429 separates grounding cooldown from regular
   assert.equal(plainCalls, 2);
 
   // Cooldown expires cleanly after COOLDOWN_GROUNDING_MS
-  assert.equal(isGroundingCoolingDown("key_1", "gemini-2.5-flash", now + COOLDOWN_GROUNDING_MS + 1), false);
+  assert.equal(isGroundingCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_GROUNDING_MS + 1), false);
 });

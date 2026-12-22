@@ -14,12 +14,11 @@ import type { OfficialPdfClassifierFn } from "./officialDocGate";
 
 export const PROMPT_VERSION = "pack14-v1";
 export const SUGGEST_PROMPT_VERSION = "pack10a-suggest-v1";
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 export const GEMINI_MODEL_LADDER = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
   "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
 ] as const;
 export const DEFAULT_GEMINI_DAILY_CAP = 150;
 export const PER_ADMIN_HOURLY_LIMIT = 20;
@@ -65,8 +64,10 @@ export type SupportedExamCategory = (typeof SUPPORTED_EXAM_CATEGORIES)[number];
 const OFFICIAL_DOMAIN_SUFFIXES = ["gov.in", "nic.in", "ac.in", "edu.in"] as const;
 const OFFICIAL_EXACT_HOSTS = [
   "ibps.in",
+  "sbi.bank.in",
   "sbi.co.in",
   "rbi.org.in",
+  "nmc.org.in",
   "cbse.gov.in",
   "nta.ac.in",
 ] as const;
@@ -404,7 +405,7 @@ export function validateOfficialUrl(rawUrl: string): URL {
     throw new CopilotError(
       400,
       "DISALLOWED_DOMAIN",
-      `Domain '${parsed.hostname}' is not in the official Indian exam allowlist (.gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.co.in, rbi.org.in, cbse.gov.in, nta.ac.in).`
+      `Domain '${parsed.hostname}' is not in the official Indian exam allowlist (.gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in, cbse.gov.in, nta.ac.in).`
     );
   }
   return parsed;
@@ -695,8 +696,14 @@ export function extractCandidatePdfUrlsFromHtml(
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
-    const hrefLower = (resolved.pathname + resolved.search).toLowerCase();
-    const combined = `${candidateUrl.toLowerCase()} ${cleanText}`;
+    let decodedPathAndSearch = resolved.pathname + resolved.search;
+    try {
+      decodedPathAndSearch = decodeURIComponent(decodedPathAndSearch);
+    } catch {
+      // keep raw path/search when malformed percent-escape appears
+    }
+    const hrefLower = decodedPathAndSearch.toLowerCase();
+    const combined = `${candidateUrl.toLowerCase()} ${hrefLower} ${cleanText}`;
 
     const isDirectPdf =
       /\.pdf(\?|$)/i.test(resolved.pathname) ||
@@ -1453,7 +1460,7 @@ CRITICAL SECURITY RULES:
 - officialYear must be the notification/syllabus year actually present in the official source (null if unknown). Never guess 2024.
 - Set advisoryFifthOption.suggested=true if the board (e.g. RPSC, RSSB/RSMSSB) mandates an OMR 5th option E, with a short reason. Report base timeLimitMinutes EXCLUDING any optional 5th-option extra minutes, and put the extra minutes (typically 10) in omrFifthOptionExtraMinutes.
 - Set scannedOrGarbled=true if the PDF/text appears scanned, low-quality, or has garbled Hindi legacy fonts (like Kruti Dev).
-- Prioritize direct official .pdf syllabus/notification URLs (on .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.co.in, rbi.org.in) in officialSyllabusUrl, and include multiple allowlisted official URLs (direct .pdf links + board notification pages) in sourceUrls[].
+- Prioritize direct official .pdf syllabus/notification URLs (on .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in) in officialSyllabusUrl, and include multiple allowlisted official URLs (direct .pdf links + board notification pages) in sourceUrls[].
 - Always populate topicsSummary with a crisp multi-line Unit/Section topics summary (never leave topicsSummary blank when sections or topics are known).
 - Respond with ONE JSON object ONLY (no markdown fences) matching these exact keys:
 {
@@ -1919,7 +1926,7 @@ async function runGeminiSearchWithGrounding(
         role: "user",
         parts: [
           {
-            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nUse Google Search grounding to find the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and direct official .pdf syllabus URL + official website URLs for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
+            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nUse Google Search grounding to find the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and direct official .pdf syllabus URL + official website URLs for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in):\n${fencedQuery}`,
           },
         ],
       },
@@ -1962,7 +1969,7 @@ async function runGeminiSearchWithGrounding(
             role: "user",
             parts: [
               {
-                text: `Search official Indian government/board websites (.gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in) for the latest exam pattern, paper structure, total questions, total marks, time limit, exact negative marking fraction, sections, notification year, and official URLs for:\n${fencedQuery}\nSummarize facts accurately. Do NOT invent cutoffs.`,
+                text: `Search official Indian government/board websites (.gov.in, .nic.in, .ac.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in) for the latest exam pattern, paper structure, total questions, total marks, time limit, exact negative marking fraction, sections, notification year, and official URLs for:\n${fencedQuery}\nSummarize facts accurately. Do NOT invent cutoffs.`,
               },
             ],
           },
@@ -2024,7 +2031,7 @@ async function runGeminiSearchWithGrounding(
         role: "user",
         parts: [
           {
-            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nFind the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and direct official .pdf syllabus URL + official website URLs for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.co.in, rbi.org.in):\n${fencedQuery}`,
+            text: `${SYSTEM_SCHEMA_INSTRUCTION}\n\nFind the latest OFFICIAL exam pattern, marking scheme, exact negative marking fraction, paper structure, duration, and direct official .pdf syllabus URL + official website URLs for this Indian competitive exam (prefer .gov.in, .nic.in, .ac.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in):\n${fencedQuery}`,
           },
         ],
       },

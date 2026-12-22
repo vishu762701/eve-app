@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { maybeHandleGeminiGateFetch } from './support/recordedDocGate.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { Hono } from 'hono';
@@ -541,11 +542,13 @@ test('syllabus upload route rejects invalid target and content before writing to
 test('confirmed syllabus upload stores sanitized label and creates one audit action', async () => {
   const db = new LocalD1(); const original = globalThis.fetch;
   const urls: string[] = [];
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
+    const gateResp = maybeHandleGeminiGateFetch(input, init);
+    if (gateResp) return gateResp;
     urls.push(String(input));
     return Response.json({ ok: true, result: { message_id: 201, document: { file_id: 'BQAC_pdf' } } });
   };
-  const request = harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890' });
+  const request = harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890', GEMINI_API_KEY_1: 'test-gate-key' });
   const encoded = Buffer.from('%PDF-1.7\ntrailer\n%%EOF').toString('base64');
   try {
     const response = await request('/api/exams/exam/syllabus', { base64: encoded, fileName: '../folder\\notes\n.pdf' });
@@ -566,12 +569,14 @@ test('confirmed syllabus upload stores sanitized label and creates one audit act
 test('database failure after storage upload does not acknowledge a syllabus and compensates', async () => {
   const db = new LocalD1(); const original = globalThis.fetch;
   const endpoints: string[] = []; db.failPattern = 'UPDATE exams SET syllabus_url';
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
+    const gateResp = maybeHandleGeminiGateFetch(input, init);
+    if (gateResp) return gateResp;
     const url = String(input);
     endpoints.push(url.slice(url.lastIndexOf('/')));
     return Response.json({ ok: true, result: { message_id: 201, document: { file_id: 'BQAC_pdf' } } });
   };
-  const request = harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890' });
+  const request = harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890', GEMINI_API_KEY_1: 'test-gate-key' });
   const encoded = Buffer.from('%PDF-1.7\ntrailer\n%%EOF').toString('base64');
   try {
     const response = await request('/api/exams/exam/syllabus', { base64: encoded });

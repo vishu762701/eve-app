@@ -21,6 +21,7 @@ import {
   upsertOfficialDocument,
 } from "../src/services/adminSyllabusCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const TEST_KEY = "test-pack18-gemini-key";
@@ -74,6 +75,9 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
     captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
     syllabusPageRange: "Pages 11-15",
+    docType: "syllabus",
+    approvedAt: t0,
+    revokedAt: null,
     nowMs: t0,
   });
 
@@ -182,7 +186,7 @@ test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async 
     return origFetch(url);
   };
   try {
-    const h = makeApp(d1, { now: () => now });
+    const h = makeApp(d1, { now: () => now, classifyOfficialPdf: approvedClassifier() });
     const form = new FormData();
     form.set("file", new File([SAMPLE_PDF_BYTES], "Constable_Standing_Order_2025.pdf", { type: "application/pdf" }));
     form.set("sourceUrl", "https://police.rajasthan.gov.in/uploads/Constable_Standing_Order_2025.pdf");
@@ -534,7 +538,7 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
     return origFetch(url);
   };
   try {
-    const h = makeApp(d1, { now: () => now });
+    const h = makeApp(d1, { now: () => now, classifyOfficialPdf: approvedClassifier() });
 
     // 1. Legacy JSON/base64 staging with webview_capture + allowlisted .gov.in URL MUST stay admin_uploaded
     const b64Pdf = Buffer.from("%PDF-1.4\n% fake webview b64\n%%EOF\n").toString("base64");
@@ -578,6 +582,7 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
       },
       {
         now: () => now,
+        classifyOfficialPdf: approvedClassifier(),
         fetchImpl: async (url) => {
           if (String(url).includes("api.telegram.org")) {
             return new Response(
@@ -672,6 +677,9 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
     sourceUrl: "https://police.rajasthan.gov.in/raj_constable_2025.pdf",
     captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
     nowMs: now,
   });
 
@@ -686,6 +694,9 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
     sourceUrl: "https://uppbpb.gov.in/up_constable_2025.pdf",
     captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
+    docType: "syllabus",
+    approvedAt: now + 1000,
+    revokedAt: null,
     nowMs: now + 1000,
   });
 
@@ -725,6 +736,9 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
     sourceUrl: "https://rssb.rajasthan.gov.in/hindi_exam_2025.pdf",
     captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
+    docType: "syllabus",
+    approvedAt: now + 2000,
+    revokedAt: null,
     nowMs: now + 2000,
   });
 

@@ -5,6 +5,7 @@ import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.t
 import { examRoutes, isValidStoredSyllabusRef, mapExamRow } from "../src/routes/exams.ts";
 import { extractCandidatePdfUrlsFromHtml } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const SAMPLE_PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
@@ -67,6 +68,7 @@ test("Pack 11 Bug #1: stageOfficialSyllabusPdf discovers real PDF from official 
       await next();
     });
     app.route("/api/admin/ai", createAdminAiCopilotRoutes({
+      classifyOfficialPdf: approvedClassifier(),
       fetchImpl: async (url) => {
         const s = String(url);
         if (s === "https://rpsc.rajasthan.gov.in/syllabus-page") {

@@ -1170,7 +1170,7 @@ async function resolveSyllabusUrlWithGrounding(
   | { ok: true; url: string; groundingUrls: string[]; modelUsed: string; keySlot: GeminiKeySlot }
   | { ok: false; groundingUnavailable: boolean; modelUsed: string; keySlot: GeminiKeySlot }
 > {
-  const prompt = `Find the latest OFFICIAL board syllabus PDF URL (.pdf direct link preferred over HTML homepage) or official syllabus webpage URL for the Indian competitive exam below (prefer .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.co.in, rbi.org.in). Return the direct official .pdf URL if available.\n<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${examName}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`;
+  const prompt = `Find the latest OFFICIAL board syllabus PDF URL (.pdf direct link preferred over HTML homepage) or official syllabus webpage URL for the Indian competitive exam below (prefer .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in). Return the direct official .pdf URL if available.\n<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${examName}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`;
 
   const res = await executeGeminiWithFailover({
     env,

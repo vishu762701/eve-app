@@ -12,6 +12,7 @@ import {
 } from "../src/services/adminSyllabusCopilot.ts";
 import { MAX_PDF_BYTES, PER_ADMIN_HOURLY_LIMIT, sha256Hex } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const LIMITED_ADMIN_EMAIL = "mod@eve.test";
@@ -225,6 +226,7 @@ test("syllabus-fetch dedupes via SHA-256 ('Already attached'), never mutates exa
     { EMOJI_BUCKET: fakeR2 },
     {
       now: () => now,
+      classifyOfficialPdf: approvedClassifier(),
       fetchImpl: async (url) => {
         if (String(url).startsWith("https://rpsc.rajasthan.gov.in")) {
           return new Response(pdfBytes, { status: 200, headers: { "Content-Type": "application/pdf" } });

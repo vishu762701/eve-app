@@ -6,6 +6,7 @@ import { examRoutes } from "../src/routes/exams.ts";
 import { buildExamSyllabusVaultPath } from "../src/services/adminSyllabusCopilot.ts";
 import { resetGeminiFailoverStateForTests } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { approvedClassifier, maybeHandleGeminiGateFetch } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const SAMPLE_PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
@@ -64,6 +65,7 @@ test("Pack 12 R2.D1+D2: stage + save and stage + attach trigger Media Vault uplo
     });
     app.route("/api/admin/ai", createAdminAiCopilotRoutes({
       now: () => now,
+      classifyOfficialPdf: approvedClassifier(),
       fetchImpl: async (url) => {
         if (String(url) === "https://nta.ac.in/neet_ug_syllabus.pdf") {
           return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
@@ -171,6 +173,7 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
     });
     app.route("/api/admin/ai", createAdminAiCopilotRoutes({
       now: () => now,
+      classifyOfficialPdf: approvedClassifier(),
       fetchImpl: async (url, init) => {
         const s = String(url);
         if (s.includes("generativelanguage.googleapis.com")) {
@@ -321,6 +324,8 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
   let uploadCount = 0;
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
+    const gateResp = maybeHandleGeminiGateFetch(url, init);
+    if (gateResp) return gateResp;
     if (String(url).includes("api.telegram.org") && String(url).includes("/sendDocument")) {
       uploadCount++;
       const current = uploadCount;
@@ -345,10 +350,10 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
       });
       await next();
     });
-    app.route("/api/admin/ai", createAdminAiCopilotRoutes({ now: () => now }));
+    app.route("/api/admin/ai", createAdminAiCopilotRoutes({ now: () => now, classifyOfficialPdf: approvedClassifier() }));
     app.route("/api/exams", examRoutes);
 
-    const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" };
+    const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001", GEMINI_API_KEY_1: "test-pack16-key" };
 
     // Create two exams with text syllabus so exams.syllabus_hash holds an outline TEXT hash (not PDF SHA-256)
     const createExam = async (name) => {
