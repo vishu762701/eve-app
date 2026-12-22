@@ -15,6 +15,7 @@ import {
 import {
   lookupOfficialDocumentByExam,
   lookupOfficialDocumentByHash,
+  normalizeOfficialExamKey,
   runSyllabusFetchPreview,
   stageOfficialSyllabusPdf,
   upsertOfficialDocument,
@@ -70,7 +71,7 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
     examName: "Rajasthan Police Constable 2025",
     officialYear: 2025,
     sourceUrl: "https://police.rajasthan.gov.in/uploads/Rajasthan_Police_Constable_Vigyapti_2025.pdf",
-    captureMethod: "webview_capture",
+    captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
     syllabusPageRange: "Pages 11-15",
     nowMs: t0,
@@ -84,7 +85,7 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
   assert.equal(byHash.vaultMessageId, "501");
   assert.equal(byHash.vaultFileId, "FILE_501");
   assert.equal(byHash.verificationStatus, "verified_official");
-  assert.equal(byHash.captureMethod, "webview_capture");
+  assert.equal(byHash.captureMethod, "worker_fetch");
   assert.equal(byHash.syllabusPageRange, "Pages 11-15");
 
   const byExam = await lookupOfficialDocumentByExam(d1, {
@@ -106,7 +107,7 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
     nowMs: later,
   });
   assert.equal(afterReuse.verificationStatus, "verified_official");
-  assert.equal(afterReuse.captureMethod, "webview_capture");
+  assert.equal(afterReuse.captureMethod, "worker_fetch");
 
   // stageOfficialSyllabusPdf MUST return the stored vault PDF immediately without fetching .gov.in!
   let fetchCalls = 0;
@@ -195,7 +196,8 @@ test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async 
     assert.equal(r1.status, 200);
     const j1 = await r1.json();
     assert.equal(j1.data.staged, true);
-    assert.equal(j1.data.verificationStatus, "verified_official");
+    // Pack 18.1 R2: Client-uploaded webview_capture bytes MUST stay admin_uploaded (never verified_official).
+    assert.equal(j1.data.verificationStatus, "admin_uploaded");
     assert.equal(j1.data.captureMethod, "webview_capture");
     assert.equal(j1.data.syllabusPageRange, "Pages 7-10");
     assert.equal(j1.data.syllabusFileName, "Constable_Standing_Order_2025.pdf");
@@ -231,7 +233,8 @@ test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async 
     assert.equal(r3.status, 200);
     const j3 = await r3.json();
     assert.equal(j3.data.staged, true);
-    assert.equal(j3.data.verificationStatus, "verified_official");
+    assert.equal(j3.data.verificationStatus, "admin_uploaded");
+    assert.equal(j3.data.captureMethod, "webview_capture");
     assert.equal(j3.data.syllabusPageRange, "Pages 2-4");
   } finally {
     globalThis.fetch = origFetch;
@@ -383,4 +386,353 @@ test("R4_pdfMetadataExtractor_extractsStructuredFieldsStrictlyFromAttachedPdf", 
   assert.equal(json.success, true);
   assert.equal(json.data.syllabusPageRange, "Pages 10-14");
   assert.equal(json.data.isNotificationPdf, true);
+});
+
+test("Pack18_1_R1_htmlWithoutPdfReturnsEmptyOutlineAndPreservesRealCandidateErrors", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_772_300_000_000;
+  seedOwner(sqlite, now);
+  sqlite.prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
+    .run("ex_raj_181", "Rajasthan Police Constable", "Police & Defence", 120, 150);
+
+  // 1. HTML with NO PDF links: zero Gemini call, empty syllabusOutline, units === [], non_pdf_html
+  let geminiCalls = 0;
+  const htmlNoPdf = await runSyllabusFetchPreview(
+    d1,
+    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
+    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+    { examId: "ex_raj_181", mode: "url", officialUrl: "https://police.rajasthan.gov.in/notice" },
+    {
+      now: () => now,
+      fetchImpl: async (url) => {
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          geminiCalls++;
+          return new Response("must not call Gemini on HTML", { status: 500 });
+        }
+        return new Response("<html><body><h1>Rajasthan Police Constable Notice</h1><p>Syllabus coming soon.</p></body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      },
+    }
+  );
+  assert.equal(geminiCalls, 0);
+  assert.equal(htmlNoPdf.verificationStatus, "unverified");
+  assert.equal(htmlNoPdf.failureReason, "non_pdf_html");
+  assert.equal(htmlNoPdf.syllabusOutline, "");
+  assert.deepEqual(htmlNoPdf.units, []);
+
+  // 2. HTML + 403 PDF link -> http_403_waf (both stageOfficialSyllabusPdf & runSyllabusFetchPreview)
+  const html403Fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("generativelanguage.googleapis.com")) {
+      geminiCalls++;
+      return new Response("must not call Gemini", { status: 500 });
+    }
+    if (u.endsWith(".pdf")) return new Response("WAF Forbidden", { status: 403 });
+    return new Response(
+      '<html><body><a href="/uploads/constable_syllabus_2025.pdf">Constable Syllabus PDF</a></body></html>',
+      { status: 200, headers: { "Content-Type": "text/html" } }
+    );
+  };
+  const stage403 = await stageOfficialSyllabusPdf(
+    { DB: d1 },
+    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+    { officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police", examName: "Rajasthan Police Constable" },
+    { now: () => now, fetchImpl: html403Fetch }
+  );
+  assert.equal(stage403.staged, false);
+  assert.equal(stage403.failureReason, "http_403_waf");
+
+  const preview403 = await runSyllabusFetchPreview(
+    d1,
+    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
+    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+    { examId: "ex_raj_181", mode: "url", officialUrl: "https://police.rajasthan.gov.in/raj/police" },
+    { now: () => now, fetchImpl: html403Fetch }
+  );
+  assert.equal(geminiCalls, 0);
+  assert.equal(preview403.verificationStatus, "unverified");
+  assert.equal(preview403.failureReason, "http_403_waf");
+  assert.equal(preview403.syllabusOutline, "");
+  assert.deepEqual(preview403.units, []);
+
+  // 3. HTML + 404 PDF link -> http_404 (and 403 outranks 404 when both appear)
+  const html404Fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("generativelanguage.googleapis.com")) {
+      geminiCalls++;
+      return new Response("must not call Gemini", { status: 500 });
+    }
+    if (u.endsWith(".pdf")) return new Response("Missing", { status: 404 });
+    return new Response(
+      '<html><body><a href="/uploads/constable_syllabus_2025.pdf">Constable Syllabus PDF</a></body></html>',
+      { status: 200, headers: { "Content-Type": "text/html" } }
+    );
+  };
+  const stage404 = await stageOfficialSyllabusPdf(
+    { DB: d1 },
+    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+    { officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police-404", examName: "Rajasthan Police Constable" },
+    { now: () => now, fetchImpl: html404Fetch }
+  );
+  assert.equal(stage404.staged, false);
+  assert.equal(stage404.failureReason, "http_404");
+
+  const preview404 = await runSyllabusFetchPreview(
+    d1,
+    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
+    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+    { examId: "ex_raj_181", mode: "url", officialUrl: "https://police.rajasthan.gov.in/raj/police-404" },
+    { now: () => now, fetchImpl: html404Fetch }
+  );
+  assert.equal(geminiCalls, 0);
+  assert.equal(preview404.verificationStatus, "unverified");
+  assert.equal(preview404.failureReason, "http_404");
+  assert.equal(preview404.syllabusOutline, "");
+  assert.deepEqual(preview404.units, []);
+
+  // 4. Both 404 and 403 candidate PDFs -> http_403_waf wins by priority
+  const html404And403Fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("generativelanguage.googleapis.com")) {
+      geminiCalls++;
+      return new Response("must not call Gemini", { status: 500 });
+    }
+    if (u.includes("missing_first.pdf")) return new Response("Missing", { status: 404 });
+    if (u.includes("waf_second.pdf")) return new Response("WAF Forbidden", { status: 403 });
+    return new Response(
+      '<html><body><a href="/uploads/missing_first.pdf">Constable Syllabus 1</a><a href="/uploads/waf_second.pdf">Constable Syllabus 2</a></body></html>',
+      { status: 200, headers: { "Content-Type": "text/html" } }
+    );
+  };
+  const stagePriority = await stageOfficialSyllabusPdf(
+    { DB: d1 },
+    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+    { officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police-priority", examName: "Rajasthan Police Constable" },
+    { now: () => now, fetchImpl: html404And403Fetch }
+  );
+  assert.equal(stagePriority.staged, false);
+  assert.equal(stagePriority.failureReason, "http_403_waf");
+  assert.equal(geminiCalls, 0);
+});
+
+test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_772_400_000_000;
+  seedOwner(sqlite, now);
+  const origFetch = globalThis.fetch;
+  let tgUploads = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("api.telegram.org") && String(url).includes("/sendDocument")) {
+      tgUploads++;
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 700 + tgUploads, document: { file_id: `TG_R2_${tgUploads}` } } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return origFetch(url);
+  };
+  try {
+    const h = makeApp(d1, { now: () => now });
+
+    // 1. Legacy JSON/base64 staging with webview_capture + allowlisted .gov.in URL MUST stay admin_uploaded
+    const b64Pdf = Buffer.from("%PDF-1.4\n% fake webview b64\n%%EOF\n").toString("base64");
+    const rB64 = await h.req("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pdfBase64: b64Pdf,
+        officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/fake.pdf",
+        captureMethod: "webview_capture",
+        examName: "Fake WebView Exam",
+      }),
+    });
+    assert.equal(rB64.status, 200);
+    const jB64 = await rB64.json();
+    assert.equal(jB64.data.staged, true);
+    assert.equal(jB64.data.verificationStatus, "admin_uploaded");
+    assert.equal(jB64.data.captureMethod, "webview_capture");
+
+    // 2. Spoofed captureMethod=worker_fetch on binary upload MUST be downgraded to admin_upload / admin_uploaded
+    const spoofForm = new FormData();
+    spoofForm.set("file", new File([new TextEncoder().encode("%PDF-1.4\n% spoof worker\n%%EOF\n")], "spoof.pdf", { type: "application/pdf" }));
+    spoofForm.set("sourceUrl", "https://police.rajasthan.gov.in/uploads/spoof.pdf");
+    spoofForm.set("captureMethod", "worker_fetch");
+    const rSpoof = await h.req("/api/admin/ai/syllabus-stage", { method: "POST", body: spoofForm });
+    assert.equal(rSpoof.status, 200);
+    const jSpoof = await rSpoof.json();
+    assert.equal(jSpoof.data.staged, true);
+    assert.equal(jSpoof.data.verificationStatus, "admin_uploaded");
+    assert.equal(jSpoof.data.captureMethod, "admin_upload");
+
+    // 3. Genuine server-executed Worker fetch from allowlisted official host MUST be verified_official
+    const workerPdf = new TextEncoder().encode("%PDF-1.4\n% genuine worker fetch\n%%EOF\n");
+    const workerStage = await stageOfficialSyllabusPdf(
+      { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" },
+      { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
+      {
+        officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/genuine.pdf",
+        examName: "Genuine Worker Exam",
+        boardName: "Rajasthan Police",
+      },
+      {
+        now: () => now,
+        fetchImpl: async (url) => {
+          if (String(url).includes("api.telegram.org")) {
+            return new Response(
+              JSON.stringify({ ok: true, result: { message_id: 888, document: { file_id: "TG_GENUINE" } } }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response(workerPdf, { status: 200, headers: { "Content-Type": "application/pdf" } });
+        },
+      }
+    );
+    assert.equal(workerStage.staged, true);
+    assert.equal(workerStage.verificationStatus, "verified_official");
+    assert.equal(workerStage.captureMethod, "worker_fetch");
+
+    // 4. Oversized upload (>15 MB) rejected with 413 via Content-Length pre-check AND via bounded stream cancellation
+    const rLen413 = await h.req("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(MAX_PDF_BYTES + 1024),
+      },
+      body: new Uint8Array(16),
+    });
+    assert.equal(rLen413.status, 413);
+    const jLen413 = await rLen413.json();
+    assert.equal(jLen413.error?.failureReason ?? jLen413.failureReason, "too_large");
+
+    let chunksPulled = 0;
+    const chunkBytes = 1024 * 1024; // 1 MB per chunk
+    const oversizedStream = new ReadableStream({
+      pull(controller) {
+        chunksPulled++;
+        if (chunksPulled > 25) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(chunkBytes));
+      },
+    });
+    const rStream413 = await h.req("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/pdf" },
+      body: oversizedStream,
+      duplex: "half",
+    });
+    assert.equal(rStream413.status, 413);
+    assert.ok(chunksPulled <= 17, `Expected stream cancellation near 15 MB, pulled ${chunksPulled} MB`);
+
+    let mpChunksPulled = 0;
+    const oversizedMultipart = new ReadableStream({
+      pull(controller) {
+        mpChunksPulled++;
+        if (mpChunksPulled > 25) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(chunkBytes));
+      },
+    });
+    const rMp413 = await h.req("/api/admin/ai/pdf-metadata", {
+      method: "POST",
+      headers: { "Content-Type": "multipart/form-data; boundary=----EveTestBoundary" },
+      body: oversizedMultipart,
+      duplex: "half",
+    });
+    assert.equal(rMp413.status, 413);
+    assert.ok(mpChunksPulled <= 18, `Expected multipart cancellation near 15 MB, pulled ${mpChunksPulled} MB`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_772_500_000_000;
+  seedOwner(sqlite, now);
+
+  // 1. Devanagari/Hindi exam names preserve Unicode letters & matras
+  const hindiKey = normalizeOfficialExamKey("राजस्थान पुलिस कांस्टेबल 2025");
+  assert.equal(hindiKey, "राजस्थान पुलिस कांस्टेबल");
+  assert.ok(hindiKey.length > 0);
+
+  await upsertOfficialDocument(d1, {
+    sha256: "b".repeat(64),
+    storageRef: "tg:601:FILE_RAJ",
+    fileName: "raj_constable_2025.pdf",
+    fileSizeBytes: 500_000,
+    boardName: "Rajasthan Police",
+    examName: "Police Constable",
+    officialYear: 2025,
+    sourceUrl: "https://police.rajasthan.gov.in/raj_constable_2025.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    nowMs: now,
+  });
+
+  await upsertOfficialDocument(d1, {
+    sha256: "c".repeat(64),
+    storageRef: "tg:602:FILE_UP",
+    fileName: "up_constable_2025.pdf",
+    fileSizeBytes: 600_000,
+    boardName: "Uttar Pradesh Police",
+    examName: "Police Constable",
+    officialYear: 2025,
+    sourceUrl: "https://uppbpb.gov.in/up_constable_2025.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    nowMs: now + 1000,
+  });
+
+  // 2. Cross-board same exam name MUST NOT collide
+  const rajHit = await lookupOfficialDocumentByExam(d1, {
+    examName: "Police Constable",
+    boardName: "  rajasthan   police ",
+    officialYear: 2025,
+  });
+  assert.ok(rajHit);
+  assert.equal(rajHit.storageRef, "tg:601:FILE_RAJ");
+
+  const upHit = await lookupOfficialDocumentByExam(d1, {
+    examName: "Police Constable",
+    boardName: "Uttar Pradesh Police",
+    officialYear: 2025,
+  });
+  assert.ok(upHit);
+  assert.equal(upHit.storageRef, "tg:602:FILE_UP");
+
+  const mpMiss = await lookupOfficialDocumentByExam(d1, {
+    examName: "Police Constable",
+    boardName: "Madhya Pradesh Police",
+    officialYear: 2025,
+  });
+  assert.equal(mpMiss, null);
+
+  // 3. Hindi-only exam name round-trip lookup
+  await upsertOfficialDocument(d1, {
+    sha256: "d".repeat(64),
+    storageRef: "tg:603:FILE_HINDI",
+    fileName: "hindi_exam_2025.pdf",
+    fileSizeBytes: 400_000,
+    boardName: "राजस्थान कर्मचारी चयन बोर्ड",
+    examName: "राजस्थान पुलिस कांस्टेबल 2025",
+    officialYear: 2025,
+    sourceUrl: "https://rssb.rajasthan.gov.in/hindi_exam_2025.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    nowMs: now + 2000,
+  });
+
+  const hindiHit = await lookupOfficialDocumentByExam(d1, {
+    examName: "राजस्थान पुलिस कांस्टेबल",
+    boardName: "राजस्थान कर्मचारी चयन बोर्ड",
+    officialYear: 2025,
+  });
+  assert.ok(hindiHit);
+  assert.equal(hindiHit.storageRef, "tg:603:FILE_HINDI");
 });

@@ -301,14 +301,31 @@ export interface OfficialDocumentRecord {
   updatedAt: number;
 }
 
+export function normalizeOfficialBoardName(raw: string | undefined | null): string {
+  return String(raw || "")
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function normalizeOfficialExamKey(raw: string | undefined | null): string {
   return String(raw || "")
+    .normalize("NFC")
     .toLowerCase()
     .replace(/\.(pdf|html?)$/i, "")
-    .replace(/\b(20\d{2}|19\d{2})\b/g, " ")
-    .replace(/\b(official|examination|exam|syllabus|notification|vigyapti|recruitment|detailed|prelims\s+and\s+mains)\b/gi, " ")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
+    .replace(/(?:^|\s)prelims\s+and\s+mains(?=\s|$)/g, " ")
+    .split(/\s+/)
+    .filter(
+      (token) =>
+        Boolean(token) &&
+        !/^(?:19\d{2}|20\d{2})$/.test(token) &&
+        !/^(?:official|examination|exam|syllabus|notification|vigyapti|recruitment|detailed)$/.test(token)
+    )
+    .join(" ")
     .trim();
 }
 
@@ -415,52 +432,92 @@ export async function lookupOfficialDocumentByExam(
 ): Promise<OfficialDocumentRecord | null> {
   if (!db) return null;
   const examKey = normalizeOfficialExamKey(params.examKey || params.examName || "");
-  const boardName = String(params.boardName || "").trim();
+  const rawBoard = String(params.boardName || "").trim();
+  const normalizedBoard = normalizeOfficialBoardName(rawBoard);
   const officialYear =
     typeof params.officialYear === "number" && Number.isFinite(params.officialYear) && params.officialYear >= 1990
       ? Math.round(params.officialYear)
       : null;
-  if (!examKey && !boardName) return null;
+  if (!examKey && !normalizedBoard) return null;
 
   try {
-    const where: string[] = [];
-    const binds: (string | number)[] = [];
-    if (examKey) {
-      where.push("exam_key = ?");
-      binds.push(examKey);
-    } else if (boardName) {
-      where.push("LOWER(board_name) = LOWER(?)");
-      binds.push(boardName);
-    }
+    const commonWhere: string[] = [];
+    const commonBinds: (string | number)[] = [];
     if (officialYear !== null) {
-      where.push("(official_year = ? OR official_year IS NULL)");
-      binds.push(officialYear);
+      commonWhere.push("(official_year = ? OR official_year IS NULL)");
+      commonBinds.push(officialYear);
     }
     if (params.requireVerifiedOfficial) {
-      where.push("verification_status = 'verified_official'");
+      commonWhere.push("verification_status = 'verified_official'");
     }
     const orderClause =
       officialYear !== null
         ? "CASE WHEN official_year = ? THEN 0 ELSE 1 END, CASE WHEN verification_status = 'verified_official' THEN 0 ELSE 1 END, updated_at DESC"
         : "CASE WHEN verification_status = 'verified_official' THEN 0 ELSE 1 END, official_year DESC, updated_at DESC";
-    const finalBinds = officialYear !== null ? [...binds, officialYear] : binds;
 
-    const row = await db
-      .prepare(
-        `SELECT id, sha256, board_name, exam_key, exam_name, official_year,
+    const selectCols = `id, sha256, board_name, exam_key, exam_name, official_year,
                 source_url, source_host, capture_method, verification_status,
                 syllabus_page_range, file_name, file_size_bytes,
-                vault_file_id, vault_message_id, storage_ref, created_at, updated_at
+                vault_file_id, vault_message_id, storage_ref, created_at, updated_at`;
+
+    const pickValid = (rows: any[] | undefined, requireBoardMatch: boolean): OfficialDocumentRecord | null => {
+      for (const row of rows || []) {
+        const mapped = mapOfficialDocumentRow(row);
+        if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) continue;
+        if (requireBoardMatch && normalizeOfficialBoardName(mapped.boardName) !== normalizedBoard) {
+          continue;
+        }
+        return mapped;
+      }
+      return null;
+    };
+
+    if (examKey) {
+      const where = ["exam_key = ?", ...commonWhere];
+      const binds: (string | number)[] = [examKey, ...commonBinds];
+      const finalBinds = officialYear !== null ? [...binds, officialYear] : binds;
+      const res = await db
+        .prepare(
+          `SELECT ${selectCols}
+           FROM official_documents
+           WHERE ${where.join(" AND ")}
+           ORDER BY ${orderClause}
+           LIMIT 50`
+        )
+        .bind(...finalBinds)
+        .all();
+      return pickValid(res.results, Boolean(normalizedBoard));
+    }
+
+    const exactWhere = ["LOWER(TRIM(board_name)) = LOWER(?)", ...commonWhere];
+    const exactBinds: (string | number)[] = [rawBoard, ...commonBinds];
+    const exactFinalBinds = officialYear !== null ? [...exactBinds, officialYear] : exactBinds;
+    const exactRes = await db
+      .prepare(
+        `SELECT ${selectCols}
          FROM official_documents
-         WHERE ${where.join(" AND ")}
+         WHERE ${exactWhere.join(" AND ")}
          ORDER BY ${orderClause}
-         LIMIT 1`
+         LIMIT 20`
       )
-      .bind(...finalBinds)
-      .first();
-    const mapped = mapOfficialDocumentRow(row);
-    if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) return null;
-    return mapped;
+      .bind(...exactFinalBinds)
+      .all();
+    const exactHit = pickValid(exactRes.results, false);
+    if (exactHit) return exactHit;
+
+    const fallbackWhere = ["TRIM(board_name) != ''", ...commonWhere];
+    const fallbackFinalBinds = officialYear !== null ? [...commonBinds, officialYear] : commonBinds;
+    const fallbackRes = await db
+      .prepare(
+        `SELECT ${selectCols}
+         FROM official_documents
+         WHERE ${fallbackWhere.join(" AND ")}
+         ORDER BY ${orderClause}
+         LIMIT 200`
+      )
+      .bind(...fallbackFinalBinds)
+      .all();
+    return pickValid(fallbackRes.results, true);
   } catch {
     return null;
   }

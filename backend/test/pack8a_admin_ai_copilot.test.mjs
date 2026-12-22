@@ -632,7 +632,7 @@ test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never ca
     }
   );
 
-  // Call 1 MUST bypass stale unverified cache row (cached === false) and synthesize outline from sections
+  // Call 1 MUST bypass stale unverified cache row (cached === false) and keep syllabusOutline empty without PDF bytes
   const rUnv1 = await hUnv.req("/api/admin/ai/exam-lookup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -642,7 +642,8 @@ test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never ca
   const jUnv1 = await rUnv1.json();
   assert.equal(jUnv1.data.cached, false);
   assert.equal(jUnv1.data.verificationStatus, "unverified");
-  assert.ok(jUnv1.data.syllabusOutline.includes("Unit 1: Elementary Mathematics"));
+  assert.equal(jUnv1.data.syllabusOutline, "");
+  assert.equal(jUnv1.data.sections[0]?.name, "Elementary Mathematics");
 
   // Call 2 MUST NOT hit cache either because unverified response is never cached
   const rUnv2 = await hUnv.req("/api/admin/ai/exam-lookup", {
@@ -727,7 +728,7 @@ test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never ca
   assert.equal(searchPrompts.some((p) => p.includes("filetype:pdf")), false);
   assert.equal(jDeep.data.verificationStatus, "unverified");
   assert.equal(jDeep.data.verifiedByLiveFetch, false);
-  assert.ok(jDeep.data.syllabusOutline.length > 0);
+  assert.equal(jDeep.data.syllabusOutline, "");
 });
 
 test("Pack 16 R2: Rajasthan Police Constable geo-blocked/403 portal keeps grounded official verified status, sets workerFetchTimedOut, prefers deep .pdf, bypasses stale bare-homepage cache, and keeps ungrounded/non-official unverified", async () => {

@@ -417,9 +417,9 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
       fetchImpl: async (url) => {
         const u = String(url);
         if (u.startsWith("https://rpsc.rajasthan.gov.in")) {
-          return new Response("<html><body>Unit 1: Rajasthan History\nUnit 2: Polity</body></html>", {
+          return new Response("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n", {
             status: 200,
-            headers: { "Content-Type": "text/html" },
+            headers: { "Content-Type": "application/pdf" },
           });
         }
         const info = parseGeminiCall(u);
@@ -445,7 +445,7 @@ test("syllabus-fetch and syllabus-topics rotate across GEMINI_API_KEY_1..4 clean
   const rFetch = await h.req("/api/admin/ai/syllabus-fetch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "exam-pack8c", mode: "url", officialUrl: "https://rpsc.rajasthan.gov.in/syllabus" }),
+    body: JSON.stringify({ examId: "exam-pack8c", mode: "url", officialUrl: "https://rpsc.rajasthan.gov.in/syllabus.pdf" }),
   });
   assert.equal(rFetch.status, 200);
   const jFetch = await rFetch.json();
