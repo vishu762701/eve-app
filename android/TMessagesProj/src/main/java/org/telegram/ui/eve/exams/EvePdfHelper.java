@@ -87,11 +87,26 @@ public final class EvePdfHelper {
     private static final Pattern ANCHOR_HREF_PATTERN = Pattern.compile(
             "<a\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))[^>]*>([\\s\\S]*?)</a>",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern DATA_URL_ATTR_PATTERN = Pattern.compile(
+            "\\b(?:data-href|data-url|data-file|data-pdf)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern EMBED_SRC_PATTERN = Pattern.compile(
+            "<(?:iframe|embed|object)\\b[^>]*\\b(?:src|data)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))[^>]*>",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern INLINE_PDF_PATTERN = Pattern.compile(
+            "[\"'(]((?:https?://[^\"'()\\s<>]+|/[^\"'()\\s<>]+|[A-Za-z0-9._/-]+)\\.pdf(?:\\?[^\"'()\\s<>]*)?)[\"')]",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern SYLLABUS_LINK_HINT_PATTERN = Pattern.compile(
-            "(syllabus|syllabi|curriculum|scheme|exam[\\s_-]*pattern|detailed[\\s_-]*syllabus)",
+            "(syllabus|syllabi|syallbus|curriculum|scheme|exam[\\s_-]*pattern|detailed[\\s_-]*syllabus)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUBPAGE_LINK_HINT_PATTERN = Pattern.compile(
+            "\\b(syllabus|syllabi|syallbus|curriculum|scheme|exam[\\s_-]*pattern|recruitment|notification|advt|advertisement|constable|vacancy|vacancies|download|downloads|circular|press[\\s_-]*note|exam)\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern NEGATIVE_PDF_LINK_PATTERN = Pattern.compile(
-            "\\b(tender|rti|contact|feedback|gallery|privacy|terms|disclaimer|login|signin)\\b",
+            "\\b(tender|rti|contact|feedback|gallery|privacy|terms|disclaimer|login|signin|register|logout)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern IGNORED_LINK_EXT_PATTERN = Pattern.compile(
+            "\\.(png|jpe?g|gif|svg|webp|ico|css|js|woff2?|ttf|eot|zip|rar|7z|mp3|mp4|webm|avi|docx?|xlsx?|pptx?)(\\?|$|#)",
             Pattern.CASE_INSENSITIVE);
 
     private static final byte[] PDF_MAGIC = new byte[] { '%', 'P', 'D', 'F', '-' };
@@ -200,6 +215,73 @@ public final class EvePdfHelper {
         return base + " Syllabus.pdf";
     }
 
+    public static boolean isAllowlistedOfficialHost(@Nullable String rawHost) {
+        if (rawHost == null) {
+            return false;
+        }
+        String lower = rawHost.trim().toLowerCase(Locale.US);
+        if (lower.isEmpty() || lower.endsWith(".") || lower.contains("..")) {
+            return false;
+        }
+        if ("localhost".equals(lower) || lower.endsWith(".localhost") || lower.endsWith(".local")
+                || lower.contains(":") || lower.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+            return false;
+        }
+        for (String exact : OFFICIAL_EXACT_HOSTS) {
+            if (lower.equals(exact) || lower.endsWith("." + exact)) {
+                return true;
+            }
+        }
+        for (String suffix : OFFICIAL_DOMAIN_SUFFIXES) {
+            if (lower.endsWith("." + suffix) && lower.length() > suffix.length() + 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Safely upgrades {@code http://} URLs to {@code https://} strictly when the host is in the official allowlist.
+     */
+    @NonNull
+    public static String upgradeAllowlistedHttpToHttps(@Nullable String rawUrl) {
+        if (rawUrl == null) {
+            return "";
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String encoded = trimmed.replace(" ", "%20");
+        try {
+            URI uri = new URI(encoded);
+            if ("http".equalsIgnoreCase(uri.getScheme()) && isAllowlistedOfficialHost(uri.getHost())) {
+                String rest = encoded.substring(4);
+                return "https" + rest;
+            }
+            return encoded;
+        } catch (Throwable ignored) {
+            return encoded;
+        }
+    }
+
+    /**
+     * Returns true when the URL is allowlisted official HTTPS and points to a non-bare path (e.g. syllabus/PDF page).
+     */
+    public static boolean isDeepAllowlistedOfficialUrl(@Nullable String rawUrl) {
+        String upgraded = upgradeAllowlistedHttpToHttps(rawUrl);
+        if (!isAllowlistedOfficialUrl(upgraded)) {
+            return false;
+        }
+        try {
+            URI uri = new URI(upgraded);
+            String path = uri.getPath();
+            return path != null && !path.isEmpty() && !"/".equals(path);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /**
      * Strict allowlist matching backend official Indian exam domains (.gov.in, .nic.in, .ac.in, .edu.in,
      * ibps.in, sbi.co.in, rbi.org.in, cbse.gov.in, nta.ac.in).
@@ -225,36 +307,116 @@ public final class EvePdfHelper {
             if (port != -1 && port != 443) {
                 return false;
             }
-            String host = uri.getHost();
-            if (host == null) {
-                return false;
-            }
-            String lower = host.trim().toLowerCase(Locale.US);
-            if (lower.isEmpty() || lower.endsWith(".") || lower.contains("..")) {
-                return false;
-            }
-            if ("localhost".equals(lower) || lower.endsWith(".localhost") || lower.endsWith(".local")
-                    || lower.contains(":") || lower.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
-                return false;
-            }
-            for (String exact : OFFICIAL_EXACT_HOSTS) {
-                if (lower.equals(exact) || lower.endsWith("." + exact)) {
-                    return true;
-                }
-            }
-            for (String suffix : OFFICIAL_DOMAIN_SUFFIXES) {
-                if (lower.endsWith("." + suffix) && lower.length() > suffix.length() + 1) {
-                    return true;
-                }
-            }
-            return false;
+            return isAllowlistedOfficialHost(uri.getHost());
         } catch (Throwable ignored) {
             return false;
         }
     }
 
+    private static String decodeBasicHtmlEntities(@NonNull String input) {
+        return input
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#x2f;", "/")
+                .replace("&nbsp;", " ");
+    }
+
+    @Nullable
+    private static URI resolveAllowlistedCandidateUri(@Nullable String rawHref, @NonNull URI baseUri) {
+        if (rawHref == null) {
+            return null;
+        }
+        String cleaned = decodeBasicHtmlEntities(rawHref).replace(" ", "%20").trim();
+        if (cleaned.isEmpty() || cleaned.startsWith("#")) {
+            return null;
+        }
+        String lowerHref = cleaned.toLowerCase(Locale.US);
+        if (lowerHref.startsWith("javascript:") || lowerHref.startsWith("mailto:")
+                || lowerHref.startsWith("tel:") || lowerHref.startsWith("data:")) {
+            return null;
+        }
+        try {
+            URI target = baseUri.resolve(cleaned);
+            String full = target.toString();
+            int hashIdx = full.indexOf('#');
+            if (hashIdx >= 0) {
+                full = full.substring(0, hashIdx);
+            }
+            String upgraded = upgradeAllowlistedHttpToHttps(full);
+            if (!isAllowlistedOfficialUrl(upgraded)) {
+                return null;
+            }
+            return new URI(upgraded);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void scorePdfCandidate(
+            @Nullable String rawHref,
+            @NonNull String labelText,
+            @NonNull URI baseUri,
+            @NonNull String[] hintTokens,
+            @NonNull List<String> urls,
+            @NonNull List<Integer> scores,
+            @NonNull java.util.Map<String, Integer> bestIndex) {
+        URI target = resolveAllowlistedCandidateUri(rawHref, baseUri);
+        if (target == null) {
+            return;
+        }
+        String p = target.getPath() != null ? target.getPath() : "";
+        String q = target.getQuery() != null ? ("?" + target.getQuery()) : "";
+        String pathAndQuery = (p + q).toLowerCase(Locale.US);
+        if (IGNORED_LINK_EXT_PATTERN.matcher(pathAndQuery).find()) {
+            return;
+        }
+        String resolved = target.toString();
+        String cleanText = decodeBasicHtmlEntities(labelText.replaceAll("<[^>]+>", " "))
+                .replaceAll("\\s+", " ").trim().toLowerCase(Locale.US);
+        String combinedLocal = pathAndQuery + " " + cleanText;
+        boolean isDirectPdf = pathAndQuery.contains(".pdf");
+        boolean looksPdf = isDirectPdf
+                || (cleanText.contains("pdf") && (SYLLABUS_LINK_HINT_PATTERN.matcher(combinedLocal).find() || combinedLocal.contains("download")));
+        if (!looksPdf) {
+            return;
+        }
+        int score = isDirectPdf ? 10 : 4;
+        if (SYLLABUS_LINK_HINT_PATTERN.matcher(pathAndQuery).find()) {
+            score += 6;
+        }
+        if (SYLLABUS_LINK_HINT_PATTERN.matcher(cleanText).find()) {
+            score += 5;
+        }
+        if (target.getHost() != null && baseUri.getHost() != null
+                && target.getHost().equalsIgnoreCase(baseUri.getHost())) {
+            score += 1;
+        }
+        if (NEGATIVE_PDF_LINK_PATTERN.matcher(combinedLocal).find()
+                && !SYLLABUS_LINK_HINT_PATTERN.matcher(combinedLocal).find()) {
+            score -= 5;
+        }
+        for (String tok : hintTokens) {
+            if (tok.length() >= 3 && combinedLocal.contains(tok)) {
+                score += 2;
+            }
+        }
+        Integer prevIdx = bestIndex.get(resolved);
+        if (prevIdx == null) {
+            bestIndex.put(resolved, urls.size());
+            urls.add(resolved);
+            scores.add(score);
+        } else if (score > scores.get(prevIdx)) {
+            scores.set(prevIdx, score);
+        }
+    }
+
     /**
-     * Pure Java HTML anchor scanner for official syllabus PDF links (allowlist-enforced).
+     * Pure Java HTML scanner for official syllabus PDF links (allowlist-enforced).
+     * Scans anchors, data-href/data-url/data-file/data-pdf attributes, iframe/embed/object tags,
+     * and inline PDF URLs, upgrading allowlisted HTTP links to HTTPS and encoding spaces.
      */
     @NonNull
     public static List<String> extractCandidatePdfUrlsFromHtml(
@@ -266,7 +428,7 @@ public final class EvePdfHelper {
         }
         URI baseUri;
         try {
-            baseUri = new URI(baseUrl.trim());
+            baseUri = new URI(upgradeAllowlistedHttpToHttps(baseUrl));
         } catch (Throwable ignored) {
             return Collections.emptyList();
         }
@@ -275,64 +437,138 @@ public final class EvePdfHelper {
 
         final List<String> urls = new ArrayList<>();
         final List<Integer> scores = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
+        final java.util.Map<String, Integer> bestIndex = new java.util.HashMap<>();
 
         Matcher m = ANCHOR_HREF_PATTERN.matcher(rawHtml);
         while (m.find()) {
             String rawHref = m.group(1) != null ? m.group(1)
                     : (m.group(2) != null ? m.group(2) : (m.group(3) != null ? m.group(3) : ""));
-            rawHref = rawHref.replace("&amp;", "&").trim();
-            if (rawHref.isEmpty() || rawHref.startsWith("#")) {
+            scorePdfCandidate(rawHref, m.group(4) != null ? m.group(4) : "", baseUri, hintTokens, urls, scores, bestIndex);
+        }
+
+        Matcher attrMatcher = DATA_URL_ATTR_PATTERN.matcher(rawHtml);
+        while (attrMatcher.find()) {
+            String rawHref = attrMatcher.group(1) != null ? attrMatcher.group(1)
+                    : (attrMatcher.group(2) != null ? attrMatcher.group(2) : (attrMatcher.group(3) != null ? attrMatcher.group(3) : ""));
+            scorePdfCandidate(rawHref, "download pdf", baseUri, hintTokens, urls, scores, bestIndex);
+        }
+
+        Matcher embedMatcher = EMBED_SRC_PATTERN.matcher(rawHtml);
+        while (embedMatcher.find()) {
+            String rawHref = embedMatcher.group(1) != null ? embedMatcher.group(1)
+                    : (embedMatcher.group(2) != null ? embedMatcher.group(2) : (embedMatcher.group(3) != null ? embedMatcher.group(3) : ""));
+            scorePdfCandidate(rawHref, "embedded pdf", baseUri, hintTokens, urls, scores, bestIndex);
+        }
+
+        Matcher inlineMatcher = INLINE_PDF_PATTERN.matcher(rawHtml);
+        while (inlineMatcher.find()) {
+            scorePdfCandidate(inlineMatcher.group(1), "inline pdf", baseUri, hintTokens, urls, scores, bestIndex);
+        }
+
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < urls.size(); i++) {
+            order.add(i);
+        }
+        Collections.sort(order, (a, b) -> Integer.compare(scores.get(b), scores.get(a)));
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < order.size() && out.size() < 8; i++) {
+            out.add(urls.get(order.get(i)));
+        }
+        return out;
+    }
+
+    /**
+     * Extracts ranked 1-hop same-host HTML sub-page URLs (syllabus, recruitment, notification, downloads)
+     * from an official portal page for bounded fallback traversal.
+     */
+    @NonNull
+    public static List<String> extractCandidateSubPageUrlsFromHtml(
+            @Nullable String rawHtml,
+            @Nullable String baseUrl,
+            @Nullable String hint) {
+        if (rawHtml == null || rawHtml.isEmpty() || baseUrl == null || baseUrl.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        URI baseUri;
+        try {
+            baseUri = new URI(upgradeAllowlistedHttpToHttps(baseUrl));
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
+        }
+        String baseHost = baseUri.getHost() != null ? baseUri.getHost().toLowerCase(Locale.US) : "";
+        String normBase = baseUri.toString();
+        int baseHashIdx = normBase.indexOf('#');
+        if (baseHashIdx >= 0) {
+            normBase = normBase.substring(0, baseHashIdx);
+        }
+        String hintLower = hint != null ? hint.trim().toLowerCase(Locale.US) : "";
+        String[] hintTokens = hintLower.split("[^a-z0-9]+");
+
+        final List<String> urls = new ArrayList<>();
+        final List<Integer> scores = new ArrayList<>();
+        final java.util.Map<String, Integer> bestIndex = new java.util.HashMap<>();
+
+        Matcher m = ANCHOR_HREF_PATTERN.matcher(rawHtml);
+        while (m.find()) {
+            String rawHref = m.group(1) != null ? m.group(1)
+                    : (m.group(2) != null ? m.group(2) : (m.group(3) != null ? m.group(3) : ""));
+            URI target = resolveAllowlistedCandidateUri(rawHref, baseUri);
+            if (target == null) {
                 continue;
             }
-            String lowerHref = rawHref.toLowerCase(Locale.US);
-            if (lowerHref.startsWith("javascript:") || lowerHref.startsWith("mailto:")
-                    || lowerHref.startsWith("tel:") || lowerHref.startsWith("data:")) {
+            if (target.getHost() == null || !target.getHost().equalsIgnoreCase(baseHost)) {
                 continue;
             }
-            String resolved;
-            String pathAndQuery;
-            try {
-                URI target = baseUri.resolve(rawHref);
-                String full = target.toString();
-                int hashIdx = full.indexOf('#');
-                resolved = hashIdx >= 0 ? full.substring(0, hashIdx) : full;
-                String p = target.getPath() != null ? target.getPath() : "";
-                String q = target.getQuery() != null ? ("?" + target.getQuery()) : "";
-                pathAndQuery = (p + q).toLowerCase(Locale.US);
-            } catch (Throwable ignored) {
+            String resolved = target.toString();
+            if (resolved.equals(normBase)) {
                 continue;
             }
-            if (!isAllowlistedOfficialUrl(resolved) || seen.contains(resolved)) {
+            String p = target.getPath() != null ? target.getPath() : "";
+            String q = target.getQuery() != null ? ("?" + target.getQuery()) : "";
+            if (p.isEmpty() || "/".equals(p)) {
                 continue;
             }
-            String anchorText = (m.group(4) != null ? m.group(4) : "")
-                    .replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim().toLowerCase(Locale.US);
-            String combinedLocal = pathAndQuery + " " + anchorText;
-            boolean looksPdf = pathAndQuery.contains(".pdf")
-                    || (anchorText.contains("pdf") && (SYLLABUS_LINK_HINT_PATTERN.matcher(combinedLocal).find() || combinedLocal.contains("download")));
-            if (!looksPdf) {
+            String pathAndQuery = (p + q).toLowerCase(Locale.US);
+            if (pathAndQuery.contains(".pdf") || IGNORED_LINK_EXT_PATTERN.matcher(pathAndQuery).find()) {
                 continue;
             }
-            seen.add(resolved);
-            int score = pathAndQuery.contains(".pdf") ? 10 : 4;
+            String anchorText = decodeBasicHtmlEntities((m.group(4) != null ? m.group(4) : "").replaceAll("<[^>]+>", " "))
+                    .replaceAll("\\s+", " ").trim().toLowerCase(Locale.US);
+            String combined = pathAndQuery + " " + anchorText;
+            if (NEGATIVE_PDF_LINK_PATTERN.matcher(combined).find()
+                    && !SYLLABUS_LINK_HINT_PATTERN.matcher(combined).find()) {
+                continue;
+            }
+            if (!SUBPAGE_LINK_HINT_PATTERN.matcher(combined).find()) {
+                continue;
+            }
+            int score = 2;
             if (SYLLABUS_LINK_HINT_PATTERN.matcher(pathAndQuery).find()) {
                 score += 6;
             }
             if (SYLLABUS_LINK_HINT_PATTERN.matcher(anchorText).find()) {
                 score += 5;
             }
-            if (NEGATIVE_PDF_LINK_PATTERN.matcher(combinedLocal).find()
-                    && !SYLLABUS_LINK_HINT_PATTERN.matcher(combinedLocal).find()) {
-                score -= 5;
+            if (combined.contains("recruitment") || combined.contains("notification")
+                    || combined.contains("advt") || combined.contains("vacancy") || combined.contains("vacancies")) {
+                score += 3;
+            }
+            if (combined.contains("download") || combined.contains("circular")) {
+                score += 1;
             }
             for (String tok : hintTokens) {
-                if (tok.length() >= 3 && combinedLocal.contains(tok)) {
+                if (tok.length() >= 3 && combined.contains(tok)) {
                     score += 2;
                 }
             }
-            urls.add(resolved);
-            scores.add(score);
+            Integer prevIdx = bestIndex.get(resolved);
+            if (prevIdx == null) {
+                bestIndex.put(resolved, urls.size());
+                urls.add(resolved);
+                scores.add(score);
+            } else if (score > scores.get(prevIdx)) {
+                scores.set(prevIdx, score);
+            }
         }
         List<Integer> order = new ArrayList<>();
         for (int i = 0; i < urls.size(); i++) {
@@ -340,7 +576,7 @@ public final class EvePdfHelper {
         }
         Collections.sort(order, (a, b) -> Integer.compare(scores.get(b), scores.get(a)));
         List<String> out = new ArrayList<>();
-        for (int i = 0; i < order.size() && out.size() < 5; i++) {
+        for (int i = 0; i < order.size() && out.size() < 4; i++) {
             out.add(urls.get(order.get(i)));
         }
         return out;
@@ -348,7 +584,9 @@ public final class EvePdfHelper {
 
     /**
      * Bounded device-side India-IP fallback fetch for allowlisted official portals when Worker times out.
-     * Validates redirects against allowlist, caps at 5 MB, and enforces {@code %PDF-} magic bytes.
+     * Supports direct PDFs, HTML scraping (anchors, data-* attrs, iframe/embed/object, inline PDFs),
+     * 1-hop same-host syllabus/recruitment sub-page traversal, safe HTTP->HTTPS upgrades on allowlisted hosts,
+     * 5 MB cap, and strict {@code %PDF-} magic bytes validation.
      */
     @Nullable
     public static ClientFetchedPdf fetchOfficialPdfFromDevice(
@@ -357,18 +595,20 @@ public final class EvePdfHelper {
         List<String> ordered = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String u : candidateUrls) {
-            if (isAllowlistedOfficialUrl(u) && u.toLowerCase(Locale.US).contains(".pdf") && seen.add(u.trim())) {
-                ordered.add(u.trim());
+            String upgraded = upgradeAllowlistedHttpToHttps(u);
+            if (isAllowlistedOfficialUrl(upgraded) && upgraded.toLowerCase(Locale.US).contains(".pdf") && seen.add(upgraded)) {
+                ordered.add(upgraded);
             }
         }
         for (String u : candidateUrls) {
-            if (isAllowlistedOfficialUrl(u) && seen.add(u.trim())) {
-                ordered.add(u.trim());
+            String upgraded = upgradeAllowlistedHttpToHttps(u);
+            if (isAllowlistedOfficialUrl(upgraded) && seen.add(upgraded)) {
+                ordered.add(upgraded);
             }
         }
         int tried = 0;
         for (String candidate : ordered) {
-            if (tried >= 4) {
+            if (tried >= 6) {
                 break;
             }
             tried++;
@@ -384,13 +624,41 @@ public final class EvePdfHelper {
                 List<String> discovered = extractCandidatePdfUrlsFromHtml(html, doc.finalUrl, hint);
                 int subTries = 0;
                 for (String pdfUrl : discovered) {
-                    if (subTries >= 2) {
+                    if (subTries >= 4) {
                         break;
                     }
                     subTries++;
                     RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl);
                     if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
                         return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
+                    }
+                }
+                List<String> subPages = extractCandidateSubPageUrlsFromHtml(html, doc.finalUrl, hint);
+                int pageTries = 0;
+                for (String subUrl : subPages) {
+                    if (pageTries >= 2) {
+                        break;
+                    }
+                    pageTries++;
+                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl);
+                    if (subDoc == null) {
+                        continue;
+                    }
+                    if (hasPdfMagicBytes(subDoc.bytes)) {
+                        return new ClientFetchedPdf(subDoc.bytes, subDoc.finalUrl);
+                    }
+                    String subHtml = new String(subDoc.bytes, "UTF-8");
+                    List<String> nestedPdfs = extractCandidatePdfUrlsFromHtml(subHtml, subDoc.finalUrl, hint);
+                    int nestedTries = 0;
+                    for (String pdfUrl : nestedPdfs) {
+                        if (nestedTries >= 3) {
+                            break;
+                        }
+                        nestedTries++;
+                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl);
+                        if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
+                            return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -412,19 +680,23 @@ public final class EvePdfHelper {
 
     @Nullable
     private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl) throws Exception {
-        String current = startUrl.trim();
+        String current = upgradeAllowlistedHttpToHttps(startUrl);
         if (!isAllowlistedOfficialUrl(current)) {
             return null;
         }
         HttpURLConnection conn = null;
-        for (int hop = 0; hop <= 3; hop++) {
+        for (int hop = 0; hop <= 4; hop++) {
+            URI currentUri = new URI(current);
+            String origin = currentUri.getScheme() + "://" + currentUri.getHost() + "/";
             conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(15_000);
             conn.setInstanceFollowRedirects(false);
-            conn.setRequestProperty("Accept", "application/pdf,text/html,application/xhtml+xml;q=0.9,*/*;q=0.8");
+            conn.setRequestProperty("Accept", "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
             conn.setRequestProperty("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8");
+            conn.setRequestProperty("Upgrade-Insecure-Requests", "1");
+            conn.setRequestProperty("Referer", origin);
             conn.setRequestProperty("User-Agent", BROWSER_USER_AGENT);
             try {
                 int code = conn.getResponseCode();
@@ -433,7 +705,8 @@ public final class EvePdfHelper {
                     if (loc == null || loc.trim().isEmpty()) {
                         return null;
                     }
-                    String next = new URI(current).resolve(loc.trim()).toString();
+                    String nextRaw = new URI(current).resolve(loc.trim().replace(" ", "%20")).toString();
+                    String next = upgradeAllowlistedHttpToHttps(nextRaw);
                     if (!isAllowlistedOfficialUrl(next)) {
                         return null;
                     }

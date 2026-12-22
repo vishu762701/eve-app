@@ -103,4 +103,40 @@ public class EvePack12SyllabusAndLeaderboardTest {
                 "u2", "ex-1", "NEET UG", "Diya", 640.0, 720, 90, 1770000000000L, 3800);
         assertEquals("", legacy.photoUrl);
     }
+
+    @Test
+    public void pdfHelper_dataAttrsIframeHttpUpgradeAndSubPage_extractsAllowlistedOnly() {
+        assertEquals(
+                "https://police.rajasthan.gov.in/raj/police/constable%20syllabus.pdf",
+                EvePdfHelper.upgradeAllowlistedHttpToHttps("http://police.rajasthan.gov.in/raj/police/constable syllabus.pdf"));
+        assertEquals(
+                "http://evil.example.com/syllabus.pdf",
+                EvePdfHelper.upgradeAllowlistedHttpToHttps("http://evil.example.com/syllabus.pdf"));
+        assertTrue(EvePdfHelper.isDeepAllowlistedOfficialUrl("https://police.rajasthan.gov.in/raj/police/constable-syllabus"));
+        assertFalse(EvePdfHelper.isDeepAllowlistedOfficialUrl("https://police.rajasthan.gov.in/"));
+        assertFalse(EvePdfHelper.isDeepAllowlistedOfficialUrl("https://evil.example.com/raj/police/syllabus.pdf"));
+
+        String html = "<html><body>"
+                + "<a href=\"/raj/police/constable-recruitment\">Constable Recruitment Syllabus</a>"
+                + "<a href=\"https://evil.example.com/recruitment\">External</a>"
+                + "<button data-href=\"http://police.rajasthan.gov.in/uploads/constable syllabus.pdf\">Download</button>"
+                + "<iframe src=\"/embed/syllabus_viewer.pdf?doc=1\"></iframe>"
+                + "<div onclick=\"window.open('/circulars/constable_pattern.pdf')\">Open</div>"
+                + "</body></html>";
+
+        List<String> pdfs = EvePdfHelper.extractCandidatePdfUrlsFromHtml(
+                html,
+                "https://police.rajasthan.gov.in/raj/police/home",
+                "Rajasthan Police Constable");
+        assertTrue(pdfs.contains("https://police.rajasthan.gov.in/uploads/constable%20syllabus.pdf"));
+        assertTrue(pdfs.contains("https://police.rajasthan.gov.in/embed/syllabus_viewer.pdf?doc=1"));
+        assertTrue(pdfs.contains("https://police.rajasthan.gov.in/circulars/constable_pattern.pdf"));
+
+        List<String> subPages = EvePdfHelper.extractCandidateSubPageUrlsFromHtml(
+                html,
+                "https://police.rajasthan.gov.in/raj/police/home",
+                "Rajasthan Police Constable");
+        assertEquals(1, subPages.size());
+        assertEquals("https://police.rajasthan.gov.in/raj/police/constable-recruitment", subPages.get(0));
+    }
 }
