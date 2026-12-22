@@ -18,6 +18,7 @@ import {
   applySyllabusTopicsUpsert,
   commitSyllabusAttach,
   OfficialCaptureMethod,
+  recheckExamAttachedSyllabus,
   runSyllabusFetchPreview,
   runSyllabusTopicsPreview,
   safeSyllabusFileName,
@@ -379,6 +380,22 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: result });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "PDF metadata extraction");
+    }
+  });
+
+  // Pack 20A R3: POST /api/admin/ai/syllabus-recheck (Re-run BLIND gate on attached PDF; revoke & clear on reject)
+  router.post("/syllabus-recheck", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const result = await recheckExamAttachedSyllabus(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      if (result.revoked) {
+        await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
+      }
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus re-check");
     }
   });
 

@@ -10,6 +10,7 @@ import { AuthUser, Env } from "../types";
 import { recordAdminAction } from "../util/auditLog";
 import { formatRationalLabel, parseRationalInput, reduceRational } from "../util/examScoring";
 import { checkPreAiDenyList, isPrioritizedOfficialSyllabusUrl } from "./officialDocGate";
+import type { OfficialPdfClassifierFn } from "./officialDocGate";
 
 export const PROMPT_VERSION = "pack14-v1";
 export const SUGGEST_PROMPT_VERSION = "pack10a-suggest-v1";
@@ -127,9 +128,13 @@ export type FetchFailureReason =
   | "non_pdf_html"
   | "too_large"
   | "invalid_pdf_magic"
+  | "doc_gate_rejected"
+  | "needs_subject"
   | "network_error";
 
 const FAILURE_REASON_PRIORITY: Record<FetchFailureReason, number> = {
+  needs_subject: 11,
+  doc_gate_rejected: 10,
   http_403_waf: 9,
   http_404: 8,
   ssl_error: 7,
@@ -280,6 +285,7 @@ export interface ExamSuggestResult {
 export interface CopilotDeps {
   fetchImpl?: typeof fetch;
   now?: () => number;
+  classifyOfficialPdf?: OfficialPdfClassifierFn;
 }
 
 // ---------- Request & AI Output Schemas ----------

@@ -46,7 +46,15 @@ import {
   writeGenericCacheEntry,
 } from "./adminAiCopilot";
 
-export const SYLLABUS_PROMPT_VERSION = "pack8b-v1";
+import {
+  checkPreAiDenyList,
+  isPrioritizedOfficialSyllabusUrl,
+  OfficialDocGateDecision,
+  OfficialDocGateResult,
+  runOfficialDocGate,
+} from "./officialDocGate";
+
+export const SYLLABUS_PROMPT_VERSION = "pack20a-v1";
 const MIN_WEIGHT_SUM = 70;
 const MAX_WEIGHT_SUM = 130;
 const MAX_SINGLE_CLUSTER_WEIGHT = 18;
@@ -74,6 +82,8 @@ export interface SyllabusFetchPreviewResult {
   scannedOrGarbled: boolean;
   verificationStatus: VerificationStatus;
   failureReason?: FetchFailureReason;
+  gateDecision?: OfficialDocGateDecision;
+  gateResult?: OfficialDocGateResult;
   captureMethod?: OfficialCaptureMethod;
   verificationWarning: string;
   sourceUrls: string[];
@@ -297,8 +307,31 @@ export interface OfficialDocumentRecord {
   vaultFileId: string;
   vaultMessageId: string;
   storageRef: string;
+  docType: string;
+  verifyJson: string;
+  verifierVersion: string;
+  approvedAt: number | null;
+  revokedAt: number | null;
+  revokeReason: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export function isApprovedOfficialDocument(doc: OfficialDocumentRecord | null | undefined): boolean {
+  if (!doc) return false;
+  return (
+    (doc.docType === "syllabus" || doc.docType === "notification_with_syllabus") &&
+    doc.approvedAt !== null &&
+    doc.approvedAt > 0 &&
+    doc.revokedAt === null
+  );
+}
+
+function formatSyllabusPageRange(pages: [number, number] | undefined): string {
+  if (!pages || pages.length !== 2) return "";
+  const [start, end] = pages;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) return "";
+  return start === end ? `Page ${start}` : `Pages ${start}-${end}`;
 }
 
 export function normalizeOfficialBoardName(raw: string | undefined | null): string {
@@ -389,10 +422,23 @@ function mapOfficialDocumentRow(row: any): OfficialDocumentRecord | null {
     vaultFileId: String(row.vault_file_id || ""),
     vaultMessageId: String(row.vault_message_id || ""),
     storageRef: String(row.storage_ref || ""),
+    docType: String(row.doc_type || "unchecked"),
+    verifyJson: String(row.verify_json || ""),
+    verifierVersion: String(row.verifier_version || ""),
+    approvedAt: row.approved_at === null || row.approved_at === undefined ? null : Number(row.approved_at),
+    revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : Number(row.revoked_at),
+    revokeReason: String(row.revoke_reason || ""),
     createdAt: Number(row.created_at || 0),
     updatedAt: Number(row.updated_at || 0),
   };
 }
+
+const OFFICIAL_DOC_SELECT_COLS = `id, sha256, board_name, exam_key, exam_name, official_year,
+                source_url, source_host, capture_method, verification_status,
+                syllabus_page_range, file_name, file_size_bytes,
+                vault_file_id, vault_message_id, storage_ref,
+                doc_type, verify_json, verifier_version, approved_at, revoked_at, revoke_reason,
+                created_at, updated_at`;
 
 export async function lookupOfficialDocumentByHash(
   db: D1Database | undefined,
@@ -403,14 +449,36 @@ export async function lookupOfficialDocumentByHash(
   try {
     const row = await db
       .prepare(
-        `SELECT id, sha256, board_name, exam_key, exam_name, official_year,
-                source_url, source_host, capture_method, verification_status,
-                syllabus_page_range, file_name, file_size_bytes,
-                vault_file_id, vault_message_id, storage_ref, created_at, updated_at
+        `SELECT ${OFFICIAL_DOC_SELECT_COLS}
          FROM official_documents
          WHERE sha256 = ? LIMIT 1`
       )
       .bind(hash)
+      .first();
+    const mapped = mapOfficialDocumentRow(row);
+    if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) return null;
+    return mapped;
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupOfficialDocumentByStorageRef(
+  db: D1Database | undefined,
+  storageRef: string
+): Promise<OfficialDocumentRecord | null> {
+  const ref = String(storageRef || "").trim();
+  if (!db || !ref) return null;
+  try {
+    const row = await db
+      .prepare(
+        `SELECT ${OFFICIAL_DOC_SELECT_COLS}
+         FROM official_documents
+         WHERE storage_ref = ?
+         ORDER BY updated_at DESC
+         LIMIT 1`
+      )
+      .bind(ref)
       .first();
     const mapped = mapOfficialDocumentRow(row);
     if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) return null;
@@ -432,92 +500,57 @@ export async function lookupOfficialDocumentByExam(
 ): Promise<OfficialDocumentRecord | null> {
   if (!db) return null;
   const examKey = normalizeOfficialExamKey(params.examKey || params.examName || "");
+  // Pack 20A R3: NEVER perform board-only fallback when examKey is empty.
+  if (!examKey) return null;
   const rawBoard = String(params.boardName || "").trim();
   const normalizedBoard = normalizeOfficialBoardName(rawBoard);
   const officialYear =
     typeof params.officialYear === "number" && Number.isFinite(params.officialYear) && params.officialYear >= 1990
       ? Math.round(params.officialYear)
       : null;
-  if (!examKey && !normalizedBoard) return null;
 
   try {
-    const commonWhere: string[] = [];
-    const commonBinds: (string | number)[] = [];
+    const where: string[] = [
+      "exam_key = ?",
+      "doc_type IN ('syllabus', 'notification_with_syllabus')",
+      "approved_at IS NOT NULL",
+      "revoked_at IS NULL",
+    ];
+    const binds: (string | number)[] = [examKey];
     if (officialYear !== null) {
-      commonWhere.push("(official_year = ? OR official_year IS NULL)");
-      commonBinds.push(officialYear);
+      where.push("(official_year = ? OR official_year IS NULL)");
+      binds.push(officialYear);
     }
     if (params.requireVerifiedOfficial) {
-      commonWhere.push("verification_status = 'verified_official'");
+      where.push("verification_status = 'verified_official'");
     }
     const orderClause =
       officialYear !== null
         ? "CASE WHEN official_year = ? THEN 0 ELSE 1 END, CASE WHEN verification_status = 'verified_official' THEN 0 ELSE 1 END, updated_at DESC"
         : "CASE WHEN verification_status = 'verified_official' THEN 0 ELSE 1 END, official_year DESC, updated_at DESC";
 
-    const selectCols = `id, sha256, board_name, exam_key, exam_name, official_year,
-                source_url, source_host, capture_method, verification_status,
-                syllabus_page_range, file_name, file_size_bytes,
-                vault_file_id, vault_message_id, storage_ref, created_at, updated_at`;
+    const finalBinds = officialYear !== null ? [...binds, officialYear] : binds;
+    const res = await db
+      .prepare(
+        `SELECT ${OFFICIAL_DOC_SELECT_COLS}
+         FROM official_documents
+         WHERE ${where.join(" AND ")}
+         ORDER BY ${orderClause}
+         LIMIT 50`
+      )
+      .bind(...finalBinds)
+      .all();
 
-    const pickValid = (rows: any[] | undefined, requireBoardMatch: boolean): OfficialDocumentRecord | null => {
-      for (const row of rows || []) {
-        const mapped = mapOfficialDocumentRow(row);
-        if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) continue;
-        if (requireBoardMatch && normalizeOfficialBoardName(mapped.boardName) !== normalizedBoard) {
-          continue;
-        }
-        return mapped;
+    for (const row of res.results || []) {
+      const mapped = mapOfficialDocumentRow(row);
+      if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) continue;
+      if (!isApprovedOfficialDocument(mapped)) continue;
+      if (normalizedBoard && normalizeOfficialBoardName(mapped.boardName) !== normalizedBoard) {
+        continue;
       }
-      return null;
-    };
-
-    if (examKey) {
-      const where = ["exam_key = ?", ...commonWhere];
-      const binds: (string | number)[] = [examKey, ...commonBinds];
-      const finalBinds = officialYear !== null ? [...binds, officialYear] : binds;
-      const res = await db
-        .prepare(
-          `SELECT ${selectCols}
-           FROM official_documents
-           WHERE ${where.join(" AND ")}
-           ORDER BY ${orderClause}
-           LIMIT 50`
-        )
-        .bind(...finalBinds)
-        .all();
-      return pickValid(res.results, Boolean(normalizedBoard));
+      return mapped;
     }
-
-    const exactWhere = ["LOWER(TRIM(board_name)) = LOWER(?)", ...commonWhere];
-    const exactBinds: (string | number)[] = [rawBoard, ...commonBinds];
-    const exactFinalBinds = officialYear !== null ? [...exactBinds, officialYear] : exactBinds;
-    const exactRes = await db
-      .prepare(
-        `SELECT ${selectCols}
-         FROM official_documents
-         WHERE ${exactWhere.join(" AND ")}
-         ORDER BY ${orderClause}
-         LIMIT 20`
-      )
-      .bind(...exactFinalBinds)
-      .all();
-    const exactHit = pickValid(exactRes.results, false);
-    if (exactHit) return exactHit;
-
-    const fallbackWhere = ["TRIM(board_name) != ''", ...commonWhere];
-    const fallbackFinalBinds = officialYear !== null ? [...commonBinds, officialYear] : commonBinds;
-    const fallbackRes = await db
-      .prepare(
-        `SELECT ${selectCols}
-         FROM official_documents
-         WHERE ${fallbackWhere.join(" AND ")}
-         ORDER BY ${orderClause}
-         LIMIT 200`
-      )
-      .bind(...fallbackFinalBinds)
-      .all();
-    return pickValid(fallbackRes.results, true);
+    return null;
   } catch {
     return null;
   }
@@ -538,6 +571,12 @@ export async function upsertOfficialDocument(
     captureMethod?: OfficialCaptureMethod;
     verificationStatus?: OfficialDocVerificationStatus;
     syllabusPageRange?: string;
+    docType?: string;
+    verifyJson?: string;
+    verifierVersion?: string;
+    approvedAt?: number | null;
+    revokedAt?: number | null;
+    revokeReason?: string;
     nowMs: number;
   }
 ): Promise<OfficialDocumentRecord | null> {
@@ -556,19 +595,47 @@ export async function upsertOfficialDocument(
     typeof params.officialYear === "number" && Number.isFinite(params.officialYear) && params.officialYear >= 1990
       ? Math.round(params.officialYear)
       : existing?.officialYear ?? null;
+
+  const docType = String(params.docType ?? existing?.docType ?? "unchecked").trim() || "unchecked";
+  const verifyJson = params.verifyJson !== undefined ? String(params.verifyJson) : String(existing?.verifyJson || "");
+  const verifierVersion =
+    params.verifierVersion !== undefined ? String(params.verifierVersion) : String(existing?.verifierVersion || "");
+  const approvedAt =
+    params.approvedAt !== undefined
+      ? params.approvedAt
+      : existing?.approvedAt ?? null;
+  const revokedAt =
+    params.revokedAt !== undefined
+      ? params.revokedAt
+      : existing?.revokedAt ?? null;
+  const revokeReason =
+    params.revokeReason !== undefined ? String(params.revokeReason) : String(existing?.revokeReason || "");
+
+  const isGateApproved =
+    (docType === "syllabus" || docType === "notification_with_syllabus") &&
+    approvedAt !== null &&
+    approvedAt > 0 &&
+    revokedAt === null;
+
   const incomingCapture: OfficialCaptureMethod = params.captureMethod || "admin_upload";
-  // Pack 18.1 R2: Only server-executed worker_fetch from an allowlisted official URL can mint verified_official.
+  // Pack 18.1 R2 + Pack 20A R1/R3: Only server-executed worker_fetch from an allowlisted official URL
+  // that PASSED the BLIND content gate can mint verified_official.
   const incomingStatus: OfficialDocVerificationStatus =
     params.verificationStatus === "verified_official" &&
     incomingCapture === "worker_fetch" &&
+    isGateApproved &&
     Boolean(sourceUrl && isAllowlistedOfficialUrl(sourceUrl))
       ? "verified_official"
       : "admin_uploaded";
-  // Never downgrade an already verified_official document to admin_uploaded on dedup reuse.
+  // Never downgrade an already verified_official & approved non-revoked document on dedup reuse.
   const verificationStatus: OfficialDocVerificationStatus =
-    existing?.verificationStatus === "verified_official" ? "verified_official" : incomingStatus;
+    existing?.verificationStatus === "verified_official" && isApprovedOfficialDocument(existing) && revokedAt === null
+      ? "verified_official"
+      : incomingStatus;
   const captureMethod: OfficialCaptureMethod =
-    existing?.verificationStatus === "verified_official" ? existing.captureMethod : incomingCapture;
+    existing?.verificationStatus === "verified_official" && isApprovedOfficialDocument(existing) && revokedAt === null
+      ? existing.captureMethod
+      : incomingCapture;
   const syllabusPageRange = sanitizePageRange(params.syllabusPageRange || existing?.syllabusPageRange || "");
   const fileName = safeSyllabusFileName(params.fileName || existing?.fileName || "official-syllabus.pdf");
   const fileSizeBytes = Number(params.fileSizeBytes || existing?.fileSizeBytes || 0);
@@ -583,8 +650,10 @@ export async function upsertOfficialDocument(
            id, sha256, board_name, exam_key, exam_name, official_year,
            source_url, source_host, capture_method, verification_status,
            syllabus_page_range, file_name, file_size_bytes,
-           vault_file_id, vault_message_id, storage_ref, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           vault_file_id, vault_message_id, storage_ref,
+           doc_type, verify_json, verifier_version, approved_at, revoked_at, revoke_reason,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(sha256) DO UPDATE SET
            board_name = CASE WHEN excluded.board_name != '' THEN excluded.board_name ELSE official_documents.board_name END,
            exam_key = CASE WHEN excluded.exam_key != '' THEN excluded.exam_key ELSE official_documents.exam_key END,
@@ -592,14 +661,20 @@ export async function upsertOfficialDocument(
            official_year = COALESCE(excluded.official_year, official_documents.official_year),
            source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_documents.source_url END,
            source_host = CASE WHEN excluded.source_host != '' THEN excluded.source_host ELSE official_documents.source_host END,
-           capture_method = CASE WHEN official_documents.verification_status = 'verified_official' THEN official_documents.capture_method ELSE excluded.capture_method END,
-           verification_status = CASE WHEN official_documents.verification_status = 'verified_official' THEN 'verified_official' ELSE excluded.verification_status END,
+           capture_method = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN official_documents.capture_method ELSE excluded.capture_method END,
+           verification_status = CASE WHEN excluded.revoked_at IS NOT NULL THEN 'admin_uploaded' WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN 'verified_official' ELSE excluded.verification_status END,
            syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_documents.syllabus_page_range END,
-           file_name = CASE WHEN official_documents.verification_status = 'verified_official' THEN official_documents.file_name WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
+           file_name = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL THEN official_documents.file_name WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
            file_size_bytes = CASE WHEN excluded.file_size_bytes > 0 THEN excluded.file_size_bytes ELSE official_documents.file_size_bytes END,
            vault_file_id = CASE WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
            vault_message_id = CASE WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
            storage_ref = excluded.storage_ref,
+           doc_type = CASE WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
+           verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
+           verifier_version = CASE WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
+           approved_at = COALESCE(excluded.approved_at, official_documents.approved_at),
+           revoked_at = excluded.revoked_at,
+           revoke_reason = excluded.revoke_reason,
            updated_at = excluded.updated_at`
       )
       .bind(
@@ -619,6 +694,12 @@ export async function upsertOfficialDocument(
         vaultFileId,
         vaultMessageId,
         storageRef,
+        docType,
+        verifyJson,
+        verifierVersion,
+        approvedAt,
+        revokedAt,
+        revokeReason,
         createdAt,
         nowMs
       )
@@ -643,7 +724,7 @@ export async function lookupCachedVaultSyllabusByHash(
   syllabusPageRange?: string;
 } | null> {
   const permanent = await lookupOfficialDocumentByHash(db, sha256);
-  if (permanent) {
+  if (permanent && isApprovedOfficialDocument(permanent)) {
     return {
       storageRef: permanent.storageRef,
       fileName: permanent.fileName,
@@ -673,6 +754,12 @@ export async function saveCachedVaultSyllabusByHash(
     captureMethod?: OfficialCaptureMethod;
     verificationStatus?: OfficialDocVerificationStatus;
     syllabusPageRange?: string;
+    docType?: string;
+    verifyJson?: string;
+    verifierVersion?: string;
+    approvedAt?: number | null;
+    revokedAt?: number | null;
+    revokeReason?: string;
   }
 ): Promise<void> {
   await upsertOfficialDocument(db, {
@@ -688,6 +775,12 @@ export async function saveCachedVaultSyllabusByHash(
     captureMethod: meta?.captureMethod,
     verificationStatus: meta?.verificationStatus,
     syllabusPageRange: meta?.syllabusPageRange,
+    docType: meta?.docType,
+    verifyJson: meta?.verifyJson,
+    verifierVersion: meta?.verifierVersion,
+    approvedAt: meta?.approvedAt,
+    revokedAt: meta?.revokedAt,
+    revokeReason: meta?.revokeReason,
     nowMs,
   });
 }
@@ -749,6 +842,12 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
   captureMethod?: OfficialCaptureMethod;
   verificationStatus?: OfficialDocVerificationStatus;
   syllabusPageRange?: string;
+  docType?: string;
+  verifyJson?: string;
+  verifierVersion?: string;
+  approvedAt?: number | null;
+  revokedAt?: number | null;
+  revokeReason?: string;
 }): Promise<VaultPdfUploadResult> {
   const hash = String(params.sha256 || "").trim().toLowerCase();
   const sizeBytes = params.pdfBytes.byteLength;
@@ -793,6 +892,12 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
         captureMethod: params.captureMethod,
         verificationStatus: params.verificationStatus,
         syllabusPageRange: params.syllabusPageRange,
+        docType: params.docType,
+        verifyJson: params.verifyJson,
+        verifierVersion: params.verifierVersion,
+        approvedAt: params.approvedAt,
+        revokedAt: params.revokedAt,
+        revokeReason: params.revokeReason,
         nowMs: params.nowMs,
       });
       return {
@@ -824,6 +929,12 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
       captureMethod: params.captureMethod,
       verificationStatus: params.verificationStatus,
       syllabusPageRange: params.syllabusPageRange,
+      docType: params.docType,
+      verifyJson: params.verifyJson,
+      verifierVersion: params.verifierVersion,
+      approvedAt: params.approvedAt,
+      revokedAt: params.revokedAt,
+      revokeReason: params.revokeReason,
       nowMs: params.nowMs,
     });
     return {
@@ -1435,6 +1546,54 @@ export async function runSyllabusFetchPreview(
     }
 
     const alreadyAttached = Boolean(exam.syllabus_hash) && exam.syllabus_hash === syllabusHash;
+    // Pack 20A R1/R3: Run BLIND official document gate BEFORE extracting topics/outline!
+    const gateBytes =
+      req.mode === "pdf" && pdfPayload
+        ? pdfPayload.bytes
+        : (await validatePdfBase64(extractDoc.pdfBase64)).bytes;
+    const gateRes = await runOfficialDocGate({
+      env,
+      pdfBytes: gateBytes,
+      targetExam: { examName: exam.exam_name || "" },
+      sourceUrl: officialSyllabusUrl,
+      fileName,
+      fetchImpl,
+      nowMs,
+      classifier: deps?.classifyOfficialPdf,
+    });
+    if (gateRes.decision !== "NEEDS_CONFIRM") {
+      const gateFailure: FetchFailureReason =
+        gateRes.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected";
+      auditStatus = gateFailure;
+      await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, gateRes.modelUsed || auditModel, nowMs);
+      return {
+        examId: exam.id,
+        officialSyllabusUrl,
+        fileName,
+        fileSizeBytes,
+        contentKind,
+        syllabusHash: "",
+        alreadyAttached: false,
+        statusMessage: gateRes.decision === "NEEDS_SUBJECT" ? "Subject required" : "Rejected by syllabus gate",
+        syllabusOutline: "",
+        units: [],
+        officialYear: gateRes.cycle_year ?? null,
+        scannedOrGarbled: false,
+        verificationStatus: "unverified",
+        failureReason: gateFailure,
+        gateDecision: gateRes.decision,
+        gateResult: gateRes,
+        captureMethod,
+        verificationWarning: gateRes.reason,
+        sourceUrls,
+        modelUsed: gateRes.modelUsed || auditModel,
+        keySlot: auditKeySlot || undefined,
+        promptVersion: SYLLABUS_PROMPT_VERSION,
+        cached: false,
+        fetchedAt: nowMs,
+      };
+    }
+
     const extractRes = await extractSyllabusStructureWithGemini(env, nowMs, exam.exam_name, extractDoc, fetchImpl);
     const extracted = extractRes.data;
     auditModel = extractRes.modelUsed;
@@ -1462,6 +1621,8 @@ export async function runSyllabusFetchPreview(
       officialYear: extracted.officialYear ?? null,
       scannedOrGarbled: Boolean(extracted.scannedOrGarbled),
       verificationStatus,
+      gateDecision: gateRes.decision,
+      gateResult: gateRes,
       failureReason,
       captureMethod,
       verificationWarning,
@@ -1585,7 +1746,62 @@ async function prepareSyllabusAttachMutation(
     (alreadyAttached && existingExamRef ? existingExamRef : "") ||
     (dedupCached?.storageRef || "");
 
+  let gateMetaForVault: {
+    docType: string;
+    verifyJson: string;
+    verifierVersion: string;
+    approvedAt: number;
+    revokedAt: null;
+    revokeReason: string;
+    syllabusPageRange: string;
+  } | null = null;
+
+  if (pdfBytes && !alreadyAttached) {
+    const gateRes = await runOfficialDocGate({
+      env,
+      pdfBytes,
+      targetExam: { examName: exam.exam_name || "" },
+      sourceUrl: officialUrl,
+      fileName,
+      fetchImpl,
+      nowMs,
+      classifier: deps?.classifyOfficialPdf,
+    });
+    if (gateRes.decision !== "NEEDS_CONFIRM") {
+      throw new CopilotError(
+        400,
+        gateRes.decision === "NEEDS_SUBJECT" ? "NEEDS_SUBJECT" : "DOC_GATE_REJECTED",
+        gateRes.reason,
+        { extra: { gateDecision: gateRes.decision, gateResult: gateRes } }
+      );
+    }
+    gateMetaForVault = {
+      docType: gateRes.doc_type || "syllabus",
+      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifierVersion: gateRes.verifierVersion,
+      approvedAt: nowMs,
+      revokedAt: null,
+      revokeReason: "",
+      syllabusPageRange: formatSyllabusPageRange(gateRes.syllabus_pages),
+    };
+  }
+
   if (reusedVaultRef && !alreadyAttached) {
+    // Pack 20A R3: Verify reused vault ref is approved and NOT revoked/unchecked.
+    if (!gateMetaForVault) {
+      const vaultDoc =
+        (await lookupOfficialDocumentByStorageRef(db, reusedVaultRef)) ||
+        (computedHash ? await lookupOfficialDocumentByHash(db, computedHash) : null);
+      if (vaultDoc && !isApprovedOfficialDocument(vaultDoc)) {
+        throw new CopilotError(
+          400,
+          "DOC_GATE_REJECTED",
+          vaultDoc.revokedAt !== null
+            ? (vaultDoc.revokeReason || "This PDF was previously revoked as not an official syllabus.")
+            : "This stored PDF has not passed the official syllabus gate yet. Please re-check or re-upload."
+        );
+      }
+    }
     // Reuse already-uploaded Media Vault PDF without calling storage.uploadFile again
     syllabusUploadedAt = nowMs;
     syllabusSizeBytes = pdfBytes ? pdfBytes.byteLength : (dedupCached?.sizeBytes || syllabusSizeBytes);
@@ -1606,7 +1822,9 @@ async function prepareSyllabusAttachMutation(
       : (urlName && urlName !== "official-syllabus.pdf" ? urlName : displayFileName);
     const attachCaptureMethod: OfficialCaptureMethod = input.pdfBase64 ? "admin_upload" : "worker_fetch";
     const attachVerification: OfficialDocVerificationStatus =
-      attachCaptureMethod === "worker_fetch" && Boolean(officialUrl && isAllowlistedOfficialUrl(officialUrl))
+      attachCaptureMethod === "worker_fetch" &&
+      Boolean(gateMetaForVault) &&
+      Boolean(officialUrl && isAllowlistedOfficialUrl(officialUrl))
         ? "verified_official"
         : "admin_uploaded";
     const vaultRes = await uploadOrReuseVaultSyllabusPdf({
@@ -1621,6 +1839,7 @@ async function prepareSyllabusAttachMutation(
       sourceUrl: officialUrl,
       captureMethod: attachCaptureMethod,
       verificationStatus: attachVerification,
+      ...(gateMetaForVault || {}),
     });
     uploadedStorageRef = vaultRes.deduplicated ? null : vaultRes.storageRef;
     syllabusUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(vaultRes.storageRef)}&v=${syllabusUploadedAt}`;
@@ -1780,6 +1999,22 @@ export async function runSyllabusTopicsPreview(
 
     if (units.length === 0 && req.pdfBase64) {
       const pdfVal = await validatePdfBase64(req.pdfBase64);
+      const gateRes = await runOfficialDocGate({
+        env,
+        pdfBytes: pdfVal.bytes,
+        targetExam: { examName: exam.exam_name || "" },
+        fetchImpl,
+        nowMs,
+        classifier: deps?.classifyOfficialPdf,
+      });
+      if (gateRes.decision !== "NEEDS_CONFIRM") {
+        throw new CopilotError(
+          400,
+          gateRes.decision === "NEEDS_SUBJECT" ? "NEEDS_SUBJECT" : "DOC_GATE_REJECTED",
+          gateRes.reason,
+          { extra: { gateDecision: gateRes.decision, gateResult: gateRes } }
+        );
+      }
       pdfForGemini = pdfVal.base64;
       verificationStatus = "admin_uploaded";
       verificationWarning = "Generated from uploaded PDF — verify cluster weights before saving.";
@@ -1787,6 +2022,24 @@ export async function runSyllabusTopicsPreview(
       const fetched = await fetchOfficialUrlSafe(req.officialUrl, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
       sourceUrls = [fetched.finalUrl];
       if (fetched.kind === "pdf" && fetched.pdfBase64) {
+        const pdfVal = await validatePdfBase64(fetched.pdfBase64);
+        const gateRes = await runOfficialDocGate({
+          env,
+          pdfBytes: pdfVal.bytes,
+          targetExam: { examName: exam.exam_name || "" },
+          sourceUrl: fetched.finalUrl,
+          fetchImpl,
+          nowMs,
+          classifier: deps?.classifyOfficialPdf,
+        });
+        if (gateRes.decision !== "NEEDS_CONFIRM") {
+          throw new CopilotError(
+            400,
+            gateRes.decision === "NEEDS_SUBJECT" ? "NEEDS_SUBJECT" : "DOC_GATE_REJECTED",
+            gateRes.reason,
+            { extra: { gateDecision: gateRes.decision, gateResult: gateRes } }
+          );
+        }
         pdfForGemini = fetched.pdfBase64;
         verificationStatus = isAllowlistedOfficialUrl(fetched.finalUrl) ? "verified_official" : "unverified";
       } else {
@@ -2215,6 +2468,13 @@ export interface StageSyllabusResult {
   sourceUrl?: string;
   failureReason?: string;
   reason?: string;
+  gateDecision?: OfficialDocGateDecision;
+  gateResult?: OfficialDocGateResult;
+  doc_type?: string;
+  page1_heading?: string;
+  subject?: string;
+  syllabus_pages?: [number, number];
+  topic_samples?: Array<{ page: number; text: string }>;
 }
 
 async function tryDiscoverPdfFromHtml(
@@ -2338,14 +2598,6 @@ export async function stageOfficialSyllabusPdf(
       verificationStatus?: OfficialDocVerificationStatus;
     }
   ): Promise<StageSyllabusResult> => {
-    const captureMethod: OfficialCaptureMethod = opts?.captureMethod || "worker_fetch";
-    // Pack 18.1 R2: verified_official requires server-executed worker_fetch from an allowlisted official host.
-    const verificationStatus: OfficialDocVerificationStatus =
-      opts?.verificationStatus === "verified_official" &&
-      captureMethod === "worker_fetch" &&
-      Boolean(resolvedOfficialUrl && isAllowlistedOfficialUrl(resolvedOfficialUrl))
-        ? "verified_official"
-        : "admin_uploaded";
     const { vaultPath, displayFileName } = buildExamSyllabusVaultPath(
       examLabel || fileNameFromUrl(resolvedOfficialUrl),
       sha256
@@ -2355,6 +2607,59 @@ export async function stageOfficialSyllabusPdf(
       parsed.data.fileName
         ? safeSyllabusFileName(parsed.data.fileName)
         : (originalUrlName && originalUrlName !== "official-syllabus.pdf" ? originalUrlName : displayFileName);
+
+    // 0. Run BLIND official syllabus gate BEFORE storing or staging!
+    const gateRes = await runOfficialDocGate({
+      env,
+      pdfBytes,
+      targetExam: {
+        examName: parsed.data.examName || "",
+        boardName: parsed.data.boardName || "",
+        officialYear: parsed.data.officialYear ?? null,
+      },
+      sourceUrl: resolvedOfficialUrl,
+      fileName: resolvedName,
+      fetchImpl,
+      nowMs,
+      classifier: deps?.classifyOfficialPdf,
+    });
+    if (gateRes.decision !== "NEEDS_CONFIRM") {
+      return {
+        staged: false,
+        sourceUrl: resolvedOfficialUrl,
+        officialSyllabusUrl: resolvedOfficialUrl,
+        failureReason: gateRes.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
+        reason: gateRes.reason,
+        gateDecision: gateRes.decision,
+        gateResult: gateRes,
+        doc_type: gateRes.doc_type,
+        page1_heading: gateRes.page1_heading,
+        subject: gateRes.subject,
+        syllabus_pages: gateRes.syllabus_pages,
+        topic_samples: gateRes.topic_samples,
+      };
+    }
+
+    const derivedPageRange =
+      parsed.data.syllabusPageRange || formatSyllabusPageRange(gateRes.syllabus_pages);
+    const gateMeta = {
+      docType: gateRes.doc_type || "syllabus",
+      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifierVersion: gateRes.verifierVersion,
+      approvedAt: nowMs,
+      revokedAt: null as null,
+      revokeReason: "",
+    };
+
+    const captureMethod: OfficialCaptureMethod = opts?.captureMethod || "worker_fetch";
+    // Pack 18.1 R2 + Pack 20A R1: verified_official requires server-executed worker_fetch
+    // from an allowlisted official host that PASSED the BLIND content gate.
+    const verificationStatus: OfficialDocVerificationStatus =
+      opts?.verificationStatus === "verified_official" &&
+      captureMethod === "worker_fetch" &&
+      Boolean(resolvedOfficialUrl && isAllowlistedOfficialUrl(resolvedOfficialUrl))
+        ? "verified_official"
+        : "admin_uploaded";
 
     // 1. Reuse existing exam vault ref if examId already holds same PDF hash
     if (env.DB && parsed.data.examId) {
@@ -2370,13 +2675,14 @@ export async function stageOfficialSyllabusPdf(
             storageRef: existingRef,
             fileName: existingExam?.syllabus_file_name || resolvedName,
             fileSizeBytes: pdfBytes.byteLength,
-            boardName: parsed.data.boardName,
+            boardName: parsed.data.boardName || gateRes.board,
             examName: parsed.data.examName,
-            officialYear: parsed.data.officialYear ?? null,
+            officialYear: parsed.data.officialYear ?? gateRes.cycle_year ?? null,
             sourceUrl: resolvedOfficialUrl,
             captureMethod,
             verificationStatus,
-            syllabusPageRange: parsed.data.syllabusPageRange,
+            syllabusPageRange: derivedPageRange,
+            ...gateMeta,
             nowMs,
           });
           const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingRef)}&name=${encodeURIComponent(doc?.fileName || resolvedName)}`;
@@ -2392,9 +2698,16 @@ export async function stageOfficialSyllabusPdf(
             reusedFromVault: true,
             verificationStatus: doc?.verificationStatus || verificationStatus,
             captureMethod: doc?.captureMethod || captureMethod,
-            syllabusPageRange: doc?.syllabusPageRange || parsed.data.syllabusPageRange,
-            boardName: doc?.boardName || parsed.data.boardName,
-            officialYear: doc?.officialYear ?? parsed.data.officialYear ?? null,
+            syllabusPageRange: doc?.syllabusPageRange || derivedPageRange,
+            boardName: doc?.boardName || parsed.data.boardName || gateRes.board,
+            officialYear: doc?.officialYear ?? parsed.data.officialYear ?? gateRes.cycle_year ?? null,
+            gateDecision: gateRes.decision,
+            gateResult: gateRes,
+            doc_type: gateRes.doc_type,
+            page1_heading: gateRes.page1_heading,
+            subject: gateRes.subject,
+            syllabus_pages: gateRes.syllabus_pages,
+            topic_samples: gateRes.topic_samples,
           };
         }
       } catch {
@@ -2411,13 +2724,14 @@ export async function stageOfficialSyllabusPdf(
       vaultPath,
       fileName: resolvedName,
       nowMs,
-      boardName: parsed.data.boardName,
+      boardName: parsed.data.boardName || gateRes.board,
       examName: parsed.data.examName,
-      officialYear: parsed.data.officialYear ?? null,
+      officialYear: parsed.data.officialYear ?? gateRes.cycle_year ?? null,
       sourceUrl: resolvedOfficialUrl,
       captureMethod,
       verificationStatus,
-      syllabusPageRange: parsed.data.syllabusPageRange,
+      syllabusPageRange: derivedPageRange,
+      ...gateMeta,
     });
     const doc = vaultRes.officialDoc;
     const finalName = doc?.fileName || resolvedName;
@@ -2435,9 +2749,16 @@ export async function stageOfficialSyllabusPdf(
       reusedFromVault: vaultRes.deduplicated,
       verificationStatus: doc?.verificationStatus || verificationStatus,
       captureMethod: doc?.captureMethod || captureMethod,
-      syllabusPageRange: doc?.syllabusPageRange || parsed.data.syllabusPageRange,
-      boardName: doc?.boardName || parsed.data.boardName,
-      officialYear: doc?.officialYear ?? parsed.data.officialYear ?? null,
+      syllabusPageRange: doc?.syllabusPageRange || derivedPageRange,
+      boardName: doc?.boardName || parsed.data.boardName || gateRes.board,
+      officialYear: doc?.officialYear ?? parsed.data.officialYear ?? gateRes.cycle_year ?? null,
+      gateDecision: gateRes.decision,
+      gateResult: gateRes,
+      doc_type: gateRes.doc_type,
+      page1_heading: gateRes.page1_heading,
+      subject: gateRes.subject,
+      syllabus_pages: gateRes.syllabus_pages,
+      topic_samples: gateRes.topic_samples,
     };
   };
 
@@ -2474,8 +2795,8 @@ export async function stageOfficialSyllabusPdf(
     }
   }
 
-  // 0. Check permanent official_documents vault BEFORE re-fetching .gov.in!
-  if (!parsed.data.forceRefresh && env.DB && (parsed.data.examName || parsed.data.boardName)) {
+  // 0. Check permanent official_documents vault (approved, non-revoked, exact exam_key ONLY) BEFORE re-fetching .gov.in!
+  if (!parsed.data.forceRefresh && env.DB && parsed.data.examName) {
     const existingDoc = await lookupOfficialDocumentByExam(env.DB, {
       examName: parsed.data.examName,
       boardName: parsed.data.boardName,
@@ -2499,6 +2820,7 @@ export async function stageOfficialSyllabusPdf(
         syllabusPageRange: existingDoc.syllabusPageRange,
         boardName: existingDoc.boardName,
         officialYear: existingDoc.officialYear,
+        doc_type: existingDoc.docType,
       };
     }
   }
@@ -2511,8 +2833,9 @@ export async function stageOfficialSyllabusPdf(
     )
   );
   const candidates = [
-    ...rawCandidates.filter((u) => u.toLowerCase().includes(".pdf")),
-    ...rawCandidates.filter((u) => !u.toLowerCase().includes(".pdf")),
+    ...rawCandidates.filter((u) => isPrioritizedOfficialSyllabusUrl(u)),
+    ...rawCandidates.filter((u) => !isPrioritizedOfficialSyllabusUrl(u) && u.toLowerCase().includes(".pdf")),
+    ...rawCandidates.filter((u) => !isPrioritizedOfficialSyllabusUrl(u) && !u.toLowerCase().includes(".pdf")),
   ].slice(0, 10);
 
   if (candidates.length === 0) {
@@ -2530,6 +2853,15 @@ export async function stageOfficialSyllabusPdf(
     }
   };
   for (const candidateUrl of candidates) {
+    const preDeny = checkPreAiDenyList({ url: candidateUrl });
+    if (preDeny.denied) {
+      recordStageFailure(
+        "doc_gate_rejected",
+        preDeny.reason || "Official URL is not a syllabus document."
+      );
+      continue;
+    }
+
     let fetched;
     try {
       fetched = await fetchOfficialUrlSafe(candidateUrl, fetchImpl, 8_000);
@@ -2563,6 +2895,15 @@ export async function stageOfficialSyllabusPdf(
 
     if (!fetched.pdfBase64) {
       recordStageFailure("invalid_pdf_magic", "Official URL did not return a valid PDF payload.");
+      continue;
+    }
+
+    const finalDeny = checkPreAiDenyList({ url: fetched.finalUrl });
+    if (finalDeny.denied) {
+      recordStageFailure(
+        "doc_gate_rejected",
+        finalDeny.reason || "Fetched official URL is not a syllabus document."
+      );
       continue;
     }
 
@@ -2654,6 +2995,42 @@ export async function stageBinaryOfficialSyllabusPdf(
       : "official-syllabus.pdf";
   const { vaultPath } = buildExamSyllabusVaultPath(params.examName || originalName, validated.sha256);
 
+  // Pack 20A R1/R3: Run BLIND official syllabus gate BEFORE storing in Media Vault!
+  const fetchImpl = deps?.fetchImpl ?? fetch;
+  const gateRes = await runOfficialDocGate({
+    env,
+    pdfBytes: validated.bytes,
+    targetExam: {
+      examName: params.examName || "",
+      boardName: params.boardName || "",
+      officialYear: params.officialYear ?? null,
+    },
+    sourceUrl: safeOfficialUrl,
+    fileName: originalName,
+    fetchImpl,
+    nowMs,
+    classifier: deps?.classifyOfficialPdf,
+  });
+  if (gateRes.decision !== "NEEDS_CONFIRM") {
+    return {
+      staged: false,
+      sourceUrl: safeOfficialUrl,
+      officialSyllabusUrl: safeOfficialUrl,
+      failureReason: gateRes.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
+      reason: gateRes.reason,
+      gateDecision: gateRes.decision,
+      gateResult: gateRes,
+      doc_type: gateRes.doc_type,
+      page1_heading: gateRes.page1_heading,
+      subject: gateRes.subject,
+      syllabus_pages: gateRes.syllabus_pages,
+      topic_samples: gateRes.topic_samples,
+    };
+  }
+
+  const derivedPageRange =
+    params.syllabusPageRange || formatSyllabusPageRange(gateRes.syllabus_pages);
+
   try {
     const vaultRes = await uploadOrReuseVaultSyllabusPdf({
       db: env.DB,
@@ -2663,13 +3040,19 @@ export async function stageBinaryOfficialSyllabusPdf(
       vaultPath,
       fileName: originalName,
       nowMs,
-      boardName: params.boardName,
+      boardName: params.boardName || gateRes.board,
       examName: params.examName,
-      officialYear: params.officialYear ?? null,
+      officialYear: params.officialYear ?? gateRes.cycle_year ?? null,
       sourceUrl: safeOfficialUrl,
       captureMethod,
       verificationStatus,
-      syllabusPageRange: params.syllabusPageRange,
+      syllabusPageRange: derivedPageRange,
+      docType: gateRes.doc_type || "syllabus",
+      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifierVersion: gateRes.verifierVersion,
+      approvedAt: nowMs,
+      revokedAt: null,
+      revokeReason: "",
     });
     const doc = vaultRes.officialDoc;
     const finalName = doc?.fileName || originalName;
@@ -2687,11 +3070,168 @@ export async function stageBinaryOfficialSyllabusPdf(
       reusedFromVault: vaultRes.deduplicated,
       verificationStatus: doc?.verificationStatus || verificationStatus,
       captureMethod: doc?.captureMethod || captureMethod,
-      syllabusPageRange: doc?.syllabusPageRange || sanitizePageRange(params.syllabusPageRange),
-      boardName: doc?.boardName || String(params.boardName || "").trim(),
-      officialYear: doc?.officialYear ?? params.officialYear ?? null,
+      syllabusPageRange: doc?.syllabusPageRange || sanitizePageRange(derivedPageRange),
+      boardName: doc?.boardName || String(params.boardName || gateRes.board || "").trim(),
+      officialYear: doc?.officialYear ?? params.officialYear ?? gateRes.cycle_year ?? null,
+      gateDecision: gateRes.decision,
+      gateResult: gateRes,
+      doc_type: gateRes.doc_type,
+      page1_heading: gateRes.page1_heading,
+      subject: gateRes.subject,
+      syllabus_pages: gateRes.syllabus_pages,
+      topic_samples: gateRes.topic_samples,
     };
   } catch {
     return { staged: false, reason: "Failed to store uploaded PDF in Media Vault." };
   }
+}
+
+// ---------- Pack 20A R3: POST /api/admin/ai/syllabus-recheck ----------
+
+export const syllabusRecheckRequestSchema = z.object({
+  examId: z.string().trim().min(1).max(160),
+});
+
+export interface SyllabusRecheckResult {
+  examId: string;
+  rechecked: boolean;
+  revoked: boolean;
+  gateDecision: OfficialDocGateDecision;
+  reason: string;
+  docType: string;
+  verifierVersion: string;
+  gateResult: OfficialDocGateResult;
+}
+
+export async function recheckExamAttachedSyllabus(
+  db: D1Database,
+  env: Env,
+  user: AuthUser,
+  rawBody: unknown,
+  deps?: CopilotDeps
+): Promise<SyllabusRecheckResult> {
+  const parsed = syllabusRecheckRequestSchema.safeParse(rawBody && typeof rawBody === "object" ? rawBody : {});
+  if (!parsed.success) {
+    throw new CopilotError(400, "INVALID_REQUEST", "examId is required to re-check an attached syllabus.");
+  }
+  const nowMs = deps?.now ? deps.now() : Date.now();
+  const fetchImpl = deps?.fetchImpl ?? fetch;
+
+  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(parsed.data.examId).first<ExamRow>();
+  if (!exam) {
+    throw new CopilotError(404, "EXAM_NOT_FOUND", "Exam not found.");
+  }
+
+  const storageRef = extractSyllabusStorageRef(String(exam.syllabus_url || ""));
+  if (!storageRef) {
+    throw new CopilotError(400, "NO_SYLLABUS_ATTACHED", "This exam has no attached syllabus PDF to re-check.");
+  }
+
+  const storage = new AssetStorage(env);
+  const obj = await storage.getObjectBytes(storageRef);
+  if (!obj || !obj.body || obj.body.byteLength < 5) {
+    throw new CopilotError(404, "SYLLABUS_OBJECT_MISSING", "Attached syllabus PDF could not be read from Media Vault.");
+  }
+
+  const gateRes = await runOfficialDocGate({
+    env,
+    pdfBytes: obj.body,
+    targetExam: { examName: String(exam.exam_name || "") },
+    sourceUrl: String(exam.official_syllabus_url || ""),
+    fileName: String(exam.syllabus_file_name || ""),
+    fetchImpl,
+    nowMs,
+    classifier: deps?.classifyOfficialPdf,
+  });
+
+  const docType = gateRes.doc_type || "other";
+  const verifyJson = JSON.stringify(gateRes.classification || gateRes);
+  const revoked = gateRes.decision !== "NEEDS_CONFIRM";
+
+  if (revoked) {
+    const examCols = await getTableColumns(db, "exams");
+    const sets: string[] = [];
+    if (examCols.has("syllabus_url")) sets.push("syllabus_url = ''");
+    if (examCols.has("syllabus_file_name")) sets.push("syllabus_file_name = ''");
+    if (examCols.has("syllabus_size_bytes")) sets.push("syllabus_size_bytes = 0");
+    if (examCols.has("syllabus_uploaded_at")) sets.push("syllabus_uploaded_at = 0");
+    if (examCols.has("syllabus_hash")) sets.push("syllabus_hash = ''");
+    if (examCols.has("syllabus_outline")) sets.push("syllabus_outline = ''");
+    if (examCols.has("syllabus_checked_at")) sets.push("syllabus_checked_at = ?");
+    const examUpdate = examCols.has("syllabus_checked_at")
+      ? db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ?`).bind(nowMs, exam.id)
+      : db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ?`).bind(exam.id);
+
+    const revokeDocStmt = db
+      .prepare(
+        `UPDATE official_documents
+         SET doc_type = ?,
+             verify_json = ?,
+             verifier_version = ?,
+             revoked_at = ?,
+             revoke_reason = ?,
+             verification_status = 'admin_uploaded',
+             updated_at = ?
+         WHERE storage_ref = ?`
+      )
+      .bind(docType, verifyJson, gateRes.verifierVersion, nowMs, gateRes.reason, nowMs, storageRef);
+
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "SYLLABUS_RECHECK_REVOKED",
+      description: `Revoked and cleared attached syllabus for exam '${exam.id}': ${gateRes.reason}`,
+      targetType: "exam",
+      targetId: exam.id,
+      metadata: {
+        storageRef,
+        gateDecision: gateRes.decision,
+        docType,
+        reason: gateRes.reason,
+        verifierVersion: gateRes.verifierVersion,
+      },
+      source: "server",
+    });
+
+    await runBatch(db, [examUpdate, revokeDocStmt, auditStmt]);
+  } else {
+    const approveDocStmt = db
+      .prepare(
+        `UPDATE official_documents
+         SET doc_type = ?,
+             verify_json = ?,
+             verifier_version = ?,
+             approved_at = ?,
+             revoked_at = NULL,
+             revoke_reason = '',
+             updated_at = ?
+         WHERE storage_ref = ?`
+      )
+      .bind(docType, verifyJson, gateRes.verifierVersion, nowMs, nowMs, storageRef);
+
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "SYLLABUS_RECHECK_PASSED",
+      description: `Re-checked attached syllabus for exam '${exam.id}': ${gateRes.decision}`,
+      targetType: "exam",
+      targetId: exam.id,
+      metadata: {
+        storageRef,
+        gateDecision: gateRes.decision,
+        docType,
+        verifierVersion: gateRes.verifierVersion,
+      },
+      source: "server",
+    });
+
+    await runBatch(db, [approveDocStmt, auditStmt]);
+  }
+
+  return {
+    examId: exam.id,
+    rechecked: true,
+    revoked,
+    gateDecision: gateRes.decision,
+    reason: gateRes.reason,
+    docType,
+    verifierVersion: gateRes.verifierVersion,
+    gateResult: gateRes,
+  };
 }

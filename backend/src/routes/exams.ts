@@ -38,6 +38,7 @@ import {
   lookupCachedVaultSyllabusByHash,
   uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
+import { runOfficialDocGate } from "../services/officialDocGate";
 import {
   AccessRule,
   CanonicalMarkingRules,
@@ -2423,10 +2424,44 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const uploadedAt = Date.now();
   const syllabusSizeBytes = pdfBytes.byteLength;
   const { vaultPath } = buildExamSyllabusVaultPath(existingExam.exam_name || fileName, pdfSha256);
+
+  // Pack 20A R1/R3: Single BLIND official syllabus gate on direct exam upload path too.
+  const gateRes = await runOfficialDocGate({
+    env: c.env,
+    pdfBytes: pdfBytesU8,
+    targetExam: {
+      examName: existingExam.exam_name || "",
+      boardName,
+      officialYear,
+    },
+    sourceUrl,
+    fileName,
+    nowMs: uploadedAt,
+  });
+  if (gateRes.decision !== "NEEDS_CONFIRM") {
+    return c.json(
+      {
+        success: false,
+        code: gateRes.decision === "NEEDS_SUBJECT" ? "NEEDS_SUBJECT" : "DOC_GATE_REJECTED",
+        error: gateRes.reason,
+        gateDecision: gateRes.decision,
+        gateResult: gateRes,
+      },
+      400
+    );
+  }
+
   const verificationStatus: "verified_official" | "admin_uploaded" =
-    (captureMethod === "worker_fetch" || captureMethod === "webview_capture") && isAllowlistedOfficialUrl(sourceUrl)
+    captureMethod === "worker_fetch" && isAllowlistedOfficialUrl(sourceUrl)
       ? "verified_official"
       : "admin_uploaded";
+  const resolvedPageRange =
+    syllabusPageRange ||
+    (gateRes.syllabus_pages && gateRes.syllabus_pages[0] >= 1 && gateRes.syllabus_pages[1] >= gateRes.syllabus_pages[0]
+      ? (gateRes.syllabus_pages[0] === gateRes.syllabus_pages[1]
+          ? `Page ${gateRes.syllabus_pages[0]}`
+          : `Pages ${gateRes.syllabus_pages[0]}-${gateRes.syllabus_pages[1]}`)
+      : "");
 
   // Content-addressed permanent Media Vault dedup via official_documents SHA-256 and single-flight coalescing.
   const cachedDedup = await lookupCachedVaultSyllabusByHash(db, pdfSha256, uploadedAt);
@@ -2441,13 +2476,19 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       vaultPath,
       fileName,
       nowMs: uploadedAt,
-      boardName,
+      boardName: boardName || gateRes.board,
       examName: existingExam.exam_name || "",
-      officialYear,
+      officialYear: officialYear ?? gateRes.cycle_year ?? null,
       sourceUrl,
       captureMethod,
       verificationStatus,
-      syllabusPageRange,
+      syllabusPageRange: resolvedPageRange,
+      docType: gateRes.doc_type || "syllabus",
+      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifierVersion: gateRes.verifierVersion,
+      approvedAt: uploadedAt,
+      revokedAt: null,
+      revokeReason: "",
     });
     refForUrl = vaultRes.storageRef;
     uploadedNewToVault = !vaultRes.deduplicated;
@@ -2531,7 +2572,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       ingestMethod: ingestResult.method,
       verificationStatus: cachedDedup?.verificationStatus || verificationStatus,
       captureMethod: cachedDedup?.captureMethod || captureMethod,
-      syllabusPageRange: cachedDedup?.syllabusPageRange || syllabusPageRange,
+      syllabusPageRange: cachedDedup?.syllabusPageRange || resolvedPageRange,
       sha256: pdfSha256,
     },
   });
