@@ -31,6 +31,10 @@ import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
 import { batchReadRows, getReadDb, parseAppConfigRow } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
 import { activateUserPremium } from "./premium";
+import { safeSyllabusFilename, validSyllabusPdf } from "./exams";
+import { sha256Hex } from "../services/adminAiCopilot";
+import { buildExamSyllabusVaultPath, uploadOrReuseVaultSyllabusPdf } from "../services/adminSyllabusCopilot";
+import { runOfficialDocGate } from "../services/officialDocGate";
 
 export const telegramWebhookRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -677,28 +681,79 @@ telegramWebhookRoutes.post("/", async (c) => {
       await replyMessage(c.env, chatId, "❌ Failed to download PDF file from Telegram.");
       return c.json({ ok: true });
     }
-    const header = new TextDecoder().decode(downloaded.bytes.slice(0, 5));
-    if (!header.startsWith("%PDF")) {
-      await replyMessage(c.env, chatId, "❌ Uploaded document is not a valid PDF (%PDF header missing).");
+    if (!validSyllabusPdf(downloaded.bytes)) {
+      await replyMessage(c.env, chatId, "❌ Uploaded document is not a valid PDF or exceeds the 20MB limit.");
       return c.json({ ok: true });
     }
 
-    const storage = new AssetStorage(c.env);
-    const storagePath = `syllabi/${exam.id}_${Date.now()}.pdf`;
-    const storedLoc = await storage.uploadFile(storagePath, downloaded.bytes, "application/pdf");
-    const refForUrl = storedLoc.startsWith("tg:") ? storedLoc : storagePath;
-    const downloadUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${Date.now()}`;
-    const fileName = String(msg.document.file_name || `${exam.exam_name}_syllabus.pdf`).slice(0, 120);
+    const fileName = safeSyllabusFilename(msg.document.file_name || `${exam.exam_name}_syllabus.pdf`).slice(0, 120);
+    const uploadedAt = Date.now();
+    const gateRes = await runOfficialDocGate({
+      env: c.env,
+      pdfBytes: downloaded.bytes,
+      targetExam: { examName: exam.exam_name || "" },
+      sourceUrl: "",
+      fileName,
+      nowMs: uploadedAt,
+    });
+    if (gateRes.decision !== "NEEDS_CONFIRM") {
+      await replyMessage(
+        c.env,
+        chatId,
+        `❌ <b>Syllabus PDF rejected by official gatekeeper</b>\n📚 Exam: <b>${escapeTelegramHtml(exam.exam_name)}</b>\nℹ️ ${escapeTelegramHtml(gateRes.reason)}`
+      );
+      return c.json({ ok: true, rejected: true });
+    }
+
+    const pdfSha256 = await sha256Hex(downloaded.bytes);
+    const { vaultPath } = buildExamSyllabusVaultPath(exam.exam_name || fileName, pdfSha256);
+    const resolvedPageRange =
+      gateRes.syllabus_pages && gateRes.syllabus_pages[0] >= 1 && gateRes.syllabus_pages[1] >= gateRes.syllabus_pages[0]
+        ? (gateRes.syllabus_pages[0] === gateRes.syllabus_pages[1]
+            ? `Page ${gateRes.syllabus_pages[0]}`
+            : `Pages ${gateRes.syllabus_pages[0]}-${gateRes.syllabus_pages[1]}`)
+        : "";
+    const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+      db,
+      env: c.env,
+      sha256: pdfSha256,
+      pdfBytes: downloaded.bytes,
+      vaultPath,
+      fileName,
+      nowMs: uploadedAt,
+      boardName: gateRes.board || "",
+      examId: exam.id,
+      examName: exam.exam_name || "",
+      officialYear: gateRes.cycle_year ?? null,
+      sourceUrl: "",
+      captureMethod: "admin_upload",
+      verificationStatus: "admin_uploaded",
+      syllabusPageRange: resolvedPageRange,
+      docType: gateRes.doc_type || "syllabus",
+      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifierVersion: gateRes.verifierVersion,
+      approvedAt: uploadedAt,
+      revokedAt: null,
+      revokeReason: "",
+      editionLabel: gateRes.cycle_year ? String(gateRes.cycle_year) : "",
+      department: gateRes.department || "",
+      subject: gateRes.subject || "",
+      paper: gateRes.paper || "",
+      level: gateRes.level || "",
+      post: gateRes.post || "",
+    });
+    const refForUrl = vaultRes.storageRef;
+    const downloadUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
 
     const updateStmt = db
-      .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ? WHERE id = ?")
-      .bind(downloadUrl, fileName, exam.id);
+      .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
+      .bind(downloadUrl, fileName, downloaded.bytes.byteLength, uploadedAt, exam.id);
     const { stmt: auditStmt } = prepareAdminAuditLog(db, actor, {
       actionType: "SYLLABUS_UPLOADED",
       description: `Uploaded PDF syllabus for '${exam.exam_name}' via Telegram Bot chat`,
       targetType: "exam",
       targetId: exam.id,
-      metadata: { fileName },
+      metadata: { fileName, sha256: pdfSha256 },
     });
     await db.batch([updateStmt, auditStmt]);
     await purgeEdgeCache(c, ["/api/exams"]);

@@ -42,8 +42,11 @@ import { batchReadRows, getReadDb, parseAppConfigRow } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
 import { getUtcYearMonth } from "../util/usageTracker";
 import { parseGeneratedQuestionId } from "./attempts";
-import { parseNegativeMarking, safeSyllabusFilename, validSyllabusPdf } from "./exams";
+import { decodeBase64Bounded, parseNegativeMarking, safeSyllabusFilename, validSyllabusPdf } from "./exams";
 import { activateUserPremium, getPremiumConfig } from "./premium";
+import { sha256Hex } from "../services/adminAiCopilot";
+import { buildExamSyllabusVaultPath, uploadOrReuseVaultSyllabusPdf } from "../services/adminSyllabusCopilot";
+import { runOfficialDocGate } from "../services/officialDocGate";
 
 export const telegramMiniAppPage = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 export const telegramMiniAppApi = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -582,39 +585,140 @@ telegramMiniAppApi.post("/exams/:id/syllabus", async (c) => {
   const existing = await db.prepare("SELECT id, exam_name, syllabus_url FROM exams WHERE id = ?").bind(id).first<ExamRow>();
   if (!existing) return c.json({ success: false, error: "Exam not found" }, 404);
 
-  const body = await c.req.json().catch(() => ({}));
-  if (typeof body.base64 !== "string" || !body.base64) {
-    return c.json({ success: false, error: "Base64 PDF payload is required" }, 400);
+  const contentType = c.req.header("content-type") || "";
+  let rawFileName = `${existing.exam_name}.pdf`;
+  let bytes: Uint8Array;
+  let sourceUrl = "";
+  let boardName = "";
+  let officialYear: number | null = null;
+  const parseYearMeta = (raw: unknown): number | null => {
+    const n = Number(String(raw ?? "").trim());
+    return Number.isInteger(n) && n >= 1990 && n <= 2100 ? n : null;
+  };
+
+  if (contentType.includes("multipart/form-data")) {
+    const formData = await c.req.formData();
+    const file = formData.get("file") as File | null;
+    if (!file) return c.json({ success: false, error: "No file provided in form-data" }, 400);
+    rawFileName = file.name || rawFileName;
+    bytes = new Uint8Array(await file.arrayBuffer());
+    sourceUrl = String(formData.get("sourceUrl") || "").trim();
+    boardName = String(formData.get("boardName") || "").trim();
+    officialYear = parseYearMeta(formData.get("officialYear"));
+  } else if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
+    rawFileName = c.req.header("x-file-name") || rawFileName;
+    bytes = new Uint8Array(await c.req.arrayBuffer());
+    sourceUrl = String(c.req.header("x-source-url") || "").trim();
+    boardName = String(c.req.header("x-board-name") || "").trim();
+    officialYear = parseYearMeta(c.req.header("x-official-year"));
+  } else {
+    const body = await c.req.json().catch(() => ({}));
+    if (typeof body.base64 !== "string" || !body.base64) {
+      return c.json({ success: false, error: "Base64 PDF payload is required" }, 400);
+    }
+    const decoded = decodeBase64Bounded(body.base64, 20 * 1024 * 1024);
+    if (!decoded.ok) {
+      return c.json({ success: false, error: decoded.error }, 400);
+    }
+    bytes = decoded.bytes;
+    rawFileName = String(body.fileName || rawFileName);
+    sourceUrl = String(body.sourceUrl || "").trim();
+    boardName = String(body.boardName || "").trim();
+    officialYear = parseYearMeta(body.officialYear);
   }
-  let binary: string;
-  try {
-    binary = atob(body.base64);
-  } catch {
-    return c.json({ success: false, error: "Invalid base64 encoding" }, 400);
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
   if (!validSyllabusPdf(bytes)) {
     return c.json({ success: false, error: "Invalid PDF document or exceeds 20MB limit" }, 400);
   }
 
-  const fileName = safeSyllabusFilename(body.fileName || `${existing.exam_name}.pdf`);
-  const storage = new AssetStorage(c.env);
-  const storagePath = `syllabi/${crypto.randomUUID()}.pdf`;
-  const storedLoc = await storage.uploadFile(storagePath, bytes, "application/pdf");
-  const refForUrl = storedLoc.startsWith("tg:") ? storedLoc : storagePath;
-  const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${Date.now()}`;
+  const fileName = safeSyllabusFilename(rawFileName);
+  const uploadedAt = Date.now();
+  const gateRes = await runOfficialDocGate({
+    env: c.env,
+    pdfBytes: bytes,
+    targetExam: {
+      examName: existing.exam_name || "",
+      boardName,
+      officialYear,
+    },
+    sourceUrl,
+    fileName,
+    nowMs: uploadedAt,
+  });
+  if (gateRes.decision !== "NEEDS_CONFIRM") {
+    return c.json(
+      {
+        success: false,
+        code: gateRes.decision === "NEEDS_SUBJECT" ? "NEEDS_SUBJECT" : "DOC_GATE_REJECTED",
+        error: gateRes.reason,
+        gateDecision: gateRes.decision,
+        gateResult: gateRes,
+      },
+      400
+    );
+  }
 
-  const updateStmt = db.prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ? WHERE id = ?").bind(downloadUrl, fileName, id);
+  const pdfSha256 = await sha256Hex(bytes);
+  const { vaultPath } = buildExamSyllabusVaultPath(existing.exam_name || fileName, pdfSha256);
+  const resolvedPageRange =
+    gateRes.syllabus_pages && gateRes.syllabus_pages[0] >= 1 && gateRes.syllabus_pages[1] >= gateRes.syllabus_pages[0]
+      ? (gateRes.syllabus_pages[0] === gateRes.syllabus_pages[1]
+          ? `Page ${gateRes.syllabus_pages[0]}`
+          : `Pages ${gateRes.syllabus_pages[0]}-${gateRes.syllabus_pages[1]}`)
+      : "";
+  const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+    db,
+    env: c.env,
+    sha256: pdfSha256,
+    pdfBytes: bytes,
+    vaultPath,
+    fileName,
+    nowMs: uploadedAt,
+    boardName: boardName || gateRes.board,
+    examId: id,
+    examName: existing.exam_name || "",
+    officialYear: officialYear ?? gateRes.cycle_year ?? null,
+    sourceUrl,
+    captureMethod: "admin_upload",
+    verificationStatus: "admin_uploaded",
+    syllabusPageRange: resolvedPageRange,
+    docType: gateRes.doc_type || "syllabus",
+    verifyJson: JSON.stringify(gateRes.classification || gateRes),
+    verifierVersion: gateRes.verifierVersion,
+    approvedAt: uploadedAt,
+    revokedAt: null,
+    revokeReason: "",
+    editionLabel: (officialYear ?? gateRes.cycle_year) ? String(officialYear ?? gateRes.cycle_year) : "",
+    department: gateRes.department || "",
+    subject: gateRes.subject || "",
+    paper: gateRes.paper || "",
+    level: gateRes.level || "",
+    post: gateRes.post || "",
+  });
+  const refForUrl = vaultRes.storageRef;
+  const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
+
+  const updateStmt = db
+    .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
+    .bind(downloadUrl, fileName, bytes.byteLength, uploadedAt, id);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "SYLLABUS_UPDATED",
     description: `Uploaded syllabus '${fileName}' for '${existing.exam_name}' via Mini App`,
     targetType: "exam",
     targetId: id,
+    metadata: { fileName, syllabusSizeBytes: bytes.byteLength, sha256: pdfSha256 },
   });
   await db.batch([updateStmt, auditStmt]);
   await purgeEdgeCache(c, ["/api/exams"]);
-  return c.json({ success: true, data: { syllabusUrl: downloadUrl, syllabusFileName: fileName } });
+  return c.json({
+    success: true,
+    data: {
+      syllabusUrl: downloadUrl,
+      syllabusFileName: fileName,
+      syllabusSizeBytes: bytes.byteLength,
+      sha256: pdfSha256,
+    },
+  });
 });
 
 telegramMiniAppApi.delete("/exams/:id/syllabus", async (c) => {

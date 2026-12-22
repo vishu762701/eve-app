@@ -592,9 +592,19 @@ test('database failure after storage upload does not acknowledge a syllabus and 
 test('syllabus reassign is atomic, confirms two rows, and records one audit', async () => {
   const db = new LocalD1(); const admin = harness(db, true);
   db.sqlite.exec("INSERT INTO exams (id, exam_name) VALUES ('dest', 'Destination')");
-  db.sqlite.exec("UPDATE exams SET syllabus_url='https://example.test/a.pdf', syllabus_file_name='a.pdf' WHERE id='exam'");
-  const args = { targetExamId: 'dest', expectedSyllabusUrl: 'https://example.test/a.pdf',
+  const ref = 'syllabi/approved_a.pdf';
+  const url = `/api/exams/exam/syllabus?k=${encodeURIComponent(ref)}&v=1000`;
+  db.sqlite.prepare("UPDATE exams SET syllabus_url=?, syllabus_file_name='a.pdf' WHERE id='exam'").run(url);
+  const args = { targetExamId: 'dest', expectedSyllabusUrl: url,
     expectedSyllabusFileName: 'a.pdf' };
+  const blocked = await admin('/api/exams/exam/syllabus/reassign', args);
+  assert.equal(blocked.status, 400);
+  assert.equal(((await blocked.json()) as any).code, 'DOC_GATE_REQUIRED');
+
+  db.sqlite.prepare(
+      "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000)"
+  ).run('od_reassign_1', 'b'.repeat(64), ref, 'a.pdf');
+
   const res = await admin('/api/exams/exam/syllabus/reassign', args);
   assert.equal(res.status, 200);
   const data = (await res.json() as any).data;
@@ -612,8 +622,13 @@ test('syllabus reassign is atomic, confirms two rows, and records one audit', as
 test('syllabus reassign denies unauthorized, stale and occupied target writes', async () => {
   const db = new LocalD1(); const admin = harness(db, true); const student = harness(db, false);
   db.sqlite.exec("INSERT INTO exams (id, exam_name) VALUES ('dest', 'Destination')");
-  db.sqlite.exec("UPDATE exams SET syllabus_url='https://example.test/a.pdf', syllabus_file_name='a.pdf' WHERE id='exam'");
-  const args = { targetExamId: 'dest', expectedSyllabusUrl: 'https://example.test/a.pdf',
+  const ref = 'syllabi/approved_a.pdf';
+  const url = `/api/exams/exam/syllabus?k=${encodeURIComponent(ref)}&v=1000`;
+  db.sqlite.prepare("UPDATE exams SET syllabus_url=?, syllabus_file_name='a.pdf' WHERE id='exam'").run(url);
+  db.sqlite.prepare(
+      "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000)"
+  ).run('od_reassign_2', 'c'.repeat(64), ref, 'a.pdf');
+  const args = { targetExamId: 'dest', expectedSyllabusUrl: url,
     expectedSyllabusFileName: 'a.pdf' };
   assert.equal((await student('/api/exams/exam/syllabus/reassign', args)).status, 403);
   assert.equal((await admin('/api/exams/exam/syllabus/reassign', { ...args, targetExamId: 'exam' })).status, 400);
@@ -630,7 +645,12 @@ test('syllabus reassign rejects a racing destination and rolls back audit failur
   for (const scenario of ['race', 'audit']) {
     const db = new LocalD1(); const admin = harness(db, true);
     db.sqlite.exec("INSERT INTO exams (id, exam_name) VALUES ('dest', 'Destination')");
-    db.sqlite.exec("UPDATE exams SET syllabus_url='https://example.test/a.pdf', syllabus_file_name='a.pdf' WHERE id='exam'");
+    const ref = 'syllabi/approved_a.pdf';
+    const url = `/api/exams/exam/syllabus?k=${encodeURIComponent(ref)}&v=1000`;
+    db.sqlite.prepare("UPDATE exams SET syllabus_url=?, syllabus_file_name='a.pdf' WHERE id='exam'").run(url);
+    db.sqlite.prepare(
+        "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000)"
+    ).run(`od_reassign_${scenario}`, 'd'.repeat(64), ref, 'a.pdf');
     if (scenario === 'race') {
       db.beforeBatch = () => {
         db.beforeBatch = null;
@@ -638,10 +658,10 @@ test('syllabus reassign rejects a racing destination and rolls back audit failur
       };
     } else db.failPattern = 'INSERT INTO admin_audit_log';
     const res = await admin('/api/exams/exam/syllabus/reassign',
-      { targetExamId: 'dest', expectedSyllabusUrl: 'https://example.test/a.pdf',
+      { targetExamId: 'dest', expectedSyllabusUrl: url,
         expectedSyllabusFileName: 'a.pdf' });
     assert.equal(res.status, scenario === 'race' ? 409 : 500);
-    assert.equal(db.sqlite.prepare("SELECT syllabus_url FROM exams WHERE id='exam'").get()!.syllabus_url, 'https://example.test/a.pdf');
+    assert.equal(db.sqlite.prepare("SELECT syllabus_url FROM exams WHERE id='exam'").get()!.syllabus_url, url);
     assert.equal(db.sqlite.prepare("SELECT syllabus_url FROM exams WHERE id='dest'").get()!.syllabus_url || '',
       scenario === 'race' ? 'https://example.test/b.pdf' : '');
     assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_audit_log WHERE action_type='SYLLABUS_REASSIGNED'").get()!.n, 0);

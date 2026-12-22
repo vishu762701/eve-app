@@ -35,6 +35,8 @@ import { isAllowlistedOfficialUrl, sha256Hex } from "../services/adminAiCopilot"
 import {
   buildExamSyllabusVaultPath,
   deleteCachedVaultSyllabusByHash,
+  isApprovedOfficialDocument,
+  lookupOfficialDocumentByStorageRef,
   lookupOfficialDocumentsForExam,
   uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
@@ -113,6 +115,78 @@ export function validSyllabusPdf(bytes: Uint8Array): boolean {
 export function safeSyllabusFilename(value: unknown): string {
   const clean = String(value || "syllabus.pdf").replace(/[\\/\x00-\x1f\x7f]/g, "_").trim().slice(0, 180);
   return clean || "syllabus.pdf";
+}
+
+const BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_DECODE_TABLE = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE64_CHARS.length; i++) {
+  BASE64_DECODE_TABLE[BASE64_CHARS.charCodeAt(i)] = i;
+}
+
+/**
+ * Decodes base64 directly into a single bounded Uint8Array without calling atob(),
+ * avoiding large intermediate binary string allocations in Cloudflare Workers.
+ */
+export function decodeBase64Bounded(
+  raw: string,
+  maxBytes: number = 20 * 1024 * 1024
+): { ok: true; bytes: Uint8Array } | { ok: false; error: string } {
+  if (typeof raw !== "string") return { ok: false, error: "Invalid PDF encoding" };
+  let start = 0;
+  while (start < raw.length && raw.charCodeAt(start) <= 32) start++;
+  if (raw.startsWith("data:", start)) {
+    const commaIdx = raw.indexOf(",", start);
+    if (commaIdx < 0) return { ok: false, error: "Invalid PDF encoding" };
+    start = commaIdx + 1;
+  }
+  const maxEncodedChars = Math.ceil(maxBytes / 3) * 4 + 4;
+  if (raw.length - start > maxEncodedChars + 1024) {
+    return { ok: false, error: "Invalid or oversized PDF payload" };
+  }
+
+  let validCount = 0;
+  let padCount = 0;
+  let sawPad = false;
+  for (let i = start; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 32) continue;
+    if (code === 61 /* '=' */) {
+      sawPad = true;
+      padCount++;
+      if (padCount > 2) return { ok: false, error: "Invalid PDF encoding" };
+      validCount++;
+      continue;
+    }
+    if (sawPad || code >= 128 || BASE64_DECODE_TABLE[code] < 0) {
+      return { ok: false, error: "Invalid PDF encoding" };
+    }
+    validCount++;
+  }
+  if (validCount === 0 || validCount % 4 !== 0) {
+    return { ok: false, error: "Invalid PDF encoding" };
+  }
+  const decodedLength = (validCount / 4) * 3 - padCount;
+  if (decodedLength <= 0 || decodedLength > maxBytes) {
+    return { ok: false, error: "Invalid or oversized PDF payload" };
+  }
+
+  const out = new Uint8Array(decodedLength);
+  let outPos = 0;
+  let buf = 0;
+  let bits = 0;
+  for (let i = start; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 32 || code === 61) continue;
+    buf = (buf << 6) | BASE64_DECODE_TABLE[code];
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (outPos < decodedLength) {
+        out[outPos++] = (buf >>> bits) & 0xff;
+      }
+    }
+  }
+  return { ok: true, bytes: out };
 }
 
 function normalizeCutoffs(value: unknown): Record<string, number> | null {
@@ -2190,6 +2264,20 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
   if (!url || url !== body.expectedSyllabusUrl || fileName !== body.expectedSyllabusFileName) {
     return c.json({ success: false, error: "Source syllabus changed; reload before reassigning" }, 409);
   }
+  const sourceStorageRef = extractSyllabusStorageRef(url);
+  const approvedDoc = sourceStorageRef
+    ? await lookupOfficialDocumentByStorageRef(db, sourceStorageRef)
+    : null;
+  if (!isApprovedOfficialDocument(approvedDoc)) {
+    return c.json(
+      {
+        success: false,
+        code: "DOC_GATE_REQUIRED",
+        error: "Source syllabus has not passed official document verification and cannot be reassigned.",
+      },
+      400
+    );
+  }
 
   // Both original rows must exist in the same SQL snapshot. Guard source
   // identity against stale clients and refuse to orphan an occupied target PDF.
@@ -2254,6 +2342,18 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
   if (!parentUrl && !parentFileName) {
     return c.json({ success: false, error: "Upload a syllabus PDF on the parent exam first" }, 400);
   }
+  const ref = extractSyllabusStorageRef(parentUrl);
+  const approvedDoc = ref ? await lookupOfficialDocumentByStorageRef(db, ref) : null;
+  if (!isApprovedOfficialDocument(approvedDoc)) {
+    return c.json(
+      {
+        success: false,
+        code: "DOC_GATE_REQUIRED",
+        error: "Parent syllabus has not passed official document verification and cannot be shared to sub-exams.",
+      },
+      400
+    );
+  }
   const { results: subExams } = await db
     .prepare("SELECT id FROM exams WHERE parent_exam_id = ?")
     .bind(parentId)
@@ -2263,7 +2363,6 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     return c.json({ success: false, error: "This exam has no sub-exams to share with" }, 400);
   }
 
-  const ref = extractSyllabusStorageRef(parentUrl);
   const sizeBytes = Number(parent.syllabus_size_bytes || 0);
   const uploadedAt = resolveSyllabusUploadedAt(parent) || Date.now();
   const stmts: D1PreparedStatement[] = children.map((child) => {
@@ -2449,16 +2548,11 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     boardName = String(body.boardName || "").trim();
     officialYear = parseYearMeta(body.officialYear);
     syllabusPageRange = String(body.syllabusPageRange || "").trim();
-    if (typeof body.base64 !== "string" ||
-        body.base64.length > Math.ceil(20 * 1024 * 1024 * 4 / 3) + 4) {
-      return c.json({ success: false, error: "Invalid or oversized PDF payload" }, 400);
+    const decoded = decodeBase64Bounded(body.base64, 20 * 1024 * 1024);
+    if (!decoded.ok) {
+      return c.json({ success: false, error: decoded.error }, 400);
     }
-    let binary: string;
-    try { binary = atob(body.base64); }
-    catch { return c.json({ success: false, error: "Invalid PDF encoding" }, 400); }
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    pdfBytes = bytes.buffer;
+    pdfBytes = decoded.bytes.buffer as ArrayBuffer;
   }
 
   // Reject malformed/oversized bytes before uploading any remote object.

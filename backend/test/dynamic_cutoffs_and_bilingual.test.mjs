@@ -185,6 +185,18 @@ test("share-sub-exams copies parent syllabus cleanly and defaults unset language
     const parentRow = listJson.data.find((e) => e.id === "parent-1");
     assert.equal(parentRow.aiLanguage, "bilingual");
 
+    // Without an approved official_documents row, share-sub-exams must reject (no gatekeeper bypass)
+    const blockedShare = await req("/api/exams/parent-1/syllabus/share-sub-exams", { method: "POST" });
+    assert.equal(blockedShare.status, 400);
+    assert.equal((await blockedShare.json()).code, "DOC_GATE_REQUIRED");
+
+    // Once approved in official_documents, sharing succeeds cleanly
+    await db.prepare(
+      `INSERT INTO official_documents (
+         id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', ?, NULL, ?, ?)`
+    ).bind("doc-parent-1", "a".repeat(64), "syllabi/abc.pdf", "grade1.pdf", 1234, 1234, 1234).run();
+
     const shareRes = await req("/api/exams/parent-1/syllabus/share-sub-exams", { method: "POST" });
     assert.equal(shareRes.status, 200);
     const shareJson = await shareRes.json();
