@@ -12,7 +12,7 @@ import { readAppConfig, toPublicAppConfig } from "./util/appConfig";
 import { serveStoredAvatarResponse } from "./util/avatarMedia";
 import { getReadDb } from "./util/d1Session";
 import { authMiddleware } from "./middleware/authMiddleware";
-import { ipRateLimit, userRateLimit } from "./middleware/rateLimiter";
+import { ipRateLimit, pruneExpiredRateLimits, userRateLimit } from "./middleware/rateLimiter";
 import { adminRoutes } from "./routes/admin";
 import { appContentRoutes, renderLegalHtmlResponse } from "./routes/appContent";
 import { attemptRoutes } from "./routes/attempts";
@@ -44,6 +44,7 @@ import { getAdminPermissions, verifyFirebaseIdToken } from "./auth";
 import { handleMcpRequest } from "./mcp/mcpHandler";
 import { mcpOAuthRoutes } from "./mcp/mcpOAuth";
 import { runPremiumExpiryReminders } from "./services/premiumExpiryCron";
+import { promoteDueScheduledRoomMessages } from "./services/roomScheduler";
 import { runDailySyllabusFreshnessCheck } from "./services/syllabusFreshnessMonitor";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
@@ -375,18 +376,30 @@ app.onError((err, c) => {
   return c.json({ success: false, error: "The server could not complete this operation. Please retry.", requestId: c.res.headers.get("X-Request-ID") }, 500);
 });
 
+const DAILY_CRON_EXPRESSION = "30 3 * * *";
+
 export default {
   fetch: app.fetch,
   scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     const now = event?.scheduledTime || Date.now();
-    ctx.waitUntil(
-      Promise.allSettled([
+    const isDailyCron = !event?.cron || event.cron === DAILY_CRON_EXPRESSION;
+    const tasks: Promise<unknown>[] = [
+      promoteDueScheduledRoomMessages(env, now).catch((err) => {
+        console.warn("Room scheduled message promotion failed", { name: err?.name || "error" });
+      }),
+      pruneExpiredRateLimits(env.DB, now).catch((err) => {
+        console.warn("Expired rate_limits cleanup failed", { name: err?.name || "error" });
+      }),
+    ];
+    if (isDailyCron) {
+      tasks.push(
         runPremiumExpiryReminders(env, now),
         runDailySyllabusFreshnessCheck(env, now).catch((err) => {
           console.warn("Daily syllabus freshness monitor failed", { name: err?.name || "error" });
-        }),
-      ])
-    );
+        })
+      );
+    }
+    ctx.waitUntil(Promise.allSettled(tasks));
     ctx.waitUntil(drainNotificationOutbox(env, { now }));
   },
 };

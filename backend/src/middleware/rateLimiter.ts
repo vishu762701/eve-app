@@ -147,3 +147,23 @@ export function userRateLimit() {
     return next();
   };
 }
+
+/**
+ * Deletes expired rows from D1 `rate_limits` table (`reset_at` is Unix seconds).
+ */
+export async function pruneExpiredRateLimits(
+  db: D1Database,
+  nowMs: number = Date.now()
+): Promise<number> {
+  const nowSeconds = Math.floor(nowMs / 1000);
+  try {
+    const res = await db
+      .prepare("DELETE FROM rate_limits WHERE reset_at <= ?")
+      .bind(nowSeconds)
+      .run();
+    return Number(res?.meta?.changes ?? 0);
+  } catch (err: any) {
+    console.warn("Expired rate_limits cleanup failed", { name: err?.name || "error" });
+    return 0;
+  }
+}

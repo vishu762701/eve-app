@@ -4,8 +4,11 @@ import { Hono } from "hono";
 import { decodeBase64Bounded, examRoutes } from "../src/routes/exams.ts";
 import { telegramMiniAppApi } from "../src/routes/telegramMiniApp.ts";
 import { telegramWebhookRoutes } from "../src/routes/telegramWebhook.ts";
+import workerModule from "../src/index.ts";
 import { resetGeminiFailoverStateForTests } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+
+const worker = workerModule.default || workerModule;
 
 const OWNER_EMAIL = "owner@eve.test";
 const TG_OWNER_ID = 987654321;
@@ -270,5 +273,47 @@ test("Pack22_R2_all4SyllabusPathsRejectUnverifiedOrNonOfficialPdfs", async (t) =
   assert.equal(sqlite.prepare("SELECT syllabus_url FROM exams WHERE id = 'ex_dst'").get().syllabus_url || "", "");
   assert.equal(sqlite.prepare("SELECT syllabus_url FROM exams WHERE id = 'ex_sub'").get().syllabus_url || "", "");
   resetGeminiFailoverStateForTests();
+  sqlite.close();
+});
+
+test("Pack22_R3_scheduledPromotesDueRoomMessagesAndPrunesExpiredRateLimits", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const nowMs = 1_774_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+
+  sqlite
+    .prepare("INSERT OR IGNORE INTO eve_rooms (id, slug, room_type, title, created_at, updated_at) VALUES ('announcements', 'announcements', 'channel', 'Announcements', ?, ?)")
+    .run(nowMs - 60_000, nowMs - 60_000);
+  sqlite
+    .prepare(
+      "INSERT INTO eve_room_messages (room_id, sender_uid, sender_name, text, media_type, is_silent, status, scheduled_at, created_at) VALUES ('announcements', 'admin', 'Admin', 'Due msg', '', 1, 'scheduled', ?, ?)"
+    )
+    .run(nowMs - 10_000, nowMs - 60_000);
+  sqlite
+    .prepare(
+      "INSERT INTO eve_room_messages (room_id, sender_uid, sender_name, text, media_type, is_silent, status, scheduled_at, created_at) VALUES ('announcements', 'admin', 'Admin', 'Future msg', '', 1, 'scheduled', ?, ?)"
+    )
+    .run(nowMs + 60_000, nowMs - 60_000);
+
+  sqlite.prepare("INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 5, ?)").run("ip:expired", nowSec - 5);
+  sqlite.prepare("INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 2, ?)").run("ip:exact", nowSec);
+  sqlite.prepare("INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)").run("ip:active", nowSec + 60);
+
+  const waits = [];
+  worker.scheduled(
+    { scheduledTime: nowMs, cron: "*/5 * * * *" },
+    { DB: d1 },
+    { waitUntil: (p) => waits.push(p) }
+  );
+  assert.equal(waits.length, 2);
+  await Promise.all(waits);
+
+  const dueRow = sqlite.prepare("SELECT status FROM eve_room_messages WHERE text = 'Due msg'").get();
+  const futureRow = sqlite.prepare("SELECT status FROM eve_room_messages WHERE text = 'Future msg'").get();
+  assert.equal(dueRow.status, "sent");
+  assert.equal(futureRow.status, "scheduled");
+
+  const remainingKeys = sqlite.prepare("SELECT key FROM rate_limits ORDER BY key").all().map((r) => r.key);
+  assert.deepEqual(remainingKeys, ["ip:active"]);
   sqlite.close();
 });
