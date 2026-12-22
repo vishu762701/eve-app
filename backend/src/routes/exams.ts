@@ -35,7 +35,7 @@ import { isAllowlistedOfficialUrl, sha256Hex } from "../services/adminAiCopilot"
 import {
   buildExamSyllabusVaultPath,
   deleteCachedVaultSyllabusByHash,
-  lookupCachedVaultSyllabusByHash,
+  lookupOfficialDocumentsForExam,
   uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
 import { runOfficialDocGate } from "../services/officialDocGate";
@@ -2338,6 +2338,54 @@ examRoutes.get("/:id/syllabus", async (c) => {
   });
 });
 
+// Pack 21 R2: GET /api/exams/:id/syllabi - List latest linked multi-paper/edition official syllabi for an exam
+examRoutes.get("/:id/syllabi", async (c) => {
+  const id = c.req.param("id") || "";
+  const db = getReadDb(c.env.DB);
+  const existingExam = await db
+    .prepare("SELECT id, exam_name FROM exams WHERE id = ?")
+    .bind(id)
+    .first<{ id: string; exam_name?: string }>();
+  if (!existingExam) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+  const includeSuperseded = c.req.query("includeSuperseded") === "1" || c.req.query("includeSuperseded") === "true";
+  const docs = await lookupOfficialDocumentsForExam(db, {
+    examId: id,
+    examName: existingExam.exam_name || "",
+    boardName: c.req.query("board") || undefined,
+    department: c.req.query("department") || undefined,
+    subject: c.req.query("subject") || undefined,
+    paper: c.req.query("paper") || undefined,
+    level: c.req.query("level") || undefined,
+    includeSuperseded,
+  });
+  return c.json({
+    success: true,
+    data: {
+      examId: id,
+      documents: docs.map((d) => ({
+        id: d.id,
+        sha256: d.sha256,
+        fileName: d.fileName,
+        sourceUrl: d.sourceUrl,
+        boardName: d.boardName,
+        department: d.department,
+        subject: d.subject,
+        paper: d.paper,
+        officialYear: d.officialYear,
+        editionLabel: d.editionLabel,
+        isLatest: d.isLatest,
+        supersededAt: d.supersededAt,
+        supersededByDocId: d.supersededByDocId,
+        verificationStatus: d.verificationStatus,
+        syllabusPageRange: d.syllabusPageRange,
+        downloadUrl: `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(d.storageRef)}&v=${d.updatedAt}`,
+      })),
+    },
+  });
+});
+
 // POST /api/exams/:id/syllabus - Upload syllabus PDF (Admin)
 examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c) => {
   const id = c.req.param("id") || "";
@@ -2463,36 +2511,38 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
           : `Pages ${gateRes.syllabus_pages[0]}-${gateRes.syllabus_pages[1]}`)
       : "");
 
-  // Content-addressed permanent Media Vault dedup via official_documents SHA-256 and single-flight coalescing.
-  const cachedDedup = await lookupCachedVaultSyllabusByHash(db, pdfSha256, uploadedAt);
-  let refForUrl = cachedDedup?.storageRef || "";
-  let uploadedNewToVault = false;
-  if (!refForUrl) {
-    const vaultRes = await uploadOrReuseVaultSyllabusPdf({
-      db,
-      env: c.env,
-      sha256: pdfSha256,
-      pdfBytes: pdfBytesU8,
-      vaultPath,
-      fileName,
-      nowMs: uploadedAt,
-      boardName: boardName || gateRes.board,
-      examName: existingExam.exam_name || "",
-      officialYear: officialYear ?? gateRes.cycle_year ?? null,
-      sourceUrl,
-      captureMethod,
-      verificationStatus,
-      syllabusPageRange: resolvedPageRange,
-      docType: gateRes.doc_type || "syllabus",
-      verifyJson: JSON.stringify(gateRes.classification || gateRes),
-      verifierVersion: gateRes.verifierVersion,
-      approvedAt: uploadedAt,
-      revokedAt: null,
-      revokeReason: "",
-    });
-    refForUrl = vaultRes.storageRef;
-    uploadedNewToVault = !vaultRes.deduplicated;
-  }
+  // Content-addressed permanent Media Vault dedup + many-to-many link & edition versioning
+  const vaultRes = await uploadOrReuseVaultSyllabusPdf({
+    db,
+    env: c.env,
+    sha256: pdfSha256,
+    pdfBytes: pdfBytesU8,
+    vaultPath,
+    fileName,
+    nowMs: uploadedAt,
+    boardName: boardName || gateRes.board,
+    examId: id,
+    examName: existingExam.exam_name || "",
+    officialYear: officialYear ?? gateRes.cycle_year ?? null,
+    sourceUrl,
+    captureMethod,
+    verificationStatus,
+    syllabusPageRange: resolvedPageRange,
+    docType: gateRes.doc_type || "syllabus",
+    verifyJson: JSON.stringify(gateRes.classification || gateRes),
+    verifierVersion: gateRes.verifierVersion,
+    approvedAt: uploadedAt,
+    revokedAt: null,
+    revokeReason: "",
+    editionLabel: (officialYear ?? gateRes.cycle_year) ? String(officialYear ?? gateRes.cycle_year) : "",
+    department: gateRes.department || "",
+    subject: gateRes.subject || "",
+    paper: gateRes.paper || "",
+    level: gateRes.level || "",
+    post: gateRes.post || "",
+  });
+  const refForUrl = vaultRes.storageRef;
+  const uploadedNewToVault = !vaultRes.deduplicated;
   const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
 
   const examCols = await getTableColumns(db, "exams");
@@ -2570,9 +2620,9 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       syllabusHash: nextSyllabusHash,
       extractedChars: ingestResult.extractedChars,
       ingestMethod: ingestResult.method,
-      verificationStatus: cachedDedup?.verificationStatus || verificationStatus,
-      captureMethod: cachedDedup?.captureMethod || captureMethod,
-      syllabusPageRange: cachedDedup?.syllabusPageRange || resolvedPageRange,
+      verificationStatus: vaultRes.officialDoc?.verificationStatus || verificationStatus,
+      captureMethod: vaultRes.officialDoc?.captureMethod || captureMethod,
+      syllabusPageRange: vaultRes.officialDoc?.syllabusPageRange || resolvedPageRange,
       sha256: pdfSha256,
     },
   });

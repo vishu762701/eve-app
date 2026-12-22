@@ -17,6 +17,9 @@ import {
 import {
   applySyllabusTopicsUpsert,
   commitSyllabusAttach,
+  linkOfficialDocumentToTargets,
+  listOfficialDocumentVersions,
+  lookupOfficialDocumentByHash,
   OfficialCaptureMethod,
   recheckExamAttachedSyllabus,
   runSyllabusFetchPreview,
@@ -406,6 +409,70 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: result });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus re-check");
+    }
+  });
+
+  // Pack 21 R2: POST /api/admin/ai/syllabus-links (Many-to-many link for shared Paper-III / combined notifications)
+  router.post("/syllabus-links", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const sha256 = typeof body.sha256 === "string" ? body.sha256.trim().toLowerCase() : "";
+      const documentIdInput = typeof body.documentId === "string" ? body.documentId.trim() : "";
+      const targetsRaw = Array.isArray(body.targets) ? body.targets : [];
+      if ((!sha256 && !documentIdInput) || targetsRaw.length === 0) {
+        return adminError(c, 400, "INVALID_REQUEST", "documentId or sha256 plus non-empty targets array are required.");
+      }
+      let documentId = documentIdInput;
+      if (!documentId && sha256) {
+        const doc = await lookupOfficialDocumentByHash(c.env.DB, sha256);
+        if (doc) documentId = doc.id;
+      }
+      if (!documentId) {
+        return adminError(c, 404, "DOCUMENT_NOT_FOUND", "Official syllabus document not found in Vault.");
+      }
+      const links = await linkOfficialDocumentToTargets(c.env.DB, {
+        documentId,
+        targets: targetsRaw.slice(0, 25).map((t: any) => ({
+          examId: typeof t?.examId === "string" ? t.examId : undefined,
+          examKey: typeof t?.examKey === "string" ? t.examKey : undefined,
+          examName: typeof t?.examName === "string" ? t.examName : undefined,
+          boardName: typeof t?.boardName === "string" ? t.boardName : undefined,
+          post: typeof t?.post === "string" ? t.post : undefined,
+          department: typeof t?.department === "string" ? t.department : undefined,
+          subject: typeof t?.subject === "string" ? t.subject : undefined,
+          paper: typeof t?.paper === "string" ? t.paper : undefined,
+          level: typeof t?.level === "string" ? t.level : undefined,
+        })),
+        officialYear: parseOptionalYear(body.officialYear),
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: { documentId, links } });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus links");
+    }
+  });
+
+  // Pack 21 R2: GET /api/admin/ai/syllabus-versions (List active + superseded versions for exam scope)
+  router.get("/syllabus-versions", requirePermission("manage_exams"), async (c) => {
+    try {
+      const versions = await listOfficialDocumentVersions(c.env.DB, {
+        examId: c.req.query("examId") || undefined,
+        examKey: c.req.query("examKey") || undefined,
+        examName: c.req.query("examName") || undefined,
+        boardName: c.req.query("boardName") || undefined,
+        department: c.req.query("department") || undefined,
+        subject: c.req.query("subject") || undefined,
+        paper: c.req.query("paper") || undefined,
+        level: c.req.query("level") || undefined,
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: { versions } });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus versions");
     }
   });
 
