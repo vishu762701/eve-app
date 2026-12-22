@@ -44,6 +44,7 @@ import { getAdminPermissions, verifyFirebaseIdToken } from "./auth";
 import { handleMcpRequest } from "./mcp/mcpHandler";
 import { mcpOAuthRoutes } from "./mcp/mcpOAuth";
 import { runPremiumExpiryReminders } from "./services/premiumExpiryCron";
+import { runDailySyllabusFreshnessCheck } from "./services/syllabusFreshnessMonitor";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
@@ -380,5 +381,10 @@ export default {
     const now = event?.scheduledTime || Date.now();
     ctx.waitUntil(runPremiumExpiryReminders(env, now));
     ctx.waitUntil(drainNotificationOutbox(env, { now }));
+    ctx.waitUntil(
+      runDailySyllabusFreshnessCheck(env, now).catch((err) => {
+        console.warn("Daily syllabus freshness monitor failed", { name: err?.name || "error" });
+      })
+    );
   },
 };

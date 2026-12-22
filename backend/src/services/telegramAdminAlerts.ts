@@ -201,3 +201,43 @@ export function alertNewCrashSignature(
 
   dispatchBackground(c, notifyOwnersTelegram(c.env, msg));
 }
+
+export async function alertPendingSyllabusUpdate(
+  env: Pick<Env, "TELEGRAM_BOT_TOKEN" | "TELEGRAM_OWNER_ID">,
+  update: {
+    updateId: string;
+    boardName: string;
+    examName: string;
+    subject?: string;
+    paper?: string;
+    department?: string;
+    officialYear?: number | null;
+    fileName: string;
+    sourceUrl: string;
+    matchedExamId?: string;
+  },
+  fetchFn: typeof fetch = fetch
+): Promise<void> {
+  const metaParts: string[] = [];
+  if (update.department) metaParts.push(update.department);
+  if (update.subject) metaParts.push(update.subject);
+  if (update.paper) metaParts.push(`Paper ${update.paper}`);
+  if (update.officialYear) metaParts.push(String(update.officialYear));
+  const metaLine = metaParts.length > 0 ? `\n🏷️ <b>Scope:</b> ${escapeTelegramHtml(metaParts.join(" · "))}` : "";
+  const matchLine = update.matchedExamId
+    ? `\n🎯 <b>Matched Exam:</b> <code>${escapeTelegramHtml(update.matchedExamId)}</code>`
+    : "";
+
+  const msg =
+    `📄 <b>New Official Syllabus Update Pending Approval</b>\n` +
+    `🏛️ <b>Board:</b> ${escapeTelegramHtml(update.boardName || "Official Board")}\n` +
+    `📚 <b>Detected Exam:</b> ${escapeTelegramHtml(update.examName || update.fileName)}` +
+    metaLine +
+    matchLine +
+    `\n📎 <b>File:</b> <code>${escapeTelegramHtml(update.fileName)}</code>` +
+    `\n🔗 <b>Source:</b> ${escapeTelegramHtml(update.sourceUrl)}` +
+    `\n🆔 <b>Update ID:</b> <code>${escapeTelegramHtml(update.updateId)}</code>` +
+    `\n⚠️ <i>Live exam syllabi were NOT modified. Review & approve in Admin Syllabus Copilot.</i>`;
+
+  await notifyOwnersTelegram(env, msg, undefined, fetchFn);
+}

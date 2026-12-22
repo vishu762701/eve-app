@@ -28,6 +28,12 @@ import {
   stageBinaryOfficialSyllabusPdf,
   stageOfficialSyllabusPdf,
 } from "../../services/adminSyllabusCopilot";
+import {
+  decidePendingSyllabusUpdate,
+  listPendingSyllabusUpdates,
+  runDailySyllabusFreshnessCheck,
+} from "../../services/syllabusFreshnessMonitor";
+import { getBoardAdapterById } from "../../services/officialBoardAdapters";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -473,6 +479,85 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: { versions } });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus versions");
+    }
+  });
+
+  // Pack 21 R3: GET /api/admin/ai/syllabus-updates (List pending/approved/dismissed updates from freshness monitor)
+  router.get("/syllabus-updates", requirePermission("manage_exams"), async (c) => {
+    try {
+      const rawStatus = String(c.req.query("status") || "pending").trim();
+      const status =
+        rawStatus === "approved" || rawStatus === "dismissed" || rawStatus === "all"
+          ? rawStatus
+          : "pending";
+      const updates = await listPendingSyllabusUpdates(c.env.DB, {
+        status,
+        boardId: c.req.query("boardId") || undefined,
+        limit: Number(c.req.query("limit") || 50) || 50,
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: { updates } });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus updates list");
+    }
+  });
+
+  // Pack 21 R3: POST /api/admin/ai/syllabus-updates/check-now (Manual bounded board check trigger)
+  router.post("/syllabus-updates/check-now", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const boardIdRaw = typeof body.boardId === "string" ? body.boardId.trim() : "";
+      const adapter = boardIdRaw ? getBoardAdapterById(boardIdRaw) : undefined;
+      if (boardIdRaw && !adapter) {
+        return adminError(c, 400, "INVALID_BOARD", `Unknown board adapter '${boardIdRaw}'.`);
+      }
+      const result = await runDailySyllabusFreshnessCheck(c.env, deps?.now ? deps.now() : Date.now(), {
+        boardId: adapter?.id,
+        fetchImpl: deps?.fetchImpl,
+        classifier: deps?.classifyOfficialPdf,
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus freshness check");
+    }
+  });
+
+  // Pack 21 R3: POST /api/admin/ai/syllabus-updates/:id/decision (Explicit admin approve or dismiss)
+  router.post("/syllabus-updates/:id/decision", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const updateId = c.req.param("id") || "";
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const decision = body.decision === "approve" || body.decision === "dismiss" ? body.decision : null;
+      if (!updateId || !decision) {
+        return adminError(c, 400, "INVALID_REQUEST", "Valid update id and decision ('approve' or 'dismiss') are required.");
+      }
+      const result = await decidePendingSyllabusUpdate(
+        c.env.DB,
+        c.get("user"),
+        updateId,
+        {
+          decision,
+          examId: typeof body.examId === "string" ? body.examId : undefined,
+          attachToExam: typeof body.attachToExam === "boolean" ? body.attachToExam : undefined,
+          examName: typeof body.examName === "string" ? body.examName : undefined,
+          subject: typeof body.subject === "string" ? body.subject : undefined,
+          paper: typeof body.paper === "string" ? body.paper : undefined,
+          department: typeof body.department === "string" ? body.department : undefined,
+        },
+        deps
+      );
+      if (result.attachedExamId) {
+        await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
+      }
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Syllabus update decision");
     }
   });
 
