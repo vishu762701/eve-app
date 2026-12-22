@@ -117,6 +117,66 @@ export interface CopilotSubExamOutput {
   sections: CopilotSectionOutput[];
 }
 
+export type FetchFailureReason =
+  | "http_404"
+  | "http_403_waf"
+  | "http_5xx"
+  | "ssl_error"
+  | "timeout"
+  | "non_pdf_html"
+  | "too_large"
+  | "invalid_pdf_magic"
+  | "network_error";
+
+export type VerificationStatus = "verified_official" | "admin_uploaded" | "unverified";
+
+export function classifyHttpStatusFailureReason(status: number): FetchFailureReason {
+  if (status === 404 || status === 410) return "http_404";
+  if (status === 403 || status === 401 || status === 406 || status === 429) return "http_403_waf";
+  if (status >= 500 && status <= 599) return "http_5xx";
+  return "network_error";
+}
+
+export function classifyFetchFailureReason(err: unknown): FetchFailureReason {
+  if (err instanceof CopilotError) {
+    const extraReason = err.extra?.failureReason;
+    if (
+      extraReason === "http_404" ||
+      extraReason === "http_403_waf" ||
+      extraReason === "http_5xx" ||
+      extraReason === "ssl_error" ||
+      extraReason === "timeout" ||
+      extraReason === "non_pdf_html" ||
+      extraReason === "too_large" ||
+      extraReason === "invalid_pdf_magic" ||
+      extraReason === "network_error"
+    ) {
+      return extraReason;
+    }
+    if (err.code === "OFFICIAL_FETCH_TIMEOUT" || err.status === 504) return "timeout";
+    if (err.code === "PAYLOAD_TOO_LARGE" || err.status === 413) return "too_large";
+    if (err.code === "INVALID_PDF_MAGIC") return "invalid_pdf_magic";
+    if (err.code === "OFFICIAL_SSL_ERROR") return "ssl_error";
+    if (err.code === "OFFICIAL_HTTP_404") return "http_404";
+    if (err.code === "OFFICIAL_HTTP_403") return "http_403_waf";
+    if (err.code === "OFFICIAL_HTTP_5XX") return "http_5xx";
+  }
+  const msg = String((err as any)?.message || err || "").toLowerCase();
+  if ((err as any)?.name === "AbortError" || msg.includes("timed out") || msg.includes("timeout")) {
+    return "timeout";
+  }
+  if (
+    msg.includes("ssl") ||
+    msg.includes("tls") ||
+    msg.includes("cert") ||
+    msg.includes("certificate") ||
+    msg.includes("handshake")
+  ) {
+    return "ssl_error";
+  }
+  return "network_error";
+}
+
 export interface ExamLookupResult {
   officialName: string;
   conductingBoard: string;
@@ -140,9 +200,12 @@ export interface ExamLookupResult {
   officialWebsiteUrl: string;
   officialSyllabusUrl: string;
   sourceUrls: string[];
-  verificationStatus: "verified" | "unverified";
+  verificationStatus: VerificationStatus;
   verifiedByLiveFetch?: boolean;
   workerFetchTimedOut?: boolean;
+  failureReason?: FetchFailureReason;
+  captureMethod?: "worker_fetch" | "webview_capture" | "admin_upload";
+  syllabusPageRange?: string;
   verificationWarning: string;
   scannedOrGarbled: boolean;
   officialYear: number | null;
@@ -167,7 +230,7 @@ export interface ExamSuggestItem {
   category: SupportedExamCategory;
   isBundle: boolean;
   shortMeta: string;
-  verificationStatus: "verified" | "unverified";
+  verificationStatus: VerificationStatus;
   questionCount: number | null;
   totalMarks: number | null;
   timeLimitMinutes: number | null;
@@ -758,9 +821,19 @@ export async function fetchOfficialUrlSafe(
         });
       } catch (err: any) {
         if (err?.name === "AbortError" || controller.signal.aborted) {
-          throw new CopilotError(504, "OFFICIAL_FETCH_TIMEOUT", "Official website timed out after 10 seconds.");
+          throw new CopilotError(504, "OFFICIAL_FETCH_TIMEOUT", "Official website timed out after 10 seconds.", {
+            extra: { failureReason: "timeout" },
+          });
         }
-        throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "Could not fetch the official URL.");
+        const reason = classifyFetchFailureReason(err);
+        if (reason === "ssl_error") {
+          throw new CopilotError(502, "OFFICIAL_SSL_ERROR", "Official website TLS/SSL certificate handshake failed.", {
+            extra: { failureReason: "ssl_error" },
+          });
+        }
+        throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "Could not fetch the official URL.", {
+          extra: { failureReason: reason },
+        });
       }
 
       if (REDIRECT_STATUSES.has(response.status)) {
@@ -784,13 +857,25 @@ export async function fetchOfficialUrlSafe(
     }
 
     if (!response) {
-      throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "No response received from official URL.");
+      throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "No response received from official URL.", {
+        extra: { failureReason: "network_error" },
+      });
     }
     if (!response.ok) {
+      const failureReason = classifyHttpStatusFailureReason(response.status);
+      const code =
+        failureReason === "http_404"
+          ? "OFFICIAL_HTTP_404"
+          : failureReason === "http_403_waf"
+            ? "OFFICIAL_HTTP_403"
+            : failureReason === "http_5xx"
+              ? "OFFICIAL_HTTP_5XX"
+              : "OFFICIAL_HTTP_ERROR";
       throw new CopilotError(
         502,
-        "OFFICIAL_HTTP_ERROR",
-        `Official website returned HTTP ${response.status}. Try uploading the PDF directly.`
+        code,
+        `Official website returned HTTP ${response.status} (${failureReason}). Try uploading the PDF directly.`,
+        { extra: { failureReason, httpStatus: response.status } }
       );
     }
 
@@ -800,9 +885,13 @@ export async function fetchOfficialUrlSafe(
     } catch (err: any) {
       if (err instanceof CopilotError) throw err;
       if (err?.name === "AbortError" || controller.signal.aborted) {
-        throw new CopilotError(504, "OFFICIAL_FETCH_TIMEOUT", "Official website timed out while reading response.");
+        throw new CopilotError(504, "OFFICIAL_FETCH_TIMEOUT", "Official website timed out while reading response.", {
+          extra: { failureReason: "timeout" },
+        });
       }
-      throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "Failed to read response from official URL.");
+      throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "Failed to read response from official URL.", {
+        extra: { failureReason: classifyFetchFailureReason(err) },
+      });
     }
 
     const contentType = String(response.headers.get("content-type") || "").toLowerCase();
@@ -810,7 +899,9 @@ export async function fetchOfficialUrlSafe(
 
     if (contentType.includes("application/pdf") || hasPdfMagicBytes(bytes)) {
       if (!hasPdfMagicBytes(bytes)) {
-        throw new CopilotError(400, "INVALID_PDF_MAGIC", "Remote URL declared PDF but did not return valid %PDF- bytes.");
+        throw new CopilotError(400, "INVALID_PDF_MAGIC", "Remote URL declared PDF but did not return valid %PDF- bytes.", {
+          extra: { failureReason: "invalid_pdf_magic" },
+        });
       }
       return {
         kind: "pdf",
@@ -1248,7 +1339,7 @@ function hasStructuredSyllabusContent(result: Partial<ExamLookupResult>): boolea
 
 export function isCacheableLookupResult(result: Partial<ExamLookupResult> | null | undefined): boolean {
   if (!result || typeof result !== "object" || !result.officialName) return false;
-  if (result.verificationStatus !== "verified") return false;
+  if (result.verificationStatus !== "verified_official") return false;
   const sylUrl = sanitizeDisplayUrl(String(result.officialSyllabusUrl || ""));
   if (!sylUrl || isBareHomepageUrl(sylUrl) || !isAllowlistedOfficialUrl(sylUrl)) return false;
   return hasStructuredSyllabusContent(result);
@@ -2212,7 +2303,12 @@ export async function verifyCandidateOfficialUrlsLive(
   candidates: string[],
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = LIVE_VERIFY_TIMEOUT_MS
-): Promise<{ verifiedUrls: string[]; discoveredPdfUrl: string; hadTimeoutOrError?: boolean }> {
+): Promise<{
+  verifiedUrls: string[];
+  discoveredPdfUrl: string;
+  hadTimeoutOrError?: boolean;
+  failureReason?: FetchFailureReason;
+}> {
   const uniqueAllowlisted = Array.from(
     new Set(
       candidates
@@ -2226,6 +2322,7 @@ export async function verifyCandidateOfficialUrlsLive(
   }
 
   let hadTimeoutOrError = false;
+  let lastFailureReason: FetchFailureReason | undefined;
   const settled = await Promise.allSettled(
     uniqueAllowlisted.map(async (url) => {
       const doc = await fetchOfficialUrlSafe(url, fetchImpl, timeoutMs);
@@ -2235,7 +2332,9 @@ export async function verifyCandidateOfficialUrlsLive(
       if (doc.kind === "html" && doc.text && doc.text.trim().length >= 20) {
         return { url: doc.finalUrl, kind: "html" as const, rawHtml: doc.rawHtml || "" };
       }
-      throw new Error("Insufficient official document body");
+      throw new CopilotError(502, "EMPTY_OFFICIAL_DOCUMENT", "Insufficient official document body", {
+        extra: { failureReason: "non_pdf_html" },
+      });
     })
   );
 
@@ -2254,11 +2353,12 @@ export async function verifyCandidateOfficialUrlsLive(
       }
     } else if (res.status === "rejected") {
       hadTimeoutOrError = true;
+      lastFailureReason = classifyFetchFailureReason(res.reason);
     }
   }
   if (!discoveredPdfUrl && htmlCandidates.length > 0) {
     for (const htmlDoc of htmlCandidates) {
-      const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.url).slice(0, 2);
+      const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.url).slice(0, 4);
       for (const pdfLink of pdfLinks) {
         try {
           const pdfDoc = await fetchOfficialUrlSafe(pdfLink, fetchImpl, timeoutMs);
@@ -2269,14 +2369,23 @@ export async function verifyCandidateOfficialUrlsLive(
             }
             break;
           }
-        } catch {
+        } catch (err) {
           hadTimeoutOrError = true;
+          lastFailureReason = classifyFetchFailureReason(err);
         }
       }
       if (discoveredPdfUrl) break;
     }
+    if (!discoveredPdfUrl && !lastFailureReason) {
+      lastFailureReason = "non_pdf_html";
+    }
   }
-  return { verifiedUrls, discoveredPdfUrl, hadTimeoutOrError };
+  return {
+    verifiedUrls,
+    discoveredPdfUrl,
+    hadTimeoutOrError,
+    failureReason: discoveredPdfUrl ? undefined : lastFailureReason,
+  };
 }
 
 function normalizeAiPayloadToResult(
@@ -2286,6 +2395,7 @@ function normalizeAiPayloadToResult(
     modelUsed: string;
     groundingUrls: string[];
     adminOfficialUrl?: string;
+    adminPdfVerified?: boolean;
     nowMs: number;
   }
 ): Omit<ExamLookupResult, "existingMatch" | "cached"> {
@@ -2351,7 +2461,7 @@ function normalizeAiPayloadToResult(
     d.omrFifthOptionExtraMinutes
   );
 
-  // Never trust model-invented URLs blindly for verificationStatus!
+  // Pack 18 R3: Never stamp verified_official without real official-host PDF bytes!
   const allowlistedGroundingUrls = ctx.groundingUrls
     .map((u) => sanitizeDisplayUrl(u))
     .filter((u) => u && isAllowlistedOfficialUrl(u));
@@ -2367,20 +2477,33 @@ function normalizeAiPayloadToResult(
     if (!verifiedSources.includes(gu)) verifiedSources.push(gu);
   }
 
-  let verificationStatus: "verified" | "unverified" = "unverified";
+  let verificationStatus: VerificationStatus = "unverified";
   let verificationWarning = "";
   let sourceUrls: string[] = [];
+  let failureReason: FetchFailureReason | undefined;
+  let captureMethod: "worker_fetch" | "webview_capture" | "admin_upload" | undefined;
 
-  if (verifiedSources.length > 0) {
-    verificationStatus = "verified";
+  if (ctx.mode === "pdf") {
+    verificationStatus = "admin_uploaded";
+    captureMethod = "admin_upload";
+    verificationWarning = "Uploaded manually by admin without live official portal verification — verify details before saving.";
+    sourceUrls = Array.from(
+      new Set([...(d.sourceUrls || []), d.officialSyllabusUrl, d.officialWebsiteUrl].map((u) => sanitizeDisplayUrl(u)).filter(Boolean))
+    ).slice(0, 10);
+  } else if (ctx.mode === "url" && verifiedAdminUrl && ctx.adminPdfVerified) {
+    verificationStatus = "verified_official";
+    captureMethod = "worker_fetch";
     sourceUrls = verifiedSources.slice(0, 10);
   } else {
     verificationStatus = "unverified";
-    verificationWarning =
-      ctx.mode === "pdf"
-        ? "Extracted from uploaded PDF without live domain verification — verify official URL and rules before saving."
-        : "Not backed by a verified official (.gov.in / board) grounding source — verify on the official site before saving.";
+    if (ctx.mode === "url" && verifiedAdminUrl && !ctx.adminPdfVerified) {
+      failureReason = "non_pdf_html";
+      verificationWarning = "Official webpage was readable, but no official PDF syllabus bytes were fetched — capture or upload the PDF.";
+    } else {
+      verificationWarning = "No verified official PDF bytes fetched yet — review and capture/upload the official PDF before saving.";
+    }
     const candidateDisplayUrls = [
+      ...verifiedSources,
       ...ctx.groundingUrls,
       ...(d.sourceUrls || []),
       d.officialSyllabusUrl,
@@ -2433,7 +2556,9 @@ function normalizeAiPayloadToResult(
     officialSyllabusUrl,
     sourceUrls,
     verificationStatus,
-    verifiedByLiveFetch: false,
+    verifiedByLiveFetch: Boolean(ctx.mode === "url" && verifiedAdminUrl && ctx.adminPdfVerified),
+    failureReason,
+    captureMethod,
     verificationWarning,
     scannedOrGarbled: Boolean(d.scannedOrGarbled),
     officialYear: d.officialYear ?? null,
@@ -2608,76 +2733,53 @@ export async function runAdminExamLookup(
         }),
         keySlot: gRes.keySlot,
       };
-      // Pack 10A/12: Real live Worker URL verification on ALL allowlisted official domains
-      // (prioritizing direct .pdf URLs so Free Tier Gemini keys still earn Verified Official status + PDF).
-      if (baseResult.verificationStatus !== "verified") {
-        const allCandidates = [
-          baseResult.officialSyllabusUrl,
-          ...baseResult.sourceUrls.filter((u) => u.toLowerCase().includes(".pdf")),
-          baseResult.officialWebsiteUrl,
-          ...baseResult.sourceUrls,
-        ].map((u) => upgradeAllowlistedHttpToHttps(u));
-        const live = await verifyCandidateOfficialUrlsLive(
-          allCandidates,
-          fetchImpl,
-          LIVE_VERIFY_TIMEOUT_MS
-        );
-        if (live.verifiedUrls.length > 0) {
-          const mergedSources = Array.from(new Set([...live.verifiedUrls, ...baseResult.sourceUrls])).slice(0, 10);
-          baseResult = {
-            ...baseResult,
-            verificationStatus: "verified",
-            verifiedByLiveFetch: true,
-            workerFetchTimedOut: false,
-            verificationWarning: "",
-            sourceUrls: mergedSources,
-            officialWebsiteUrl:
-              baseResult.officialWebsiteUrl && isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl))
-                ? upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl)
-                : live.verifiedUrls[0],
-            officialSyllabusUrl:
-              live.discoveredPdfUrl ||
-              (baseResult.officialSyllabusUrl && isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(baseResult.officialSyllabusUrl))
-                ? upgradeAllowlistedHttpToHttps(baseResult.officialSyllabusUrl)
-                : live.verifiedUrls[0] || ""),
-          };
-        } else if (live.hadTimeoutOrError) {
-          const upgradedSyl = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(baseResult.officialSyllabusUrl));
-          const upgradedWeb = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl));
-          const hasDeepOfficialSyllabusUrl = Boolean(
-            upgradedSyl && isAllowlistedOfficialUrl(upgradedSyl) && !isBareHomepageUrl(upgradedSyl)
-          );
-          if (hasDeepOfficialSyllabusUrl) {
-            const mergedAllowlisted = Array.from(
-              new Set([
-                upgradedSyl,
-                ...(upgradedWeb && isAllowlistedOfficialUrl(upgradedWeb) ? [upgradedWeb] : []),
-                ...baseResult.sourceUrls.filter((u) => isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(u))),
-                ...baseResult.sourceUrls,
-              ])
-            ).slice(0, 10);
-            baseResult = {
-              ...baseResult,
-              verificationStatus: "verified",
-              verifiedByLiveFetch: false,
-              workerFetchTimedOut: true,
-              verificationWarning:
-                "Official domain verified (.gov.in / board allowlist), but live server fetch timed out or was blocked (possible geo-block). Verify or attach the syllabus PDF from device if needed.",
-              sourceUrls: mergedAllowlisted,
-              officialWebsiteUrl:
-                upgradedWeb && isAllowlistedOfficialUrl(upgradedWeb) ? upgradedWeb : upgradedSyl,
-              officialSyllabusUrl: upgradedSyl,
-            };
-          } else {
-            baseResult = {
-              ...baseResult,
-              workerFetchTimedOut: true,
-            };
-          }
-        }
+      // Pack 18 R3: Only grant verified_official when real official-host PDF bytes are fetched.
+      // Never stamp verified_official on 404/403/timeout/HTML-only responses!
+      const allCandidates = [
+        baseResult.officialSyllabusUrl,
+        ...baseResult.sourceUrls.filter((u) => u.toLowerCase().includes(".pdf")),
+        baseResult.officialWebsiteUrl,
+        ...baseResult.sourceUrls,
+      ].map((u) => upgradeAllowlistedHttpToHttps(u));
+      const live = await verifyCandidateOfficialUrlsLive(
+        allCandidates,
+        fetchImpl,
+        LIVE_VERIFY_TIMEOUT_MS
+      );
+      if (live.discoveredPdfUrl) {
+        const mergedSources = Array.from(new Set([live.discoveredPdfUrl, ...live.verifiedUrls, ...baseResult.sourceUrls])).slice(0, 10);
+        baseResult = {
+          ...baseResult,
+          verificationStatus: "verified_official",
+          verifiedByLiveFetch: true,
+          workerFetchTimedOut: false,
+          failureReason: undefined,
+          captureMethod: "worker_fetch",
+          verificationWarning: "",
+          sourceUrls: mergedSources,
+          officialWebsiteUrl:
+            baseResult.officialWebsiteUrl && isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl))
+              ? upgradeAllowlistedHttpToHttps(baseResult.officialWebsiteUrl)
+              : live.discoveredPdfUrl,
+          officialSyllabusUrl: live.discoveredPdfUrl,
+        };
+      } else {
+        const reason: FetchFailureReason | undefined =
+          live.failureReason || (live.verifiedUrls.length > 0 ? "non_pdf_html" : undefined);
+        const mergedSources = Array.from(new Set([...live.verifiedUrls, ...baseResult.sourceUrls])).slice(0, 10);
+        baseResult = {
+          ...baseResult,
+          verificationStatus: "unverified",
+          verifiedByLiveFetch: false,
+          workerFetchTimedOut: reason === "timeout" || reason === "http_403_waf",
+          failureReason: reason,
+          verificationWarning: reason
+            ? `Could not fetch verified official PDF (${reason}). Capture it in WebView or upload the PDF manually.`
+            : "No verified official PDF bytes fetched yet — review and capture/upload the official PDF before saving.",
+          sourceUrls: mergedSources,
+        };
       }
-      // R5 D2 / PACK-17 R1: When lookup lacks a direct .pdf and either returns only a bare homepage ("/"),
-      // hit a Worker 403/timeout, or is still unverified, trigger a targeted 2nd Gemini grounded search for deep official .pdf links.
+      // R5 D2 / PACK-17 R1 (will be cleaned in R4): Keep deep search call only when no direct PDF & allowlisted candidate exists
       const currentUrls = [
         baseResult.officialSyllabusUrl,
         baseResult.officialWebsiteUrl,
@@ -2694,9 +2796,7 @@ export async function runAdminExamLookup(
       if (
         !hasDirectPdf &&
         hasAnyOfficialCandidateUrl &&
-        ((!hasDeepOfficialPath && hasBareHomepage) ||
-          baseResult.workerFetchTimedOut ||
-          baseResult.verificationStatus !== "verified")
+        ((!hasDeepOfficialPath && hasBareHomepage) || baseResult.workerFetchTimedOut)
       ) {
         const deep = await runGeminiDeepPdfSearchWithGrounding(
           env,
@@ -2717,51 +2817,36 @@ export async function runAdminExamLookup(
             fetchImpl,
             LIVE_VERIFY_TIMEOUT_MS
           );
-          const mergedDeepSources = Array.from(
-            new Set([
-              ...liveDeep.verifiedUrls,
-              ...deep.groundedUrls,
-              ...deepCandidates.filter((u) => isDirectPdfUrl(u)),
-              ...baseResult.sourceUrls,
-            ])
-          ).slice(0, 10);
-          const bestDeepPdf =
-            liveDeep.discoveredPdfUrl ||
-            deep.groundedUrls.find((u) => isDirectPdfUrl(u)) ||
-            deepCandidates.find((u) => isDirectPdfUrl(u)) ||
-            liveDeep.verifiedUrls.find((u) => !isBareHomepageUrl(u)) ||
-            deep.groundedUrls.find((u) => !isBareHomepageUrl(u)) ||
-            "";
-          const hasAllowlistedDeepPdf = deepCandidates.some(
-            (u) => isAllowlistedOfficialUrl(u) && isDirectPdfUrl(u)
-          );
-          const upgradedVerified =
-            liveDeep.verifiedUrls.length > 0 ||
-            deep.groundedUrls.length > 0 ||
-            hasAllowlistedDeepPdf ||
-            baseResult.verificationStatus === "verified";
-          const liveFetchSucceeded = Boolean(baseResult.verifiedByLiveFetch || liveDeep.verifiedUrls.length > 0);
-          const timedOutOrBlocked =
-            !liveFetchSucceeded && Boolean(liveDeep.hadTimeoutOrError || baseResult.workerFetchTimedOut);
-          baseResult = {
-            ...baseResult,
-            verificationStatus: upgradedVerified ? "verified" : baseResult.verificationStatus,
-            verifiedByLiveFetch: liveFetchSucceeded,
-            workerFetchTimedOut: timedOutOrBlocked,
-            verificationWarning: upgradedVerified
-              ? (timedOutOrBlocked
-                  ? "Official domain verified via Google Search grounding, but live server fetch timed out or was blocked (possible geo-block). Verify or attach the syllabus PDF from device if needed."
-                  : "")
-              : baseResult.verificationWarning,
-            sourceUrls: mergedDeepSources,
-            officialSyllabusUrl: bestDeepPdf || baseResult.officialSyllabusUrl,
-            syllabusOutline: synthesizeSyllabusOutline(
-              deep.syllabusOutline || baseResult.syllabusOutline,
-              baseResult.sections,
-              baseResult.subExams,
-              baseResult.officialName
-            ),
-          };
+          if (liveDeep.discoveredPdfUrl) {
+            baseResult = {
+              ...baseResult,
+              verificationStatus: "verified_official",
+              verifiedByLiveFetch: true,
+              workerFetchTimedOut: false,
+              failureReason: undefined,
+              captureMethod: "worker_fetch",
+              verificationWarning: "",
+              sourceUrls: Array.from(new Set([liveDeep.discoveredPdfUrl, ...liveDeep.verifiedUrls, ...baseResult.sourceUrls])).slice(0, 10),
+              officialSyllabusUrl: liveDeep.discoveredPdfUrl,
+            };
+          } else {
+            const bestDeepPdf =
+              deep.groundedUrls.find((u) => isDirectPdfUrl(u)) ||
+              deepCandidates.find((u) => isDirectPdfUrl(u)) ||
+              "";
+            const reason = liveDeep.failureReason || baseResult.failureReason;
+            baseResult = {
+              ...baseResult,
+              verificationStatus: "unverified",
+              verifiedByLiveFetch: false,
+              workerFetchTimedOut: reason === "timeout" || reason === "http_403_waf",
+              failureReason: reason,
+              officialSyllabusUrl: bestDeepPdf || baseResult.officialSyllabusUrl,
+              verificationWarning: reason
+                ? `Could not fetch verified official PDF (${reason}). Capture it in WebView or upload the PDF manually.`
+                : baseResult.verificationWarning,
+            };
+          }
         }
       }
     } else if (mode === "url") {
@@ -2788,6 +2873,7 @@ export async function runAdminExamLookup(
           modelUsed: gemRes.modelUsed,
           groundingUrls: gemRes.groundingUrls,
           adminOfficialUrl: fetched.finalUrl,
+          adminPdfVerified: fetched.kind === "pdf",
           nowMs,
         }),
         keySlot: gemRes.keySlot,
@@ -3094,11 +3180,8 @@ export async function runAdminExamSuggest(
         )
       ).slice(0, 4);
 
-      const hasVerifiedSource =
-        safeGroundingUrls.length > 0 &&
-        (Boolean(safeOfficialWebsiteUrl && isAllowlistedOfficialUrl(safeOfficialWebsiteUrl)) ||
-          itemSources.some((u) => isAllowlistedOfficialUrl(u)));
-      const verificationStatus: "verified" | "unverified" = hasVerifiedSource ? "verified" : "unverified";
+      // Pack 18 R3: Suggestions carry no fetched official PDF bytes, so never claim verified_official.
+      const verificationStatus: VerificationStatus = "unverified";
 
       const shortMetaParts: string[] = [];
       if (item.isBundle) {
