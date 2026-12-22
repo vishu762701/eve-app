@@ -536,7 +536,7 @@ export async function upsertOfficialDocument(
            capture_method = CASE WHEN official_documents.verification_status = 'verified_official' THEN official_documents.capture_method ELSE excluded.capture_method END,
            verification_status = CASE WHEN official_documents.verification_status = 'verified_official' THEN 'verified_official' ELSE excluded.verification_status END,
            syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_documents.syllabus_page_range END,
-           file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
+           file_name = CASE WHEN official_documents.verification_status = 'verified_official' THEN official_documents.file_name WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
            file_size_bytes = CASE WHEN excluded.file_size_bytes > 0 THEN excluded.file_size_bytes ELSE official_documents.file_size_bytes END,
            vault_file_id = CASE WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
            vault_message_id = CASE WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,

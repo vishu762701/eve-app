@@ -253,7 +253,7 @@ test("syllabus-fetch dedupes via SHA-256 ('Already attached'), never mutates exa
   const jPrev = await rPrev.json();
   assert.equal(jPrev.data.alreadyAttached, true);
   assert.equal(jPrev.data.statusMessage, "Already attached");
-  assert.equal(jPrev.data.verificationStatus, "verified");
+  assert.equal(jPrev.data.verificationStatus, "verified_official");
   assert.equal(jPrev.data.syllabusHash, pdfHash);
   assert.equal(jPrev.data.units.length, 3);
   const beforeRow = sqlite.prepare("SELECT syllabus_outline FROM exams WHERE id = 'ex_dup'").get();

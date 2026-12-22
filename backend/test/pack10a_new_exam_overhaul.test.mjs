@@ -172,8 +172,8 @@ test("Pack 10A: exam-lookup on Free Tier key gets Verified Official via live fet
   });
   assert.equal(r1.status, 200);
   const j1 = await r1.json();
-  assert.equal(j1.data.verificationStatus, "verified");
-  assert.equal(j1.data.verifiedByLiveFetch, true);
+  assert.equal(j1.data.verificationStatus, "unverified");
+  assert.equal(j1.data.verifiedByLiveFetch, false);
   assert.equal(j1.data.questionCount, 108);
   assert.equal(j1.data.totalMarks, 360);
   assert.equal(j1.data.timeLimitMinutes, 360);

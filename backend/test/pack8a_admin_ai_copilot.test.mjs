@@ -261,7 +261,7 @@ test("Exam lookup search verifies grounding, preserves rational fractions, keeps
   assert.equal(json1.success, true);
   assert.equal(geminiCalls, 1);
   assert.equal(json1.data.cached, false);
-  assert.equal(json1.data.verificationStatus, "verified");
+  assert.equal(json1.data.verificationStatus, "unverified");
   assert.deepEqual(json1.data.sourceUrls, ["https://rpsc.rajasthan.gov.in/syllabus"]);
   assert.equal(json1.data.marksPerQuestion, "4/3");
   assert.equal(json1.data.negativeMarkFraction, "1/3");
@@ -278,7 +278,7 @@ test("Exam lookup search verifies grounding, preserves rational fractions, keeps
   const examCount = sqlite.prepare("SELECT COUNT(*) AS c FROM exams").get().c;
   assert.equal(examCount, 1);
 
-  // Second call: cache hit -> zero extra Gemini calls
+  // Second call: unverified search results are NOT cached (PACK-18 R3/R4) -> calls Gemini again
   const res2 = await req("/api/admin/ai/exam-lookup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -286,8 +286,8 @@ test("Exam lookup search verifies grounding, preserves rational fractions, keeps
   });
   assert.equal(res2.status, 200);
   const json2 = await res2.json();
-  assert.equal(json2.data.cached, true);
-  assert.equal(geminiCalls, 1);
+  assert.equal(json2.data.cached, false);
+  assert.equal(geminiCalls, 2);
 
   // Audit log entries created for both attempts
   const audits = sqlite
@@ -295,7 +295,7 @@ test("Exam lookup search verifies grounding, preserves rational fractions, keeps
     .all();
   assert.equal(audits.length, 2);
   assert.equal(JSON.parse(audits[0].metadata).cached, false);
-  assert.equal(JSON.parse(audits[1].metadata).cached, true);
+  assert.equal(JSON.parse(audits[1].metadata).cached, false);
 });
 
 test("Rate limit enforces exact 20/hr per admin (429 + Retry-After) and global daily cap", async () => {
@@ -345,7 +345,7 @@ test("Rate limit enforces exact 20/hr per admin (429 + Retry-After) and global d
   assert.equal(dj.code, "DAILY_QUOTA_EXCEEDED");
 });
 
-test("PDF validation enforces %PDF- magic bytes and 5 MB 413 cap; URL mode enforces 504 timeout and invalid AI schema returns 502", async () => {
+test("PDF validation enforces %PDF- magic bytes and 15 MB 413 cap; URL mode enforces 504 timeout and invalid AI schema returns 502", async () => {
   const { d1, sqlite } = isolatedD1();
   const now = 1_770_000_000_000;
   seedAdmins(sqlite, now);
@@ -361,7 +361,7 @@ test("PDF validation enforces %PDF- magic bytes and 5 MB 413 cap; URL mode enfor
   });
   assert.equal(rMagic.status, 400);
 
-  // 2. Oversized >5MB PDF -> 413
+  // 2. Oversized >15MB PDF -> 413
   const bigBuf = new Uint8Array(MAX_PDF_BYTES + 128);
   bigBuf.set(new TextEncoder().encode("%PDF-1.4\n"), 0);
   let bigBin = "";
@@ -375,7 +375,7 @@ test("PDF validation enforces %PDF- magic bytes and 5 MB 413 cap; URL mode enfor
   });
   assert.equal(r413.status, 413);
 
-  // 3. Valid PDF -> unverified (no live grounding) & scannedOrGarbled preserved
+  // 3. Valid PDF -> admin_uploaded (manual upload, not live official fetch) & scannedOrGarbled preserved
   const pdfOk = createHarness(
     d1,
     baseActor,
@@ -405,7 +405,7 @@ test("PDF validation enforces %PDF- magic bytes and 5 MB 413 cap; URL mode enfor
   });
   assert.equal(rPdf.status, 200);
   const pdfJson = await rPdf.json();
-  assert.equal(pdfJson.data.verificationStatus, "unverified");
+  assert.equal(pdfJson.data.verificationStatus, "admin_uploaded");
   assert.equal(pdfJson.data.scannedOrGarbled, true);
   assert.equal(pdfJson.data.marksPerQuestion, "5/2");
   assert.equal(pdfJson.data.officialYear, null);
@@ -549,12 +549,12 @@ test("Grounding unavailable on free Gemini key returns clean non-crash response;
   assert.equal(rTwo.status, 200);
   assert.equal(step, 3);
   const jTwo = await rTwo.json();
-  assert.equal(jTwo.data.verificationStatus, "verified");
+  assert.equal(jTwo.data.verificationStatus, "unverified");
   assert.equal(jTwo.data.negativeMarkFraction, "1/4");
   assert.deepEqual(jTwo.data.sourceUrls, ["https://dsssb.delhi.gov.in/notices/prt-syllabus.pdf"]);
 });
 
-test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never cached; bare homepage triggers 2nd deep-PDF search; syllabusOutline synthesized", async () => {
+test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never cached; no deep-PDF grounding crawl; syllabusOutline synthesized", async () => {
   resetGeminiFailoverStateForTests();
   const { d1, sqlite } = isolatedD1();
   const now = 1_770_500_000_000;
@@ -723,11 +723,10 @@ test("Pack 14 R5: unverified/bare-homepage cache entries are bypassed & never ca
   });
   assert.equal(rDeep.status, 200);
   const jDeep = await rDeep.json();
-  assert.equal(searchPrompts.length, 2);
-  assert.ok(searchPrompts[1].includes('"Rajasthan Police Constable" official syllabus pdf'));
-  assert.equal(jDeep.data.verificationStatus, "verified");
-  assert.equal(jDeep.data.verifiedByLiveFetch, true);
-  assert.equal(jDeep.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf");
+  assert.equal(searchPrompts.length, 1);
+  assert.equal(searchPrompts.some((p) => p.includes("filetype:pdf")), false);
+  assert.equal(jDeep.data.verificationStatus, "unverified");
+  assert.equal(jDeep.data.verifiedByLiveFetch, false);
   assert.ok(jDeep.data.syllabusOutline.length > 0);
 });
 
@@ -832,15 +831,12 @@ test("Pack 16 R2: Rajasthan Police Constable geo-blocked/403 portal keeps ground
   assert.equal(r1.status, 200);
   const j1 = await r1.json();
   assert.equal(j1.data.cached, false);
-  assert.equal(prompts.length, 2);
-  assert.ok(prompts[1].includes("site:police.rajasthan.gov.in filetype:pdf"));
-  assert.equal(j1.data.verificationStatus, "verified");
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts.some((p) => p.includes("filetype:pdf")), false);
+  assert.equal(j1.data.verificationStatus, "unverified");
   assert.equal(j1.data.verifiedByLiveFetch, false);
-  assert.equal(j1.data.workerFetchTimedOut, true);
-  assert.equal(j1.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus_2026.pdf");
-  assert.ok(j1.data.verificationWarning.includes("geo-block"));
 
-  // Case 2: Grounded bare homepage only (deep search finds no PDF) + 403 -> stays verified, workerFetchTimedOut=true, NOT cached
+  // Case 2: Grounded bare homepage only + 403 -> stays unverified, NOT cached
   resetGeminiFailoverStateForTests();
   const bareOnly = createHarness(
     d1,
@@ -884,8 +880,7 @@ test("Pack 16 R2: Rajasthan Police Constable geo-blocked/403 portal keeps ground
   });
   const jBare1 = await rBare1.json();
   assert.equal(rBare1.status, 200);
-  assert.equal(jBare1.data.verificationStatus, "verified");
-  assert.equal(jBare1.data.workerFetchTimedOut, true);
+  assert.equal(jBare1.data.verificationStatus, "unverified");
   assert.equal(isCacheableLookupResult(jBare1.data), false);
 
   const rBare2 = await bareOnly.req("/api/admin/ai/exam-lookup", {
@@ -937,11 +932,10 @@ test("Pack 16 R2: Rajasthan Police Constable geo-blocked/403 portal keeps ground
   const jUng = await rUng.json();
   assert.equal(rUng.status, 200);
   assert.equal(jUng.data.verificationStatus, "unverified");
-  assert.equal(jUng.data.workerFetchTimedOut, true);
   assert.equal(isCacheableLookupResult({ officialName: "Test", verificationStatus: "verified", officialSyllabusUrl: "https://evil.example.com/s.pdf", syllabusOutline: "Unit 1" }), false);
 });
 
-test("examLookup_deepGovInHtmlPathWithWorker403_returnsVerifiedAndTriggersDeepPdfSearch", async () => {
+test("examLookup_deepGovInHtmlPathWithWorker403_staysUnverifiedAndNoDeepPdfCrawl", async () => {
   resetGeminiFailoverStateForTests();
   const { d1, sqlite } = isolatedD1();
   const now = 1_771_100_000_000;
@@ -1001,10 +995,9 @@ test("examLookup_deepGovInHtmlPathWithWorker403_returnsVerifiedAndTriggersDeepPd
   });
   assert.equal(res.status, 200);
   const json = await res.json();
-  assert.equal(json.data.verificationStatus, "verified");
-  assert.equal(json.data.workerFetchTimedOut, true);
-  assert.ok(deepPrompts.some((p) => p.includes("site:police.rajasthan.gov.in filetype:pdf")));
-  assert.equal(json.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/raj/police/constable_syllabus_2026.pdf");
+  assert.equal(json.data.verificationStatus, "unverified");
+  assert.equal(json.data.verifiedByLiveFetch, false);
+  assert.equal(deepPrompts.some((p) => p.includes("filetype:pdf")), false);
 });
 
 test("syllabusDiscovery_govInHtmlAttrsIframeAndSubPage_extractsAndStagesPdf", async () => {

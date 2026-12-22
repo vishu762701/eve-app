@@ -9,6 +9,7 @@ import { purgeEdgeCache } from "../../util/edgeCache";
 import {
   CopilotDeps,
   CopilotError,
+  inspectOfficialPdfMetadata,
   MAX_PDF_BYTES,
   runAdminExamLookup,
   runAdminExamSuggest,
@@ -257,6 +258,60 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: result });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus topics apply");
+    }
+  });
+
+  // Pack 18 R4: POST /api/admin/ai/pdf-metadata (Inspect attached PDF bytes ONLY — zero memory fabrication)
+  router.post("/pdf-metadata", requirePermission("manage_exams"), async (c) => {
+    const contentType = String(c.req.header("content-type") || "").toLowerCase();
+    try {
+      if (contentType.includes("multipart/form-data")) {
+        const formData = await c.req.formData();
+        const file = formData.get("file");
+        if (!file || typeof file === "string" || typeof (file as { arrayBuffer?: unknown }).arrayBuffer !== "function") {
+          return adminError(c, 400, "INVALID_PDF", "Expected binary PDF file in 'file' form field.");
+        }
+        const pdfFile = file as unknown as File;
+        const bytes = new Uint8Array(await pdfFile.arrayBuffer());
+        const result = await inspectOfficialPdfMetadata(
+          c.env.DB,
+          c.env,
+          c.get("user"),
+          { bytes, fileName: String(formData.get("fileName") || pdfFile.name || "") },
+          deps
+        );
+        c.header("Cache-Control", "no-store");
+        return c.json({ success: true, data: result });
+      }
+      if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
+        const bytes = new Uint8Array(await c.req.arrayBuffer());
+        const result = await inspectOfficialPdfMetadata(
+          c.env.DB,
+          c.env,
+          c.get("user"),
+          { bytes, fileName: String(c.req.header("x-file-name") || "") },
+          deps
+        );
+        c.header("Cache-Control", "no-store");
+        return c.json({ success: true, data: result });
+      }
+      const parsed = await readBoundedJsonBody(c);
+      if (!parsed.ok) return parsed.response;
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const result = await inspectOfficialPdfMetadata(
+        c.env.DB,
+        c.env,
+        c.get("user"),
+        {
+          pdfBase64: typeof body.pdfBase64 === "string" ? body.pdfBase64 : undefined,
+          fileName: typeof body.fileName === "string" ? body.fileName : undefined,
+        },
+        deps
+      );
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: result });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "PDF metadata extraction");
     }
   });
 

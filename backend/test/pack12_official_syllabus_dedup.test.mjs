@@ -258,25 +258,29 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
     }), env, {});
     assert.equal(rLookup.status, 200);
     const jLookup = await rLookup.json();
-    assert.equal(jLookup.data.verificationStatus, "verified");
-    assert.equal(jLookup.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus.pdf");
+    assert.equal(jLookup.data.verificationStatus, "unverified");
+    assert.equal(jLookup.data.verifiedByLiveFetch, false);
 
-    // Stage with homepage + 2nd candidate PDF -> stages 2nd candidate PDF
+    // Stage with explicit homepage + 2nd candidate PDF -> stages 2nd candidate PDF
     const rStage = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         officialWebsiteUrl: "https://police.rajasthan.gov.in/",
-        sourceUrls: jLookup.data.sourceUrls,
+        sourceUrls: [
+          "https://police.rajasthan.gov.in/",
+          "https://police.rajasthan.gov.in/uploads/constable_syllabus.pdf",
+        ],
         examName: "Rajasthan Police Constable",
       }),
     }), env, {});
     assert.equal(rStage.status, 200);
     const jStage = await rStage.json();
     assert.equal(jStage.data.staged, true);
+    assert.equal(jStage.data.verificationStatus, "verified_official");
     assert.equal(jStage.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus.pdf");
 
-    // syllabus-fetch when official URL times out -> still populates syllabusOutline & units
+    // syllabus-fetch when official URL times out -> returns honest empty outline & timeout failureReason (zero AI-memory fabrication)
     const rFetchTimeout = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-fetch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -288,8 +292,10 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
     }), env, {});
     assert.equal(rFetchTimeout.status, 200);
     const jFetchTimeout = await rFetchTimeout.json();
-    assert.ok(jFetchTimeout.data.syllabusOutline.length > 0);
-    assert.ok(jFetchTimeout.data.units.length >= 2);
+    assert.equal(jFetchTimeout.data.syllabusOutline, "");
+    assert.deepEqual(jFetchTimeout.data.units, []);
+    assert.equal(jFetchTimeout.data.verificationStatus, "unverified");
+    assert.equal(jFetchTimeout.data.failureReason, "timeout");
   } finally {
     globalThis.fetch = origFetch;
   }
