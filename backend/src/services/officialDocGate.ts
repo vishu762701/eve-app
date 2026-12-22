@@ -51,6 +51,7 @@ export interface OfficialDocClassification {
   has_third_party_branding?: boolean;
   page1_heading: string;
   board: string;
+  department?: string;
   post: string;
   level: string;
   subject: string;
@@ -65,6 +66,7 @@ export interface OfficialDocClassification {
 export interface OfficialDocTargetExam {
   examName: string;
   boardName?: string;
+  department?: string;
   subject?: string;
   level?: string;
   post?: string;
@@ -85,6 +87,7 @@ export interface OfficialDocGateResult {
   has_third_party_branding?: boolean;
   page1_heading?: string;
   board?: string;
+  department?: string;
   post?: string;
   level?: string;
   subject?: string;
@@ -133,6 +136,7 @@ export const officialDocClassificationSchema = z.object({
   has_third_party_branding: z.boolean().optional(),
   page1_heading: z.string().trim().max(400).default(""),
   board: z.string().trim().max(200).default(""),
+  department: z.string().trim().max(160).optional().default(""),
   post: z.string().trim().max(240).default(""),
   level: z.string().trim().max(100).default(""),
   subject: z.string().trim().max(160).default(""),
@@ -155,6 +159,7 @@ export const BLIND_OFFICIAL_DOC_CLASSIFIER_PROMPT = [
   '  "has_third_party_branding": boolean,',
   '  "page1_heading": string,',
   '  "board": string,',
+  '  "department": string,',
   '  "post": string,',
   '  "level": string,',
   '  "subject": string,',
@@ -172,6 +177,7 @@ export const BLIND_OFFICIAL_DOC_CLASSIFIER_PROMPT = [
   "- Set is_original_govt_document=true ONLY if the PDF looks like an authentic original government document (official department/commission letterhead, gazette, memo/advt number, official seal/signature, or direct scan of an official notice). Set false for retyped/blog/coaching summaries.",
   "- Set has_third_party_branding=true if the PDF contains ANY coaching/third-party watermarks, logos, headers, footers, promotional links, or brand names (e.g., Adda247, Testbook, Unacademy, BYJU'S, Oliveboard, Utkarsh, Gradeup, SarkariResult retyped watermarks, Telegram channel promos). Set false ONLY when completely free of third-party/coaching branding.",
   "- For syllabus or notification_with_syllabus, provide exact 1-indexed inclusive syllabus_pages [start, end] and 3 to 6 verbatim topic_samples copied from those syllabus pages.",
+  "- Set department when explicitly stated (e.g., 'College Education', 'Sanskrit Education', 'Secondary Education').",
   "- Return empty string '' for fields not stated in the PDF (do NOT guess or invent values).",
   "- Return null for cycle_year if not clearly stated.",
   "- If Hindi text uses legacy non-Unicode fonts (e.g., KrutiDev/DevLys), visually read the rendered PDF pages.",
@@ -208,7 +214,7 @@ const BOARD_ALIAS_MAP: ReadonlyArray<[string, RegExp]> = [
   ["mppsc", /\b(mppsc|madhya pradesh public service commission)\b/i],
   ["bpsc", /\b(bpsc|bihar public service commission)\b/i],
   ["hssc", /\b(hssc|haryana staff selection commission)\b/i],
-  ["reet", /\b(bser|rbse|board of secondary education rajasthan)\b/i],
+  ["reet", /\b(bser|rbse|reet|rtet|board of secondary education rajasthan)\b|माध्यमिक शिक्षा बोर्ड/i],
   ["raj_police", /\b(rajasthan police|raj police)\b/i],
 ];
 
@@ -256,12 +262,19 @@ const GENERIC_SUBJECT_VALUES = new Set([
   "common",
   "combined",
   "general studies",
+  "general studies of rajasthan",
   "general knowledge",
+  "general knowledge of rajasthan",
+  "rajasthan gk",
+  "rajasthan general knowledge",
+  "rajasthan general studies",
   "general awareness",
   "gk",
   "gs",
   "paper i",
   "paper 1",
+  "paper iii",
+  "paper 3",
   "common paper",
   "general paper",
   "not specified",
@@ -276,14 +289,14 @@ const DISTINCT_POST_TOKENS: ReadonlyArray<[string, RegExp]> = [
   ["cpo", /\b(cpo|central police organi[sz]ation)\b/i],
   ["je", /\b(je|junior engineer)\b/i],
   ["ae", /\b(ae|assistant engineer)\b/i],
-  ["assistant_professor", /\b(assistant professor|asst\.?\s*prof)\b/i],
-  ["school_lecturer", /\b(school lecturer|1st grade|first grade|pgt)\b/i],
-  ["senior_teacher", /\b(senior teacher|2nd grade|second grade|tgt)\b/i],
+  ["assistant_professor", /\b(assistant professor|asst\.?\s*prof)\b|सहायक[\s_-]*आचार्य/i],
+  ["school_lecturer", /\b(school lecturer|1st grade|first grade|pgt)\b|स्कूल[\s_-]*व्याख्याता|प्राध्यापक/i],
+  ["senior_teacher", /\b(senior teacher|2nd grade|second grade|tgt)\b|वरिष्ठ[\s_-]*अध्यापक/i],
   ["primary_teacher", /\b(primary teacher|prt|3rd grade|third grade)\b/i],
-  ["constable", /\b(constable|कांस्टेबल)\b/i],
-  ["sub_inspector", /\b(sub[\s_-]*inspector|si\b|उप[\s_-]*निरीक्षक)/i],
-  ["patwari", /\b(patwari|पटवारी)\b/i],
-  ["vdo", /\b(vdo|gram vikas adhikari|village development officer)\b/i],
+  ["constable", /\b(constable)\b|कांस्टेबल/i],
+  ["sub_inspector", /\b(sub[\s_-]*inspector|si\b)|उप[\s_-]*निरीक्षक/i],
+  ["patwari", /\b(patwari)\b|पटवारी/i],
+  ["vdo", /\b(vdo|gram vikas adhikari|village development officer)\b|ग्राम[\s_-]*विकास[\s_-]*अधिकारी/i],
   ["ldc", /\b(ldc|lower division clerk|junior assistant)\b/i],
   ["po", /\b(po\b|probationary officer)\b/i],
   ["clerk", /\b(clerk|clerical|junior associate)\b/i],
@@ -297,11 +310,18 @@ const DISTINCT_POST_TOKENS: ReadonlyArray<[string, RegExp]> = [
   ["gate", /\b(gate)\b/i],
   ["ctet", /\b(ctet)\b/i],
   ["reet", /\b(reet|rtet)\b/i],
-  ["cet", /\b(cet|common eligibility test)\b/i],
+  ["cet", /\b(cet|common eligibility test)\b|समान[\s_-]*पात्रता[\s_-]*परीक्षा/i],
   ["ntpc", /\b(ntpc|non[\s_-]*technical popular categories)\b/i],
   ["group_d", /\b(group[\s_-]*d)\b/i],
   ["alp", /\b(alp|assistant loco pilot)\b/i],
   ["nursing_officer", /\b(nursing officer|staff nurse|cho\b)\b/i],
+];
+
+const DEPARTMENT_PATTERNS: ReadonlyArray<[string, RegExp]> = [
+  ["sanskrit_education", /\b(sanskrit[\s_-]*education|sanskrit[\s_-]*dept|sanskrit[\s_-]*vibhag)\b|संस्कृत[\s_-]*शिक्षा/i],
+  ["college_education", /\b(college[\s_-]*education|higher[\s_-]*education)\b|कॉलेज[\s_-]*शिक्षा/i],
+  ["secondary_education", /\b(secondary[\s_-]*education|school[\s_-]*education)\b|माध्यमिक[\s_-]*शिक्षा/i],
+  ["elementary_education", /\b(elementary[\s_-]*education|primary[\s_-]*education)\b|प्रारंभिक[\s_-]*शिक्षा/i],
 ];
 
 function normalizePlain(raw: string | undefined | null): string {
@@ -313,7 +333,7 @@ function normalizePlain(raw: string | undefined | null): string {
     .trim();
 }
 
-function canonicalBoard(raw: string | undefined | null): string {
+export function canonicalBoard(raw: string | undefined | null): string {
   const s = String(raw || "").trim();
   if (!s) return "";
   for (const [id, re] of BOARD_ALIAS_MAP) {
@@ -322,7 +342,7 @@ function canonicalBoard(raw: string | undefined | null): string {
   return "";
 }
 
-function canonicalSubject(raw: string | undefined | null): string {
+export function canonicalSubject(raw: string | undefined | null): string {
   const s = String(raw || "").trim();
   if (!s) return "";
   const norm = normalizePlain(s);
@@ -333,7 +353,7 @@ function canonicalSubject(raw: string | undefined | null): string {
   return norm;
 }
 
-function detectKnownSubjects(raw: string | undefined | null): string[] {
+export function detectKnownSubjects(raw: string | undefined | null): string[] {
   const s = String(raw || "").trim();
   if (!s) return [];
   const found: string[] = [];
@@ -343,7 +363,7 @@ function detectKnownSubjects(raw: string | undefined | null): string[] {
   return found;
 }
 
-function detectPosts(raw: string | undefined | null): string[] {
+export function detectPosts(raw: string | undefined | null): string[] {
   const s = String(raw || "").trim();
   if (!s) return [];
   const found: string[] = [];
@@ -353,6 +373,15 @@ function detectPosts(raw: string | undefined | null): string[] {
   return found;
 }
 
+export function extractDepartmentToken(raw: string | undefined | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  for (const [id, re] of DEPARTMENT_PATTERNS) {
+    if (re.test(s)) return id;
+  }
+  return "";
+}
+
 function romanToNumber(raw: string): number | null {
   const clean = raw.toLowerCase().trim();
   if (/^\d+$/.test(clean)) return Number.parseInt(clean, 10);
@@ -360,7 +389,7 @@ function romanToNumber(raw: string): number | null {
   return map[clean] ?? null;
 }
 
-function extractLevelNumber(raw: string | undefined | null): number | null {
+export function extractLevelNumber(raw: string | undefined | null): number | null {
   const s = String(raw || "").trim();
   if (!s) return null;
   const m = s.match(/\b(?:level|lvl|tier|stage)[\s._-]*(iv|iii|ii|i|v|[1-5])\b/i);
@@ -370,7 +399,24 @@ function extractLevelNumber(raw: string | undefined | null): number | null {
   return null;
 }
 
-function extractPaperToken(raw: string | undefined | null): string {
+export function extractQualificationLevel(raw: string | undefined | null): string {
+  const num = extractLevelNumber(raw);
+  if (num !== null) return `level_${num}`;
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/\b(senior[\s_-]*secondary|sr\.?\s*sec\.?|12th|10\s*\+\s*2|higher[\s_-]*secondary|intermediate)\b|सीनियर[\s_-]*सेकेंडरी|12वीं/i.test(s)) {
+    return "senior_secondary";
+  }
+  if (/\b(graduat(?:e|ion)|degree[\s_-]*level)\b|स्नातक/i.test(s)) {
+    return "graduation";
+  }
+  if (/\b(10th|matric(?:ulation)?)\b|दसवीं/i.test(s)) {
+    return "secondary";
+  }
+  return "";
+}
+
+export function extractPaperToken(raw: string | undefined | null): string {
   const s = String(raw || "").trim();
   if (!s) return "";
   const m = s.match(/\bpaper[\s._-]*(iv|iii|ii|i|v|[1-5]|[a-e])\b/i);
@@ -410,6 +456,7 @@ function rejectResult(
           has_third_party_branding: classification.has_third_party_branding,
           page1_heading: classification.page1_heading,
           board: classification.board,
+          department: classification.department,
           post: classification.post,
           level: classification.level,
           subject: classification.subject,
@@ -522,11 +569,16 @@ export function evaluateOfficialDocGate(
   const targetBoardRaw = String(targetExam?.boardName || "").trim();
   const targetBoardText = `${targetBoardRaw} ${targetName}`;
   const docBoardText = `${c.board} ${c.page1_heading}`;
+  const targetPosts = detectPosts(`${targetExam?.post || ""} ${targetName}`);
+  const docPosts = detectPosts(`${c.post} ${c.page1_heading}`);
 
-  // 4. Board mismatch check
+  // 4. Board mismatch check (allowing NTA <-> NMC joint authority specifically for NEET)
   const targetBoard = canonicalBoard(targetBoardRaw) || canonicalBoard(targetBoardText);
   const docBoard = canonicalBoard(c.board) || canonicalBoard(docBoardText);
-  if (targetBoard && docBoard && targetBoard !== docBoard) {
+  const isNeetNtaNmcPair =
+    ((targetBoard === "nta" && docBoard === "nmc") || (targetBoard === "nmc" && docBoard === "nta")) &&
+    (targetPosts.includes("neet") || docPosts.includes("neet"));
+  if (targetBoard && docBoard && targetBoard !== docBoard && !isNeetNtaNmcPair) {
     return rejectResult(
       `Board mismatch: PDF belongs to ${c.board || docBoard.toUpperCase()}, not ${targetBoardRaw || targetBoard.toUpperCase()}.`,
       sourceUrl,
@@ -535,15 +587,27 @@ export function evaluateOfficialDocGate(
     );
   }
 
-  // 5. Level / Tier mismatch check
-  const targetLevel = extractLevelNumber(targetExam?.level) ?? extractLevelNumber(targetName);
-  const docLevel = extractLevelNumber(c.level) ?? extractLevelNumber(`${c.post} ${c.page1_heading}`);
-  if (targetLevel !== null && docLevel !== null && targetLevel !== docLevel) {
+  // 5. Level / Tier / Qualification mismatch check (Level 1 vs 2, Graduation vs 12th/Senior Secondary)
+  const targetLevel = extractQualificationLevel(targetExam?.level) || extractQualificationLevel(targetName);
+  const docLevel = extractQualificationLevel(c.level) || extractQualificationLevel(`${c.post} ${c.page1_heading}`);
+  if (targetLevel && docLevel && targetLevel !== docLevel) {
     return rejectResult(
-      `Level mismatch: PDF is for Level ${docLevel}, not Level ${targetLevel}.`,
+      `Level mismatch: PDF is for ${humanizeToken(docLevel)}, not ${humanizeToken(targetLevel)}.`,
       sourceUrl,
       c,
       { ...metaExtra, errorCode: "LEVEL_MISMATCH" }
+    );
+  }
+
+  // 5b. Department mismatch check (e.g., College Education Paper-III vs Sanskrit Education Paper-III)
+  const targetDept = extractDepartmentToken(targetExam?.department) || extractDepartmentToken(targetName);
+  const docDept = extractDepartmentToken(c.department) || extractDepartmentToken(`${c.post} ${c.page1_heading}`);
+  if (targetDept && docDept && targetDept !== docDept) {
+    return rejectResult(
+      `Department mismatch: PDF is for ${c.department || humanizeToken(docDept)}, not ${targetExam?.department || humanizeToken(targetDept)}.`,
+      sourceUrl,
+      c,
+      { ...metaExtra, errorCode: "DEPARTMENT_MISMATCH" }
     );
   }
 
@@ -560,8 +624,6 @@ export function evaluateOfficialDocGate(
   }
 
   // 7. Post mismatch check (e.g., CGL notice for GD exam, SI for Constable)
-  const targetPosts = detectPosts(`${targetExam?.post || ""} ${targetName}`);
-  const docPosts = detectPosts(`${c.post} ${c.page1_heading}`);
   if (targetPosts.length > 0 && docPosts.length > 0) {
     const overlap = targetPosts.some((p) => docPosts.includes(p));
     if (!overlap) {
@@ -597,6 +659,7 @@ export function evaluateOfficialDocGate(
         has_third_party_branding: c.has_third_party_branding,
         page1_heading: c.page1_heading,
         board: c.board,
+        department: c.department,
         post: c.post,
         level: c.level,
         subject: c.subject,
@@ -639,6 +702,7 @@ export function evaluateOfficialDocGate(
     has_third_party_branding: c.has_third_party_branding,
     page1_heading: c.page1_heading,
     board: c.board,
+    department: c.department,
     post: c.post,
     level: c.level,
     subject: c.subject,
