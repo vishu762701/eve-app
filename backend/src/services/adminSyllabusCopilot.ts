@@ -54,6 +54,8 @@ import {
   runOfficialDocGate,
 } from "./officialDocGate";
 
+import { discoverSyllabusFromTrustedMirror } from "./officialMirrorDiscovery";
+
 export const SYLLABUS_PROMPT_VERSION = "pack20a-v1";
 const MIN_WEIGHT_SUM = 70;
 const MAX_WEIGHT_SUM = 130;
@@ -2466,12 +2468,16 @@ export interface StageSyllabusResult {
   boardName?: string;
   officialYear?: number | null;
   sourceUrl?: string;
+  mirrorSourceUrl?: string;
+  sourceMirrorHost?: string;
   failureReason?: string;
   reason?: string;
   gateDecision?: OfficialDocGateDecision;
   gateResult?: OfficialDocGateResult;
   doc_type?: string;
+  docType?: string;
   page1_heading?: string;
+  page1Heading?: string;
   subject?: string;
   syllabus_pages?: [number, number];
   topic_samples?: Array<{ page: number; text: string }>;
@@ -2596,44 +2602,64 @@ export async function stageOfficialSyllabusPdf(
     opts?: {
       captureMethod?: OfficialCaptureMethod;
       verificationStatus?: OfficialDocVerificationStatus;
+      fileNameOverride?: string;
+      sourceIsMirror?: boolean;
+      sourceMirrorHost?: string;
+      mirrorSourceUrl?: string;
+      preVerifiedGateResult?: OfficialDocGateResult;
     }
   ): Promise<StageSyllabusResult> => {
+    const isMirrorSourced = Boolean(opts?.sourceIsMirror || opts?.mirrorSourceUrl);
+    const sourceMirrorHost = String(opts?.sourceMirrorHost || "").trim().toLowerCase();
+    const mirrorSourceUrl = String(opts?.mirrorSourceUrl || "").trim();
+
     const { vaultPath, displayFileName } = buildExamSyllabusVaultPath(
       examLabel || fileNameFromUrl(resolvedOfficialUrl),
       sha256
     );
     const originalUrlName = resolvedOfficialUrl ? fileNameFromUrl(resolvedOfficialUrl) : "";
     const resolvedName =
-      parsed.data.fileName
-        ? safeSyllabusFileName(parsed.data.fileName)
-        : (originalUrlName && originalUrlName !== "official-syllabus.pdf" ? originalUrlName : displayFileName);
+      opts?.fileNameOverride
+        ? safeSyllabusFileName(opts.fileNameOverride)
+        : parsed.data.fileName
+          ? safeSyllabusFileName(parsed.data.fileName)
+          : (originalUrlName && originalUrlName !== "official-syllabus.pdf" ? originalUrlName : displayFileName);
 
     // 0. Run BLIND official syllabus gate BEFORE storing or staging!
-    const gateRes = await runOfficialDocGate({
-      env,
-      pdfBytes,
-      targetExam: {
-        examName: parsed.data.examName || "",
-        boardName: parsed.data.boardName || "",
-        officialYear: parsed.data.officialYear ?? null,
-      },
-      sourceUrl: resolvedOfficialUrl,
-      fileName: resolvedName,
-      fetchImpl,
-      nowMs,
-      classifier: deps?.classifyOfficialPdf,
-    });
+    const gateRes =
+      opts?.preVerifiedGateResult && opts.preVerifiedGateResult.decision === "NEEDS_CONFIRM"
+        ? opts.preVerifiedGateResult
+        : await runOfficialDocGate({
+            env,
+            pdfBytes,
+            targetExam: {
+              examName: parsed.data.examName || "",
+              boardName: parsed.data.boardName || "",
+              officialYear: parsed.data.officialYear ?? null,
+            },
+            sourceUrl: resolvedOfficialUrl,
+            sourceIsMirror: isMirrorSourced,
+            sourceMirrorHost,
+            fileName: resolvedName,
+            fetchImpl,
+            nowMs,
+            classifier: deps?.classifyOfficialPdf,
+          });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
       return {
         staged: false,
         sourceUrl: resolvedOfficialUrl,
         officialSyllabusUrl: resolvedOfficialUrl,
+        ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
+        ...(sourceMirrorHost ? { sourceMirrorHost } : {}),
         failureReason: gateRes.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
         reason: gateRes.reason,
         gateDecision: gateRes.decision,
         gateResult: gateRes,
         doc_type: gateRes.doc_type,
+        docType: gateRes.doc_type,
         page1_heading: gateRes.page1_heading,
+        page1Heading: gateRes.page1_heading,
         subject: gateRes.subject,
         syllabus_pages: gateRes.syllabus_pages,
         topic_samples: gateRes.topic_samples,
@@ -2642,9 +2668,15 @@ export async function stageOfficialSyllabusPdf(
 
     const derivedPageRange =
       parsed.data.syllabusPageRange || formatSyllabusPageRange(gateRes.syllabus_pages);
+    const verifyPayload = {
+      ...(gateRes.classification || gateRes),
+      ...(isMirrorSourced ? { sourceIsMirror: true } : {}),
+      ...(sourceMirrorHost ? { sourceMirrorHost } : {}),
+      ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
+    };
     const gateMeta = {
       docType: gateRes.doc_type || "syllabus",
-      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifyJson: JSON.stringify(verifyPayload),
       verifierVersion: gateRes.verifierVersion,
       approvedAt: nowMs,
       revokedAt: null as null,
@@ -2652,14 +2684,21 @@ export async function stageOfficialSyllabusPdf(
     };
 
     const captureMethod: OfficialCaptureMethod = opts?.captureMethod || "worker_fetch";
-    // Pack 18.1 R2 + Pack 20A R1: verified_official requires server-executed worker_fetch
+    // Pack 18.1 R2 + Pack 20A/20B: verified_official requires direct server-executed worker_fetch
     // from an allowlisted official host that PASSED the BLIND content gate.
+    // Mirror-sourced PDFs MUST remain admin_uploaded (never spoof direct-board verified_official).
     const verificationStatus: OfficialDocVerificationStatus =
+      !isMirrorSourced &&
       opts?.verificationStatus === "verified_official" &&
       captureMethod === "worker_fetch" &&
       Boolean(resolvedOfficialUrl && isAllowlistedOfficialUrl(resolvedOfficialUrl))
         ? "verified_official"
         : "admin_uploaded";
+
+    const mirrorFields = {
+      ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
+      ...(sourceMirrorHost ? { sourceMirrorHost } : {}),
+    };
 
     // 1. Reuse existing exam vault ref if examId already holds same PDF hash
     if (env.DB && parsed.data.examId) {
@@ -2692,11 +2731,12 @@ export async function stageOfficialSyllabusPdf(
             syllabusFileName: doc?.fileName || existingExam?.syllabus_file_name || resolvedName,
             officialSyllabusUrl: doc?.sourceUrl || resolvedOfficialUrl,
             sourceUrl: doc?.sourceUrl || resolvedOfficialUrl,
+            ...mirrorFields,
             sizeBytes: pdfBytes.byteLength,
             sha256,
             deduplicated: true,
-            reusedFromVault: true,
-            verificationStatus: doc?.verificationStatus || verificationStatus,
+            reusedFromVault: isMirrorSourced ? false : true,
+            verificationStatus: isMirrorSourced ? "admin_uploaded" : (doc?.verificationStatus || verificationStatus),
             captureMethod: doc?.captureMethod || captureMethod,
             syllabusPageRange: doc?.syllabusPageRange || derivedPageRange,
             boardName: doc?.boardName || parsed.data.boardName || gateRes.board,
@@ -2704,7 +2744,9 @@ export async function stageOfficialSyllabusPdf(
             gateDecision: gateRes.decision,
             gateResult: gateRes,
             doc_type: gateRes.doc_type,
+            docType: gateRes.doc_type,
             page1_heading: gateRes.page1_heading,
+            page1Heading: gateRes.page1_heading,
             subject: gateRes.subject,
             syllabus_pages: gateRes.syllabus_pages,
             topic_samples: gateRes.topic_samples,
@@ -2743,11 +2785,12 @@ export async function stageOfficialSyllabusPdf(
       syllabusFileName: finalName,
       officialSyllabusUrl: doc?.sourceUrl || resolvedOfficialUrl,
       sourceUrl: doc?.sourceUrl || resolvedOfficialUrl,
+      ...mirrorFields,
       sizeBytes: pdfBytes.byteLength,
       sha256,
       deduplicated: vaultRes.deduplicated,
-      reusedFromVault: vaultRes.deduplicated,
-      verificationStatus: doc?.verificationStatus || verificationStatus,
+      reusedFromVault: isMirrorSourced ? false : vaultRes.deduplicated,
+      verificationStatus: isMirrorSourced ? "admin_uploaded" : (doc?.verificationStatus || verificationStatus),
       captureMethod: doc?.captureMethod || captureMethod,
       syllabusPageRange: doc?.syllabusPageRange || derivedPageRange,
       boardName: doc?.boardName || parsed.data.boardName || gateRes.board,
@@ -2755,7 +2798,9 @@ export async function stageOfficialSyllabusPdf(
       gateDecision: gateRes.decision,
       gateResult: gateRes,
       doc_type: gateRes.doc_type,
+      docType: gateRes.doc_type,
       page1_heading: gateRes.page1_heading,
+      page1Heading: gateRes.page1_heading,
       subject: gateRes.subject,
       syllabus_pages: gateRes.syllabus_pages,
       topic_samples: gateRes.topic_samples,
@@ -2838,12 +2883,65 @@ export async function stageOfficialSyllabusPdf(
     ...rawCandidates.filter((u) => !isPrioritizedOfficialSyllabusUrl(u) && !u.toLowerCase().includes(".pdf")),
   ].slice(0, 10);
 
+  const tryTier3MirrorFallback = async (
+    fallbackFailureReason: FetchFailureReason | undefined,
+    fallbackReason: string
+  ): Promise<StageSyllabusResult> => {
+    if (parsed.data.examName && parsed.data.examName.trim().length > 0) {
+      const mirrorRes = await discoverSyllabusFromTrustedMirror({
+        env,
+        examName: parsed.data.examName,
+        boardName: parsed.data.boardName,
+        officialYear: parsed.data.officialYear ?? null,
+        fetchImpl,
+        nowMs,
+        classifier: deps?.classifyOfficialPdf,
+      });
+      if (mirrorRes.found && mirrorRes.pdfBytes && mirrorRes.sha256 && mirrorRes.gateResult) {
+        try {
+          return await finalizeStagedPdf(
+            mirrorRes.pdfBytes,
+            mirrorRes.sha256,
+            mirrorRes.sourceUrl || "",
+            {
+              captureMethod: "worker_fetch",
+              verificationStatus: "admin_uploaded",
+              fileNameOverride: mirrorRes.fileName,
+              sourceIsMirror: true,
+              sourceMirrorHost: mirrorRes.sourceMirrorHost || "doc.sarkariresults.org.in",
+              mirrorSourceUrl: mirrorRes.mirrorSourceUrl || "",
+              preVerifiedGateResult: mirrorRes.gateResult,
+            }
+          );
+        } catch {
+          return { staged: false, reason: "Failed to store mirror-discovered PDF in Media Vault." };
+        }
+      }
+      if (!fallbackReason && mirrorRes.lastRejectReason) {
+        return {
+          staged: false,
+          failureReason: "doc_gate_rejected",
+          reason: mirrorRes.lastRejectReason,
+        };
+      }
+    }
+    return {
+      staged: false,
+      failureReason: fallbackFailureReason || "network_error",
+      reason: fallbackReason || "No valid official syllabus PDF could be reached.",
+    };
+  };
+
   if (candidates.length === 0) {
-    return { staged: false, reason: "No allowlisted official URL available for automatic PDF staging." };
+    return await tryTier3MirrorFallback(
+      undefined,
+      "No allowlisted official URL available for automatic PDF staging."
+    );
   }
 
   let bestReason = "";
   let bestFailureReason: FetchFailureReason | undefined;
+  let lastRejectedGateRes: StageSyllabusResult | null = null;
   const recordStageFailure = (nextReason: FetchFailureReason, message: string) => {
     const prev = bestFailureReason;
     const winner = pickMoreSpecificFailureReason(prev, nextReason);
@@ -2925,20 +3023,32 @@ export async function stageOfficialSyllabusPdf(
     }
 
     try {
-      return await finalizeStagedPdf(pdfBytes, validatedPdf.sha256, fetched.finalUrl, {
+      const stagedRes = await finalizeStagedPdf(pdfBytes, validatedPdf.sha256, fetched.finalUrl, {
         captureMethod: "worker_fetch",
         verificationStatus: "verified_official",
       });
+      if (stagedRes.staged) {
+        return stagedRes;
+      }
+      lastRejectedGateRes = stagedRes;
+      recordStageFailure(
+        "doc_gate_rejected",
+        stagedRes.reason || "Official PDF failed syllabus verification gate."
+      );
+      continue;
     } catch {
       return { staged: false, reason: "Failed to store staged PDF in Media Vault." };
     }
   }
 
-  return {
-    staged: false,
-    failureReason: bestFailureReason || "network_error",
-    reason: bestReason || "No valid official syllabus PDF could be reached.",
-  };
+  const mirrorOutcome = await tryTier3MirrorFallback(bestFailureReason, bestReason);
+  if (mirrorOutcome.staged) {
+    return mirrorOutcome;
+  }
+  if (lastRejectedGateRes && bestFailureReason === "doc_gate_rejected") {
+    return lastRejectedGateRes;
+  }
+  return mirrorOutcome;
 }
 
 /**
