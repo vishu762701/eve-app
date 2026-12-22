@@ -25266,7 +25266,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 Telegram-native BottomSheet hosting in-app WebView PDF auto-catcher with strict SSL cancel",
-      "eve_sha256": "1824be1029f3883f2369756704f109ee712abd574ea014503f0b79d729029277"
+      "eve_sha256": "d665dfb3ea7e1efbf99a2659fda775da69e457aa4bc1edcd44b4e8fc3d3d1a00"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveTelegramAvatarPicker.java",

@@ -608,7 +608,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
     }
 
     @Override
-    protected void onDetachedFromWindow() {
+    public void onDetachedFromWindow() {
         sheetDismissed = true;
         destroyWebViewSafely();
         super.onDetachedFromWindow();
