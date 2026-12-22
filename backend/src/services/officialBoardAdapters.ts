@@ -64,6 +64,7 @@ export interface OfficialBoardAdapter {
 export interface BoardPdfLinkCandidate {
   url: string;
   fileName: string;
+  anchorText?: string;
   contextText: string;
   cycleYear: number;
   isRevised: boolean;
@@ -683,6 +684,7 @@ export function extractBoardCandidateLinksFromHtml(
       pdfByUrl.set(urlStr, {
         url: urlStr,
         fileName,
+        anchorText,
         contextText,
         cycleYear,
         isRevised,
@@ -797,7 +799,7 @@ export async function listBoardListingPdfs(params: {
           seen.set(cand.url, {
             url: cand.url,
             fileName: cand.fileName,
-            title: cand.contextText || cand.fileName,
+            title: cand.anchorText || cand.contextText || cand.fileName,
             cycleYear: cand.cycleYear,
             listingUrl: doc.finalUrl,
           });

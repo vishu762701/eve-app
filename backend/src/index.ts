@@ -379,12 +379,14 @@ export default {
   fetch: app.fetch,
   scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     const now = event?.scheduledTime || Date.now();
-    ctx.waitUntil(runPremiumExpiryReminders(env, now));
-    ctx.waitUntil(drainNotificationOutbox(env, { now }));
     ctx.waitUntil(
-      runDailySyllabusFreshnessCheck(env, now).catch((err) => {
-        console.warn("Daily syllabus freshness monitor failed", { name: err?.name || "error" });
-      })
+      Promise.allSettled([
+        runPremiumExpiryReminders(env, now),
+        runDailySyllabusFreshnessCheck(env, now).catch((err) => {
+          console.warn("Daily syllabus freshness monitor failed", { name: err?.name || "error" });
+        }),
+      ])
     );
+    ctx.waitUntil(drainNotificationOutbox(env, { now }));
   },
 };
