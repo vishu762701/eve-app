@@ -1,7 +1,12 @@
 package org.telegram.ui.eve.admin;
 
+import android.app.Application;
+
 import org.json.JSONObject;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 import org.telegram.ui.eve.exams.EvePdfHelper;
 
 import static org.junit.Assert.assertEquals;
@@ -15,6 +20,8 @@ import static org.junit.Assert.assertTrue;
  * honest Pack 18.1 verification badge mapping, actionable failureReason hints,
  * %PDF- / 15 MB binary upload validation, and Pack 18.1 JSON model parsing.
  */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35, manifest = Config.NONE, application = Application.class)
 public class EvePack19OfficialCaptureTest {
 
     @Test
