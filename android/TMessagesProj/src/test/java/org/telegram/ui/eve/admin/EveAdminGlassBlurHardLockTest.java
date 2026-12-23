@@ -34,6 +34,8 @@ import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -41,6 +43,7 @@ import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.eve.auth.EveAuthManager;
+import org.telegram.ui.eve.auth.EveTelegramSessionManager;
 import org.telegram.ui.eve.auth.EveUserProfile;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveLeaderboardFragment;
@@ -55,6 +58,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -604,16 +608,39 @@ public class EveAdminGlassBlurHardLockTest {
         EveAuthManager authManager = EveAuthManager.getInstance();
         Field cachedProfileF = EveAuthManager.class.getDeclaredField("cachedProfile");
         cachedProfileF.setAccessible(true);
+        Field initializedF = EveAuthManager.class.getDeclaredField("initialized");
+        initializedF.setAccessible(true);
         Field cachedProfileLoadedF = EveAuthManager.class.getDeclaredField("cachedProfileLoaded");
         cachedProfileLoadedF.setAccessible(true);
+        Field accountCacheF = EveAuthManager.class.getDeclaredField("accountProfileCache");
+        accountCacheF.setAccessible(true);
         Object prevProfile = cachedProfileF.get(authManager);
+        boolean prevInitialized = initializedF.getBoolean(authManager);
         boolean prevLoaded = cachedProfileLoadedF.getBoolean(authManager);
+        @SuppressWarnings("unchecked")
+        Map<String, EveUserProfile> accountCache = (Map<String, EveUserProfile>) accountCacheF.get(authManager);
+        int prevSelected = UserConfig.selectedAccount;
+        UserConfig uc = UserConfig.getInstance(0);
+        TLRPC.TL_user tgUser = new TLRPC.TL_user();
+        tgUser.id = 880099L;
+        tgUser.first_name = "Admin";
+        String accountKey = "tg_880099";
         EveUserProfile adminProfile = new EveUserProfile(
                 "uid-admin-test", "EVE0001", "Admin", "admin@example.com", "", "google.com",
                 true, EveUserProfile.STATUS_ACTIVE, true, "admin", "General", "", 1L, 1L, 1L, true);
         try {
-            cachedProfileF.set(authManager, adminProfile);
+            UserConfig.selectedAccount = 0;
+            uc.setCurrentUser(tgUser);
+            EveTelegramSessionManager.getInstance().bindEmailToAccountIfReal(0, adminProfile.email);
+            context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("account_profile_json_" + accountKey, adminProfile.toJson().toString())
+                    .commit();
+            accountCache.put(accountKey, adminProfile);
+            initializedF.setBoolean(authManager, false);
             cachedProfileLoadedF.setBoolean(authManager, true);
+            cachedProfileF.set(authManager, adminProfile);
+
             EveLeaderboardFragment inspect = new EveLeaderboardFragment("overall", "Leaderboard", true);
             assertTrue("inspect must run in Admin Inspection mode", inspect.isAdminInspectionMode());
             inspect.createSimpleActionBar(context);
@@ -625,8 +652,17 @@ public class EveAdminGlassBlurHardLockTest {
             assertEquals(View.GONE, inspectBar.getVisibility());
             assertEquals(View.VISIBLE, inspectChrome.navigationBarFadeView.getVisibility());
         } finally {
-            cachedProfileF.set(authManager, prevProfile);
+            EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(0);
+            context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("account_profile_json_" + accountKey)
+                    .commit();
+            accountCache.remove(accountKey);
+            initializedF.setBoolean(authManager, prevInitialized);
             cachedProfileLoadedF.setBoolean(authManager, prevLoaded);
+            cachedProfileF.set(authManager, prevProfile);
+            UserConfig.selectedAccount = prevSelected;
+            uc.clearConfig();
         }
     }
 }
