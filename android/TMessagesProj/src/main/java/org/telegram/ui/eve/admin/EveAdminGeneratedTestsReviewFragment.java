@@ -202,7 +202,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return listView;
+        return null;
     }
 
     @Override

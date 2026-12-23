@@ -97,7 +97,7 @@ public class EveAdminFlaggedReportsFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return pagerTabs != null ? pagerTabs.getActiveListView() : listView;
+        return null;
     }
 
     @Override

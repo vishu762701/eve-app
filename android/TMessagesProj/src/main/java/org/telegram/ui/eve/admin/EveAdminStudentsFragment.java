@@ -186,7 +186,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return listView;
+        return null;
     }
 
     @Override
@@ -626,6 +626,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
     }
 
     private void fillTabItems(int tabIdx, ArrayList<UItem> items, UniversalAdapter adapter) {
+        items.add(UItem.asSpace(AndroidUtilities.dp(8)));
         if (tabIdx != currentTabIdx) {
             if (loading && students.isEmpty()) {
                 for (int i = 0; i < 6; i++) {
