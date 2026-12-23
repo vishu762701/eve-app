@@ -201,6 +201,43 @@ jobs:
           fi
           echo "sha256=$(sha256sum "$APK_PATH" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
+      - name: Summarize failed JVM unit tests
+        if: ${{ failure() }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          xml_files = sorted(glob.glob("android/TMessagesProj/build/test-results/**/*.xml", recursive=True))
+          failures = []
+          for path in xml_files:
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for tc in root.iter("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          name = f"{tc.attrib.get('classname', '?')}.{tc.attrib.get('name', '?')}"
+                          msg = ((el.attrib.get("message") or "") + "\n" + (el.text or "")).strip()[:800]
+                          failures.append((name, tag, msg))
+          if failures:
+              lines = ["### Failed JVM Unit Tests", ""]
+              for name, tag, msg in failures[:20]:
+                  lines.append(f"- `{name}` ({tag})")
+                  if msg:
+                      lines.append("  ```text\n  " + msg.replace("\n", "\n  ") + "\n  ```")
+              if len(failures) > 20:
+                  lines.append(f"- ...and {len(failures) - 20} more")
+              out = "\n".join(lines) + "\n"
+              print(out)
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as f:
+                      f.write(out)
+          else:
+              print("No JUnit XML test failures found." if xml_files else "No JUnit XML test-results found.")
+          PY
+
       - name: Upload build failure logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

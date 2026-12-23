@@ -123,6 +123,58 @@ class VerifyRulesTest(unittest.TestCase):
         self.assertTrue(any("overwritten by a later addView" in e for e in errs))
         self.assertTrue(any("pageList.setBackgroundColor" in e for e in errs))
 
+    def test_strip_comments_preserves_string_literals(self):
+        src = 'String u = "https://a.test/x"; // real comment\nString b = "/* keep */"; /* drop */'
+        out = vr._strip_comments(src)
+        self.assertIn('"https://a.test/x"', out)
+        self.assertIn('"/* keep */"', out)
+        self.assertNotIn("real comment", out)
+        self.assertNotIn("drop", out)
+
+    def test_view_pager_and_clip_children_ratchets_pass_and_fail(self):
+        detail_rel = "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailFragment.java"
+        detail_path = os.path.join(self.tmp, detail_rel)
+        os.makedirs(os.path.dirname(detail_path), exist_ok=True)
+        with open(detail_path, "w", encoding="utf-8") as f:
+            f.write(
+                "class EveAdminExamDetailFragment {\n"
+                "  void init() {\n"
+                "    p = new ViewPagerFixed(ctx, rp) {};\n"
+                "    p.setAdapter(new ViewPagerFixed.Adapter() {});\n"
+                "    tabsStack.setClipChildren(true);\n"
+                "  }\n"
+                "}\n"
+            )
+        pdf_rel = "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveInAppPdfViewerFragment.java"
+        pdf_path = os.path.join(self.tmp, pdf_rel)
+        os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
+        with open(pdf_path, "w", encoding="utf-8") as f:
+            f.write(
+                "class EveInAppPdfViewerFragment {\n"
+                "  void init() { root.setClipChildren(true); zoom.setClipChildren(true); }\n"
+                "}\n"
+            )
+        self.assertEqual(vr.check_telegram_ui_parity(self.tmp), [])
+
+        new_vp = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "RoguePager.java")
+        with open(new_vp, "w", encoding="utf-8") as f:
+            f.write("class RoguePager { void init() { new ViewPagerFixed(ctx); } }\n")
+        errs = vr.check_telegram_ui_parity(self.tmp)
+        self.assertTrue(any("Raw ViewPagerFixed ratchet exceeded" in e and "RoguePager.java" in e for e in errs))
+        os.remove(new_vp)
+
+        new_cc = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "RogueClip.java")
+        with open(new_cc, "w", encoding="utf-8") as f:
+            f.write("class RogueClip { void init() { root.setClipChildren(true); } }\n")
+        errs = vr.check_telegram_ui_parity(self.tmp)
+        self.assertTrue(any("setClipChildren(true) ratchet exceeded" in e and "RogueClip.java" in e for e in errs))
+        os.remove(new_cc)
+
+        with open(pdf_path, "a", encoding="utf-8") as f:
+            f.write("class Extra { void f() { v.setClipChildren(true); } }\n")
+        errs = vr.check_telegram_ui_parity(self.tmp)
+        self.assertTrue(any("setClipChildren(true) ratchet exceeded" in e and "EveInAppPdfViewerFragment.java" in e for e in errs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

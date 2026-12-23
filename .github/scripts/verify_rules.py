@@ -50,9 +50,30 @@ SECRET_PATTERNS = {
 }
 
 
+RAW_VIEW_PAGER_ALLOWLIST = {
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUiChrome.java": 1,
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailFragment.java": 1,
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java": 1,
+}
+CLIP_CHILDREN_TRUE_ALLOWLIST = {
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUiChrome.java": 1,
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailFragment.java": 1,
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java": 1,
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java": 1,
+    "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveInAppPdfViewerFragment.java": 2,
+}
+_RAW_VIEW_PAGER_RE = re.compile(r"\b(?:new|extends)\s+ViewPagerFixed\b(?!\.)")
+_CLIP_CHILDREN_TRUE_RE = re.compile(r"\bsetClipChildren\s*\(\s*true\s*\)")
+_JAVA_TOKEN_RE = re.compile(
+    r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/)'
+)
+
+
 def _strip_comments(raw):
-    stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    return re.sub(r"//.*", "", stripped)
+    return _JAVA_TOKEN_RE.sub(
+        lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0),
+        raw,
+    )
 
 
 def _load_baseline(repo_root):
@@ -235,6 +256,18 @@ def check_telegram_ui_parity(repo_root, **_kwargs):
                 if "createSoftTopFadeFallbackDrawable" in stripped:
                     errors.append(
                         f"Forbidden top-fade fallback 'createSoftTopFadeFallbackDrawable' in '{rel}'"
+                    )
+                vp_count = len(_RAW_VIEW_PAGER_RE.findall(stripped))
+                vp_limit = RAW_VIEW_PAGER_ALLOWLIST.get(rel, 0)
+                if vp_count > vp_limit:
+                    errors.append(
+                        f"Raw ViewPagerFixed ratchet exceeded in '{rel}': actual={vp_count} > allowed={vp_limit}"
+                    )
+                cc_count = len(_CLIP_CHILDREN_TRUE_RE.findall(stripped))
+                cc_limit = CLIP_CHILDREN_TRUE_ALLOWLIST.get(rel, 0)
+                if cc_count > cc_limit:
+                    errors.append(
+                        f"setClipChildren(true) ratchet exceeded in '{rel}': actual={cc_count} > allowed={cc_limit}"
                     )
                 if rel != CHROME_REL and "EveAdminUiChrome.attachViewPagerTabs(" in stripped:
                     body = _extract_method_body(
