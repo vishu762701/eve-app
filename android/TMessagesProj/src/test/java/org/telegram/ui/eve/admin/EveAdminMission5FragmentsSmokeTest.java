@@ -3,6 +3,7 @@ package org.telegram.ui.eve.admin;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -208,7 +209,15 @@ public class EveAdminMission5FragmentsSmokeTest {
         Method getList = findMethod(fragment.getClass(), "getListViewForSimpleGlass");
         getList.setAccessible(true);
         RecyclerListView list = (RecyclerListView) getList.invoke(fragment);
-        assertNotNull(name + " getListViewForSimpleGlass null", list);
+        boolean isPagerTabsFragment = fragment instanceof EveAdminStudentsFragment
+                || fragment instanceof EveAdminExamsFragment
+                || fragment instanceof EveAdminGeneratedTestsReviewFragment
+                || fragment instanceof EveAdminBannersFragment;
+        if (isPagerTabsFragment) {
+            assertNull(name + " must return null from getListViewForSimpleGlass so performCreateViewImpl keeps ViewPagerFixed capture", list);
+        } else {
+            assertNotNull(name + " getListViewForSimpleGlass null", list);
+        }
 
         // Seed lists for filter/slide coverage where slide rows only appear when populated
         if (fragment instanceof EveAdminExamsFragment) {

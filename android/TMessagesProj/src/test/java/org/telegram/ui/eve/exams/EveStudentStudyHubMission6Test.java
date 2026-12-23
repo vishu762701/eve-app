@@ -135,7 +135,7 @@ public class EveStudentStudyHubMission6Test {
 
         Method getList = EveStudyHubFragment.class.getDeclaredMethod("getListViewForSimpleGlass");
         getList.setAccessible(true);
-        assertNotNull(getList.invoke(fragment));
+        assertNull(getList.invoke(fragment));
 
         // Verify fillItems with empty/null state and with populated summary + bookmarks
         Method fillItems = EveStudyHubFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
