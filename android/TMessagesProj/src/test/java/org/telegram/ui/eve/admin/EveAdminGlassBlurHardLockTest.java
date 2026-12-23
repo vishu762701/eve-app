@@ -1,5 +1,6 @@
 package org.telegram.ui.eve.admin;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -8,11 +9,16 @@ import static org.junit.Assert.assertTrue;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.location.Location;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.ViewGroup;
 
+import androidx.core.graphics.Insets;
 import androidx.core.util.Consumer;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.Before;
@@ -23,6 +29,8 @@ import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleActionBar;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
@@ -32,6 +40,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * PACK-23A Hard-Lock test guaranteeing EveAdminUiChrome uses authentic upstream Telegram
@@ -197,5 +207,185 @@ public class EveAdminGlassBlurHardLockTest {
                 nullGlassChrome.actionBarFadeView.getBackground());
         assertNull("navigationBarFadeView background must remain null safely when simpleGlass is null",
                 nullGlassChrome.navigationBarFadeView.getBackground());
+    }
+
+    @Test
+    public void plainChrome_preservesOverscanMarginsClippingZOrderAndWindowInsets() {
+        Context context = ApplicationProvider.getApplicationContext();
+        BaseFragment frag = new BaseFragment() {
+        };
+        SimpleActionBar bar = frag.createSimpleActionBar(context);
+        GlassEngine engine = new GlassEngine();
+        BaseFragmentSimpleGlass simpleGlass = new BaseFragmentSimpleGlass(engine, () -> Color.WHITE);
+
+        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+                frag,
+                context,
+                bar,
+                simpleGlass,
+                engine,
+                null,
+                "Plain Test",
+                null,
+                true,
+                (items, adapter) -> {
+                },
+                null,
+                null,
+                null);
+
+        assertFalse("rootView must not clip overscan children", chrome.rootView.getClipChildren());
+        assertFalse("rootView must not clip to padding", chrome.rootView.getClipToPadding());
+        assertFalse("listView must keep clipToPadding=false", chrome.listView.getClipToPadding());
+        assertTrue("rootView must hold opaque background",
+                chrome.rootView.getBackground() instanceof ColorDrawable
+                        && Color.alpha(((ColorDrawable) chrome.rootView.getBackground()).getColor()) == 255);
+
+        ViewGroup.MarginLayoutParams listLp = (ViewGroup.MarginLayoutParams) chrome.listView.getLayoutParams();
+        assertTrue("plain listView topMargin must be negative overscan immediately after setup()",
+                listLp.topMargin < 0);
+        assertTrue("plain listView bottomMargin must be negative overscan immediately after setup()",
+                listLp.bottomMargin < 0);
+
+        int listIdx = chrome.rootView.indexOfChild(chrome.listView);
+        int topFadeIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
+        int navFadeIdx = chrome.rootView.indexOfChild(chrome.navigationBarFadeView);
+        int barIdx = chrome.rootView.indexOfChild(bar);
+        assertTrue("Z-order: listView < actionBarFadeView < navigationBarFadeView < simpleActionBar",
+                listIdx >= 0 && listIdx < topFadeIdx && topFadeIdx < navFadeIdx && navFadeIdx < barIdx);
+
+        assertTrue("actionBarFadeView must use GlassFadeBlurredDrawable",
+                chrome.actionBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable);
+        assertTrue("navigationBarFadeView must use GlassFadeBlurredDrawable",
+                chrome.navigationBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable);
+
+        int insetTop = 72;
+        int insetBottom = 48;
+        WindowInsetsCompat insets = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, insetTop, 0, insetBottom))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(chrome.rootView, insets);
+
+        ViewGroup.MarginLayoutParams afterInsetsLp = (ViewGroup.MarginLayoutParams) chrome.listView.getLayoutParams();
+        assertEquals("plain listView topMargin must match -getOverscan(insetTop)",
+                -BaseFragmentSimpleGlass.getOverscan(insetTop), afterInsetsLp.topMargin);
+        assertEquals("plain listView bottomMargin must match -getOverscan(insetBottom)",
+                -BaseFragmentSimpleGlass.getOverscan(insetBottom), afterInsetsLp.bottomMargin);
+        assertEquals("navigationBarFadeView height must match bottom inset",
+                insetBottom, chrome.navigationBarFadeView.getLayoutParams().height);
+    }
+
+    @Test
+    public void tabbedChrome_preservesOverscanMarginsTransparentPagesClippingAndZOrder() {
+        Context context = ApplicationProvider.getApplicationContext();
+        BaseFragment frag = new BaseFragment() {
+        };
+        SimpleActionBar bar = frag.createSimpleActionBar(context);
+        GlassEngine engine = new GlassEngine();
+        BaseFragmentSimpleGlass simpleGlass = new BaseFragmentSimpleGlass(engine, () -> Color.WHITE);
+
+        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+                frag,
+                context,
+                bar,
+                simpleGlass,
+                engine,
+                null,
+                "Tabbed Test",
+                null,
+                false,
+                (items, adapter) -> {
+                },
+                null,
+                null,
+                null);
+
+        EveAdminUiChrome.PagerTabs pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                frag,
+                context,
+                chrome,
+                bar,
+                null,
+                true,
+                Theme.key_windowBackgroundGray,
+                new String[] { "Tab A", "Tab B" },
+                0,
+                (tabIdx, items, adapter) -> {
+                },
+                null,
+                null,
+                idx -> {
+                });
+
+        assertFalse("tabbed rootView must not clip overscan children", chrome.rootView.getClipChildren());
+        assertFalse("tabbed rootView must not clip to padding", chrome.rootView.getClipToPadding());
+        assertFalse("viewPager must not clip overscan children", pagerTabs.viewPager.getClipChildren());
+        assertFalse("viewPager must not clip to padding", pagerTabs.viewPager.getClipToPadding());
+        assertTrue("rootView must hold opaque background",
+                chrome.rootView.getBackground() instanceof ColorDrawable
+                        && Color.alpha(((ColorDrawable) chrome.rootView.getBackground()).getColor()) == 255);
+
+        int pagerIdx = chrome.rootView.indexOfChild(pagerTabs.viewPager);
+        int topFadeIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
+        int tabsIdx = chrome.rootView.indexOfChild(pagerTabs.tabsContainer);
+        int navFadeIdx = chrome.rootView.indexOfChild(chrome.navigationBarFadeView);
+        int barIdx = chrome.rootView.indexOfChild(bar);
+        assertTrue("Z-order: viewPager < actionBarFadeView < tabsContainer < navigationBarFadeView < simpleActionBar",
+                pagerIdx >= 0 && pagerIdx < topFadeIdx && topFadeIdx < tabsIdx && tabsIdx < navFadeIdx && navFadeIdx < barIdx);
+
+        assertTrue("actionBarFadeView must use GlassFadeBlurredDrawable",
+                chrome.actionBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable);
+        assertTrue("navigationBarFadeView must use GlassFadeBlurredDrawable",
+                chrome.navigationBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable);
+
+        for (int i = 0; i < pagerTabs.listViews.length; i++) {
+            assertFalse("page container must not clip overscan children", pagerTabs.pageContainers[i].getClipChildren());
+            assertFalse("page container must not clip to padding", pagerTabs.pageContainers[i].getClipToPadding());
+            assertNull("page container background must be null (root owns background)", pagerTabs.pageContainers[i].getBackground());
+            assertNull("pageList background must be null for clean blur capture", pagerTabs.listViews[i].getBackground());
+            assertFalse("pageList must keep clipToPadding=false", pagerTabs.listViews[i].getClipToPadding());
+
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pagerTabs.listViews[i].getLayoutParams();
+            assertTrue("pageList topMargin must be negative overscan after attachViewPagerTabs()", lp.topMargin < 0);
+            assertTrue("pageList bottomMargin must be negative overscan after attachViewPagerTabs()", lp.bottomMargin < 0);
+        }
+
+        pagerTabs.applyBottomInset(48);
+        pagerTabs.updateColors();
+        assertEquals("navigationBarFadeView height must track bottom inset on tabbed screens",
+                48, chrome.navigationBarFadeView.getLayoutParams().height);
+        for (int i = 0; i < pagerTabs.listViews.length; i++) {
+            assertNull("page container background must stay null after updateColors()", pagerTabs.pageContainers[i].getBackground());
+            assertNull("pageList background must stay null after updateColors()", pagerTabs.listViews[i].getBackground());
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pagerTabs.listViews[i].getLayoutParams();
+            assertEquals("pageList bottomMargin must match -getOverscan(48)",
+                    -BaseFragmentSimpleGlass.getOverscan(48), lp.bottomMargin);
+        }
+    }
+
+    @Test
+    public void sourceTree_allAttachViewPagerTabsCallersReturnNullForSimpleGlass() throws Exception {
+        File repoRoot = resolveRepoRoot();
+        File eveDir = new File(repoRoot, "android/TMessagesProj/src/main/java/org/telegram/ui/eve");
+        List<File> javaFiles = new ArrayList<>();
+        collectJavaFiles(eveDir, javaFiles);
+
+        int callerCount = 0;
+        Pattern methodPat = Pattern.compile("RecyclerListView\\s+getListViewForSimpleGlass\\s*\\(\\s*\\)\\s*\\{([^}]*)\\}");
+        for (File f : javaFiles) {
+            if ("EveAdminUiChrome.java".equals(f.getName())) {
+                continue;
+            }
+            String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            if (!text.contains("EveAdminUiChrome.attachViewPagerTabs(")) {
+                continue;
+            }
+            callerCount++;
+            Matcher m = methodPat.matcher(text);
+            assertTrue("Missing getListViewForSimpleGlass() override in " + f.getName(), m.find());
+            String body = m.group(1).replaceAll("//.*", "").replaceAll("/\\*.*?\\*/", "").replaceAll("\\s+", " ").trim();
+            assertEquals("getListViewForSimpleGlass() must return null in " + f.getName(), "return null;", body);
+        }
+        assertEquals("Expected all 9 attachViewPagerTabs callers", 9, callerCount);
     }
 }

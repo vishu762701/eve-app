@@ -61,6 +61,68 @@ class VerifyRulesTest(unittest.TestCase):
         errs = vr.check_secrets(self.tmp, self.baseline)
         self.assertTrue(any("github_pat" in e for e in errs))
 
+    def test_telegram_ui_parity_pass_and_fail(self):
+        chrome_path = os.path.join(self.tmp, vr.CHROME_REL)
+        os.makedirs(os.path.dirname(chrome_path), exist_ok=True)
+        with open(chrome_path, "w", encoding="utf-8") as f:
+            f.write(
+                "class EveAdminUiChrome {\n"
+                "  static void setup() {\n"
+                "    contentView.addView(listView, LayoutHelper.createFrame(-1, -1));\n"
+                "    BaseFragmentSimpleGlass.setListViewParams(listView, 0, 0, 0, 0);\n"
+                "  }\n"
+                "  public static PagerTabs attachViewPagerTabs() {\n"
+                "    page.addView(pageList, LayoutHelper.createFrame(-1, -1));\n"
+                "    BaseFragmentSimpleGlass.setListViewParams(pageList, 0, 0, 0, 0);\n"
+                "  }\n"
+                "}\n"
+            )
+        tabbed_path = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "GoodTabbed.java")
+        with open(tabbed_path, "w", encoding="utf-8") as f:
+            f.write(
+                "class GoodTabbed {\n"
+                "  protected RecyclerListView getListViewForSimpleGlass() { return null; }\n"
+                "  void build() { EveAdminUiChrome.attachViewPagerTabs(); }\n"
+                "}\n"
+            )
+        self.assertEqual(vr.check_telegram_ui_parity(self.tmp), [])
+
+        bad_fallback = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "BadFallback.java")
+        with open(bad_fallback, "w", encoding="utf-8") as f:
+            f.write("class BadFallback { void x() { createSoftTopFadeFallbackDrawable(); } }\n")
+        errs = vr.check_telegram_ui_parity(self.tmp)
+        self.assertTrue(any("createSoftTopFadeFallbackDrawable" in e for e in errs))
+        os.remove(bad_fallback)
+
+        with open(tabbed_path, "w", encoding="utf-8") as f:
+            f.write(
+                "class GoodTabbed {\n"
+                "  protected RecyclerListView getListViewForSimpleGlass() { return listView; }\n"
+                "  void build() { EveAdminUiChrome.attachViewPagerTabs(); }\n"
+                "}\n"
+            )
+        errs = vr.check_telegram_ui_parity(self.tmp)
+        self.assertTrue(any("must return null" in e for e in errs))
+        os.remove(tabbed_path)
+
+        with open(chrome_path, "w", encoding="utf-8") as f:
+            f.write(
+                "class EveAdminUiChrome {\n"
+                "  static void setup() {\n"
+                "    LinearGradient g = null;\n"
+                "    BaseFragmentSimpleGlass.setListViewParams(listView, 0, 0, 0, 0);\n"
+                "    contentView.addView(listView, LayoutHelper.createFrame(-1, -1));\n"
+                "  }\n"
+                "  public static PagerTabs attachViewPagerTabs() {\n"
+                "    pageList.setBackgroundColor(pageBg);\n"
+                "  }\n"
+                "}\n"
+            )
+        errs = vr.check_telegram_ui_parity(self.tmp)
+        self.assertTrue(any("LinearGradient" in e for e in errs))
+        self.assertTrue(any("overwritten by a later addView" in e for e in errs))
+        self.assertTrue(any("pageList.setBackgroundColor" in e for e in errs))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

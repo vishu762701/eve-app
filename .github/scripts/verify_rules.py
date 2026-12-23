@@ -14,6 +14,7 @@ import sys
 SKIP_WALK_DIRS = {".git", "node_modules", ".gradle", "build", ".cxx", "__pycache__"}
 
 EVE_UI_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
+CHROME_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUiChrome.java"
 BASELINE_REL = ".github/rules_baseline.json"
 
 UI_BAN_PATTERNS = {
@@ -167,9 +168,116 @@ def check_secrets(repo_root, baseline=None, **_kwargs):
     return errors
 
 
+def _extract_method_body(code, signature_regex):
+    """Return brace-balanced body (excluding outer braces) for the first method match."""
+    match = re.search(signature_regex, code)
+    if not match:
+        return None
+    brace_start = code.find("{", match.end() - 1)
+    if brace_start < 0:
+        return None
+    depth = 0
+    for idx in range(brace_start, len(code)):
+        ch = code[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return code[brace_start + 1 : idx]
+    return None
+
+
+def _check_set_list_view_params_not_overwritten(chrome_code):
+    """Fail if setListViewParams(target, ...) is followed in the same block by addView(target, LayoutHelper.createFrame(...))."""
+    errors = []
+    call_pat = re.compile(r"BaseFragmentSimpleGlass\.setListViewParams\s*\(\s*([A-Za-z_]\w*)\s*,")
+    for m in call_pat.finditer(chrome_code):
+        target = m.group(1)
+        depth = 0
+        pos = m.end()
+        tail_chars = []
+        while pos < len(chrome_code):
+            ch = chrome_code[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0:
+                tail_chars.append(ch)
+            pos += 1
+        same_block_tail = "".join(tail_chars)
+        add_pat = re.compile(
+            rf"\.addView\s*\(\s*{re.escape(target)}\s*,\s*[^;]*LayoutHelper\.createFrame\s*\("
+        )
+        if add_pat.search(same_block_tail):
+            errors.append(
+                f"{CHROME_REL}: BaseFragmentSimpleGlass.setListViewParams({target}, ...) "
+                f"is overwritten by a later addView({target}, LayoutHelper.createFrame(...))"
+            )
+    return errors
+
+
+def check_telegram_ui_parity(repo_root, **_kwargs):
+    errors = []
+    eve_dir = os.path.join(repo_root, EVE_UI_REL)
+    if os.path.isdir(eve_dir):
+        for root, _, files in os.walk(eve_dir):
+            for fn in sorted(files):
+                if not fn.endswith(".java"):
+                    continue
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, repo_root).replace(os.sep, "/")
+                with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                    stripped = _strip_comments(f.read())
+                if "createSoftTopFadeFallbackDrawable" in stripped:
+                    errors.append(
+                        f"Forbidden top-fade fallback 'createSoftTopFadeFallbackDrawable' in '{rel}'"
+                    )
+                if rel != CHROME_REL and "EveAdminUiChrome.attachViewPagerTabs(" in stripped:
+                    body = _extract_method_body(
+                        stripped,
+                        r"\bRecyclerListView\s+getListViewForSimpleGlass\s*\(\s*\)\s*\{",
+                    )
+                    if body is None:
+                        errors.append(
+                            f"Tabbed fragment '{rel}' calls attachViewPagerTabs() but is missing getListViewForSimpleGlass()"
+                        )
+                    elif re.sub(r"\s+", " ", body).strip() != "return null;":
+                        errors.append(
+                            f"Tabbed fragment '{rel}' calls attachViewPagerTabs() so getListViewForSimpleGlass() must return null"
+                        )
+
+    chrome_path = os.path.join(repo_root, CHROME_REL)
+    if os.path.isfile(chrome_path):
+        with open(chrome_path, "r", encoding="utf-8", errors="ignore") as f:
+            chrome_stripped = _strip_comments(f.read())
+        if re.search(r"\bLinearGradient\b", chrome_stripped):
+            errors.append(
+                f"Forbidden 'LinearGradient' top-fade fallback found in '{CHROME_REL}'"
+            )
+        errors.extend(_check_set_list_view_params_not_overwritten(chrome_stripped))
+
+        attach_body = _extract_method_body(
+            chrome_stripped,
+            r"\bPagerTabs\s+attachViewPagerTabs\s*\(",
+        )
+        if attach_body is not None:
+            for m in re.finditer(r"\bpageList\.setBackgroundColor\s*\(([^)]*)\)", attach_body):
+                arg = m.group(1).strip()
+                if arg not in ("Color.TRANSPARENT", "0"):
+                    errors.append(
+                        f"Opaque pageList.setBackgroundColor({arg}) forbidden inside {CHROME_REL}:attachViewPagerTabs()"
+                    )
+    return errors
+
+
 CHECKS = {
     "ui_bans": check_ui_bans,
     "secrets": check_secrets,
+    "telegram_ui_parity": check_telegram_ui_parity,
 }
 
 

@@ -113,7 +113,7 @@ public final class EveAdminUiChrome {
         @Nullable private final GlassEngine glassEngine;
         private final Theme.ResourcesProvider resourcesProvider;
         private final int baseListTopPadPx;
-        private final int bgColorKey;
+        private int bgColorKey;
         private StickerEmptyView emptyView;
         private int topInset;
         private int extraTopInsetPx;
@@ -463,7 +463,6 @@ public final class EveAdminUiChrome {
                 listView.addItemDecoration(new EdgeListDividerDecoration(resourcesProvider));
             }
         }
-        BaseFragmentSimpleGlass.setListViewParams(listView, 0, 0, horizontalPadTop, 0);
         listView.setClipToPadding(false);
         configureSmoothItemAnimator(listView);
 
@@ -489,7 +488,8 @@ public final class EveAdminUiChrome {
             public void updateColors() {
                 try {
                     super.updateColors();
-                    setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
+                    int resolvedBgKey = holder[0] != null ? holder[0].bgColorKey : bgColorKey;
+                    setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(resolvedBgKey, resourcesProvider), 255));
                     actionBarFadeView.invalidate();
                     navigationBarFadeView.invalidate();
                     if (simpleActionBar != null) {
@@ -506,13 +506,14 @@ public final class EveAdminUiChrome {
             }
         };
         contentView.setClickable(true);
-        contentView.setClipChildren(true);
-        contentView.setClipToPadding(true);
+        contentView.setClipChildren(false);
+        contentView.setClipToPadding(false);
         contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
         contentView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(@NonNull View v) {
-                contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
+                int resolvedBgKey = holder[0] != null ? holder[0].bgColorKey : bgColorKey;
+                contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(resolvedBgKey, resourcesProvider), 255));
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
                 int barH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
                 int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
@@ -539,6 +540,7 @@ public final class EveAdminUiChrome {
         });
 
         contentView.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
+        BaseFragmentSimpleGlass.setListViewParams(listView, AndroidUtilities.statusBarHeight, 0, horizontalPadTop, 0);
         contentView.addView(actionBarFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.TOP));
         contentView.addView(navigationBarFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.BOTTOM));
 
@@ -1462,6 +1464,7 @@ public final class EveAdminUiChrome {
             if (chrome.actionBarFadeView != null) {
                 chrome.actionBarFadeView.invalidate();
             }
+            setViewHeightSafe(chrome.navigationBarFadeView, safeBottom);
             int emptyTopPad = safeTop + dp(TABS_BAR_HEIGHT_DP);
             for (int i = 0; i < listViews.length; i++) {
                 UniversalRecyclerView lv = listViews[i];
@@ -1503,6 +1506,7 @@ public final class EveAdminUiChrome {
 
         public void updateColors() {
             int pageBg = Theme.getColor(pageBgColorKey, rp);
+            chrome.rootView.setBackgroundColor(ColorUtils.setAlphaComponent(pageBg, 255));
             tabsContainer.setBackgroundColor(Color.TRANSPARENT);
             setViewHeightSafe(chrome.actionBarFadeView, lastBarBottomPx + dp(TABS_BAR_HEIGHT_DP));
             if (chrome.actionBarFadeView != null) {
@@ -1512,11 +1516,7 @@ public final class EveAdminUiChrome {
             configureTransparentTabSelector(tabsView);
             tabsView.updateColors();
             for (int i = 0; i < listViews.length; i++) {
-                if (pageContainers[i] != null) {
-                    pageContainers[i].setBackgroundColor(pageBg);
-                }
                 if (listViews[i] != null) {
-                    listViews[i].setBackgroundColor(pageBg);
                     listViews[i].invalidate();
                 }
                 if (emptyViews != null && emptyViews[i] != null) {
@@ -1549,20 +1549,21 @@ public final class EveAdminUiChrome {
 
         // Edge-to-edge scroll-under-glass backdrop behind floating ActionBar + TabsView
         chrome.setManageFadeExternally(true);
-        chrome.rootView.setClipChildren(true);
-        chrome.rootView.setClipToPadding(true);
+        chrome.bgColorKey = pageBgColorKey;
+        chrome.rootView.setClipChildren(false);
+        chrome.rootView.setClipToPadding(false);
         chrome.listView.setVisibility(View.GONE);
 
         final int pageBg = Theme.getColor(pageBgColorKey, rp);
+        chrome.rootView.setBackgroundColor(ColorUtils.setAlphaComponent(pageBg, 255));
         final FrameLayout[] pageContainers = new FrameLayout[count];
         final UniversalRecyclerView[] listViews = new UniversalRecyclerView[count];
 
         for (int i = 0; i < count; i++) {
             final int tabIdx = i;
             FrameLayout page = new FrameLayout(context);
-            page.setClipChildren(true);
-            page.setClipToPadding(true);
-            page.setBackgroundColor(pageBg);
+            page.setClipChildren(false);
+            page.setClipToPadding(false);
 
             UniversalRecyclerView pageList = createCleanListView(
                     context,
@@ -1589,16 +1590,15 @@ public final class EveAdminUiChrome {
                 pageList.addItemDecoration(new EdgeListDividerDecoration(rp));
             }
             pageList.setClipToPadding(false);
+            configureSmoothItemAnimator(pageList);
+
+            page.addView(pageList, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
             BaseFragmentSimpleGlass.setListViewParams(
                     pageList,
                     initialInsetTop,
                     Math.max(0, chrome.navigationBarHeight),
                     initialBarHeight + dp(TABS_BAR_HEIGHT_DP),
                     0);
-            pageList.setBackgroundColor(pageBg);
-            configureSmoothItemAnimator(pageList);
-
-            page.addView(pageList, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
             pageContainers[i] = page;
             listViews[i] = pageList;
         }
@@ -1619,8 +1619,8 @@ public final class EveAdminUiChrome {
                 }
             }
         };
-        viewPager.setClipChildren(true);
-        viewPager.setClipToPadding(true);
+        viewPager.setClipChildren(false);
+        viewPager.setClipToPadding(false);
         viewPager.setAdapter(new ViewPagerFixed.Adapter() {
             @Override
             public int getItemCount() {
@@ -1715,8 +1715,27 @@ public final class EveAdminUiChrome {
         if (chrome.simpleGlass != null) {
             chrome.simpleGlass.setViews(chrome.rootView, viewPager, simpleActionBar, rp);
             chrome.simpleGlass.setCapture((canvas, rectF) -> {
-                for (UniversalRecyclerView lv : listViews) {
-                    if (lv != null && lv.getVisibility() == View.VISIBLE && lv.isAttachedToWindow()) {
+                final int rootW = chrome.rootView.getWidth();
+                for (int i = 0; i < listViews.length; i++) {
+                    UniversalRecyclerView lv = listViews[i];
+                    FrameLayout page = pageContainers[i];
+                    if (lv == null || page == null || page.getParent() != viewPager
+                            || page.getVisibility() != View.VISIBLE
+                            || lv.getVisibility() != View.VISIBLE
+                            || !lv.isAttachedToWindow()) {
+                        continue;
+                    }
+                    if (rootW > 0 && page.getWidth() > 0) {
+                        float pageLeft = viewPager.getX() + page.getX();
+                        float pageRight = pageLeft + page.getWidth();
+                        if (pageRight <= 0f || pageLeft >= rootW) {
+                            continue;
+                        }
+                        int save = canvas.save();
+                        canvas.clipRect(Math.max(0f, pageLeft), rectF.top, Math.min(rootW, pageRight), rectF.bottom);
+                        Blur3Utils.captureRelativeParent(lv, canvas, rectF, lv, chrome.rootView);
+                        canvas.restoreToCount(save);
+                    } else {
                         Blur3Utils.captureRelativeParent(lv, canvas, rectF, lv, chrome.rootView);
                     }
                 }
