@@ -902,22 +902,22 @@ public class EveAdminChromeT7Test {
         }
 
         // Leaf exam default mode is Telegram Settings-style 3-row Hub (Tests, Syllabus, Settings) with NO top tabs
-        EveAdminExamDetailFragment hubFrag = new EveAdminExamDetailFragment(
+        EveAdminExamDetailFragment detailHubFrag = new EveAdminExamDetailFragment(
                 subExam, java.util.Collections.emptyList(), null, ownerProfile);
         try {
-            hubFrag.createSimpleActionBar(context);
-            assertTrue(hubFrag.isHubMode());
-            assertNotNull(hubFrag.createView(context));
-            assertEquals("English", hubFrag.getSimpleActionBar().getTitle());
+            detailHubFrag.createSimpleActionBar(context);
+            assertTrue(detailHubFrag.isHubMode());
+            assertNotNull(detailHubFrag.createView(context));
+            assertEquals("English", detailHubFrag.getSimpleActionBar().getTitle());
             java.lang.reflect.Field hubListF = EveAdminExamDetailFragment.class.getDeclaredField("listView");
             hubListF.setAccessible(true);
-            View hubList = (View) hubListF.get(hubFrag);
+            android.view.ViewGroup hubList = (android.view.ViewGroup) hubListF.get(detailHubFrag);
             java.lang.reflect.Field hubChromeF = EveAdminExamDetailFragment.class.getDeclaredField("chrome");
             hubChromeF.setAccessible(true);
-            EveAdminUiChrome.Chrome hubChrome = (EveAdminUiChrome.Chrome) hubChromeF.get(hubFrag);
+            EveAdminUiChrome.Chrome hubChrome = (EveAdminUiChrome.Chrome) hubChromeF.get(detailHubFrag);
             assertNotNull(hubList);
             assertSame("Leaf hub getListViewForSimpleGlass must return listView",
-                    hubList, hubFrag.getListViewForSimpleGlass());
+                    hubList, detailHubFrag.getListViewForSimpleGlass());
             assertFalse("Leaf hub list must disable clipToPadding so rows scroll cleanly under glass",
                     hubList.getClipToPadding());
             for (int i = 0; i < hubChrome.rootView.getChildCount(); i++) {
@@ -929,7 +929,7 @@ public class EveAdminChromeT7Test {
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
             fillDetail.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> hubItems = new java.util.ArrayList<>();
-            fillDetail.invoke(hubFrag, hubItems, null);
+            fillDetail.invoke(detailHubFrag, hubItems, null);
             assertTrue("Hub keeps Exam Header (96)", hubItems.stream().anyMatch(u -> u.id == 96));
             assertTrue("Hub keeps Status row (117)", hubItems.stream().anyMatch(u -> u.id == 117));
             assertTrue("Hub keeps compact Setup Checklist (120) when incomplete",
@@ -959,12 +959,12 @@ public class EveAdminChromeT7Test {
             healthReqF.setAccessible(true);
             java.lang.reflect.Method lazyLoadM = EveAdminExamDetailFragment.class.getDeclaredMethod("loadActiveTabSecondaryDataIfNeeded");
             lazyLoadM.setAccessible(true);
-            lazyLoadM.invoke(hubFrag);
-            assertFalse("SECTION_HUB must not trigger topics load", topicsLoadingF.getBoolean(hubFrag));
-            assertFalse("SECTION_HUB must not trigger freshness load", freshnessReqF.getBoolean(hubFrag));
-            assertFalse("SECTION_HUB must not trigger health load", healthReqF.getBoolean(hubFrag));
+            lazyLoadM.invoke(detailHubFrag);
+            assertFalse("SECTION_HUB must not trigger topics load", topicsLoadingF.getBoolean(detailHubFrag));
+            assertFalse("SECTION_HUB must not trigger freshness load", freshnessReqF.getBoolean(detailHubFrag));
+            assertFalse("SECTION_HUB must not trigger health load", healthReqF.getBoolean(detailHubFrag));
         } finally {
-            hubFrag.onFragmentDestroy();
+            detailHubFrag.onFragmentDestroy();
         }
 
         // Single-section child screens (TAB_TESTS, TAB_SYLLABUS, TAB_SETTINGS) use single listView with NO top tabs
