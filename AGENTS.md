@@ -22,7 +22,7 @@ Eve: mock-test Android app (com.eve.app), fork of official Telegram Android (DrK
 ## 4. Delivery
 13. Only main. No branches, pull requests, merge requests, force-push or history rewrite.
 14. Before pushing run `python3 .github/scripts/verify_rules.py --repo-root .` (and `npm run build && npm test` only if `backend/` changed); CI enforces `verify_telegram_port.py`.
-15. Commit, push once to origin/main, and watch CI until GREEN before reporting done. If CI fails, read the first real error, fix it, and push again (rerun once for infrastructure failures).
+15. Commit, push to origin/main, then run `gh run watch <run_id> --exit-status` and wait for CI to finish. Never report done until CI for the pushed SHA is GREEN; if red, read the real error, fix it, re-verify, and push again.
 16. At the start of the next task check the last main CI once. If red, read the first real error and fix it first; rerun once for infrastructure failures.
 17. Report: changes, files, commit SHA, checks run with results, what is NOT verified, suggestions. Never claim anything works unless you ran it. Phone behaviour is unverified until the owner confirms.
 18. If a push is rejected or something needs the owner, report BLOCKED with the exact error.
