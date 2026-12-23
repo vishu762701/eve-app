@@ -84,16 +84,110 @@ jobs:
       - name: Checkout EVE repository
         uses: actions/checkout@v4
 
-      - name: Initialize git submodules at exact pinned commits
+      - name: Compute git submodule cache key
+        id: submodule_key
         run: |
           set -euo pipefail
+          {
+            echo "submodules-v1"
+            echo "os=${{ runner.os }}"
+            echo "arch=${{ runner.arch }}"
+            sha256sum .gitmodules
+            git ls-tree -r HEAD | awk '$2 == "commit" { print }' | sort
+          } | tee /tmp/submodule-key-inputs.txt
+          KEY_HASH="$(sha256sum /tmp/submodule-key-inputs.txt | cut -d' ' -f1)"
+          rm -f /tmp/submodule-key-inputs.txt
+          CACHE_KEY="eve-submodules-v1-${{ runner.os }}-${{ runner.arch }}-${KEY_HASH}"
+          echo "key=${CACHE_KEY}" >> "$GITHUB_OUTPUT"
+          echo "Submodule cache key: ${CACHE_KEY}"
+
+      - name: Restore git submodules cache
+        id: submodule_cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.submodule_key.outputs.key }}
+          path: |
+            .git/modules
+            android/TMessagesProj/jni/tlottie
+            android/TMessagesProj/jni/third_party/libvpx
+            android/TMessagesProj/jni/third_party/dav1d
+            android/TMessagesProj/jni/third_party/ffmpeg
+            android/TMessagesProj/lib/jlatexmath
+            android/TMessagesProj/jni/third_party/xiph/ogg
+            android/TMessagesProj/jni/third_party/xiph/opusfile
+            android/TMessagesProj/jni/third_party/xiph/opus
+            android/TMessagesProj/jni/third_party/libyuv
+            android/TMessagesProj/jni/third_party/boringssl
+            android/TMessagesProj_Modules/media
+            android/TMessagesProj/jni/third_party/wamr
+            android/TMessagesProj/jni/third_party/boost-regex
+            android/TMessagesProj/jni/third_party/libprisma
+            android/TMessagesProj/jni/twidget/twidget
+            android/TMessagesProj/jni/twidget/widget-sandbox
+
+      - name: Initialize git submodules at exact pinned commits
+        id: submodule_init
+        run: |
+          set -euo pipefail
+          git submodule init
           git submodule sync --recursive
-          git submodule update --init --recursive --jobs 4
-          git submodule status --recursive
-          if git submodule status --recursive | grep -qE '^[-+U]'; then
-            echo "::error::Uninitialized, mismatched, or conflicted git submodule detected."
-            exit 1
+          CACHE_HIT="${{ steps.submodule_cache.outputs.cache-hit }}"
+          SUBMODULES_READY=false
+          if [ "$CACHE_HIT" = "true" ]; then
+            SUB_STATUS="$(git submodule status --recursive || true)"
+            ALL_PATHS_OK=true
+            while read -r sub_path; do
+              if [ ! -e "${sub_path}/.git" ]; then
+                echo "::warning::Cached submodule missing .git marker: ${sub_path}"
+                ALL_PATHS_OK=false
+                break
+              fi
+            done < <(git config --file .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}')
+            if [ "$ALL_PATHS_OK" = "true" ] && [ -n "$SUB_STATUS" ] && ! printf '%s\n' "$SUB_STATUS" | grep -qE '^[-+U]'; then
+              echo "Restored all git submodules cleanly from cache."
+              printf '%s\n' "$SUB_STATUS"
+              SUBMODULES_READY=true
+            else
+              echo "::warning::Submodule cache was incomplete or mismatched; re-initializing from remotes."
+            fi
           fi
+          if [ "$SUBMODULES_READY" != "true" ]; then
+            git submodule update --init --recursive --jobs 4
+            git submodule status --recursive
+            if git submodule status --recursive | grep -qE '^[-+U]'; then
+              echo "::error::Uninitialized, mismatched, or conflicted git submodule detected."
+              exit 1
+            fi
+            if [ "$CACHE_HIT" != "true" ]; then
+              echo "save_cache=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "save_cache=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save git submodules cache
+        if: ${{ steps.submodule_cache.outputs.cache-hit != 'true' && steps.submodule_init.outputs.save_cache == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.submodule_key.outputs.key }}
+          path: |
+            .git/modules
+            android/TMessagesProj/jni/tlottie
+            android/TMessagesProj/jni/third_party/libvpx
+            android/TMessagesProj/jni/third_party/dav1d
+            android/TMessagesProj/jni/third_party/ffmpeg
+            android/TMessagesProj/lib/jlatexmath
+            android/TMessagesProj/jni/third_party/xiph/ogg
+            android/TMessagesProj/jni/third_party/xiph/opusfile
+            android/TMessagesProj/jni/third_party/xiph/opus
+            android/TMessagesProj/jni/third_party/libyuv
+            android/TMessagesProj/jni/third_party/boringssl
+            android/TMessagesProj_Modules/media
+            android/TMessagesProj/jni/third_party/wamr
+            android/TMessagesProj/jni/third_party/boost-regex
+            android/TMessagesProj/jni/third_party/libprisma
+            android/TMessagesProj/jni/twidget/twidget
+            android/TMessagesProj/jni/twidget/widget-sandbox
 
       - uses: actions/setup-java@v4
         with:
@@ -118,6 +212,121 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
+
+      - name: Compute native C/C++ (.cxx) cache key
+        id: native_cxx_key
+        run: |
+          set -euo pipefail
+          {
+            echo "native-cxx-v1-afat-debug"
+            echo "os=${{ runner.os }}"
+            echo "arch=${{ runner.arch }}"
+            git ls-files -s android/TMessagesProj/jni
+            git ls-files --others --exclude-standard android/TMessagesProj/jni | LC_ALL=C sort | xargs -r sha256sum
+            git submodule status --recursive | awk '{print $1, $2}' | LC_ALL=C sort
+            sha256sum \
+              android/TMessagesProj/build.gradle \
+              android/TMessagesProj_App/build.gradle \
+              android/build.gradle \
+              android/settings.gradle \
+              android/gradle.properties \
+              android/gradle/wrapper/gradle-wrapper.properties
+            if [ -d android/buildSrc ]; then
+              find android/buildSrc -type f | LC_ALL=C sort | xargs -r sha256sum
+            fi
+            nasm -v | head -n 1
+            "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --version | head -n 1
+            "$ANDROID_HOME/cmake/3.22.1/bin/ninja" --version
+            cat "$ANDROID_HOME/ndk/27.2.12479018/source.properties"
+          } > /tmp/native-cxx-key-inputs.txt
+          KEY_HASH="$(sha256sum /tmp/native-cxx-key-inputs.txt | cut -d' ' -f1)"
+          INPUT_LINES="$(wc -l < /tmp/native-cxx-key-inputs.txt)"
+          rm -f /tmp/native-cxx-key-inputs.txt
+          CACHE_KEY="eve-native-cxx-v1-${{ runner.os }}-${{ runner.arch }}-${KEY_HASH}"
+          echo "key=${CACHE_KEY}" >> "$GITHUB_OUTPUT"
+          echo "Native C/C++ cache key: ${CACHE_KEY} (${INPUT_LINES} input lines hashed)"
+
+      - name: Restore native C/C++ (.cxx) cache
+        id: native_cxx_cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.native_cxx_key.outputs.key }}
+          path: |
+            android/TMessagesProj/.cxx
+            android/TMessagesProj/build/intermediates/cxx
+
+      - name: Validate native cache and normalize input timestamps
+        id: native_cxx_prepare
+        if: ${{ steps.native_cxx_cache.outputs.cache-hit == 'true' }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, shutil, sys
+
+          abis = ("arm64-v8a", "armeabi-v7a")
+          missing = []
+          for abi in abis:
+              for rel_pat in (
+                  f"android/TMessagesProj/.cxx/Debug/*/{abi}/CMakeCache.txt",
+                  f"android/TMessagesProj/.cxx/Debug/*/{abi}/build.ninja",
+                  f"android/TMessagesProj/.cxx/Debug/*/{abi}/android_gradle_build.json",
+                  f"android/TMessagesProj/build/intermediates/cxx/Debug/*/obj/{abi}/libtmessages.49.so",
+                  f"android/TMessagesProj/build/intermediates/cxx/Debug/*/obj/{abi}/libtwidget.so",
+              ):
+                  matches = [p for p in glob.glob(rel_pat) if os.path.isfile(p) and os.path.getsize(p) > 0]
+                  if not matches:
+                      missing.append(rel_pat)
+
+          if missing:
+              print("::warning::Restored native cache incomplete; falling back to cold C/C++ rebuild. Missing:")
+              for m in missing:
+                  print(f"  - {m}")
+              shutil.rmtree("android/TMessagesProj/.cxx", ignore_errors=True)
+              shutil.rmtree("android/TMessagesProj/build/intermediates/cxx", ignore_errors=True)
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  f.write("valid=false\n")
+              sys.exit(0)
+
+          # Preserve exact .cxx/.ninja_deps timestamps and backdate inputs strictly older than oldest cached output.
+          oldest = None
+          for root_dir in ("android/TMessagesProj/.cxx", "android/TMessagesProj/build/intermediates/cxx"):
+              for dp, _, fnames in os.walk(root_dir, followlinks=False):
+                  for fn in fnames:
+                      p = os.path.join(dp, fn)
+                      if os.path.islink(p):
+                          continue
+                      st = os.lstat(p)
+                      if oldest is None or st.st_mtime < oldest:
+                          oldest = st.st_mtime
+
+          cutoff = max(0, int(oldest) - 60)
+          android_home = os.environ.get("ANDROID_HOME", "")
+          input_dirs = [
+              ("jni", "android/TMessagesProj/jni"),
+              ("ndk", os.path.join(android_home, "ndk", "27.2.12479018")),
+              ("cmake", os.path.join(android_home, "cmake", "3.22.1")),
+          ]
+          counts = {}
+          for label, root_dir in input_dirs:
+              touched = 0
+              if root_dir and os.path.isdir(root_dir):
+                  for dp, _, fnames in os.walk(root_dir, followlinks=False):
+                      for fn in fnames:
+                          p = os.path.join(dp, fn)
+                          if os.path.islink(p):
+                              continue
+                          try:
+                              st = os.lstat(p)
+                              if st.st_mtime > cutoff:
+                                  os.utime(p, (cutoff, cutoff))
+                                  touched += 1
+                          except FileNotFoundError:
+                              pass
+              counts[label] = touched
+
+          print(f"Native cache validated for {abis}. oldest_cxx_mtime={int(oldest)} cutoff={cutoff} touched={counts}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write("valid=true\n")
+          PY
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -200,6 +409,15 @@ jobs:
             fi
           fi
           echo "sha256=$(sha256sum "$APK_PATH" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Save native C/C++ (.cxx) cache
+        if: ${{ success() && steps.native_cxx_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.native_cxx_key.outputs.key }}
+          path: |
+            android/TMessagesProj/.cxx
+            android/TMessagesProj/build/intermediates/cxx
 
       - name: Summarize failed JVM unit tests
         if: ${{ failure() }}
