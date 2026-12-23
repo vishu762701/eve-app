@@ -4727,7 +4727,7 @@
       "upstream_sha256": "08447c8843184709b51ada62f286fdb43850f95de6e7a7f227c5562b0c9c2264",
       "mode": "CUT",
       "reason": "Upstream Telegram source trimmed/adapted for EVE",
-      "eve_sha256": "5ed901aa48f9af69de82c96dfb71089a2eccf7f56d87316ba41a651c6f2b6fdb",
+      "eve_sha256": "cc71e57cfbdaf31b2c6ed4914793e9d5c1b16e8eaf27476df5e48dba14ce886e",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -4751,64 +4751,74 @@
           "sha256": "60d6604f42e1fe9aa90cb93645afddf4d4c116fee6c4759f5b07eecebc528ff2"
         },
         {
-          "upstream_lines": "172-595",
-          "target_lines": "159-582",
-          "sha256": "67ab97ade5edd24b4a68b725e083075ab2fa530222eed9f4c8197fe50e43a7ff"
+          "upstream_lines": "170-308",
+          "target_lines": "157-295",
+          "sha256": "256c32bc3a6a41c120fe8342bfd1105001c13f857a95b62d99d917ea1917abde"
         },
         {
-          "upstream_lines": "597-626",
-          "target_lines": "587-616",
-          "sha256": "e5d22381f194195abb4b1ff69f86d5ac15548bb5aafba99bd98c928e35faa10e"
+          "upstream_lines": "310-595",
+          "target_lines": "299-584",
+          "sha256": "0f82458ba40989a7b24be50abff7a0318d9dd1f762f0ec0bffe1f16d839f18a9"
+        },
+        {
+          "upstream_lines": "597-624",
+          "target_lines": "589-616",
+          "sha256": "cf05c89897b31fa2f7c1c11fd08a2c6fa0bb4dadde41902e1059e34edbf4db52"
         },
         {
           "upstream_lines": "625-674",
-          "target_lines": "619-668",
+          "target_lines": "621-670",
           "sha256": "1fa67d6d83ac64763a752c5d032ad46114e144484fa3be884213a96893bca485"
         },
         {
-          "upstream_lines": "679-697",
-          "target_lines": "669-687",
-          "sha256": "ba1d63236fe451dfcf76e8ac42db08035e0138ef5d4764193e841fcb51b297f3"
+          "upstream_lines": "679-696",
+          "target_lines": "671-688",
+          "sha256": "1264bc4b52cc00c426dfcdf2f84c18d7df91772dc886061929d864c14517b1b6"
         },
         {
-          "upstream_lines": "702-1047",
-          "target_lines": "688-1033",
-          "sha256": "b170b20d397b6707b95a513dfccd7773ecb6c20c4975dea8b6f3d124e86f1731"
+          "upstream_lines": "701-1047",
+          "target_lines": "689-1035",
+          "sha256": "2eb808fa1b95ce83a3eab3e4ba39e2945eb772c9f64d207c24718c581fcaad4e"
         },
         {
           "upstream_lines": "1051-1342",
-          "target_lines": "1034-1325",
+          "target_lines": "1036-1327",
           "sha256": "6a170976fcddaed655383d67dbdc631a403943efda31538b671e8529b16140ac"
         },
         {
           "upstream_lines": "1346-1423",
-          "target_lines": "1326-1403",
+          "target_lines": "1328-1405",
           "sha256": "50b38ef6e5c23e4339d90776da97bd51f496b5a36552ebf3e66e1c69e04ed18c"
         },
         {
           "upstream_lines": "1427-1435",
-          "target_lines": "1404-1412",
+          "target_lines": "1406-1414",
           "sha256": "c4230df7ffe3ad7b6434eb702c02a7e1df4b0d5f232af69e92d2320634f2daed"
         },
         {
           "upstream_lines": "1439-1458",
-          "target_lines": "1413-1432",
+          "target_lines": "1415-1434",
           "sha256": "dbbc3aaee95601fb19e9e45099b633dffd9cd0dd2b717322f3c578c1aea86b4d"
         },
         {
-          "upstream_lines": "1501-1556",
-          "target_lines": "1434-1489",
-          "sha256": "54adece3f3538a06e74844108b8ac93c60531349828def5b0a077d919390995c"
+          "upstream_lines": "1507-1556",
+          "target_lines": "1465-1514",
+          "sha256": "e659b7ab432f1a8ba60e65409e3df95292cd342f64a78de8ee5059d3d3df0871"
         },
         {
           "upstream_lines": "1561-1564",
-          "target_lines": "1490-1493",
+          "target_lines": "1515-1518",
           "sha256": "96c49eea2d0dfcb72de0d285d014000cbb3347012f4cbf1ca2de064c0169d6da"
         },
         {
-          "upstream_lines": "1577-1693",
-          "target_lines": "1494-1610",
-          "sha256": "e87d57107daf651ef0cc9a9d68be2ee4d3c908b79b6952ddf59651d8f2fb283f"
+          "upstream_lines": "1577-1655",
+          "target_lines": "1519-1597",
+          "sha256": "f113990291a45605e31a07c47a946c2e936d8822a5e59bb127dad1554e412e2a"
+        },
+        {
+          "upstream_lines": "1657-1693",
+          "target_lines": "1599-1635",
+          "sha256": "f3b641b6a687bd9f97bfde0f3f2d3c5f208a5dd7756ea10268e9927720c32723"
         }
       ]
     },
@@ -25154,7 +25164,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "093531b1de1442a621d88f18d020fcf72fcc20711815dcea2b8ac04204e20357"
+      "eve_sha256": "50cbbf110689fe667c3a9fa763a78fbd1c3b338190641c2a35a868e53d80cd32"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminStudentsRepository.java",
@@ -25194,7 +25204,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "5e47039d8abfbb0581789b63de31be16598f7e5a9d970ab32a5ec62aebffbe9d"
+      "eve_sha256": "a8694d5926f07e8d0e9c2c2e5731be0ec3cb2cfe14b8662a1b79e4b080853abe"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUserModels.java",
@@ -26249,8 +26259,17 @@
       "path": "android/TMessagesProj/src/main/java/org/telegram/utils/glass/BaseFragmentSimpleGlass.java",
       "upstream_path": "TMessagesProj/src/main/java/org/telegram/utils/glass/BaseFragmentSimpleGlass.java",
       "upstream_sha256": "d49ac263952871842d145424fac5621b2cd30b82c8f4d28b43712585766e6267",
-      "mode": "VERBATIM",
-      "eve_sha256": "d49ac263952871842d145424fac5621b2cd30b82c8f4d28b43712585766e6267"
+      "mode": "SHIM",
+      "eve_sha256": "cf080c51ca6cbf2155756d6b1e9a79cd1ac4a4a0d31d681c23902bb34f556065",
+      "reason": "Upstream Telegram source with minimal EVE-SHIM background tint sync hook",
+      "provenance_status": "verified",
+      "source_blocks": [
+        {
+          "upstream_lines": "1-340",
+          "target_lines": "1-340",
+          "sha256": "d7992d41bccda96e494f9f5085655e60c824d90d382c0b6f89a10d187191d7cd"
+        }
+      ]
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/utils/glass/GlassCaptureSourceCanvas.java",

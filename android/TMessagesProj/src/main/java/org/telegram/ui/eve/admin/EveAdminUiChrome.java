@@ -84,6 +84,7 @@ import org.telegram.ui.SettingsActivity;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
+import org.telegram.utils.glass.fade.GlassFadeRangeParams;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -122,6 +123,13 @@ public final class EveAdminUiChrome {
         private int navigationBarHeight;
         private boolean clipListBelowHeader;
         private boolean manageFadeExternally;
+        private boolean hasAppliedInsets;
+        @Nullable private PagerTabs attachedPagerTabs;
+        @Nullable private SimpleActionBar attachedSimpleActionBar;
+
+        private int effectiveTopInset() {
+            return hasAppliedInsets ? Math.max(0, topInset) : Math.max(topInset, AndroidUtilities.statusBarHeight);
+        }
 
         private Chrome(
                 SizeNotifierFrameLayout rootView,
@@ -162,6 +170,7 @@ public final class EveAdminUiChrome {
             if (simpleGlass != null && !(actionBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable)) {
                 actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
             }
+            configureTopFadeRanges(actionBarFadeView.getBackground());
             actionBarFadeView.invalidate();
         }
 
@@ -174,7 +183,7 @@ public final class EveAdminUiChrome {
             if (measuredBarHeightPx <= 0) {
                 return;
             }
-            int effectiveTop = Math.max(topInset, AndroidUtilities.statusBarHeight);
+            int effectiveTop = effectiveTopInset();
             int baselineBarHeight = effectiveTop + ActionBar.getCurrentActionBarHeight() + dp(6);
             int nextComp = Math.max(0, measuredBarHeightPx - baselineBarHeight);
             if (this.barCompensationPx != nextComp || this.measuredActionBarHeightPx != measuredBarHeightPx) {
@@ -185,7 +194,7 @@ public final class EveAdminUiChrome {
         }
 
         private void applyListTopInsets() {
-            int effectiveTop = Math.max(topInset, AndroidUtilities.statusBarHeight);
+            int effectiveTop = effectiveTopInset();
             int barHeightPx = measuredActionBarHeightPx > 0
                     ? Math.max(ActionBar.getCurrentActionBarHeight(), measuredActionBarHeightPx - effectiveTop)
                     : ActionBar.getCurrentActionBarHeight();
@@ -302,14 +311,54 @@ public final class EveAdminUiChrome {
         }
 
         public void syncInsets(int top, int bottom) {
-            this.topInset = top;
-            this.navigationBarHeight = bottom;
+            this.hasAppliedInsets = true;
+            this.topInset = Math.max(0, top);
+            this.navigationBarHeight = Math.max(0, bottom);
             applyListTopInsets();
+            if (attachedPagerTabs != null) {
+                attachedPagerTabs.applyInsets(
+                        resolveTabbedActionBarBottomPx(attachedSimpleActionBar, this.topInset),
+                        this.navigationBarHeight);
+            }
         }
 
         public int getEffectiveListTopPadPx() {
             return baseListTopPadPx + barCompensationPx;
         }
+    }
+
+    private static void configureTopFadeRanges(@Nullable Drawable drawable) {
+        if (!(drawable instanceof GlassFadeBlurredDrawable)) {
+            return;
+        }
+        GlassFadeBlurredDrawable fade = (GlassFadeBlurredDrawable) drawable;
+        fade.setMaskRange(GlassFadeRangeParams.FILL);
+        fade.setOverlayRange(GlassFadeRangeParams.FILL);
+        fade.setOverlayOnlyRange(GlassFadeRangeParams.FILL);
+    }
+
+    private static void updateFadeDrawableColors(@Nullable View fadeView) {
+        if (fadeView != null && fadeView.getBackground() instanceof GlassFadeBlurredDrawable) {
+            ((GlassFadeBlurredDrawable) fadeView.getBackground()).updateColors();
+            fadeView.invalidate();
+        }
+    }
+
+    private static void syncGlassBackground(
+            @Nullable BaseFragment fragment,
+            @Nullable BaseFragmentSimpleGlass simpleGlass,
+            int bgColorKey,
+            @Nullable Theme.ResourcesProvider rp,
+            @Nullable View actionBarFadeView,
+            @Nullable View navigationBarFadeView) {
+        if (fragment != null) {
+            fragment.setSimpleGlassBackgroundColorKey(bgColorKey);
+        }
+        if (simpleGlass != null) {
+            simpleGlass.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, rp), 255));
+        }
+        updateFadeDrawableColors(actionBarFadeView);
+        updateFadeDrawableColors(navigationBarFadeView);
     }
 
     @NonNull
@@ -429,6 +478,8 @@ public final class EveAdminUiChrome {
         final int bgColorKey = useSectionCards ? Theme.key_windowBackgroundGray : Theme.key_windowBackgroundWhite;
         final int horizontalPadTop = useSectionCards ? dp(12) : 0;
         fragment.setHasOwnBackground(true);
+        fragment.setEveChromeManagesListParams(true);
+        fragment.setSimpleGlassBackgroundColorKey(bgColorKey);
 
         final Chrome[] holder = new Chrome[1];
         final Context listContext = fragment.getContext() != null ? fragment.getContext() : context;
@@ -470,6 +521,7 @@ public final class EveAdminUiChrome {
         actionBarFadeView.setClickable(false);
         if (simpleGlass != null) {
             actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
+            configureTopFadeRanges(actionBarFadeView.getBackground());
         }
 
         final View navigationBarFadeView = new View(context);
@@ -477,6 +529,7 @@ public final class EveAdminUiChrome {
         if (simpleGlass != null) {
             navigationBarFadeView.setBackground(simpleGlass.createNavigationBarFadeDrawable(navigationBarFadeView));
         }
+        syncGlassBackground(fragment, simpleGlass, bgColorKey, resourcesProvider, actionBarFadeView, navigationBarFadeView);
 
         final EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout contentView = new EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout(context) {
             @Override
@@ -490,8 +543,7 @@ public final class EveAdminUiChrome {
                     super.updateColors();
                     int resolvedBgKey = holder[0] != null ? holder[0].bgColorKey : bgColorKey;
                     setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(resolvedBgKey, resourcesProvider), 255));
-                    actionBarFadeView.invalidate();
-                    navigationBarFadeView.invalidate();
+                    syncGlassBackground(fragment, simpleGlass, resolvedBgKey, resourcesProvider, actionBarFadeView, navigationBarFadeView);
                     if (simpleActionBar != null) {
                         simpleActionBar.updateColors();
                     }
@@ -514,7 +566,8 @@ public final class EveAdminUiChrome {
             public void onViewAttachedToWindow(@NonNull View v) {
                 int resolvedBgKey = holder[0] != null ? holder[0].bgColorKey : bgColorKey;
                 contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(resolvedBgKey, resourcesProvider), 255));
-                int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
+                syncGlassBackground(fragment, simpleGlass, resolvedBgKey, resourcesProvider, actionBarFadeView, navigationBarFadeView);
+                int insetTop = holder[0] != null ? holder[0].effectiveTopInset() : AndroidUtilities.statusBarHeight;
                 int barH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
                 int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
                 setViewHeightSafe(navigationBarFadeView, Math.max(0, insetBottom));
@@ -554,8 +607,11 @@ public final class EveAdminUiChrome {
             AndroidUtilities.removeFromParent(simpleActionBar);
             contentView.addView(simpleActionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.TOP));
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (bottom == oldBottom && top == oldTop) {
+                    return;
+                }
                 int measuredH = bottom - top;
-                int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
+                int insetTop = holder[0] != null ? holder[0].effectiveTopInset() : AndroidUtilities.statusBarHeight;
                 if (holder[0] != null) {
                     if (!holder[0].clipListBelowHeader && !holder[0].manageFadeExternally) {
                         updateActionBarFadeHeight(actionBarFadeView, insetTop, measuredH);
@@ -568,17 +624,19 @@ public final class EveAdminUiChrome {
         }
 
         final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, navigationBarFadeView, simpleGlass, glassEngine, resourcesProvider, horizontalPadTop, bgColorKey);
+        chrome.attachedSimpleActionBar = simpleActionBar;
         holder[0] = chrome;
 
         updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
         ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
             final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
-            int effectiveTop = Math.max(systemInsets.top, AndroidUtilities.statusBarHeight);
+            int effectiveTop = Math.max(0, systemInsets.top);
+            int effectiveBottom = Math.max(0, systemInsets.bottom);
             int measuredH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
+            chrome.syncInsets(effectiveTop, effectiveBottom);
             if (measuredH > 0) {
                 chrome.syncMeasuredActionBarHeight(measuredH);
             }
-            chrome.syncInsets(effectiveTop, systemInsets.bottom);
             if (!chrome.clipListBelowHeader && !chrome.manageFadeExternally) {
                 updateActionBarFadeHeight(actionBarFadeView, effectiveTop, measuredH);
             }
@@ -1162,7 +1220,7 @@ public final class EveAdminUiChrome {
         if (actionBarFadeView == null) {
             return;
         }
-        final int height = Math.max(Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight() + dp(12), measuredActionBarHeight + dp(10));
+        final int height = Math.max(Math.max(0, insetTop) + ActionBar.getCurrentActionBarHeight() + dp(12), measuredActionBarHeight + dp(10));
         setViewHeightSafe(actionBarFadeView, height);
     }
 
@@ -1187,7 +1245,7 @@ public final class EveAdminUiChrome {
     }
 
     public static int resolveTabbedActionBarBottomPx(@Nullable SimpleActionBar simpleActionBar, int insetTop) {
-        int fallback = Math.max(insetTop, AndroidUtilities.statusBarHeight) + ActionBar.getCurrentActionBarHeight();
+        int fallback = Math.max(0, insetTop) + ActionBar.getCurrentActionBarHeight();
         if (simpleActionBar != null) {
             int bottom = simpleActionBar.getBottom();
             if (bottom > 0) {
@@ -1239,18 +1297,8 @@ public final class EveAdminUiChrome {
         int safeTop = Math.max(0, topPaddingPx);
         int safeBottom = Math.max(0, bottomInsetPx);
         listView.setClipToPadding(false);
-        int oldTop = listView.getPaddingTop();
-        boolean keepAtTop = oldTop != safeTop && !listView.canScrollVertically(-1);
-        if (oldTop != safeTop || listView.getPaddingBottom() != safeBottom) {
+        if (listView.getPaddingTop() != safeTop || listView.getPaddingBottom() != safeBottom) {
             listView.setPadding(listView.getPaddingLeft(), safeTop, listView.getPaddingRight(), safeBottom);
-            if (keepAtTop && listView.getAdapter() != null && listView.getAdapter().getItemCount() > 0) {
-                listView.post(() -> {
-                    if (listView.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager) {
-                        ((androidx.recyclerview.widget.LinearLayoutManager) listView.getLayoutManager())
-                                .scrollToPositionWithOffset(0, 0);
-                    }
-                });
-            }
         }
     }
 
@@ -1454,14 +1502,15 @@ public final class EveAdminUiChrome {
         }
 
         private void applyEdgeToEdgePageInsets(int barBottomPx, int navInsetPx) {
-            int safeTop = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
-            int insetTop = Math.max(chrome.topInset, AndroidUtilities.statusBarHeight);
+            int insetTop = chrome.effectiveTopInset();
+            int safeTop = Math.max(insetTop + ActionBar.getCurrentActionBarHeight(), barBottomPx);
             int barHeightPx = Math.max(ActionBar.getCurrentActionBarHeight(), safeTop - insetTop);
             int headerAndTabsHeightPx = barHeightPx + dp(TABS_BAR_HEIGHT_DP);
             int safeBottom = Math.max(0, navInsetPx);
             setTopMarginSafe(tabsContainer, safeTop);
             setViewHeightSafe(chrome.actionBarFadeView, safeTop + dp(TABS_BAR_HEIGHT_DP));
             if (chrome.actionBarFadeView != null) {
+                configureTopFadeRanges(chrome.actionBarFadeView.getBackground());
                 chrome.actionBarFadeView.invalidate();
             }
             setViewHeightSafe(chrome.navigationBarFadeView, safeBottom);
@@ -1470,18 +1519,7 @@ public final class EveAdminUiChrome {
                 UniversalRecyclerView lv = listViews[i];
                 if (lv != null) {
                     lv.setClipToPadding(false);
-                    int oldPadTop = lv.getPaddingTop();
-                    boolean keepAtTop = !lv.canScrollVertically(-1);
                     BaseFragmentSimpleGlass.setListViewParams(lv, insetTop, safeBottom, headerAndTabsHeightPx, 0);
-                    if (oldPadTop != lv.getPaddingTop() && keepAtTop
-                            && lv.getAdapter() != null && lv.getAdapter().getItemCount() > 0) {
-                        lv.post(() -> {
-                            if (lv.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager) {
-                                ((androidx.recyclerview.widget.LinearLayoutManager) lv.getLayoutManager())
-                                        .scrollToPositionWithOffset(0, 0);
-                            }
-                        });
-                    }
                 }
                 if (emptyViews != null && emptyViews[i] != null) {
                     emptyViews[i].setPadding(0, emptyTopPad, 0, safeBottom);
@@ -1489,8 +1527,16 @@ public final class EveAdminUiChrome {
             }
         }
 
+        public void applyInsets(int barBottomPx, int navInsetPx) {
+            int insetTop = chrome.effectiveTopInset();
+            lastBarBottomPx = Math.max(insetTop + ActionBar.getCurrentActionBarHeight(), barBottomPx);
+            lastNavInsetPx = Math.max(0, navInsetPx);
+            applyEdgeToEdgePageInsets(lastBarBottomPx, lastNavInsetPx);
+        }
+
         public void applyTopMargin(int barBottomPx) {
-            int safeTop = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
+            int insetTop = chrome.effectiveTopInset();
+            int safeTop = Math.max(insetTop + ActionBar.getCurrentActionBarHeight(), barBottomPx);
             lastBarBottomPx = safeTop;
             applyEdgeToEdgePageInsets(safeTop, lastNavInsetPx);
         }
@@ -1507,9 +1553,11 @@ public final class EveAdminUiChrome {
         public void updateColors() {
             int pageBg = Theme.getColor(pageBgColorKey, rp);
             chrome.rootView.setBackgroundColor(ColorUtils.setAlphaComponent(pageBg, 255));
+            syncGlassBackground(null, chrome.simpleGlass, pageBgColorKey, rp, chrome.actionBarFadeView, chrome.navigationBarFadeView);
             tabsContainer.setBackgroundColor(Color.TRANSPARENT);
             setViewHeightSafe(chrome.actionBarFadeView, lastBarBottomPx + dp(TABS_BAR_HEIGHT_DP));
             if (chrome.actionBarFadeView != null) {
+                configureTopFadeRanges(chrome.actionBarFadeView.getBackground());
                 chrome.actionBarFadeView.invalidate();
             }
             chrome.navigationBarFadeView.invalidate();
@@ -1543,19 +1591,24 @@ public final class EveAdminUiChrome {
             @NonNull Utilities.Callback<Integer> onTabSelected) {
         final int count = labels.length;
         final int safeInitial = Math.max(0, Math.min(Math.max(0, count - 1), initialTab));
-        final int initialBarBottom = resolveTabbedActionBarBottomPx(simpleActionBar, chrome.topInset);
-        final int initialInsetTop = Math.max(chrome.topInset, AndroidUtilities.statusBarHeight);
+        final int initialInsetTop = chrome.effectiveTopInset();
+        final int initialBarBottom = resolveTabbedActionBarBottomPx(simpleActionBar, initialInsetTop);
         final int initialBarHeight = Math.max(ActionBar.getCurrentActionBarHeight(), initialBarBottom - initialInsetTop);
 
         // Edge-to-edge scroll-under-glass backdrop behind floating ActionBar + TabsView
         chrome.setManageFadeExternally(true);
         chrome.bgColorKey = pageBgColorKey;
+        chrome.attachedSimpleActionBar = simpleActionBar;
         chrome.rootView.setClipChildren(false);
         chrome.rootView.setClipToPadding(false);
         chrome.listView.setVisibility(View.GONE);
 
         final int pageBg = Theme.getColor(pageBgColorKey, rp);
         chrome.rootView.setBackgroundColor(ColorUtils.setAlphaComponent(pageBg, 255));
+        if (chrome.actionBarFadeView != null) {
+            configureTopFadeRanges(chrome.actionBarFadeView.getBackground());
+        }
+        syncGlassBackground(fragment, chrome.simpleGlass, pageBgColorKey, rp, chrome.actionBarFadeView, chrome.navigationBarFadeView);
         final FrameLayout[] pageContainers = new FrameLayout[count];
         final UniversalRecyclerView[] listViews = new UniversalRecyclerView[count];
 
@@ -1748,6 +1801,7 @@ public final class EveAdminUiChrome {
                 pageContainers, listViews, rp, pageBgColorKey, labels,
                 safeInitial, initialBarBottom, onTabSelected);
         holder[0] = pagerTabs;
+        chrome.attachedPagerTabs = pagerTabs;
 
         if (safeInitial > 0) {
             viewPager.setPosition(safeInitial);
@@ -1756,23 +1810,11 @@ public final class EveAdminUiChrome {
 
         if (simpleActionBar != null) {
             simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                if (bottom > 0) {
-                    pagerTabs.applyTopMargin(resolveTabbedActionBarBottomPx(simpleActionBar, chrome.topInset));
+                if (bottom > 0 && bottom != oldBottom) {
+                    pagerTabs.applyTopMargin(resolveTabbedActionBarBottomPx(simpleActionBar, chrome.effectiveTopInset()));
                 }
             });
         }
-        chrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            androidx.core.graphics.Insets navInsets = null;
-            androidx.core.view.WindowInsetsCompat rootInsets = androidx.core.view.ViewCompat.getRootWindowInsets(v);
-            if (rootInsets != null) {
-                navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
-            }
-            if (navInsets != null) {
-                chrome.topInset = Math.max(chrome.topInset, Math.max(0, navInsets.top));
-                pagerTabs.applyTopMargin(resolveTabbedActionBarBottomPx(simpleActionBar, Math.max(0, navInsets.top)));
-                pagerTabs.applyBottomInset(Math.max(0, navInsets.bottom));
-            }
-        });
 
         return pagerTabs;
     }

@@ -285,7 +285,7 @@ public class EveAdminStudentsFragment extends BaseFragment {
                 getResourceProvider(),
                 "Students",
                 "Directory",
-                true,
+                false,
                 this::fillItems,
                 this::onClick,
                 new ActionBar.ActionBarMenuOnItemClick() {

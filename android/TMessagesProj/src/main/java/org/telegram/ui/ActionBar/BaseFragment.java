@@ -293,7 +293,9 @@ public abstract class BaseFragment {
             if (useFadeDrawableForActionBar() && header != null) {
                 header.setBackground(simpleGlass.createActionBarFadeDrawable(header));
             }
-            BaseFragmentSimpleGlass.setListViewParams(listViewForSimpleGlass, mSystemInsets.top, mSystemInsets.bottom, ActionBar.getCurrentActionBarHeight(), 0);
+            if (shouldApplyDefaultSimpleGlassListParams()) { // EVE-SHIM
+                BaseFragmentSimpleGlass.setListViewParams(listViewForSimpleGlass, mSystemInsets.top, mSystemInsets.bottom, ActionBar.getCurrentActionBarHeight(), 0);
+            }
 
             if (drawEdgeNavigationBar()) {
                 navigationBarFadeView = new View(context);
@@ -1434,9 +1436,32 @@ public abstract class BaseFragment {
 
     private @Nullable BaseFragmentSimpleGlass simpleGlass;
 
+    // EVE-SHIM: allow EveAdminUiChrome to align glass tint and own listView margins/padding
+    private int eveSimpleGlassBgColorKey = Integer.MIN_VALUE;
+    private boolean eveChromeManagesListParams;
+
+    public void setSimpleGlassBackgroundColorKey(int colorKey) {
+        eveSimpleGlassBgColorKey = colorKey;
+        if (simpleGlass != null) {
+            simpleGlass.setBackgroundColor(getThemedColor(getSimpleGlassBackgroundColorKey()));
+        }
+    }
+
+    protected int getSimpleGlassBackgroundColorKey() {
+        return eveSimpleGlassBgColorKey != Integer.MIN_VALUE ? eveSimpleGlassBgColorKey : Theme.key_windowBackgroundGray;
+    }
+
+    public void setEveChromeManagesListParams(boolean manages) {
+        eveChromeManagesListParams = manages;
+    }
+
+    protected boolean shouldApplyDefaultSimpleGlassListParams() {
+        return !eveChromeManagesListParams;
+    }
+
     protected BaseFragmentSimpleGlass getBaseSimpleGlass() {
         if (simpleGlass == null) {
-            simpleGlass = new BaseFragmentSimpleGlass(glassEngine, () -> getThemedColor(Theme.key_windowBackgroundGray));
+            simpleGlass = new BaseFragmentSimpleGlass(glassEngine, () -> getThemedColor(getSimpleGlassBackgroundColorKey())); // EVE-SHIM
         }
         return simpleGlass;
     }
@@ -1570,7 +1595,7 @@ public abstract class BaseFragment {
         // away from the headers, which keep their place under the status bar
         final Insets insets = AndroidUtilities.getDefaultWindowInsets(windowInsets, false);
         mSystemInsets = insets;
-        if (listViewForSimpleGlass != null) {
+        if (listViewForSimpleGlass != null && shouldApplyDefaultSimpleGlassListParams()) { // EVE-SHIM
             BaseFragmentSimpleGlass.setListViewParams(listViewForSimpleGlass, mSystemInsets.top, mSystemInsets.bottom, ActionBar.getCurrentActionBarHeight(), 0);
         }
         if (navigationBarFadeView != null) {

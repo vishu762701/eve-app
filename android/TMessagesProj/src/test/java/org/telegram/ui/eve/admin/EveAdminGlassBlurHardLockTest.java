@@ -13,8 +13,10 @@ import android.graphics.drawable.ColorDrawable;
 import android.location.Location;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
 import android.view.ViewGroup;
 
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.util.Consumer;
 import androidx.core.view.ViewCompat;
@@ -28,14 +30,18 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
+import org.telegram.utils.glass.fade.GlassFadeRangeParams;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -273,10 +279,25 @@ public class EveAdminGlassBlurHardLockTest {
                 -BaseFragmentSimpleGlass.getOverscan(insetBottom), afterInsetsLp.bottomMargin);
         assertEquals("navigationBarFadeView height must match bottom inset",
                 insetBottom, chrome.navigationBarFadeView.getLayoutParams().height);
+
+        int shrunkTop = 24;
+        int shrunkBottom = 0;
+        WindowInsetsCompat shrunkInsets = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, shrunkTop, 0, shrunkBottom))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(chrome.rootView, shrunkInsets);
+
+        ViewGroup.MarginLayoutParams afterShrinkLp = (ViewGroup.MarginLayoutParams) chrome.listView.getLayoutParams();
+        assertEquals("plain listView topMargin must shrink without monotonic latch",
+                -BaseFragmentSimpleGlass.getOverscan(shrunkTop), afterShrinkLp.topMargin);
+        assertEquals("plain listView bottomMargin must shrink without monotonic latch",
+                -BaseFragmentSimpleGlass.getOverscan(shrunkBottom), afterShrinkLp.bottomMargin);
+        assertEquals("navigationBarFadeView height must shrink to 0",
+                shrunkBottom, chrome.navigationBarFadeView.getLayoutParams().height);
     }
 
     @Test
-    public void tabbedChrome_preservesOverscanMarginsTransparentPagesClippingAndZOrder() {
+    public void tabbedChrome_preservesOverscanMarginsTransparentPagesClippingAndZOrder() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         BaseFragment frag = new BaseFragment() {
         };
@@ -361,6 +382,99 @@ public class EveAdminGlassBlurHardLockTest {
             assertEquals("pageList bottomMargin must match -getOverscan(48)",
                     -BaseFragmentSimpleGlass.getOverscan(48), lp.bottomMargin);
         }
+
+        WindowInsetsCompat grow = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 72, 0, 48))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(chrome.rootView, grow);
+        WindowInsetsCompat shrink = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 24, 0, 0))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(chrome.rootView, shrink);
+        assertEquals("tabbed navigationBarFadeView height must shrink to 0",
+                0, chrome.navigationBarFadeView.getLayoutParams().height);
+        for (int i = 0; i < pagerTabs.listViews.length; i++) {
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pagerTabs.listViews[i].getLayoutParams();
+            assertEquals("tabbed pageList topMargin must shrink to -getOverscan(24)",
+                    -BaseFragmentSimpleGlass.getOverscan(24), lp.topMargin);
+            assertEquals("tabbed pageList bottomMargin must shrink to -getOverscan(0)",
+                    -BaseFragmentSimpleGlass.getOverscan(0), lp.bottomMargin);
+        }
+
+        Field clipViewField = BaseFragmentSimpleGlass.class.getDeclaredField("clipView");
+        clipViewField.setAccessible(true);
+        assertNull("tabbed simpleGlass clipView must be null", clipViewField.get(simpleGlass));
+
+        GlassFadeBlurredDrawable topFade = (GlassFadeBlurredDrawable) chrome.actionBarFadeView.getBackground();
+        for (String fieldName : new String[] { "maskRange", "overlayRange", "overlayOnlyRange" }) {
+            Field f = GlassFadeBlurredDrawable.class.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            GlassFadeRangeParams range = (GlassFadeRangeParams) f.get(topFade);
+            assertEquals(fieldName + " must use FILL (-1) to prevent flat clamped band", -1, range.height);
+        }
+    }
+
+    @Test
+    public void glassColorSource_matchesRootBackgroundKeyForWhiteAndGrayScreens() {
+        Context context = ApplicationProvider.getApplicationContext();
+        int expectedWhite = ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundWhite), 255);
+        int expectedGray = ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundGray), 255);
+
+        BaseFragment whiteFrag = new BaseFragment() {
+        };
+        GlassEngine whiteEngine = new GlassEngine();
+        BaseFragmentSimpleGlass whiteGlass = new BaseFragmentSimpleGlass(whiteEngine, () -> Color.DKGRAY);
+        EveAdminUiChrome.setup(
+                whiteFrag, context, whiteFrag.createSimpleActionBar(context), whiteGlass, whiteEngine, null,
+                "White", null, false, (items, adapter) -> { }, null, null, null);
+        assertEquals("white screen glass tint must match windowBackgroundWhite", expectedWhite, whiteGlass.getBackgroundColor());
+
+        BaseFragment grayFrag = new BaseFragment() {
+        };
+        GlassEngine grayEngine = new GlassEngine();
+        BaseFragmentSimpleGlass grayGlass = new BaseFragmentSimpleGlass(grayEngine, () -> Color.DKGRAY);
+        EveAdminUiChrome.setup(
+                grayFrag, context, grayFrag.createSimpleActionBar(context), grayGlass, grayEngine, null,
+                "Gray", null, true, (items, adapter) -> { }, null, null, null);
+        assertEquals("gray screen glass tint must match windowBackgroundGray", expectedGray, grayGlass.getBackgroundColor());
+    }
+
+    @Test
+    public void baseFragment_doesNotOverwriteEveAdminUiChromeListParams() {
+        Context context = ApplicationProvider.getApplicationContext();
+        final EveAdminUiChrome.Chrome[] holder = new EveAdminUiChrome.Chrome[1];
+        BaseFragment frag = new BaseFragment() {
+            @Override public boolean useFadeDrawableForActionBar() { return false; }
+            @Override public boolean drawEdgeNavigationBar() { return false; }
+            @Override public boolean isSupportEdgeToEdge() { return true; }
+            @Override protected RecyclerListView getListViewForSimpleGlass() {
+                return holder[0] != null ? holder[0].listView : null;
+            }
+            @Override public View createView(Context ctx) {
+                SimpleActionBar bar = createSimpleActionBar(ctx);
+                holder[0] = EveAdminUiChrome.setup(
+                        this, ctx, bar, getBaseSimpleGlass(), glassEngine, null,
+                        "Managed", null, false, (items, adapter) -> { }, null, null, null);
+                return holder[0].rootView;
+            }
+        };
+
+        View root = frag.performCreateView(context);
+        assertNotNull(root);
+        assertNotNull(holder[0]);
+        WindowInsetsCompat insets = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 60, 0, 32))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(holder[0].rootView, insets);
+        int expectedTopPad = 60 + holder[0].getEffectiveListTopPadPx() + BaseFragmentSimpleGlass.getOverscan(60);
+        int wrongDefaultPad = 60 + ActionBar.getCurrentActionBarHeight() + BaseFragmentSimpleGlass.getOverscan(60);
+        assertEquals("chrome listView top padding before onInsetsInternal", expectedTopPad, holder[0].listView.getPaddingTop());
+
+        frag.onInsetsInternal(holder[0].rootView, insets);
+        assertEquals("BaseFragment.onInsetsInternal must not clobber EveAdminUiChrome padding",
+                expectedTopPad, holder[0].listView.getPaddingTop());
+        assertTrue("padding must not equal BaseFragment default actionBarHeight padding",
+                holder[0].listView.getPaddingTop() != wrongDefaultPad);
     }
 
     @Test

@@ -338,4 +338,14 @@ public class BaseFragmentSimpleGlass {
         AndroidUtilities.setViewLayoutMargins(listView, 0, mT, 0, mB);
         listView.setPadding(0, pT, 0, pB);
     }
+
+    // EVE-SHIM: allow EveAdminUiChrome to keep glass tint synced with the screen root background
+    public void setBackgroundColor(int color) {
+        glassBackgroundSourceColor.setColor(color);
+        glassEngine.invalidate();
+    }
+
+    public int getBackgroundColor() {
+        return glassBackgroundSourceColor.getColor();
+    }
 }
