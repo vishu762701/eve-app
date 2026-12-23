@@ -40,6 +40,8 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.eve.auth.EveAuthManager;
+import org.telegram.ui.eve.auth.EveUserProfile;
 import org.telegram.ui.eve.exams.EveExamModels;
 import org.telegram.ui.eve.exams.EveLeaderboardFragment;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
@@ -599,14 +601,32 @@ public class EveAdminGlassBlurHardLockTest {
         assertTrue(studentList.getPaddingBottom() >= navBottom + BaseFragmentSimpleGlass.getOverscan(navBottom) + studentBar.getHeight());
 
         // 3. Admin Inspection mode keeps sticky bar GONE and restores chrome nav fade
-        EveLeaderboardFragment inspect = new EveLeaderboardFragment("overall", "Leaderboard", true);
-        inspect.createSimpleActionBar(context);
-        inspect.createView(context);
-        bundleF.set(inspect, sampleBundle);
-        updateSticky.invoke(inspect);
-        LinearLayout inspectBar = (LinearLayout) stickyF.get(inspect);
-        EveAdminUiChrome.Chrome inspectChrome = (EveAdminUiChrome.Chrome) chromeF.get(inspect);
-        assertEquals(View.GONE, inspectBar.getVisibility());
-        assertEquals(View.VISIBLE, inspectChrome.navigationBarFadeView.getVisibility());
+        EveAuthManager authManager = EveAuthManager.getInstance();
+        Field cachedProfileF = EveAuthManager.class.getDeclaredField("cachedProfile");
+        cachedProfileF.setAccessible(true);
+        Field cachedProfileLoadedF = EveAuthManager.class.getDeclaredField("cachedProfileLoaded");
+        cachedProfileLoadedF.setAccessible(true);
+        Object prevProfile = cachedProfileF.get(authManager);
+        boolean prevLoaded = cachedProfileLoadedF.getBoolean(authManager);
+        EveUserProfile adminProfile = new EveUserProfile(
+                "uid-admin-test", "EVE0001", "Admin", "admin@example.com", "", "google.com",
+                true, EveUserProfile.STATUS_ACTIVE, true, "admin", "General", "", 1L, 1L, 1L, true);
+        try {
+            cachedProfileF.set(authManager, adminProfile);
+            cachedProfileLoadedF.setBoolean(authManager, true);
+            EveLeaderboardFragment inspect = new EveLeaderboardFragment("overall", "Leaderboard", true);
+            assertTrue("inspect must run in Admin Inspection mode", inspect.isAdminInspectionMode());
+            inspect.createSimpleActionBar(context);
+            inspect.createView(context);
+            bundleF.set(inspect, sampleBundle);
+            updateSticky.invoke(inspect);
+            LinearLayout inspectBar = (LinearLayout) stickyF.get(inspect);
+            EveAdminUiChrome.Chrome inspectChrome = (EveAdminUiChrome.Chrome) chromeF.get(inspect);
+            assertEquals(View.GONE, inspectBar.getVisibility());
+            assertEquals(View.VISIBLE, inspectChrome.navigationBarFadeView.getVisibility());
+        } finally {
+            cachedProfileF.set(authManager, prevProfile);
+            cachedProfileLoadedF.setBoolean(authManager, prevLoaded);
+        }
     }
 }
