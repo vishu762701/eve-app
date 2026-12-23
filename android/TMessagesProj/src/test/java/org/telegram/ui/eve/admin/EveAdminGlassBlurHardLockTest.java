@@ -846,6 +846,9 @@ public class EveAdminGlassBlurHardLockTest {
         View previewRoot = preview.createView(context);
         assertNotNull(previewRoot);
 
+        Field stickyWrapperF = EveLeaderboardFragment.class.getDeclaredField("stickyYourRankWrapper");
+        stickyWrapperF.setAccessible(true);
+        View previewWrapper = (View) stickyWrapperF.get(preview);
         Field stickyF = EveLeaderboardFragment.class.getDeclaredField("stickyYourRankBar");
         stickyF.setAccessible(true);
         LinearLayout previewBar = (LinearLayout) stickyF.get(preview);
@@ -856,13 +859,18 @@ public class EveAdminGlassBlurHardLockTest {
         listF.setAccessible(true);
         RecyclerListView previewList = (RecyclerListView) listF.get(preview);
 
+        assertEquals(View.VISIBLE, previewWrapper.getVisibility());
         assertEquals(View.VISIBLE, previewBar.getVisibility());
-        assertTrue("stickyYourRankBar must use GlassFadeBlurredDrawable",
-                previewBar.getBackground() instanceof GlassFadeBlurredDrawable);
+        assertTrue("stickyYourRankBar must use Home-style BlurredBackgroundDrawable Liquid Glass pill",
+                previewBar.getBackground() instanceof BlurredBackgroundDrawable);
         assertFalse("stickyYourRankBar must not use opaque ColorDrawable",
                 previewBar.getBackground() instanceof ColorDrawable);
+        assertFalse("stickyYourRankBar must not revert to full-width GlassFadeBlurredDrawable strip",
+                previewBar.getBackground() instanceof GlassFadeBlurredDrawable);
         assertEquals("no hard 1px divider child above inner content", 1, previewBar.getChildCount());
-        assertEquals("hide chrome navigationBarFadeView when sticky bar is visible",
+        assertFalse("listView must disable clipToPadding so rows scroll under floating pill",
+                previewList.getClipToPadding());
+        assertEquals("hide chrome navigationBarFadeView when sticky pill is visible",
                 View.GONE, previewChrome.navigationBarFadeView.getVisibility());
 
         int navBottom = 48;
@@ -870,10 +878,30 @@ public class EveAdminGlassBlurHardLockTest {
                 .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 60, 0, navBottom))
                 .build();
         ViewCompat.dispatchApplyWindowInsets(previewChrome.rootView, insets);
-        assertEquals("stickyYourRankBar bottom padding must track nav inset",
-                navBottom, previewBar.getPaddingBottom());
-        assertTrue("listView bottom padding must exceed sticky bar + nav inset",
+        assertEquals("stickyYourRankWrapper bottom padding must track nav inset",
+                navBottom, previewWrapper.getPaddingBottom());
+        assertTrue("listView bottom padding must exceed floating pill + nav inset",
                 previewList.getPaddingBottom() >= navBottom + BaseFragmentSimpleGlass.getOverscan(navBottom) + previewBar.getHeight());
+
+        // R4: Hero sticker tap behavior matches EveMaintenanceFragment (never restart base animation)
+        assertFalse("Normal sticker without effectDoc must NOT trigger tap effect or restart",
+                EveLeaderboardFragment.shouldTriggerHeroTapEffect(null));
+        assertTrue("Sticker with resolved effectDoc triggers separate premium/interactive effect",
+                EveLeaderboardFragment.shouldTriggerHeroTapEffect(new TLRPC.TL_document()));
+        File lbSource = new File(resolveRepoRoot(),
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveLeaderboardFragment.java");
+        String lbCode = new String(Files.readAllBytes(lbSource.toPath()), StandardCharsets.UTF_8);
+        assertFalse("EveLeaderboardFragment must NOT call replayAnimatedVisual on tap",
+                lbCode.contains("replayAnimatedVisual("));
+        assertTrue("EveLeaderboardFragment must check MessageObject.getPremiumStickerAnimation",
+                lbCode.contains("MessageObject.getPremiumStickerAnimation("));
+        assertTrue("EveLeaderboardFragment must check findInteractiveEmojiEffectDocument",
+                lbCode.contains("findInteractiveEmojiEffectDocument("));
+        Field overlayF = EveLeaderboardFragment.class.getDeclaredField("premiumEffectOverlay");
+        overlayF.setAccessible(true);
+        View previewOverlay = (View) overlayF.get(preview);
+        assertNotNull(previewOverlay);
+        assertEquals(View.GONE, previewOverlay.getVisibility());
 
         // 2. Student mode (reusing synthetic bundle)
         Field bundleF = EveLeaderboardFragment.class.getDeclaredField("bundle");
@@ -887,13 +915,15 @@ public class EveAdminGlassBlurHardLockTest {
         java.lang.reflect.Method updateSticky = EveLeaderboardFragment.class.getDeclaredMethod("updateStickyYourRankBar");
         updateSticky.setAccessible(true);
         updateSticky.invoke(student);
+        View studentWrapper = (View) stickyWrapperF.get(student);
         LinearLayout studentBar = (LinearLayout) stickyF.get(student);
         EveAdminUiChrome.Chrome studentChrome = (EveAdminUiChrome.Chrome) chromeF.get(student);
         RecyclerListView studentList = (RecyclerListView) listF.get(student);
         ViewCompat.dispatchApplyWindowInsets(studentChrome.rootView, insets);
+        assertEquals(View.VISIBLE, studentWrapper.getVisibility());
         assertEquals(View.VISIBLE, studentBar.getVisibility());
-        assertTrue(studentBar.getBackground() instanceof GlassFadeBlurredDrawable);
-        assertEquals(navBottom, studentBar.getPaddingBottom());
+        assertTrue(studentBar.getBackground() instanceof BlurredBackgroundDrawable);
+        assertEquals(navBottom, studentWrapper.getPaddingBottom());
         assertTrue(studentList.getPaddingBottom() >= navBottom + BaseFragmentSimpleGlass.getOverscan(navBottom) + studentBar.getHeight());
 
         // 3. Admin Inspection mode keeps sticky bar GONE and restores chrome nav fade

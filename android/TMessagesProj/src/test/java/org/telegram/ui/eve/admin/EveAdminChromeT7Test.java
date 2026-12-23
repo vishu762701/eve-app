@@ -843,22 +843,30 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Method updateListM = EveAdminExamDetailFragment.class.getDeclaredMethod("updateList");
             updateListM.setAccessible(true);
             updateListM.invoke(parentNoDirect);
-            java.lang.reflect.Field parentTabsContainerF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
-            parentTabsContainerF.setAccessible(true);
-            View parentTabsContainer = (View) parentTabsContainerF.get(parentNoDirect);
-            java.lang.reflect.Field parentPagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
-            parentPagerF.setAccessible(true);
-            org.telegram.ui.Components.ViewPagerFixed parentPager =
-                    (org.telegram.ui.Components.ViewPagerFixed) parentPagerF.get(parentNoDirect);
+            for (String removedField : new String[]{"tabsContainer", "tabsView", "tabsStackContainer", "viewPager", "tabListViews"}) {
+                boolean exists = false;
+                try {
+                    EveAdminExamDetailFragment.class.getDeclaredField(removedField);
+                    exists = true;
+                } catch (NoSuchFieldException expected) {
+                    exists = false;
+                }
+                assertFalse("Legacy tab field must be removed: " + removedField, exists);
+            }
             java.lang.reflect.Field parentListF = EveAdminExamDetailFragment.class.getDeclaredField("listView");
             parentListF.setAccessible(true);
             View parentList = (View) parentListF.get(parentNoDirect);
-            assertNotNull(parentTabsContainer);
-            assertNotNull(parentPager);
+            java.lang.reflect.Field parentChromeF = EveAdminExamDetailFragment.class.getDeclaredField("chrome");
+            parentChromeF.setAccessible(true);
+            EveAdminUiChrome.Chrome parentChrome = (EveAdminUiChrome.Chrome) parentChromeF.get(parentNoDirect);
             assertNotNull(parentList);
-            assertEquals("Parent container must hide tabsContainer", View.GONE, parentTabsContainer.getVisibility());
-            assertEquals("Parent container must hide viewPager", View.GONE, parentPager.getVisibility());
             assertEquals("Parent container must show listView", View.VISIBLE, parentList.getVisibility());
+            assertSame("Parent container getListViewForSimpleGlass must return listView",
+                    parentList, parentNoDirect.getListViewForSimpleGlass());
+            for (int i = 0; i < parentChrome.rootView.getChildCount(); i++) {
+                assertFalse("Parent container must not contain ViewPagerFixed",
+                        parentChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+            }
             assertTrue("Parent container shows Status row (117)", parentItems.stream().anyMatch(u -> u.id == 117));
             assertTrue("Parent container shows Add Sub-Exam (350)", parentItems.stream().anyMatch(u -> u.id == 350));
             assertTrue("Parent container shows Reorder Sub-Exams (351)", parentItems.stream().anyMatch(u -> u.id == 351));
@@ -893,51 +901,86 @@ public class EveAdminChromeT7Test {
             parentWithLegacy.onFragmentDestroy();
         }
 
-        // Leaf exam shows 3 ViewPagerFixed tabs (Tests | Syllabus | Settings) and routes items per tab cleanly
-        EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
+        // Leaf exam default mode is Telegram Settings-style 3-row Hub (Tests, Syllabus, Settings) with NO top tabs
+        EveAdminExamDetailFragment hubFrag = new EveAdminExamDetailFragment(
                 subExam, java.util.Collections.emptyList(), null, ownerProfile);
         try {
-            leafFrag.createSimpleActionBar(context);
-            assertNotNull(leafFrag.createView(context));
-            java.lang.reflect.Field leafTabsContainerF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
-            leafTabsContainerF.setAccessible(true);
-            View leafTabsContainer = (View) leafTabsContainerF.get(leafFrag);
-            java.lang.reflect.Field leafTabsViewF = EveAdminExamDetailFragment.class.getDeclaredField("tabsView");
-            leafTabsViewF.setAccessible(true);
-            org.telegram.ui.Components.ViewPagerFixed.TabsView leafTabsView =
-                    (org.telegram.ui.Components.ViewPagerFixed.TabsView) leafTabsViewF.get(leafFrag);
-            boolean hasRemovedDividerField = false;
-            try {
-                EveAdminExamDetailFragment.class.getDeclaredField("tabsDividerView");
-                hasRemovedDividerField = true;
-            } catch (NoSuchFieldException expected) {
-                hasRemovedDividerField = false;
+            hubFrag.createSimpleActionBar(context);
+            assertTrue(hubFrag.isHubMode());
+            assertNotNull(hubFrag.createView(context));
+            assertEquals("English", hubFrag.getSimpleActionBar().getTitle());
+            java.lang.reflect.Field hubListF = EveAdminExamDetailFragment.class.getDeclaredField("listView");
+            hubListF.setAccessible(true);
+            View hubList = (View) hubListF.get(hubFrag);
+            java.lang.reflect.Field hubChromeF = EveAdminExamDetailFragment.class.getDeclaredField("chrome");
+            hubChromeF.setAccessible(true);
+            EveAdminUiChrome.Chrome hubChrome = (EveAdminUiChrome.Chrome) hubChromeF.get(hubFrag);
+            assertNotNull(hubList);
+            assertSame("Leaf hub getListViewForSimpleGlass must return listView",
+                    hubList, hubFrag.getListViewForSimpleGlass());
+            assertFalse("Leaf hub list must disable clipToPadding so rows scroll cleanly under glass",
+                    hubList.getClipToPadding());
+            for (int i = 0; i < hubChrome.rootView.getChildCount(); i++) {
+                assertFalse("Leaf hub must not contain ViewPagerFixed top tabs",
+                        hubChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
             }
-            assertFalse("R1 removed legacy tabsDividerView field", hasRemovedDividerField);
-            java.lang.reflect.Field leafPagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
-            leafPagerF.setAccessible(true);
-            org.telegram.ui.Components.ViewPagerFixed leafPager =
-                    (org.telegram.ui.Components.ViewPagerFixed) leafPagerF.get(leafFrag);
+
+            java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillDetail.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> hubItems = new java.util.ArrayList<>();
+            fillDetail.invoke(hubFrag, hubItems, null);
+            assertTrue("Hub keeps Exam Header (96)", hubItems.stream().anyMatch(u -> u.id == 96));
+            assertTrue("Hub keeps Status row (117)", hubItems.stream().anyMatch(u -> u.id == 117));
+            assertTrue("Hub keeps compact Setup Checklist (120) when incomplete",
+                    hubItems.stream().anyMatch(u -> u.id == 120));
+            org.telegram.ui.Components.UItem testsRow = hubItems.stream().filter(u -> u.id == 131).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem syllabusRow = hubItems.stream().filter(u -> u.id == 132).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem settingsRow = hubItems.stream().filter(u -> u.id == 133).findFirst().orElse(null);
+            assertNotNull("Hub renders Tests row (131)", testsRow);
+            assertNotNull("Hub renders Syllabus row (132)", syllabusRow);
+            assertNotNull("Hub renders Settings row (133)", settingsRow);
+            assertEquals("Tests", testsRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_list, testsRow.iconResId);
+            assertEquals("0", testsRow.textValue.toString());
+            assertEquals("Syllabus", syllabusRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_folders, syllabusRow.iconResId);
+            assertEquals("PDF", syllabusRow.textValue.toString());
+            assertEquals("Settings", settingsRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_settings, settingsRow.iconResId);
+            assertEquals("Live", settingsRow.textValue.toString());
+
+            // Hub mode must not fire secondary section lazy loads
+            java.lang.reflect.Field topicsLoadingF = EveAdminExamDetailFragment.class.getDeclaredField("topicsLoading");
+            java.lang.reflect.Field freshnessReqF = EveAdminExamDetailFragment.class.getDeclaredField("freshnessRequested");
+            java.lang.reflect.Field healthReqF = EveAdminExamDetailFragment.class.getDeclaredField("healthRequested");
+            topicsLoadingF.setAccessible(true);
+            freshnessReqF.setAccessible(true);
+            healthReqF.setAccessible(true);
+            java.lang.reflect.Method lazyLoadM = EveAdminExamDetailFragment.class.getDeclaredMethod("loadActiveTabSecondaryDataIfNeeded");
+            lazyLoadM.setAccessible(true);
+            lazyLoadM.invoke(hubFrag);
+            assertFalse("SECTION_HUB must not trigger topics load", topicsLoadingF.getBoolean(hubFrag));
+            assertFalse("SECTION_HUB must not trigger freshness load", freshnessReqF.getBoolean(hubFrag));
+            assertFalse("SECTION_HUB must not trigger health load", healthReqF.getBoolean(hubFrag));
+        } finally {
+            hubFrag.onFragmentDestroy();
+        }
+
+        // Single-section child screens (TAB_TESTS, TAB_SYLLABUS, TAB_SETTINGS) use single listView with NO top tabs
+        EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
+                subExam, java.util.Collections.emptyList(), null, ownerProfile, EveAdminExamDetailFragment.TAB_TESTS);
+        try {
+            leafFrag.createSimpleActionBar(context);
+            assertFalse(leafFrag.isHubMode());
+            assertNotNull(leafFrag.createView(context));
+            assertEquals("Tests", leafFrag.getSimpleActionBar().getTitle());
+            assertTrue(String.valueOf(leafFrag.getSimpleActionBar().getSubtitle()).contains("English"));
             java.lang.reflect.Field leafListF = EveAdminExamDetailFragment.class.getDeclaredField("listView");
             leafListF.setAccessible(true);
             View leafList = (View) leafListF.get(leafFrag);
-            assertNotNull(leafTabsContainer);
-            assertNotNull(leafTabsView);
-            assertNotNull(leafPager);
-            assertNotNull(leafPager.adapter);
-            assertNotNull(leafList);
-            assertEquals(View.VISIBLE, leafTabsContainer.getVisibility());
-            assertTrue("Leaf tabsContainer uses transparent backdrop",
-                    leafTabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable
-                            && ((android.graphics.drawable.ColorDrawable) leafTabsContainer.getBackground()).getColor()
-                                    == android.graphics.Color.TRANSPARENT);
-            assertEquals(0, leafTabsView.listView.getSelectorDrawableColor());
-            assertEquals(View.VISIBLE, leafPager.getVisibility());
-            assertEquals(View.GONE, leafList.getVisibility());
-            assertEquals(3, leafPager.adapter.getItemCount());
-            assertEquals("Tests", leafPager.adapter.getItemTitle(0));
-            assertEquals("Syllabus", leafPager.adapter.getItemTitle(1));
-            assertEquals("Settings", leafPager.adapter.getItemTitle(2));
+            assertSame("Single-section screen getListViewForSimpleGlass must return listView",
+                    leafList, leafFrag.getListViewForSimpleGlass());
 
             java.lang.reflect.Method fillDetail = EveAdminExamDetailFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
@@ -1032,6 +1075,10 @@ public class EveAdminChromeT7Test {
             leafFrag.onFragmentDestroy();
         }
 
+        assertEquals("Tests", EveAdminExamDetailFragment.getSectionTitle(EveAdminExamDetailFragment.TAB_TESTS));
+        assertEquals("Syllabus", EveAdminExamDetailFragment.getSectionTitle(EveAdminExamDetailFragment.TAB_SYLLABUS));
+        assertEquals("Settings", EveAdminExamDetailFragment.getSectionTitle(EveAdminExamDetailFragment.TAB_SETTINGS));
+
         // Readiness strip hides automatically once 100% ready (Avatar + Syllabus + Tests + Prompt)
         // and Pending Review (109) renders when pendingCount > 0 while inline tests remain removed
         EveAdminModels.AdminExamItem readyLeaf = subExam
@@ -1040,7 +1087,8 @@ public class EveAdminChromeT7Test {
         EveAdminModels.AdminGeneratedTestItem readyTest = new EveAdminModels.AdminGeneratedTestItem(
                 "gt-rdy", "sub-1", "English", "Test 1", "Ready Mock", "draft", 150, 1000L, "");
         EveAdminExamDetailFragment readyFrag = new EveAdminExamDetailFragment(
-                readyLeaf, java.util.Collections.singletonList(readyTest), null, ownerProfile);
+                readyLeaf, java.util.Collections.singletonList(readyTest), null, ownerProfile,
+                EveAdminExamDetailFragment.TAB_TESTS);
         try {
             readyFrag.createSimpleActionBar(context);
             assertNotNull(readyFrag.createView(context));

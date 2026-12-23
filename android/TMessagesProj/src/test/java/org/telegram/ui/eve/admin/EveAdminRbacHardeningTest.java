@@ -708,7 +708,8 @@ public class EveAdminRbacHardeningTest {
         activeTabF.setAccessible(true);
 
         // Questions-only admin
-        EveAdminExamDetailFragment qFrag = new EveAdminExamDetailFragment(leaf, allTests, null, questionsOnly);
+        EveAdminExamDetailFragment qFrag = new EveAdminExamDetailFragment(
+                leaf, allTests, null, questionsOnly, EveAdminExamDetailFragment.TAB_TESTS);
         try {
             qFrag.createSimpleActionBar(context);
             qFrag.createView(context);
@@ -758,7 +759,8 @@ public class EveAdminRbacHardeningTest {
         }
 
         // Generated-tests-only admin
-        EveAdminExamDetailFragment gtFrag = new EveAdminExamDetailFragment(leaf, allTests, null, genTestsOnly);
+        EveAdminExamDetailFragment gtFrag = new EveAdminExamDetailFragment(
+                leaf, allTests, null, genTestsOnly, EveAdminExamDetailFragment.TAB_TESTS);
         try {
             gtFrag.createSimpleActionBar(context);
             gtFrag.createView(context);

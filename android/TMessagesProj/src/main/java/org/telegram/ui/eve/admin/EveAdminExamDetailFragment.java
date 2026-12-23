@@ -14,18 +14,13 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
 
 import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
@@ -44,12 +39,10 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
-import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.exams.EveExamModels;
@@ -65,12 +58,16 @@ import java.util.function.BooleanSupplier;
 /**
  * Clean Exam / Sub-Exam Management Workspace:
  * <ul>
- *     <li>Parent Container Exam (has >= 1 Sub-Exam): one-page folder view (no tabs).</li>
- *     <li>Leaf Exam / Sub-Exam: 3 clean Telegram pill tabs ({@code Tests} | {@code Syllabus} | {@code Settings}).</li>
+ *     <li>Parent Container Exam (has >= 1 Sub-Exam): one-page folder view.</li>
+ *     <li>Leaf Exam / Sub-Exam (default {@link #SECTION_HUB}): Telegram Settings-style 3-row hub
+ *         ({@code Tests}, {@code Syllabus}, {@code Settings}) with no top tab bar.</li>
+ *     <li>Single-Section Child Mode ({@link #TAB_TESTS}, {@link #TAB_SYLLABUS}, {@link #TAB_SETTINGS}):
+ *         dedicated single-section screen using the same {@link UniversalRecyclerView}.</li>
  * </ul>
  */
 public class EveAdminExamDetailFragment extends BaseFragment {
 
+    public static final int SECTION_HUB = -1;
     public static final int TAB_TESTS = 0;
     public static final int TAB_SYLLABUS = 1;
     public static final int TAB_SETTINGS = 2;
@@ -106,6 +103,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     static final int ID_PENDING_REVIEW_ROW = 109;
     static final int ID_SETUP_READINESS = 120;
     static final int ID_AI_FETCH_SYLLABUS = 121;
+    static final int ID_HUB_TESTS = 131;
+    static final int ID_HUB_SYLLABUS = 132;
+    static final int ID_HUB_SETTINGS = 133;
     @Nullable private AlertDialog aiSyllabusProgressDialog;
     private boolean aiSyllabusBusy = false;
 
@@ -138,15 +138,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Nullable private EveAdminModels.ExamHealthSummary healthSummary;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    @Nullable private LinearLayout tabsStackContainer;
-    @Nullable private FrameLayout tabsContainer;
-    @Nullable private ViewPagerFixed.TabsView tabsView;
-    @Nullable private ViewPagerFixed viewPager;
-    private final UniversalRecyclerView[] tabListViews = new UniversalRecyclerView[3];
-    private int lastActionBarBottomPx = 0;
-    private int lastNavBarInsetPx = 0;
     private EveTelegramAvatarPicker avatarPicker;
-    private int activeTab = TAB_TESTS;
+    private int activeTab = SECTION_HUB;
     private boolean subExamReorderMode = false;
     private boolean loadingCatalog = false;
     private boolean topicsLoadedOnce = false;
@@ -330,7 +323,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             @Nullable List<EveAdminModels.AdminGeneratedTestItem> initialTests,
             @Nullable Runnable onExamMutated,
             @Nullable EveAdminModels.AdminProfile overrideAdminProfile) {
-        this(exam, initialTests, onExamMutated, overrideAdminProfile, TAB_TESTS);
+        this(exam, initialTests, onExamMutated, overrideAdminProfile, SECTION_HUB);
     }
 
     public EveAdminExamDetailFragment(
@@ -343,7 +336,19 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         this.allTests = initialTests != null ? initialTests : Collections.emptyList();
         this.onExamMutated = onExamMutated;
         this.overrideAdminProfile = overrideAdminProfile;
-        this.activeTab = (initialTab >= TAB_TESTS && initialTab <= TAB_SETTINGS) ? initialTab : TAB_TESTS;
+        this.activeTab = (initialTab >= TAB_TESTS && initialTab <= TAB_SETTINGS) ? initialTab : SECTION_HUB;
+    }
+
+    public boolean isHubMode() {
+        return activeTab == SECTION_HUB;
+    }
+
+    @NonNull
+    public static String getSectionTitle(int section) {
+        if (section == TAB_TESTS) return "Tests";
+        if (section == TAB_SYLLABUS) return "Syllabus";
+        if (section == TAB_SETTINGS) return "Settings";
+        return "";
     }
 
     @NonNull
@@ -515,10 +520,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        if (!isParentContainer(childSubExams) && activeTab >= TAB_TESTS && activeTab <= TAB_SETTINGS
-                && tabListViews[activeTab] != null) {
-            return tabListViews[activeTab];
-        }
         return listView;
     }
 
@@ -610,6 +611,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
         });
 
+        childSubExams = computeChildSubExams();
         EveAdminUiChrome.Chrome setupChrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -617,8 +619,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                exam != null ? exam.examName : "",
-                exam != null ? buildSubtitle() : "",
+                resolveActionBarTitle(),
+                resolveActionBarSubtitle(),
                 true,
                 true,
                 this::fillItems,
@@ -652,15 +654,15 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         }
                     }
                 },
-                this::updateTabsThemeColors
+                null
         );
         chrome = setupChrome;
         listView = setupChrome.listView;
+        listView.setClipToPadding(false);
         listView.setReorderLongPressEnabled(hasManageExamsRight());
         if (hasManageExamsRight()) {
             listView.listenReorder(this::handleSubExamsReorder);
         }
-        setupSwipeTabsPager(context, setupChrome);
         if (simpleActionBar != null) {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
@@ -677,7 +679,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             syncOverflowMenuItems();
         }
 
-        syncParentOrLeafTabsChrome();
         fragmentView = setupChrome.rootView;
         initialRefreshGate.scheduleAfterCreate(this);
         return setupChrome.rootView;
@@ -694,6 +695,25 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         super.onResume();
         if (avatarPicker != null) {
             avatarPicker.onResume();
+        }
+        if (isHubMode() && exam != null) {
+            EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
+            if (cachedCatalog != null) {
+                allExams = cachedCatalog.exams;
+                allTests = cachedCatalog.generatedTests;
+                for (EveAdminModels.AdminExamItem item : cachedCatalog.exams) {
+                    if (item != null && exam.id.equals(item.id)) {
+                        exam = item;
+                        break;
+                    }
+                }
+            }
+            List<EveAdminModels.ExamTopicItem> cachedTopics = repo.exams.getCachedExamTopics(exam.id);
+            if (cachedTopics != null) {
+                examTopics = cachedTopics;
+                topicsLoadedOnce = true;
+            }
+            updateList();
         }
         autoSync.onResume();
     }
@@ -747,6 +767,33 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         super.onRequestPermissionsResultFragment(requestCode, permissions, grantResults);
     }
 
+    private String resolveActionBarTitle() {
+        if (exam == null) {
+            return "";
+        }
+        if (!isParentContainer(childSubExams) && !isHubMode()) {
+            return getSectionTitle(activeTab);
+        }
+        return exam.examName;
+    }
+
+    private String resolveActionBarSubtitle() {
+        if (exam == null) {
+            return "";
+        }
+        if (!isParentContainer(childSubExams) && !isHubMode()) {
+            return exam.examName + " \u2022 " + formatExamStatusBadge(exam.publishMode);
+        }
+        return buildSubtitle();
+    }
+
+    private void syncHeaderTitleAndSubtitle() {
+        if (simpleActionBar != null && exam != null) {
+            EveAdminUiChrome.setHeaderTitleAndSubtitle(
+                    simpleActionBar, resolveActionBarTitle(), resolveActionBarSubtitle());
+        }
+    }
+
     private String buildSubtitle() {
         String status = exam.isArchived() ? "Archived" : (exam.isPaused() ? "Paused" : (exam.isDraft() ? "Draft" : "Live"));
         return String.format(Locale.US, "%s \u2022 %d min \u2022 %d Qs \u2022 %s",
@@ -775,8 +822,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         break;
                     }
                 }
-                EveAdminUiChrome.setHeaderTitleAndSubtitle(simpleActionBar, exam.examName, buildSubtitle());
-                syncParentOrLeafTabsChrome();
+                childSubExams = computeChildSubExams();
+                syncHeaderTitleAndSubtitle();
                 updateList();
                 loadActiveTabSecondaryDataIfNeeded();
             }
@@ -796,7 +843,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void loadActiveTabSecondaryDataIfNeeded() {
-        if (destroyed || exam == null || isParentContainer(childSubExams)) {
+        if (destroyed || exam == null || isParentContainer(childSubExams) || isHubMode()) {
             return;
         }
         if (activeTab == TAB_SYLLABUS) {
@@ -824,256 +871,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         }
     }
 
-    private void setupSwipeTabsPager(@NonNull Context context, @NonNull EveAdminUiChrome.Chrome setupChrome) {
-        Theme.ResourcesProvider rp = getResourceProvider();
-        lastActionBarBottomPx = EveAdminUiChrome.resolveTabbedActionBarBottomPx(simpleActionBar, 0);
-
-        setupChrome.setManageFadeExternally(true);
-        final int initialTopPadding = EveAdminUiChrome.computeTabbedListTopPaddingPx(lastActionBarBottomPx, true);
-        final String[] tabTitles = new String[]{"Tests", "Syllabus", "Settings"};
-        for (int i = 0; i < 3; i++) {
-            final int tabIndex = i;
-            UniversalRecyclerView pageList = EveAdminUiChrome.createCleanListView(
-                    context,
-                    getCurrentAccount(),
-                    getClassGuid(),
-                    (items, adapter) -> fillLeafTabItems(tabIndex, items, adapter),
-                    this::onClick,
-                    null,
-                    rp);
-            pageList.setCaptureSectionsDecoratorAllowed(true);
-            if (pageList.adapter != null) {
-                pageList.adapter.setApplyBackground(false);
-                pageList.adapter.setHideAllDividers(true);
-            }
-            pageList.setSections();
-            pageList.setSectionsDrawBackground(true);
-            pageList.setClipToPadding(false);
-            EveAdminUiChrome.applyTabbedPageListInsets(pageList, initialTopPadding, lastNavBarInsetPx);
-            pageList.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, rp));
-            EveAdminUiChrome.configureSmoothItemAnimator(pageList);
-            tabListViews[i] = pageList;
-        }
-
-        viewPager = new ViewPagerFixed(context, rp) {
-            @Override
-            protected void onTabPageSelected(int position) {
-                onLeafTabChanged(position);
-            }
-
-            @Override
-            protected void onTabScrollEnd(int position) {
-                onLeafTabChanged(position);
-            }
-        };
-        viewPager.setAdapter(new ViewPagerFixed.Adapter() {
-            @Override
-            public int getItemCount() {
-                return 3;
-            }
-
-            @Override
-            public int getItemId(int position) {
-                return position;
-            }
-
-            @Override
-            public int getItemViewType(int position) {
-                return position;
-            }
-
-            @Override
-            public boolean hasStableId() {
-                return true;
-            }
-
-            @Override
-            public CharSequence getItemTitle(int position) {
-                return (position >= 0 && position < tabTitles.length) ? tabTitles[position] : "";
-            }
-
-            @Override
-            public View createView(int viewType) {
-                if (viewType >= 0 && viewType < tabListViews.length && tabListViews[viewType] != null) {
-                    return tabListViews[viewType];
-                }
-                return tabListViews[0];
-            }
-
-            @Override
-            public void bindView(View view, int position, int viewType) {
-                if (position >= 0 && position < tabListViews.length && tabListViews[position] != null
-                        && tabListViews[position].adapter != null) {
-                    tabListViews[position].adapter.update(false);
-                }
-            }
-        });
-
-        tabsContainer = new FrameLayout(context);
-        tabsContainer.setClickable(true);
-
-        // Selector type 3 = upstream Telegram animated sliding underline tab indicator (no grey box highlight)
-        tabsView = viewPager.createTabsView(true, 3);
-        tabsView.tabMarginDp = 12;
-        EveAdminUiChrome.configureTransparentTabSelector(tabsView);
-        tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-
-        boolean tabsInitiallyVisible = tabsContainer.getVisibility() == View.VISIBLE;
-        EveAdminUiChrome.applyFloatingTabbedBackdrop(
-                setupChrome.actionBarFadeView, tabsContainer,
-                Theme.key_windowBackgroundGray, rp, lastActionBarBottomPx, tabsInitiallyVisible);
-
-        int fadeInsertIdx = setupChrome.rootView.indexOfChild(setupChrome.actionBarFadeView);
-        if (fadeInsertIdx < 0) {
-            fadeInsertIdx = simpleActionBar != null
-                    ? setupChrome.rootView.indexOfChild(simpleActionBar)
-                    : setupChrome.rootView.getChildCount();
-        }
-        if (fadeInsertIdx < 0) {
-            fadeInsertIdx = setupChrome.rootView.getChildCount();
-        }
-
-        tabsStackContainer = new LinearLayout(context);
-        tabsStackContainer.setOrientation(LinearLayout.VERTICAL);
-        tabsStackContainer.setClipChildren(true);
-        tabsStackContainer.setClipToPadding(true);
-        tabsStackContainer.addView(tabsContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, EveAdminUiChrome.TABS_BAR_HEIGHT_DP));
-        tabsStackContainer.addView(viewPager, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
-
-        FrameLayout.LayoutParams stackLp = LayoutHelper.createFrame(
-                LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL);
-        stackLp.topMargin = lastActionBarBottomPx;
-        setupChrome.rootView.addView(tabsStackContainer, fadeInsertIdx, stackLp);
-
-        if (activeTab > TAB_TESTS && activeTab <= TAB_SETTINGS) {
-            viewPager.setPosition(activeTab);
-        }
-
-        if (simpleActionBar != null) {
-            simpleActionBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                int topY = EveAdminUiChrome.resolveTabbedActionBarBottomPx(simpleActionBar, 0);
-                if (topY != lastActionBarBottomPx) {
-                    lastActionBarBottomPx = topY;
-                    applyTabsAndPagerTopMargins();
-                }
-            });
-        }
-        setupChrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(v);
-            if (rootInsets == null) {
-                return;
-            }
-            Insets navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
-            int navTop = navInsets != null ? Math.max(0, navInsets.top) : 0;
-            int navBottom = navInsets != null ? Math.max(0, navInsets.bottom) : 0;
-            int topY = EveAdminUiChrome.resolveTabbedActionBarBottomPx(simpleActionBar, navTop);
-            if (navBottom != lastNavBarInsetPx || topY != lastActionBarBottomPx) {
-                lastNavBarInsetPx = navBottom;
-                lastActionBarBottomPx = topY;
-                applyTabsAndPagerTopMargins();
-            }
-        });
-    }
-
-    private void applyTabsAndPagerTopMargins() {
-        boolean tabsVisible = tabsContainer != null && tabsContainer.getVisibility() == View.VISIBLE;
-        EveAdminUiChrome.setTopMarginSafe(tabsStackContainer, lastActionBarBottomPx);
-        EveAdminUiChrome.applyFloatingTabbedBackdrop(
-                chrome != null ? chrome.actionBarFadeView : null, tabsContainer,
-                Theme.key_windowBackgroundGray, getResourceProvider(), lastActionBarBottomPx, tabsVisible);
-        int topPadding = EveAdminUiChrome.computeTabbedListTopPaddingPx(lastActionBarBottomPx, tabsVisible);
-        for (UniversalRecyclerView lv : tabListViews) {
-            EveAdminUiChrome.applyTabbedPageListInsets(lv, topPadding, lastNavBarInsetPx);
-        }
-    }
-
-    private void onLeafTabChanged(int position) {
-        if (position < TAB_TESTS || position > TAB_SETTINGS) {
-            return;
-        }
-        if (activeTab != position) {
-            activeTab = position;
-            loadActiveTabSecondaryDataIfNeeded();
-            if (tabListViews[position] != null && tabListViews[position].adapter != null) {
-                tabListViews[position].adapter.update(false);
-            }
-        }
-    }
-
-    private void updateTabsThemeColors() {
-        Theme.ResourcesProvider rp = getResourceProvider();
-        int pageBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-        boolean tabsVisible = tabsContainer != null && tabsContainer.getVisibility() == View.VISIBLE;
-        EveAdminUiChrome.applyFloatingTabbedBackdrop(
-                chrome != null ? chrome.actionBarFadeView : null, tabsContainer,
-                Theme.key_windowBackgroundGray, rp, lastActionBarBottomPx, tabsVisible);
-        if (tabsView != null) {
-            EveAdminUiChrome.configureTransparentTabSelector(tabsView);
-            tabsView.updateColors();
-        }
-        for (UniversalRecyclerView lv : tabListViews) {
-            if (lv != null) {
-                lv.setBackgroundColor(pageBg);
-                lv.invalidate();
-            }
-        }
-    }
-
-    private void fillLeafTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(UItem.asSpace(dp(8)));
-        if (exam == null) {
-            return;
-        }
-        childSubExams = computeChildSubExams();
-        ExamTestCountSummary testSummary = computeExamTestSummary(exam.id, childSubExams, allTests);
-        if (!catalogError.isEmpty() && allExams.isEmpty()) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_RETRY_CATALOG,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
-                    "Retry Loading Exam Data",
-                    catalogError,
-                    "Retry"));
-            items.add(UItem.asShadow(null));
-        }
-        addTopHeaderAndStatus(items);
-        if (tabIndex == TAB_TESTS) {
-            EveAdminExamDetailTestsTabHelper.fill(
-                    items, exam, allTests, testSummary, loadingCatalog,
-                    hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight(), hasQuestionBankRight());
-        } else if (tabIndex == TAB_SYLLABUS) {
-            EveAdminExamDetailSyllabusTabHelper.fill(
-                    items, exam, allTests, examTopics, buildSyllabusSummary(),
-                    topicsLoading, ingestPdfBusy,
-                    hasManageExamsRight(), hasSyllabusPdfRight(), hasIngestSyllabusRight(), hasTopicsRight());
-        } else {
-            EveAdminExamDetailSettingsTabHelper.fill(
-                    items, exam, allTests, healthSummary, freshnessSummary,
-                    hasManageExamsRight(), hasExamInsightsRight(), hasExamHealthRight(), hasFreshnessRight());
-        }
-    }
-
-    private void syncParentOrLeafTabsChrome() {
-        childSubExams = computeChildSubExams();
-        boolean parentContainer = isParentContainer(childSubExams);
-        if (tabsStackContainer != null) {
-            tabsStackContainer.setVisibility(parentContainer ? View.GONE : View.VISIBLE);
-        }
-        if (tabsContainer != null) {
-            tabsContainer.setVisibility(parentContainer ? View.GONE : View.VISIBLE);
-        }
-        if (viewPager != null) {
-            viewPager.setVisibility(parentContainer ? View.GONE : View.VISIBLE);
-        }
-        if (listView != null) {
-            listView.setVisibility(parentContainer ? View.VISIBLE : View.GONE);
-        }
-        if (chrome != null) {
-            chrome.setExtraTopInsetPx(0);
-            chrome.setManageFadeExternally(!parentContainer);
-        }
-        applyTabsAndPagerTopMargins();
-        syncOverflowMenuItems();
+    private void openSection(int section) {
+        if (exam == null) return;
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                new EveAdminExamDetailFragment(
+                        exam, allTests, this::notifyParentAndReload, overrideAdminProfile, section));
     }
 
     private void loadExamTopicsSilently() {
@@ -1191,19 +994,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void updateList() {
-        syncParentOrLeafTabsChrome();
+        childSubExams = computeChildSubExams();
+        syncHeaderTitleAndSubtitle();
+        syncOverflowMenuItems();
         boolean animate = EveAdminUiChrome.shouldAnimateListUpdates(this);
-        if (isParentContainer(childSubExams)) {
-            if (listView != null && listView.adapter != null) {
-                listView.adapter.update(animate);
-            }
-        } else {
-            for (int i = 0; i < tabListViews.length; i++) {
-                UniversalRecyclerView lv = tabListViews[i];
-                if (lv != null && lv.adapter != null) {
-                    lv.adapter.update(animate && i == activeTab);
-                }
-            }
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(animate);
         }
         if (chrome != null) {
             if (exam == null && !catalogError.isEmpty()) {
@@ -1446,8 +1242,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             return;
         }
 
-        // Leaf Exam / Sub-Exam: 3 Clean Telegram Pill Tabs (Tests | Syllabus | Settings)
-        items.add(UItem.asSpace(dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP)));
+        // Leaf Exam / Sub-Exam: 3-row Settings-style Hub OR dedicated single-section child screen (NO top tabs)
         if (!catalogError.isEmpty() && allExams.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY_CATALOG,
@@ -1461,7 +1256,24 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
         addTopHeaderAndStatus(items);
 
-        if (activeTab == TAB_TESTS) {
+        if (isHubMode()) {
+            ReadinessStatus readiness = computeReadinessStatus(exam, testSummary.directTests);
+            if (!readiness.isAllReady()) {
+                String setupSub = buildCompactSetupSubtitle(
+                        readiness, hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight());
+                if (!setupSub.isEmpty()) {
+                    items.add(SettingsActivity.SettingCell.Factory.of(
+                            ID_SETUP_READINESS,
+                            IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                            R.drawable.msg_info,
+                            "Setup Checklist",
+                            setupSub,
+                            readiness.completedCount() + "/4"));
+                    items.add(UItem.asShadow(null));
+                }
+            }
+            fillLeafHubSectionCard(items, testSummary);
+        } else if (activeTab == TAB_TESTS) {
             EveAdminExamDetailTestsTabHelper.fill(
                     items, exam, allTests, testSummary, loadingCatalog,
                     hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight(), hasQuestionBankRight());
@@ -1475,6 +1287,124 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     items, exam, allTests, healthSummary, freshnessSummary,
                     hasManageExamsRight(), hasExamInsightsRight(), hasExamHealthRight(), hasFreshnessRight());
         }
+    }
+
+    private void fillLeafHubSectionCard(@NonNull ArrayList<UItem> items, @NonNull ExamTestCountSummary testSummary) {
+        ArrayList<UItem> sectionRows = new ArrayList<>(3);
+        if (hasManageExamsRight() || hasGeneratedTestsRight() || hasQuestionBankRight()) {
+            int pendingCount = 0;
+            for (EveAdminModels.AdminGeneratedTestItem t : allTests) {
+                if (t == null || !exam.id.equals(t.examId)) continue;
+                if (EveAdminGeneratedTestsReviewFragment.classifyReviewTab(t)
+                        == EveAdminGeneratedTestsReviewFragment.TAB_PENDING) {
+                    pendingCount++;
+                }
+            }
+            String testsSub = buildHubTestsSubtitle(exam, testSummary, pendingCount, loadingCatalog);
+            String testsValue = (loadingCatalog && testSummary.directTests == 0)
+                    ? null
+                    : String.valueOf(testSummary.directTests);
+            sectionRows.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_TESTS,
+                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                    R.drawable.msg_list,
+                    "Tests",
+                    testsSub,
+                    testsValue));
+        }
+        if (hasManageExamsRight() || hasSyllabusPdfRight() || hasIngestSyllabusRight() || hasTopicsRight()) {
+            int topicCount = countActiveTopicsForHub();
+            sectionRows.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_SYLLABUS,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_folders,
+                    "Syllabus",
+                    buildHubSyllabusSubtitle(exam, topicCount),
+                    buildHubSyllabusBadge(exam, topicCount)));
+        }
+        if (hasManageExamsRight() || hasExamInsightsRight() || hasExamHealthRight() || hasFreshnessRight()) {
+            sectionRows.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_SETTINGS,
+                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_settings,
+                    "Settings",
+                    buildExamSettingsSummary(exam),
+                    EveAdminDialogUi.formatPublishModeLabel(exam.publishMode)));
+        }
+        if (!sectionRows.isEmpty()) {
+            items.add(UItem.asHeader("Manage Exam"));
+            items.addAll(sectionRows);
+            items.add(UItem.asShadow("Tap a section to manage tests, syllabus, or exam settings."));
+        }
+    }
+
+    private int countActiveTopicsForHub() {
+        if (examTopics != null && !examTopics.isEmpty()) {
+            int active = 0;
+            for (EveAdminModels.ExamTopicItem topic : examTopics) {
+                if (topic != null && topic.isActive) {
+                    active++;
+                }
+            }
+            return active;
+        }
+        return Math.max(0, exam != null ? exam.topicCount : 0);
+    }
+
+    @NonNull
+    static String buildHubTestsSubtitle(
+            @NonNull EveAdminModels.AdminExamItem exam,
+            @NonNull ExamTestCountSummary testSummary,
+            int pendingCount,
+            boolean loadingCatalog) {
+        if (loadingCatalog && testSummary.directTests == 0) {
+            return "Loading tests & question bank...";
+        }
+        if (pendingCount > 0) {
+            return pendingCount + " pending review \u2022 Bank: " + Math.max(0, exam.bankQuestionCount) + " Qs";
+        }
+        if (exam.bankQuestionCount > 0) {
+            return "Mocks, topic tests, PYQs \u2022 Bank: " + exam.bankQuestionCount + " Qs";
+        }
+        return "Full mocks, topic tests, PYQs & question bank";
+    }
+
+    @NonNull
+    static String buildHubSyllabusSubtitle(@NonNull EveAdminModels.AdminExamItem exam, int topicCount) {
+        boolean hasPdf = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
+        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
+        boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
+        String sourceLabel;
+        if (hasPdf) {
+            sourceLabel = "PDF attached";
+        } else if (hasOfficialUrl) {
+            sourceLabel = "Official URL set";
+        } else if (hasOutline) {
+            sourceLabel = "Outline saved";
+        } else {
+            sourceLabel = "No syllabus attached";
+        }
+        if (topicCount > 0) {
+            return sourceLabel + " \u2022 " + topicCount + (topicCount == 1 ? " topic" : " topics");
+        }
+        return sourceLabel;
+    }
+
+    @NonNull
+    static String buildHubSyllabusBadge(@NonNull EveAdminModels.AdminExamItem exam, int topicCount) {
+        if (topicCount > 0) {
+            return topicCount + (topicCount == 1 ? " topic" : " topics");
+        }
+        if (org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl)) {
+            return "PDF";
+        }
+        if (!TextUtils.isEmpty(exam.officialSyllabusUrl)) {
+            return "URL";
+        }
+        if (!TextUtils.isEmpty(exam.syllabusOutline)) {
+            return "Outline";
+        }
+        return "Add";
     }
 
     @NonNull
@@ -1535,6 +1465,15 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 break;
             case ID_SETUP_READINESS:
                 openSetupReadinessChooser();
+                break;
+            case ID_HUB_TESTS:
+                openSection(TAB_TESTS);
+                break;
+            case ID_HUB_SYLLABUS:
+                openSection(TAB_SYLLABUS);
+                break;
+            case ID_HUB_SETTINGS:
+                openSection(TAB_SETTINGS);
                 break;
             case ID_CREATE_WITH_GEMINI:
                 if (hasGeneratedTestsRight()) {

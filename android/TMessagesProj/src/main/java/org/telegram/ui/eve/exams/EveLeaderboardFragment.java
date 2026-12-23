@@ -11,7 +11,7 @@ package org.telegram.ui.eve.exams;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
-import android.graphics.drawable.Drawable;
+import android.graphics.Canvas;
 import android.os.PowerManager;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -28,8 +28,13 @@ import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.BuildVars;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaDataController;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
@@ -40,8 +45,7 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
-import org.telegram.utils.glass.fade.GlassFadeRangeParams;
+import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
@@ -51,10 +55,15 @@ import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RLottieDrawable;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
+import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
+import org.telegram.ui.DialogsActivity;
+import org.telegram.ui.EmojiAnimationsOverlay;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
 import org.telegram.ui.eve.admin.EveAdminConfig;
@@ -64,6 +73,7 @@ import org.telegram.ui.eve.admin.EveAdminStudentDetailFragment;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -87,6 +97,8 @@ public class EveLeaderboardFragment extends BaseFragment {
     private static final int MENU_FILTER = 10;
     private static final int HERO_VISUAL_SIZE_DP = 172;
     private static final int HERO_EMOJI_SIZE_DP = 132;
+    private static final int RANK_PILL_MAX_CONTENT_WIDTH_DP = 420;
+    private static final long PREMIUM_EFFECT_SAFETY_TIMEOUT_MS = 6000L;
 
     private static final int ID_RETRY = 100;
     private static final int ID_HERO_HEADER = 150;
@@ -103,12 +115,40 @@ public class EveLeaderboardFragment extends BaseFragment {
     private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
     @Nullable private SimpleActionBarMenuItem filterMenuItem;
+    private FrameLayout stickyYourRankWrapper;
     private LinearLayout stickyYourRankBar;
+    @Nullable private BlurredBackgroundDrawable stickyPillBackground;
     private TextView stickyRankTitle;
     private TextView stickyRankDeltaView;
     private TextView stickyScoreView;
     private TextView stickyGapView;
     private int navigationBarHeight = 0;
+
+    @Nullable private HeroHeaderViews activeHeroViews;
+    @Nullable private String lastHeroVisualKey;
+    private int heroBindNonce = 0;
+    @Nullable private TLRPC.Document resolvedHeroStickerDoc;
+    @Nullable private TLRPC.Document preloadedHeroEffectDoc;
+    @Nullable private TLRPC.VideoSize preloadedHeroEffectVideoSize;
+    @Nullable private View premiumEffectOverlay;
+    @Nullable private ImageReceiver premiumEffectReceiver;
+    @Nullable private ImageReceiver preloadEffectReceiver;
+    private boolean effectWasPlayed = false;
+    private int effectPlayNonce = 0;
+    private final int[] heroWindowLoc = new int[2];
+    private final int[] overlayWindowLoc = new int[2];
+    private final Runnable effectSafetyTimeoutRunnable = this::stopPremiumStickerEffect;
+    private final HeroInteractionBridge heroBridge = new HeroInteractionBridge() {
+        @Override
+        public void onHeroBound(@NonNull HeroHeaderViews views, @Nullable String descriptor, @NonNull String fallbackEmoji) {
+            handleHeroBound(views, descriptor, fallbackEmoji);
+        }
+
+        @Override
+        public void onHeroTap(@NonNull HeroHeaderViews views, @Nullable String descriptor, @NonNull String fallbackEmoji) {
+            handleHeroTap(views, descriptor, fallbackEmoji);
+        }
+    };
 
     private EveExamModels.LeaderboardBundle bundle;
     private String activePeriod = PERIOD_ALL_TIME;
@@ -262,14 +302,89 @@ public class EveLeaderboardFragment extends BaseFragment {
         }
         updateHeaderSubtitle();
 
-        stickyYourRankBar = buildStickyYourRankBar(context, getResourceProvider());
+        premiumEffectOverlay = new View(context) {
+            @Override
+            protected void onDraw(@NonNull Canvas canvas) {
+                super.onDraw(canvas);
+                if (premiumEffectReceiver == null || activeHeroViews == null || activeHeroViews.heroBox == null) {
+                    return;
+                }
+                FrameLayout box = activeHeroViews.heroBox;
+                if (!box.isAttachedToWindow() || box.getWidth() <= 0 || box.getHeight() <= 0) {
+                    return;
+                }
+                box.getLocationInWindow(heroWindowLoc);
+                getLocationInWindow(overlayWindowLoc);
+                float stickerCenterX = (heroWindowLoc[0] - overlayWindowLoc[0]) + box.getWidth() / 2f;
+                float stickerCenterY = (heroWindowLoc[1] - overlayWindowLoc[1]) + box.getHeight() / 2f;
+                float effectSize = dp(HERO_VISUAL_SIZE_DP) * 1.5f;
+                float effectX = stickerCenterX - effectSize / 2f;
+                float effectY = stickerCenterY - effectSize / 2f;
+                if (getWidth() > 0 && effectSize <= getWidth()) {
+                    effectX = Math.max(0f, Math.min(effectX, getWidth() - effectSize));
+                }
+                if (getHeight() > 0 && effectSize <= getHeight()) {
+                    effectY = Math.max(0f, Math.min(effectY, getHeight() - effectSize));
+                }
+                premiumEffectReceiver.setImageCoords(effectX, effectY, effectSize, effectSize);
+                premiumEffectReceiver.draw(canvas);
+
+                RLottieDrawable lottie = premiumEffectReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    if (lottie.isRunning()) {
+                        effectWasPlayed = true;
+                    }
+                    if (effectWasPlayed && (!lottie.isRunning() || lottie.getCurrentFrame() >= lottie.getFramesCount() - 2)) {
+                        AndroidUtilities.runOnUIThread(EveLeaderboardFragment.this::stopPremiumStickerEffect);
+                    } else if (!effectWasPlayed && !lottie.isRunning()) {
+                        lottie.setCurrentFrame(0, false, true);
+                        lottie.start();
+                        invalidate();
+                    } else {
+                        invalidate();
+                    }
+                } else if (getVisibility() == View.VISIBLE) {
+                    invalidate();
+                }
+            }
+        };
+        premiumEffectOverlay.setClickable(false);
+        premiumEffectOverlay.setFocusable(false);
+        premiumEffectOverlay.setVisibility(View.GONE);
+        premiumEffectReceiver = new ImageReceiver(premiumEffectOverlay);
+        premiumEffectReceiver.setLayerNum(Integer.MAX_VALUE);
+        premiumEffectReceiver.setAllowStartAnimation(true);
+        premiumEffectReceiver.setAllowStartLottieAnimation(true);
+        premiumEffectReceiver.setAutoRepeat(0);
+        premiumEffectReceiver.setAllowDecodeSingleFrame(false);
+        preloadEffectReceiver = new ImageReceiver(premiumEffectOverlay);
+        preloadEffectReceiver.setLayerNum(Integer.MAX_VALUE);
+        preloadEffectReceiver.setAllowStartAnimation(false);
+        preloadEffectReceiver.setAllowStartLottieAnimation(false);
+        preloadEffectReceiver.setAutoRepeat(0);
+        preloadEffectReceiver.setAllowDecodeSingleFrame(true);
+        int overlayInsertIdx = chrome.rootView.indexOfChild(listView) + 1;
+        if (overlayInsertIdx <= 0 || overlayInsertIdx > chrome.rootView.getChildCount()) {
+            overlayInsertIdx = chrome.rootView.getChildCount();
+        }
+        chrome.rootView.addView(
+                premiumEffectOverlay,
+                overlayInsertIdx,
+                LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        stickyYourRankWrapper = buildStickyYourRankBar(context, getResourceProvider());
         stickyYourRankBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if ((bottom - top) != (oldBottom - oldTop)) {
                 applyLeaderboardBottomPadding();
             }
         });
+        int pillInsertIdx = chrome.rootView.indexOfChild(chrome.navigationBarFadeView) + 1;
+        if (pillInsertIdx <= 0 || pillInsertIdx > chrome.rootView.getChildCount()) {
+            pillInsertIdx = chrome.rootView.getChildCount();
+        }
         chrome.rootView.addView(
-                stickyYourRankBar,
+                stickyYourRankWrapper,
+                pillInsertIdx,
                 LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
         chrome.setOnInsetsChangedListener(() -> {
             navigationBarHeight = chrome.getNavigationBarHeight();
@@ -302,7 +417,7 @@ public class EveLeaderboardFragment extends BaseFragment {
         });
     }
 
-    private static void updateChildRowAnimations(@Nullable View child, boolean forcePause) {
+    private void updateChildRowAnimations(@Nullable View child, boolean forcePause) {
         if (!(child instanceof FrameLayout)) return;
         FrameLayout root = (FrameLayout) child;
         if (root.getChildCount() == 0) return;
@@ -315,6 +430,9 @@ public class EveLeaderboardFragment extends BaseFragment {
             HeroHeaderViews hv = (HeroHeaderViews) tag;
             boolean pause = forcePause || isBatterySaverOrLowPerf(child.getContext());
             EveAdminAvatarChrome.pauseAnimatedVisual(hv.heroAnimView, pause);
+            if (forcePause && activeHeroViews == hv) {
+                stopPremiumStickerEffect();
+            }
         }
     }
 
@@ -353,6 +471,7 @@ public class EveLeaderboardFragment extends BaseFragment {
 
     @Override
     public void onPause() {
+        stopPremiumStickerEffect();
         setAllVisibleRowAnimationsPaused(true);
         if (!syntheticPreviewMode) {
             autoSync.onPause();
@@ -365,6 +484,9 @@ public class EveLeaderboardFragment extends BaseFragment {
         destroyed = true;
         initialRefreshGate.cancel();
         autoSync.destroy();
+        stopPremiumStickerEffect();
+        clearPreloadedHeroTapEffect();
+        activeHeroViews = null;
         setAllVisibleRowAnimationsPaused(true);
         EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
@@ -551,24 +673,53 @@ public class EveLeaderboardFragment extends BaseFragment {
         loadData(false);
     }
 
-    private LinearLayout buildStickyYourRankBar(Context context, Theme.ResourcesProvider rp) {
-        LinearLayout container = new LinearLayout(context);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setVisibility(View.GONE);
-        Drawable navFade = getBaseSimpleGlass().createNavigationBarFadeDrawable(container);
-        if (navFade instanceof GlassFadeBlurredDrawable) {
-            GlassFadeBlurredDrawable fade = (GlassFadeBlurredDrawable) navFade;
-            fade.setMaskRange(GlassFadeRangeParams.FILL);
-            fade.setOverlayRange(GlassFadeRangeParams.FILL);
-            fade.setOverlayOnlyRange(GlassFadeRangeParams.FILL);
+    private FrameLayout buildStickyYourRankBar(Context context, Theme.ResourcesProvider rp) {
+        FrameLayout wrapper = new FrameLayout(context);
+        wrapper.setClipChildren(false);
+        wrapper.setClipToPadding(false);
+        wrapper.setVisibility(View.GONE);
+        wrapper.setPadding(0, 0, 0, Math.max(0, navigationBarHeight));
+
+        final int maxPillWidthPx = dp(RANK_PILL_MAX_CONTENT_WIDTH_DP + DialogsActivity.MAIN_TABS_MARGIN * 2);
+        LinearLayout pill = new LinearLayout(context) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int w = MeasureSpec.getSize(widthMeasureSpec);
+                int clamped = w > maxPillWidthPx ? maxPillWidthPx : w;
+                int mode = MeasureSpec.getMode(widthMeasureSpec);
+                int effectiveSpec = (mode != MeasureSpec.UNSPECIFIED && w > maxPillWidthPx)
+                        ? MeasureSpec.makeMeasureSpec(clamped, MeasureSpec.EXACTLY)
+                        : widthMeasureSpec;
+                super.onMeasure(effectiveSpec, heightMeasureSpec);
+            }
+        };
+        pill.setOrientation(LinearLayout.VERTICAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setMinimumHeight(dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS));
+        pill.setClipChildren(false);
+        pill.setClipToPadding(false);
+        pill.setPadding(
+                dp(DialogsActivity.MAIN_TABS_MARGIN),
+                dp(DialogsActivity.MAIN_TABS_MARGIN),
+                dp(DialogsActivity.MAIN_TABS_MARGIN),
+                dp(DialogsActivity.MAIN_TABS_MARGIN));
+        pill.setVisibility(View.GONE);
+
+        // Reuse Telegram Home floating Liquid Glass bar styling (MainTabsActivity.java / BlurredBackgroundProviderImpl.mainTabs).
+        BaseFragmentSimpleGlass simpleGlass = getBaseSimpleGlass();
+        if (simpleGlass != null) {
+            stickyPillBackground = simpleGlass.factory.create(
+                    pill, BlurredBackgroundProviderImpl.mainTabs(rp));
+            stickyPillBackground.setRadius(dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f));
+            stickyPillBackground.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN - 0.334f));
+            pill.setBackground(stickyPillBackground);
         }
-        container.setBackground(navFade);
-        container.setPadding(0, 0, 0, Math.max(0, navigationBarHeight));
 
         LinearLayout inner = new LinearLayout(context);
         inner.setOrientation(LinearLayout.HORIZONTAL);
         inner.setGravity(Gravity.CENTER_VERTICAL);
-        inner.setPadding(dp(16), dp(10), dp(16), dp(12));
+        inner.setMinimumHeight(dp(DialogsActivity.MAIN_TABS_HEIGHT));
+        inner.setPadding(dp(18), dp(8), dp(14), dp(8));
 
         LinearLayout leftCol = new LinearLayout(context);
         leftCol.setOrientation(LinearLayout.VERTICAL);
@@ -578,34 +729,45 @@ public class EveLeaderboardFragment extends BaseFragment {
         rankLine.setGravity(Gravity.CENTER_VERTICAL);
 
         stickyRankTitle = new TextView(context);
-        stickyRankTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+        stickyRankTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
         stickyRankTitle.setTypeface(AndroidUtilities.bold());
+        stickyRankTitle.setSingleLine(true);
+        stickyRankTitle.setEllipsize(TextUtils.TruncateAt.END);
         rankLine.addView(stickyRankTitle, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
         stickyRankDeltaView = new TextView(context);
-        stickyRankDeltaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        stickyRankDeltaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
         stickyRankDeltaView.setTypeface(AndroidUtilities.bold());
-        stickyRankDeltaView.setPadding(dp(6), dp(2), dp(6), dp(2));
+        stickyRankDeltaView.setPadding(dp(6), dp(1), dp(6), dp(1));
         stickyRankDeltaView.setVisibility(View.GONE);
         rankLine.addView(stickyRankDeltaView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
 
         leftCol.addView(rankLine, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
         stickyGapView = new TextView(context);
-        stickyGapView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-        leftCol.addView(stickyGapView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+        stickyGapView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        stickyGapView.setSingleLine(true);
+        stickyGapView.setEllipsize(TextUtils.TruncateAt.END);
+        leftCol.addView(stickyGapView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
 
         inner.addView(leftCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
         stickyScoreView = new TextView(context);
-        stickyScoreView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        stickyScoreView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
         stickyScoreView.setTypeface(AndroidUtilities.bold());
-        stickyScoreView.setPadding(dp(10), dp(6), dp(10), dp(6));
+        stickyScoreView.setPadding(dp(10), dp(5), dp(10), dp(5));
         inner.addView(stickyScoreView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
 
-        container.addView(inner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        container.setOnClickListener(v -> scrollToSelfRow());
-        return container;
+        pill.addView(inner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        pill.setOnClickListener(v -> scrollToSelfRow());
+        stickyYourRankBar = pill;
+        wrapper.addView(
+                pill,
+                LayoutHelper.createFrame(
+                        LayoutHelper.MATCH_PARENT,
+                        LayoutHelper.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        return wrapper;
     }
 
     private void scrollToSelfRow() {
@@ -625,28 +787,28 @@ public class EveLeaderboardFragment extends BaseFragment {
             int navBarHeightPx) {
         int safeNav = Math.max(0, navBarHeightPx);
         if (stickyVisibility == View.VISIBLE) {
-            int effectiveSticky = stickyHeightPx > 0 ? stickyHeightPx : dp(84);
-            return effectiveSticky + safeNav + dp(20);
+            int effectiveSticky = stickyHeightPx > 0 ? stickyHeightPx : dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
+            return effectiveSticky + safeNav + dp(12);
         }
         return safeNav + dp(20);
     }
 
     private void applyLeaderboardBottomPadding() {
         int safeNav = Math.max(0, navigationBarHeight);
-        if (stickyYourRankBar != null && stickyYourRankBar.getPaddingBottom() != safeNav) {
-            stickyYourRankBar.setPadding(0, 0, 0, safeNav);
+        if (stickyYourRankWrapper != null && stickyYourRankWrapper.getPaddingBottom() != safeNav) {
+            stickyYourRankWrapper.setPadding(0, 0, 0, safeNav);
         }
         if (listView == null) {
             return;
         }
         listView.setClipToPadding(false);
         int vis = stickyYourRankBar != null ? stickyYourRankBar.getVisibility() : View.GONE;
-        int stickyH = stickyYourRankBar != null ? stickyYourRankBar.getHeight() : 0;
+        int pillH = stickyYourRankBar != null ? stickyYourRankBar.getHeight() : 0;
         if (chrome != null) {
-            int contentStickyH = stickyH > 0 ? Math.max(0, stickyH - safeNav) : dp(84);
-            chrome.setExtraBottomPadPx(vis == View.VISIBLE ? contentStickyH + dp(20) : dp(20));
+            int effectivePillH = pillH > 0 ? pillH : dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
+            chrome.setExtraBottomPadPx(vis == View.VISIBLE ? effectivePillH + dp(12) : dp(20));
         } else {
-            int bottomPad = computeLeaderboardBottomPaddingPx(vis, stickyH, safeNav);
+            int bottomPad = computeLeaderboardBottomPaddingPx(vis, pillH, safeNav);
             if (listView.getPaddingBottom() != bottomPad) {
                 listView.setPadding(listView.getPaddingLeft(), listView.getPaddingTop(), listView.getPaddingRight(), bottomPad);
             }
@@ -659,6 +821,9 @@ public class EveLeaderboardFragment extends BaseFragment {
         EveExamModels.LeaderboardStats stats = bundle != null ? bundle.stats : null;
         if (adminInspectionMode || stats == null) {
             stickyYourRankBar.setVisibility(View.GONE);
+            if (stickyYourRankWrapper != null) {
+                stickyYourRankWrapper.setVisibility(View.GONE);
+            }
             if (chrome != null) {
                 chrome.setHideNavigationBarFade(false);
             }
@@ -666,6 +831,9 @@ public class EveLeaderboardFragment extends BaseFragment {
             return;
         }
         stickyYourRankBar.setVisibility(View.VISIBLE);
+        if (stickyYourRankWrapper != null) {
+            stickyYourRankWrapper.setVisibility(View.VISIBLE);
+        }
         if (chrome != null) {
             chrome.setHideNavigationBarFade(true);
         }
@@ -677,8 +845,8 @@ public class EveLeaderboardFragment extends BaseFragment {
         int green = Theme.getColor(Theme.key_color_green, rp);
         int red = Theme.getColor(Theme.key_text_RedRegular, rp);
 
-        if (stickyYourRankBar.getBackground() instanceof GlassFadeBlurredDrawable) {
-            ((GlassFadeBlurredDrawable) stickyYourRankBar.getBackground()).updateColors();
+        if (stickyPillBackground != null) {
+            stickyPillBackground.updateColors();
             stickyYourRankBar.invalidate();
         }
 
@@ -741,7 +909,8 @@ public class EveLeaderboardFragment extends BaseFragment {
                 examIdOrOverall,
                 titleText,
                 activeTheme,
-                bundle != null ? bundle.stats : null));
+                bundle != null ? bundle.stats : null,
+                heroBridge));
 
         if (loading && bundle == null) {
             for (int i = 0; i < 6; i++) {
@@ -873,21 +1042,291 @@ public class EveLeaderboardFragment extends BaseFragment {
         v.setSoundEffectsEnabled(false);
     }
 
+    public static boolean shouldTriggerHeroTapEffect(@Nullable TLRPC.Document effectDoc) {
+        return effectDoc != null;
+    }
+
+    private interface HeroInteractionBridge {
+        void onHeroBound(@NonNull HeroHeaderViews views, @Nullable String descriptor, @NonNull String fallbackEmoji);
+        void onHeroTap(@NonNull HeroHeaderViews views, @Nullable String descriptor, @NonNull String fallbackEmoji);
+    }
+
+    private void handleHeroBound(@NonNull HeroHeaderViews views, @Nullable String descriptor, @NonNull String fallbackEmoji) {
+        activeHeroViews = views;
+        String raw = descriptor != null ? descriptor.trim() : "";
+        String bindKey = examIdOrOverall + "|" + raw + "|" + fallbackEmoji;
+        if (Objects.equals(bindKey, lastHeroVisualKey)) {
+            return;
+        }
+        lastHeroVisualKey = bindKey;
+        final int nonce = ++heroBindNonce;
+        stopPremiumStickerEffect();
+        clearPreloadedHeroTapEffect();
+        resolvedHeroStickerDoc = null;
+
+        EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
+        if (animSpec != null && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            if (animSpec.isSticker) {
+                EveAdminAvatarChrome.resolveStickerDocument(currentAccount, animSpec, doc -> {
+                    if (destroyed || nonce != heroBindNonce || doc == null) {
+                        return;
+                    }
+                    resolvedHeroStickerDoc = doc;
+                    preloadHeroTapEffectForDocument(doc);
+                });
+            } else {
+                TLRPC.Document emojiDoc = null;
+                try {
+                    emojiDoc = AnimatedEmojiDrawable.findDocument(currentAccount, animSpec.documentId);
+                } catch (Throwable ignored) {
+                }
+                if (emojiDoc != null) {
+                    resolvedHeroStickerDoc = emojiDoc;
+                    preloadHeroTapEffectForDocument(emojiDoc);
+                }
+            }
+        } else {
+            String displayEmoji = (!raw.isEmpty() && animSpec == null) ? raw : fallbackEmoji;
+            preloadHeroTapEffectForEmoji(displayEmoji);
+        }
+    }
+
+    private void preloadHeroTapEffectForDocument(@Nullable TLRPC.Document stickerDoc) {
+        if (destroyed || stickerDoc == null) {
+            return;
+        }
+        TLRPC.VideoSize premEffect = MessageObject.getPremiumStickerAnimation(stickerDoc);
+        if (premEffect != null) {
+            preloadHeroTapEffect(stickerDoc, premEffect);
+            return;
+        }
+        String emoticon = MessageObject.findAnimatedEmojiEmoticon(stickerDoc, null);
+        TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoticon);
+        if (emojiEffect != null) {
+            preloadHeroTapEffect(emojiEffect, null);
+        }
+    }
+
+    private void preloadHeroTapEffectForEmoji(@Nullable String emoji) {
+        if (destroyed || TextUtils.isEmpty(emoji)) {
+            return;
+        }
+        TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoji);
+        if (emojiEffect != null) {
+            preloadHeroTapEffect(emojiEffect, null);
+        }
+    }
+
+    private void preloadHeroTapEffect(@NonNull TLRPC.Document doc, @Nullable TLRPC.VideoSize effectVideoSize) {
+        preloadedHeroEffectDoc = doc;
+        preloadedHeroEffectVideoSize = effectVideoSize;
+        if (destroyed || !EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+            return;
+        }
+        try {
+            ImageLocation location = effectVideoSize != null
+                    ? ImageLocation.getForDocument(effectVideoSize, doc)
+                    : ImageLocation.getForDocument(doc);
+            if (location == null) {
+                return;
+            }
+            MediaDataController.getInstance(currentAccount).preloadImage(location, FileLoader.PRIORITY_NORMAL_UP);
+            if (preloadEffectReceiver != null) {
+                if (!preloadEffectReceiver.isAttachedToWindow()) {
+                    preloadEffectReceiver.onAttachedToWindow();
+                }
+                int w = Math.max(140, EmojiAnimationsOverlay.getFilterWidth());
+                boolean pcache = SharedConfig.getDevicePerformanceClass() <= SharedConfig.PERFORMANCE_CLASS_AVERAGE || !BuildVars.DEBUG_VERSION;
+                preloadEffectReceiver.setUniqKeyPrefix("preload_eve_lb_" + doc.id + "_");
+                preloadEffectReceiver.setImage(
+                        location,
+                        w + "_" + w + (pcache ? "_pcache" : ""),
+                        null,
+                        "tgs",
+                        doc,
+                        1);
+            }
+        } catch (Throwable ignored) {
+            // Preloading is best-effort and skipped cleanly if native RLottie/FileLoader is unavailable in JVM tests.
+        }
+    }
+
+    private void clearPreloadedHeroTapEffect() {
+        preloadedHeroEffectDoc = null;
+        preloadedHeroEffectVideoSize = null;
+        if (preloadEffectReceiver != null) {
+            try {
+                preloadEffectReceiver.clearImage();
+                if (preloadEffectReceiver.isAttachedToWindow()) {
+                    preloadEffectReceiver.onDetachedFromWindow();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void handleHeroTap(@NonNull HeroHeaderViews views, @Nullable String descriptor, @NonNull String fallbackEmoji) {
+        if (destroyed || views.heroBox == null) {
+            return;
+        }
+        activeHeroViews = views;
+        TLRPC.Document effectDoc = preloadedHeroEffectDoc;
+        TLRPC.VideoSize effectVideoSize = preloadedHeroEffectVideoSize;
+        if (effectDoc == null) {
+            String raw = descriptor != null ? descriptor.trim() : "";
+            EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec = EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(raw);
+            if (views.heroAnimView.getVisibility() == View.VISIBLE) {
+                TLRPC.Document stickerDoc = resolvedHeroStickerDoc;
+                if (stickerDoc == null && views.heroAnimView.getAnimatedEmojiDrawable() != null) {
+                    stickerDoc = views.heroAnimView.getAnimatedEmojiDrawable().getDocument();
+                }
+                if (stickerDoc == null && animSpec != null && !animSpec.isSticker && EveAnimatedEmojiHelper.isMtprotoAvailable()) {
+                    try {
+                        stickerDoc = AnimatedEmojiDrawable.findDocument(currentAccount, animSpec.documentId);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (stickerDoc != null) {
+                    TLRPC.VideoSize premEffect = MessageObject.getPremiumStickerAnimation(stickerDoc);
+                    if (premEffect != null) {
+                        effectDoc = stickerDoc;
+                        effectVideoSize = premEffect;
+                    } else {
+                        String emoticon = MessageObject.findAnimatedEmojiEmoticon(stickerDoc, null);
+                        TLRPC.Document emojiEffect = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, emoticon);
+                        if (emojiEffect != null) {
+                            effectDoc = emojiEffect;
+                        }
+                    }
+                }
+            } else if (views.heroEmojiView.getVisibility() == View.VISIBLE) {
+                String displayEmoji = (!raw.isEmpty() && animSpec == null) ? raw : fallbackEmoji;
+                effectDoc = EveAdminAvatarChrome.findInteractiveEmojiEffectDocument(currentAccount, displayEmoji);
+            }
+        }
+
+        // Match EveMaintenanceFragment: only trigger bounce, haptics, and overlay when a separate premium/interactive effect exists.
+        // Never restart or interrupt the base continuously looping animation on tap.
+        if (!shouldTriggerHeroTapEffect(effectDoc)) {
+            return;
+        }
+
+        try {
+            views.heroBox.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+        } catch (Throwable ignored) {
+        }
+        views.heroBox.animate().cancel();
+        views.heroBox.animate()
+                .scaleX(0.91f)
+                .scaleY(0.91f)
+                .setDuration(85L)
+                .setInterpolator(CubicBezierInterpolator.EASE_OUT)
+                .withEndAction(() -> {
+                    if (!destroyed && views.heroBox != null) {
+                        views.heroBox.animate()
+                                .scaleX(1.0f)
+                                .scaleY(1.0f)
+                                .setDuration(260L)
+                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_BACK)
+                                .start();
+                    }
+                })
+                .start();
+
+        playPremiumStickerEffect(effectDoc, effectVideoSize);
+    }
+
+    private void playPremiumStickerEffect(@NonNull TLRPC.Document doc, @Nullable TLRPC.VideoSize effectVideoSize) {
+        if (destroyed || premiumEffectOverlay == null || premiumEffectReceiver == null) {
+            return;
+        }
+        stopPremiumStickerEffect();
+        effectWasPlayed = false;
+        premiumEffectOverlay.setVisibility(View.VISIBLE);
+        if (!premiumEffectReceiver.isAttachedToWindow()) {
+            premiumEffectReceiver.onAttachedToWindow();
+        }
+        int w = Math.max(140, EmojiAnimationsOverlay.getFilterWidth());
+        boolean pcache = SharedConfig.getDevicePerformanceClass() <= SharedConfig.PERFORMANCE_CLASS_AVERAGE || !BuildVars.DEBUG_VERSION;
+        premiumEffectReceiver.setUniqKeyPrefix((++effectPlayNonce) + "_eve_lb_");
+        premiumEffectReceiver.setDelegate(new ImageReceiver.ImageReceiverDelegate() {
+            @Override
+            public void didSetImage(ImageReceiver imageReceiver, boolean set, boolean thumb, boolean memCache) {
+                RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    lottie.setAutoRepeat(0);
+                    lottie.setCurrentFrame(0, false, true);
+                    lottie.start();
+                }
+                if (premiumEffectOverlay != null) {
+                    premiumEffectOverlay.invalidate();
+                }
+            }
+
+            @Override
+            public void onAnimationReady(ImageReceiver imageReceiver) {
+                RLottieDrawable lottie = imageReceiver.getLottieAnimation();
+                if (lottie != null) {
+                    lottie.setAutoRepeat(0);
+                    lottie.setCurrentFrame(0, false, true);
+                    lottie.start();
+                }
+                if (premiumEffectOverlay != null) {
+                    premiumEffectOverlay.invalidate();
+                }
+            }
+        });
+        ImageLocation location = effectVideoSize != null
+                ? ImageLocation.getForDocument(effectVideoSize, doc)
+                : ImageLocation.getForDocument(doc);
+        premiumEffectReceiver.setImage(
+                location,
+                w + "_" + w + (pcache ? "_pcache" : ""),
+                null,
+                "tgs",
+                doc,
+                1);
+        premiumEffectOverlay.invalidate();
+        AndroidUtilities.runOnUIThread(effectSafetyTimeoutRunnable, PREMIUM_EFFECT_SAFETY_TIMEOUT_MS);
+    }
+
+    private void stopPremiumStickerEffect() {
+        AndroidUtilities.cancelRunOnUIThread(effectSafetyTimeoutRunnable);
+        effectWasPlayed = false;
+        if (premiumEffectReceiver != null) {
+            RLottieDrawable lottie = premiumEffectReceiver.getLottieAnimation();
+            if (lottie != null) {
+                lottie.stop();
+            }
+            premiumEffectReceiver.setDelegate(null);
+            premiumEffectReceiver.clearImage();
+            if (premiumEffectReceiver.isAttachedToWindow()) {
+                premiumEffectReceiver.onDetachedFromWindow();
+            }
+        }
+        if (premiumEffectOverlay != null) {
+            premiumEffectOverlay.setVisibility(View.GONE);
+        }
+    }
+
     private static final class HeroHeaderPayload {
         final String examId;
         final String titleText;
         final EveExamModels.LeaderboardTheme theme;
         final EveExamModels.LeaderboardStats stats;
+        @Nullable final HeroInteractionBridge bridge;
 
         HeroHeaderPayload(
                 String examId,
                 String titleText,
                 EveExamModels.LeaderboardTheme theme,
-                EveExamModels.LeaderboardStats stats) {
+                EveExamModels.LeaderboardStats stats,
+                @Nullable HeroInteractionBridge bridge) {
             this.examId = examId != null ? examId : "overall";
             this.titleText = titleText != null ? titleText : "";
             this.theme = theme != null ? theme : EveExamModels.LeaderboardTheme.EMPTY;
             this.stats = stats;
+            this.bridge = bridge;
         }
     }
 
@@ -896,6 +1335,9 @@ public class EveLeaderboardFragment extends BaseFragment {
         final FrameLayout heroBox;
         final BackupImageView heroAnimView;
         final AnimatedEmojiSpan.TextViewEmojis heroEmojiView;
+        @Nullable HeroInteractionBridge bridge;
+        @Nullable String boundDescriptor;
+        @NonNull String boundFallbackEmoji = "\uD83C\uDFC6";
 
         HeroHeaderViews(
                 Theme.ResourcesProvider rp,
@@ -946,32 +1388,15 @@ public class EveLeaderboardFragment extends BaseFragment {
             disableTouchFeedback(heroEmojiView);
             heroBox.addView(heroEmojiView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
 
+            HeroHeaderViews views = new HeroHeaderViews(rp, heroBox, heroAnimView, heroEmojiView);
             heroBox.setOnClickListener(v -> {
-                try {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
-                } catch (Throwable ignored) {
-                }
-                v.animate().cancel();
-                v.animate()
-                        .scaleX(0.91f)
-                        .scaleY(0.91f)
-                        .setDuration(85L)
-                        .setInterpolator(CubicBezierInterpolator.EASE_OUT)
-                        .withEndAction(() -> v.animate()
-                                .scaleX(1.0f)
-                                .scaleY(1.0f)
-                                .setDuration(260L)
-                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_BACK)
-                                .start())
-                        .start();
-                EveAdminAvatarChrome.replayAnimatedVisual(heroAnimView);
-                if (heroEmojiView.getVisibility() == View.VISIBLE) {
-                    heroEmojiView.invalidate();
+                if (views.bridge != null) {
+                    views.bridge.onHeroTap(views, views.boundDescriptor, views.boundFallbackEmoji);
                 }
             });
 
             root.addView(heroBox, LayoutHelper.createLinear(HERO_VISUAL_SIZE_DP, HERO_VISUAL_SIZE_DP, Gravity.CENTER_HORIZONTAL));
-            heroBox.setTag(new HeroHeaderViews(rp, heroBox, heroAnimView, heroEmojiView));
+            heroBox.setTag(views);
             return root;
         }
 
@@ -990,6 +1415,9 @@ public class EveLeaderboardFragment extends BaseFragment {
 
             root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, rp));
 
+            views.bridge = p.bridge;
+            views.boundDescriptor = p.theme.heroIcon;
+            views.boundFallbackEmoji = "\uD83C\uDFC6";
             EveAdminAvatarChrome.bindLeaderboardSlotIcon(
                     views.heroAnimView,
                     views.heroEmojiView,
@@ -1001,6 +1429,9 @@ public class EveLeaderboardFragment extends BaseFragment {
                     rp
             );
             EveAdminAvatarChrome.pauseAnimatedVisual(views.heroAnimView, isBatterySaverOrLowPerf(root.getContext()));
+            if (p.bridge != null) {
+                p.bridge.onHeroBound(views, p.theme.heroIcon, "\uD83C\uDFC6");
+            }
         }
 
         @Override
@@ -1013,11 +1444,12 @@ public class EveLeaderboardFragment extends BaseFragment {
                 String examId,
                 String titleText,
                 EveExamModels.LeaderboardTheme theme,
-                EveExamModels.LeaderboardStats stats) {
+                EveExamModels.LeaderboardStats stats,
+                @Nullable HeroInteractionBridge bridge) {
             UItem item = UItem.ofFactory(HeroHeaderFactory.class);
             item.id = id;
             item.enabled = false;
-            item.object = new HeroHeaderPayload(examId, titleText, theme, stats);
+            item.object = new HeroHeaderPayload(examId, titleText, theme, stats, bridge);
             return item;
         }
     }
