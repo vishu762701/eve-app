@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.Color;
@@ -15,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.LinearLayout;
 
 import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
@@ -26,15 +28,20 @@ import androidx.test.core.app.ApplicationProvider;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.eve.exams.EveExamModels;
+import org.telegram.ui.eve.exams.EveLeaderboardFragment;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
@@ -501,5 +508,105 @@ public class EveAdminGlassBlurHardLockTest {
             assertEquals("getListViewForSimpleGlass() must return null in " + f.getName(), "return null;", body);
         }
         assertEquals("Expected all 9 attachViewPagerTabs callers", 9, callerCount);
+    }
+
+    @Test
+    public void controlCenter_adminAccountDialog_usesCenteredAlertDialogWithTwoItemsAndIcons() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        EveAdminControlCenterActivity fragment = new EveAdminControlCenterActivity();
+        AlertDialog dialog = fragment.buildAdminAccountDialog(activity);
+        assertNotNull(dialog);
+
+        Field titleF = AlertDialog.class.getDeclaredField("title");
+        titleF.setAccessible(true);
+        assertEquals("Admin", String.valueOf(titleF.get(dialog)));
+
+        Field itemsF = AlertDialog.class.getDeclaredField("items");
+        itemsF.setAccessible(true);
+        CharSequence[] items = (CharSequence[]) itemsF.get(dialog);
+        assertNotNull(items);
+        assertEquals(2, items.length);
+        assertEquals("Switch Gmail", items[0].toString());
+        assertEquals("Log Out", items[1].toString());
+
+        Field iconsF = AlertDialog.class.getDeclaredField("itemIcons");
+        iconsF.setAccessible(true);
+        int[] icons = (int[]) iconsF.get(dialog);
+        assertNotNull(icons);
+        assertEquals(R.drawable.settings_account, icons[0]);
+        assertEquals(R.drawable.msg_leave, icons[1]);
+    }
+
+    @Test
+    public void leaderboardStickyBar_usesGlassFadeNavPaddingAndPreservesListBottomPad() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        // 1. Admin Live Preview mode
+        EveLeaderboardFragment preview = EveLeaderboardFragment.createSyntheticPreview(
+                EveExamModels.LeaderboardTheme.EMPTY, true, "Preview");
+        preview.createSimpleActionBar(context);
+        View previewRoot = preview.createView(context);
+        assertNotNull(previewRoot);
+
+        Field stickyF = EveLeaderboardFragment.class.getDeclaredField("stickyYourRankBar");
+        stickyF.setAccessible(true);
+        LinearLayout previewBar = (LinearLayout) stickyF.get(preview);
+        Field chromeF = EveLeaderboardFragment.class.getDeclaredField("chrome");
+        chromeF.setAccessible(true);
+        EveAdminUiChrome.Chrome previewChrome = (EveAdminUiChrome.Chrome) chromeF.get(preview);
+        Field listF = EveLeaderboardFragment.class.getDeclaredField("listView");
+        listF.setAccessible(true);
+        RecyclerListView previewList = (RecyclerListView) listF.get(preview);
+
+        assertEquals(View.VISIBLE, previewBar.getVisibility());
+        assertTrue("stickyYourRankBar must use GlassFadeBlurredDrawable",
+                previewBar.getBackground() instanceof GlassFadeBlurredDrawable);
+        assertFalse("stickyYourRankBar must not use opaque ColorDrawable",
+                previewBar.getBackground() instanceof ColorDrawable);
+        assertEquals("no hard 1px divider child above inner content", 1, previewBar.getChildCount());
+        assertEquals("hide chrome navigationBarFadeView when sticky bar is visible",
+                View.GONE, previewChrome.navigationBarFadeView.getVisibility());
+
+        int navBottom = 48;
+        WindowInsetsCompat insets = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 60, 0, navBottom))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(previewChrome.rootView, insets);
+        assertEquals("stickyYourRankBar bottom padding must track nav inset",
+                navBottom, previewBar.getPaddingBottom());
+        assertTrue("listView bottom padding must exceed sticky bar + nav inset",
+                previewList.getPaddingBottom() >= navBottom + BaseFragmentSimpleGlass.getOverscan(navBottom) + previewBar.getHeight());
+
+        // 2. Student mode (reusing synthetic bundle)
+        Field bundleF = EveLeaderboardFragment.class.getDeclaredField("bundle");
+        bundleF.setAccessible(true);
+        EveExamModels.LeaderboardBundle sampleBundle = (EveExamModels.LeaderboardBundle) bundleF.get(preview);
+
+        EveLeaderboardFragment student = new EveLeaderboardFragment("overall", "Leaderboard", false);
+        student.createSimpleActionBar(context);
+        student.createView(context);
+        bundleF.set(student, sampleBundle);
+        java.lang.reflect.Method updateSticky = EveLeaderboardFragment.class.getDeclaredMethod("updateStickyYourRankBar");
+        updateSticky.setAccessible(true);
+        updateSticky.invoke(student);
+        LinearLayout studentBar = (LinearLayout) stickyF.get(student);
+        EveAdminUiChrome.Chrome studentChrome = (EveAdminUiChrome.Chrome) chromeF.get(student);
+        RecyclerListView studentList = (RecyclerListView) listF.get(student);
+        ViewCompat.dispatchApplyWindowInsets(studentChrome.rootView, insets);
+        assertEquals(View.VISIBLE, studentBar.getVisibility());
+        assertTrue(studentBar.getBackground() instanceof GlassFadeBlurredDrawable);
+        assertEquals(navBottom, studentBar.getPaddingBottom());
+        assertTrue(studentList.getPaddingBottom() >= navBottom + BaseFragmentSimpleGlass.getOverscan(navBottom) + studentBar.getHeight());
+
+        // 3. Admin Inspection mode keeps sticky bar GONE and restores chrome nav fade
+        EveLeaderboardFragment inspect = new EveLeaderboardFragment("overall", "Leaderboard", true);
+        inspect.createSimpleActionBar(context);
+        inspect.createView(context);
+        bundleF.set(inspect, sampleBundle);
+        updateSticky.invoke(inspect);
+        LinearLayout inspectBar = (LinearLayout) stickyF.get(inspect);
+        EveAdminUiChrome.Chrome inspectChrome = (EveAdminUiChrome.Chrome) chromeF.get(inspect);
+        assertEquals(View.GONE, inspectBar.getVisibility());
+        assertEquals(View.VISIBLE, inspectChrome.navigationBarFadeView.getVisibility());
     }
 }

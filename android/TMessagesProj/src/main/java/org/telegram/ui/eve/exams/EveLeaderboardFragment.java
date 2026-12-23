@@ -11,6 +11,7 @@ package org.telegram.ui.eve.exams;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
+import android.graphics.drawable.Drawable;
 import android.os.PowerManager;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -24,9 +25,6 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -42,6 +40,8 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
+import org.telegram.utils.glass.fade.GlassFadeRangeParams;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
@@ -100,10 +100,10 @@ public class EveLeaderboardFragment extends BaseFragment {
     private final EveExamModels.LeaderboardTheme previewThemeOverride;
     private final boolean previewShowRankDelta;
 
+    private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
     @Nullable private SimpleActionBarMenuItem filterMenuItem;
     private LinearLayout stickyYourRankBar;
-    private View stickyTopDivider;
     private TextView stickyRankTitle;
     private TextView stickyRankDeltaView;
     private TextView stickyScoreView;
@@ -250,6 +250,7 @@ public class EveLeaderboardFragment extends BaseFragment {
                 this::onThemeColorsUpdated
         );
         listView = chrome.listView;
+        this.chrome = chrome;
         listView.setClipToPadding(false);
         listView.setDisableHighlightState(!isInspectionInteractive(adminInspectionMode, EveAdminConfig.isAdminAvailable()) && bundle != null);
         attachVisibleAnimationLifecycle(listView);
@@ -270,17 +271,11 @@ public class EveLeaderboardFragment extends BaseFragment {
         chrome.rootView.addView(
                 stickyYourRankBar,
                 LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
-        chrome.rootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(v);
-            if (rootInsets != null) {
-                Insets navInsets = AndroidUtilities.getDefaultWindowInsets(rootInsets, false);
-                int nextNav = navInsets != null ? Math.max(0, navInsets.bottom) : 0;
-                if (nextNav != navigationBarHeight) {
-                    navigationBarHeight = nextNav;
-                    applyLeaderboardBottomPadding();
-                }
-            }
+        chrome.setOnInsetsChangedListener(() -> {
+            navigationBarHeight = chrome.getNavigationBarHeight();
+            applyLeaderboardBottomPadding();
         });
+        navigationBarHeight = chrome.getNavigationBarHeight();
 
         updateStickyYourRankBar();
         fragmentView = chrome.rootView;
@@ -560,9 +555,15 @@ public class EveLeaderboardFragment extends BaseFragment {
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setVisibility(View.GONE);
-
-        stickyTopDivider = new View(context);
-        container.addView(stickyTopDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        Drawable navFade = getBaseSimpleGlass().createNavigationBarFadeDrawable(container);
+        if (navFade instanceof GlassFadeBlurredDrawable) {
+            GlassFadeBlurredDrawable fade = (GlassFadeBlurredDrawable) navFade;
+            fade.setMaskRange(GlassFadeRangeParams.FILL);
+            fade.setOverlayRange(GlassFadeRangeParams.FILL);
+            fade.setOverlayOnlyRange(GlassFadeRangeParams.FILL);
+        }
+        container.setBackground(navFade);
+        container.setPadding(0, 0, 0, Math.max(0, navigationBarHeight));
 
         LinearLayout inner = new LinearLayout(context);
         inner.setOrientation(LinearLayout.HORIZONTAL);
@@ -631,15 +632,24 @@ public class EveLeaderboardFragment extends BaseFragment {
     }
 
     private void applyLeaderboardBottomPadding() {
+        int safeNav = Math.max(0, navigationBarHeight);
+        if (stickyYourRankBar != null && stickyYourRankBar.getPaddingBottom() != safeNav) {
+            stickyYourRankBar.setPadding(0, 0, 0, safeNav);
+        }
         if (listView == null) {
             return;
         }
         listView.setClipToPadding(false);
         int vis = stickyYourRankBar != null ? stickyYourRankBar.getVisibility() : View.GONE;
         int stickyH = stickyYourRankBar != null ? stickyYourRankBar.getHeight() : 0;
-        int bottomPad = computeLeaderboardBottomPaddingPx(vis, stickyH, navigationBarHeight);
-        if (listView.getPaddingBottom() != bottomPad) {
-            listView.setPadding(listView.getPaddingLeft(), listView.getPaddingTop(), listView.getPaddingRight(), bottomPad);
+        if (chrome != null) {
+            int contentStickyH = stickyH > 0 ? Math.max(0, stickyH - safeNav) : dp(84);
+            chrome.setExtraBottomPadPx(vis == View.VISIBLE ? contentStickyH + dp(20) : dp(20));
+        } else {
+            int bottomPad = computeLeaderboardBottomPaddingPx(vis, stickyH, safeNav);
+            if (listView.getPaddingBottom() != bottomPad) {
+                listView.setPadding(listView.getPaddingLeft(), listView.getPaddingTop(), listView.getPaddingRight(), bottomPad);
+            }
         }
     }
 
@@ -649,22 +659,28 @@ public class EveLeaderboardFragment extends BaseFragment {
         EveExamModels.LeaderboardStats stats = bundle != null ? bundle.stats : null;
         if (adminInspectionMode || stats == null) {
             stickyYourRankBar.setVisibility(View.GONE);
+            if (chrome != null) {
+                chrome.setHideNavigationBarFade(false);
+            }
             applyLeaderboardBottomPadding();
             return;
         }
         stickyYourRankBar.setVisibility(View.VISIBLE);
+        if (chrome != null) {
+            chrome.setHideNavigationBarFade(true);
+        }
         applyLeaderboardBottomPadding();
 
-        int bg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
-        int dividerColor = Theme.getColor(Theme.key_divider, rp);
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int green = Theme.getColor(Theme.key_color_green, rp);
         int red = Theme.getColor(Theme.key_text_RedRegular, rp);
 
-        stickyYourRankBar.setBackgroundColor(bg);
-        if (stickyTopDivider != null) stickyTopDivider.setBackgroundColor(dividerColor);
+        if (stickyYourRankBar.getBackground() instanceof GlassFadeBlurredDrawable) {
+            ((GlassFadeBlurredDrawable) stickyYourRankBar.getBackground()).updateColors();
+            stickyYourRankBar.invalidate();
+        }
 
         String rankLabel = stats.myRank != null
                 ? ("Your Rank: " + stats.myRank + (stats.participants > 0 ? " of " + stats.participants : ""))

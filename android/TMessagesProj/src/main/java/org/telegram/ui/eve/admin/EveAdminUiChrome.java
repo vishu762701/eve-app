@@ -118,14 +118,17 @@ public final class EveAdminUiChrome {
         private StickerEmptyView emptyView;
         private int topInset;
         private int extraTopInsetPx;
+        private int extraBottomPadPx;
         private int barCompensationPx;
         private int measuredActionBarHeightPx;
         private int navigationBarHeight;
         private boolean clipListBelowHeader;
         private boolean manageFadeExternally;
+        private boolean hideNavigationBarFade;
         private boolean hasAppliedInsets;
         @Nullable private PagerTabs attachedPagerTabs;
         @Nullable private SimpleActionBar attachedSimpleActionBar;
+        @Nullable private Runnable onInsetsChangedListener;
 
         private int effectiveTopInset() {
             return hasAppliedInsets ? Math.max(0, topInset) : Math.max(topInset, AndroidUtilities.statusBarHeight);
@@ -179,6 +182,29 @@ public final class EveAdminUiChrome {
             applyListTopInsets();
         }
 
+        public void setExtraBottomPadPx(int extraBottomPadPx) {
+            int next = Math.max(0, extraBottomPadPx);
+            if (this.extraBottomPadPx != next) {
+                this.extraBottomPadPx = next;
+                applyListTopInsets();
+            }
+        }
+
+        public void setHideNavigationBarFade(boolean hide) {
+            this.hideNavigationBarFade = hide;
+            if (navigationBarFadeView != null) {
+                navigationBarFadeView.setVisibility(hide ? View.GONE : View.VISIBLE);
+            }
+        }
+
+        public void setOnInsetsChangedListener(@Nullable Runnable listener) {
+            this.onInsetsChangedListener = listener;
+        }
+
+        public int getNavigationBarHeight() {
+            return navigationBarHeight;
+        }
+
         public void syncMeasuredActionBarHeight(int measuredBarHeightPx) {
             if (measuredBarHeightPx <= 0) {
                 return;
@@ -201,16 +227,19 @@ public final class EveAdminUiChrome {
             if (clipListBelowHeader) {
                 int headerInsetPx = baseListTopPadPx + barHeightPx + extraTopInsetPx;
                 BaseFragmentSimpleGlass.setListViewParams(
-                        listView, effectiveTop, navigationBarHeight, headerInsetPx, 0);
+                        listView, effectiveTop, navigationBarHeight, headerInsetPx, extraBottomPadPx);
                 setViewHeightSafe(actionBarFadeView, effectiveTop + barHeightPx + extraTopInsetPx);
             } else {
                 BaseFragmentSimpleGlass.setListViewParams(
-                        listView, effectiveTop, navigationBarHeight, baseListTopPadPx + barCompensationPx, 0);
+                        listView, effectiveTop, navigationBarHeight, baseListTopPadPx + barCompensationPx, extraBottomPadPx);
             }
             if (emptyView != null) {
-                emptyView.setPadding(0, effectiveTop + barHeightPx + extraTopInsetPx, 0, navigationBarHeight);
+                emptyView.setPadding(0, effectiveTop + barHeightPx + extraTopInsetPx, 0, navigationBarHeight + extraBottomPadPx);
             }
             setViewHeightSafe(navigationBarFadeView, Math.max(0, navigationBarHeight));
+            if (navigationBarFadeView != null) {
+                navigationBarFadeView.setVisibility(hideNavigationBarFade ? View.GONE : View.VISIBLE);
+            }
         }
 
         private StickerEmptyView ensureEmptyView(int stickerType) {
@@ -319,6 +348,9 @@ public final class EveAdminUiChrome {
                 attachedPagerTabs.applyInsets(
                         resolveTabbedActionBarBottomPx(attachedSimpleActionBar, this.topInset),
                         this.navigationBarHeight);
+            }
+            if (onInsetsChangedListener != null) {
+                onInsetsChangedListener.run();
             }
         }
 
@@ -582,7 +614,8 @@ public final class EveAdminUiChrome {
                         updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
                     }
                     int extraPad = holder[0] != null ? holder[0].barCompensationPx : 0;
-                    BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop + extraPad, 0);
+                    int extraBottom = holder[0] != null ? holder[0].extraBottomPadPx : 0;
+                    BaseFragmentSimpleGlass.setListViewParams(listView, insetTop, insetBottom, horizontalPadTop + extraPad, extraBottom);
                 }
                 safeInvalidateGlass(fragment, glassEngine);
             }

@@ -16,10 +16,10 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
-import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -1180,23 +1180,44 @@ public class EveAdminControlCenterActivity extends BaseFragment {
         EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(title, subtitle, prefKey, examList, onPicked));
     }
 
+    AlertDialog buildAdminAccountDialog(@NonNull Activity activity) {
+        Theme.ResourcesProvider rp = getResourceProvider();
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, rp);
+        builder.setTitle("Admin");
+        builder.setItems(
+                new CharSequence[] { "Switch Gmail", "Log Out" },
+                new int[] { R.drawable.settings_account, R.drawable.msg_leave },
+                (d, which) -> {
+                    if (which == 0) {
+                        startAdminSignIn();
+                    } else if (which == 1) {
+                        EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
+                            BulletinFactory.of(EveAdminControlCenterActivity.this)
+                                    .createSimpleBulletin(R.raw.info, "Admin logged out. Student session active.")
+                                    .show();
+                            finishFragment();
+                        });
+                    }
+                });
+        AlertDialog dialog = builder.create();
+        dialog.setOnShowListener(d -> applyAdminLogoutItemColor(dialog, rp));
+        return dialog;
+    }
+
+    private static void applyAdminLogoutItemColor(@NonNull AlertDialog dialog, @Nullable Theme.ResourcesProvider rp) {
+        dialog.setItemColor(
+                1,
+                Theme.getColor(Theme.key_text_RedBold, rp),
+                Theme.getColor(Theme.key_text_RedRegular, rp));
+    }
+
     private void openAdminAccountPopup(@Nullable View anchor) {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        View targetAnchor = anchor != null ? anchor : listView;
-        if (targetAnchor == null) return;
-        ItemOptions options = ItemOptions.makeOptions(this, targetAnchor);
-        EveAdminUiChrome.applyRoundedPopupScrim(options, listView, targetAnchor, getResourceProvider());
-        options.add(R.drawable.settings_account, "Switch Gmail", this::startAdminSignIn);
-        options.add(R.drawable.msg_leave, "Log Out", true, () -> {
-            EveAuthManager.getInstance().lockAdminSessionAndRestoreStudent(activity, currentAccount, () -> {
-                BulletinFactory.of(EveAdminControlCenterActivity.this)
-                        .createSimpleBulletin(R.raw.info, "Admin logged out. Student session active.")
-                        .show();
-                finishFragment();
-            });
-        });
-        options.show();
+        Theme.ResourcesProvider rp = getResourceProvider();
+        AlertDialog dialog = buildAdminAccountDialog(activity);
+        showDialog(dialog);
+        applyAdminLogoutItemColor(dialog, rp);
     }
 
     private void startAdminSignIn() {
