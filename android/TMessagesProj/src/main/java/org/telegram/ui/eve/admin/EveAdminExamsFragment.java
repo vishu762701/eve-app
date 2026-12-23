@@ -1,7 +1,5 @@
 package org.telegram.ui.eve.admin;
 
-import static org.telegram.messenger.AndroidUtilities.dp;
-
 import android.content.Context;
 import android.view.View;
 import android.widget.EditText;
@@ -15,7 +13,6 @@ import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -41,13 +38,15 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Edge-to-Edge Exam Directory for EVE Admin Control Center.
- * Supports 0ms SWR cache open, 3-tab status filter (Live | Hidden | Archived),
- * parent-annotated sub-exams in Hidden & Archived tabs, Smart Sort,
- * Multi-Select Bulk Actions, Clone, and drag-to-reorder in Live tab.
+ * Telegram Settings-style Exam Directory hub for EVE Admin Control Center.
+ * Default constructor opens a 3-row category hub (Live, Hidden, Archived) with no top tab pills.
+ * Tapping a category row opens a filtered {@link EveAdminExamsFragment} list with 0ms SWR cache,
+ * parent-annotated sub-exams in Hidden & Archived, Smart Sort, Multi-Select Bulk Actions,
+ * Clone, and drag-to-reorder in Live.
  */
 public class EveAdminExamsFragment extends BaseFragment {
 
+    public static final int CATEGORY_HUB = -1;
     public static final int TAB_LIVE = 0;
     public static final int TAB_HIDDEN = 1;
     public static final int TAB_ARCHIVED = 2;
@@ -70,12 +69,16 @@ public class EveAdminExamsFragment extends BaseFragment {
     public static final int SORT_NAME_AZ = 3;
 
     private static final int ID_RETRY = 101;
+    private static final int ID_CAT_LIVE = 201;
+    private static final int ID_CAT_HIDDEN = 202;
+    private static final int ID_CAT_ARCHIVED = 203;
     private static final int BASE_EXAM_ID = 1000;
 
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
+    private final int categoryFilter;
+    @Nullable private final Runnable onCatalogChanged;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
     @Nullable private ActionBarMenuItem searchItem;
     @Nullable private SimpleActionBarMenuItem addMenuItem;
     @Nullable private SimpleActionBarMenuItem moreMenuItem;
@@ -85,7 +88,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     private boolean destroyed = false;
     private boolean reorderMode = false;
     private boolean selectionMode = false;
-    private int statusFilter = TAB_LIVE;
+    private int statusFilter;
     private int sortMode = SORT_MANUAL;
     private boolean forbidden = false;
     private String errorText = "";
@@ -99,6 +102,62 @@ public class EveAdminExamsFragment extends BaseFragment {
     private final EveAdminUiChrome.AutoSyncController autoSync = new EveAdminUiChrome.AutoSyncController(this::reload);
     private final EveAdminUiChrome.TransitionRefreshGate initialRefreshGate =
             new EveAdminUiChrome.TransitionRefreshGate(this::reload);
+
+    public EveAdminExamsFragment() {
+        this(CATEGORY_HUB, SORT_MANUAL, null);
+    }
+
+    public EveAdminExamsFragment(int categoryFilter) {
+        this(categoryFilter, SORT_MANUAL, null);
+    }
+
+    private EveAdminExamsFragment(int categoryFilter, int initialSortMode, @Nullable Runnable onCatalogChanged) {
+        if (categoryFilter == TAB_LIVE || categoryFilter == TAB_HIDDEN || categoryFilter == TAB_ARCHIVED) {
+            this.categoryFilter = categoryFilter;
+            this.statusFilter = categoryFilter;
+        } else {
+            this.categoryFilter = CATEGORY_HUB;
+            this.statusFilter = TAB_LIVE;
+        }
+        if (initialSortMode >= SORT_MANUAL && initialSortMode <= SORT_NAME_AZ) {
+            this.sortMode = initialSortMode;
+        }
+        this.onCatalogChanged = onCatalogChanged;
+    }
+
+    public boolean isHubMode() {
+        return categoryFilter == CATEGORY_HUB;
+    }
+
+    private boolean isCategoryListMode() {
+        return categoryFilter != CATEGORY_HUB;
+    }
+
+    @NonNull
+    public static String getCategoryTitle(int categoryFilter) {
+        if (categoryFilter == TAB_LIVE) return "Live Exams";
+        if (categoryFilter == TAB_HIDDEN) return "Hidden Exams";
+        if (categoryFilter == TAB_ARCHIVED) return "Archived Exams";
+        return "Exams";
+    }
+
+    @NonNull
+    public static String buildHiddenCategorySubtitle(int draftCount, int pausedCount) {
+        if (draftCount > 0 && pausedCount > 0) {
+            return draftCount + " draft \u2022 " + pausedCount + " paused";
+        }
+        if (draftCount > 0) {
+            return draftCount + " draft";
+        }
+        if (pausedCount > 0) {
+            return pausedCount + " paused";
+        }
+        return "Draft and paused exams";
+    }
+
+    public int getCategoryFilter() {
+        return categoryFilter;
+    }
 
     public static boolean canManageExamsCatalog(@Nullable EveAdminModels.AdminProfile profile) {
         return EveAdminConfig.hasRight(profile, EveAdminModels.RIGHT_MANAGE_EXAMS);
@@ -146,7 +205,7 @@ public class EveAdminExamsFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return null;
+        return listView;
     }
 
     @Override
@@ -199,6 +258,8 @@ public class EveAdminExamsFragment extends BaseFragment {
             }
         }
 
+        final boolean hubMode = isHubMode();
+        statusFilter = hubMode ? TAB_LIVE : categoryFilter;
         chrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -206,9 +267,9 @@ public class EveAdminExamsFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Exams",
-                exams.isEmpty() ? null : exams.size() + " exams",
-                false,
+                getCategoryTitle(categoryFilter),
+                null,
+                hubMode,
                 false,
                 this::fillItems,
                 this::onClick,
@@ -248,56 +309,21 @@ public class EveAdminExamsFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (pagerTabs != null) {
-                        pagerTabs.updateColors();
-                    }
-                }
+                null
         );
         final boolean allowManageExams = canManageExams();
-        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
-                this,
-                context,
-                chrome,
-                simpleActionBar,
-                getResourceProvider(),
-                false,
-                Theme.key_windowBackgroundWhite,
-                new String[]{"Live", "Hidden", "Archived"},
-                statusFilter,
-                this::fillTabItems,
-                (tabIdx, item, view, pos, x, y) -> {
-                    statusFilter = tabIdx;
-                    listView = pagerTabs.getActiveListView();
-                    onClick(item, view, pos, x, y);
-                },
-                (tabIdx, item, view, pos, x, y) -> {
-                    statusFilter = tabIdx;
-                    listView = pagerTabs.getActiveListView();
-                    return onLongClick(item, view, pos, x, y);
-                },
-                page -> {
-                    if (page != null && page >= TAB_LIVE && page <= TAB_ARCHIVED) {
-                        if (reorderMode && page != statusFilter) toggleReorderMode(false);
-                        statusFilter = page;
-                        listView = pagerTabs.getActiveListView();
-                        applyFilter();
-                    }
-                }
-        );
-        listView = pagerTabs.getActiveListView();
-        for (int i = 0; i < pagerTabs.listViews.length; i++) {
-            UniversalRecyclerView lv = pagerTabs.listViews[i];
-            if (lv != null) {
-                lv.setReorderLongPressEnabled(allowManageExams && i == TAB_LIVE);
-                if (allowManageExams && i == TAB_LIVE) {
-                    lv.listenReorder(this::handleExamsReorder);
-                }
-            }
+        listView = chrome.listView;
+        if (!hubMode && allowManageExams && categoryFilter == TAB_LIVE) {
+            listView.setReorderLongPressEnabled(true);
+            listView.listenReorder(this::handleExamsReorder);
         }
 
+        searchItem = null;
+        moreMenuItem = null;
+        reorderSubItem = null;
+        addMenuItem = null;
         if (simpleActionBar != null) {
-            if (allowManageExams) {
+            if (!hubMode && allowManageExams) {
                 SimpleActionBarMenu actionMode = simpleActionBar.createActionMode();
                 actionMode.addItem(ACTION_BULK_LIVE, R.drawable.msg_select, getResourceProvider())
                         .setContentDescription("Publish Live");
@@ -310,36 +336,38 @@ public class EveAdminExamsFragment extends BaseFragment {
             }
 
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider())
-                    .setIsSearchField(true)
-                    .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
-                        @Override
-                        public void onSearchExpand() {
-                            if (reorderMode) toggleReorderMode(false);
-                            searchQuery = "";
-                            applyFilter();
-                        }
+            if (!hubMode) {
+                searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider())
+                        .setIsSearchField(true)
+                        .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+                            @Override
+                            public void onSearchExpand() {
+                                if (reorderMode) toggleReorderMode(false);
+                                searchQuery = "";
+                                applyFilter();
+                            }
 
-                        @Override
-                        public void onSearchCollapse() {
-                            searchQuery = "";
-                            applyFilter();
-                        }
+                            @Override
+                            public void onSearchCollapse() {
+                                searchQuery = "";
+                                applyFilter();
+                            }
 
-                        @Override
-                        public void onTextChanged(EditText editText) {
-                            searchQuery = editText.getText() != null ? editText.getText().toString() : "";
-                            applyFilter();
-                        }
-                    });
-            searchItem.setSearchFieldHint("Search exams or category");
+                            @Override
+                            public void onTextChanged(EditText editText) {
+                                searchQuery = editText.getText() != null ? editText.getText().toString() : "";
+                                applyFilter();
+                            }
+                        });
+                searchItem.setSearchFieldHint("Search exams or category");
+            }
             if (allowManageExams) {
                 addMenuItem = menu.addItem(MENU_ADD, R.drawable.msg_add, getResourceProvider());
             }
             moreMenuItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
             moreMenuItem.setContentDescription("Directory Options");
             moreMenuItem.addSubItem(SUB_SORT, R.drawable.menu_sort_date, "Smart Sort");
-            if (allowManageExams) {
+            if (!hubMode && allowManageExams) {
                 reorderSubItem = moreMenuItem.addSubItem(SUB_REORDER, R.drawable.msg_list, "Reorder Exams");
                 moreMenuItem.addSubItem(SUB_MULTI_SELECT, R.drawable.msg_select, "Select Multiple");
             }
@@ -360,6 +388,15 @@ public class EveAdminExamsFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
+        if (isHubMode()) {
+            EveAdminRepository.ExamsCatalogData cachedCatalog = repo.getCachedExamsCatalog();
+            if (cachedCatalog != null) {
+                exams = cachedCatalog.exams;
+                generatedTests = cachedCatalog.generatedTests;
+                loading = false;
+                applyFilter();
+            }
+        }
         autoSync.onResume();
     }
 
@@ -381,9 +418,9 @@ public class EveAdminExamsFragment extends BaseFragment {
     }
 
     private void toggleReorderMode(boolean enable) {
-        if (enable && (!searchQuery.trim().isEmpty() || statusFilter != TAB_LIVE || sortMode != SORT_MANUAL || filteredExams.size() < 2)) {
+        if (enable && (isHubMode() || !searchQuery.trim().isEmpty() || statusFilter != TAB_LIVE || sortMode != SORT_MANUAL || filteredExams.size() < 2)) {
             BulletinFactory.of(this).createSimpleBulletin(
-                    R.raw.info, "Clear search, switch to Live tab & Manual Order to reorder.").show();
+                    R.raw.info, "Clear search, open Live Exams & use Manual Order to reorder.").show();
             return;
         }
         if (enable && selectionMode) {
@@ -466,9 +503,41 @@ public class EveAdminExamsFragment extends BaseFragment {
         return exam.parentExamId.trim().isEmpty();
     }
 
+    private void notifyCatalogChanged() {
+        if (onCatalogChanged != null) {
+            onCatalogChanged.run();
+        }
+    }
+
+    private void reloadAndNotify() {
+        reload();
+        notifyCatalogChanged();
+    }
+
+    private void openCategory(int tabFilter) {
+        EveAdminUiChrome.safePresentFragment(this, new EveAdminExamsFragment(tabFilter, sortMode, this::reload));
+    }
+
     private void applyFilter() {
         filteredExams.clear();
         parentNameById.clear();
+        if (isHubMode()) {
+            if (moreMenuItem != null) {
+                moreMenuItem.setVisibility(View.VISIBLE);
+            }
+            if (simpleActionBar != null) {
+                if (exams.isEmpty()) {
+                    simpleActionBar.setSubtitle(null);
+                } else {
+                    int totalShown = countHubCategoryTotal();
+                    int displayTotal = totalShown > 0 ? totalShown : exams.size();
+                    String sortTag = sortMode == SORT_MANUAL ? "" : (" \u2022 " + getSortModeLabel(sortMode));
+                    simpleActionBar.setSubtitle(displayTotal + (displayTotal == 1 ? " exam" : " exams") + sortTag);
+                }
+            }
+            updateList();
+            return;
+        }
         for (EveAdminModels.AdminExamItem exam : exams) {
             if (exam == null || exam.id.trim().isEmpty()) continue;
             String plain = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).trim();
@@ -519,14 +588,30 @@ public class EveAdminExamsFragment extends BaseFragment {
         if (simpleActionBar != null) {
             if (reorderMode) {
                 simpleActionBar.setSubtitle("Hold & drag exams to reorder Home order");
+            } else if (loading && exams.isEmpty()) {
+                simpleActionBar.setSubtitle(null);
             } else {
                 String sortTag = sortMode == SORT_MANUAL ? "" : (" \u2022 " + getSortModeLabel(sortMode));
-                simpleActionBar.setSubtitle((q.isEmpty()
-                        ? filteredExams.size() + " exams"
-                        : filteredExams.size() + " matching") + sortTag);
+                String countLabel = q.isEmpty()
+                        ? (filteredExams.size() + (filteredExams.size() == 1 ? " exam" : " exams"))
+                        : (filteredExams.size() + " matching");
+                simpleActionBar.setSubtitle(countLabel + sortTag);
             }
         }
         updateList();
+    }
+
+    private int countHubCategoryTotal() {
+        int total = 0;
+        for (EveAdminModels.AdminExamItem exam : exams) {
+            if (exam == null) continue;
+            if (shouldIncludeExamInDirectory(exam, TAB_LIVE, "")
+                    || shouldIncludeExamInDirectory(exam, TAB_HIDDEN, "")
+                    || shouldIncludeExamInDirectory(exam, TAB_ARCHIVED, "")) {
+                total++;
+            }
+        }
+        return total;
     }
 
     public static String getSortModeLabel(int sortMode) {
@@ -659,87 +744,130 @@ public class EveAdminExamsFragment extends BaseFragment {
         return count;
     }
 
-    private List<EveAdminModels.AdminExamItem> filterExamsForTab(int tabFilter) {
-        List<EveAdminModels.AdminExamItem> out = new ArrayList<>();
-        String q = searchQuery != null ? searchQuery.trim().toLowerCase(Locale.US) : "";
-        for (EveAdminModels.AdminExamItem exam : exams) {
-            if (exam == null || !shouldIncludeExamInDirectory(exam, tabFilter, q)) continue;
-            if (q.isEmpty()) {
-                out.add(exam);
-            } else {
-                String plainName = EveAnimatedEmojiHelper.stripMarkupToPlainText(exam.examName).toLowerCase(Locale.US);
-                String parentId = exam.parentExamId.trim();
-                String parentName = !parentId.isEmpty() ? parentNameById.get(parentId) : null;
-                if (plainName.contains(q)
-                        || exam.examName.toLowerCase(Locale.US).contains(q)
-                        || exam.category.toLowerCase(Locale.US).contains(q)
-                        || (parentName != null && parentName.toLowerCase(Locale.US).contains(q))) {
-                    out.add(exam);
-                }
-            }
-        }
-        Map<String, Integer> subCounts = new HashMap<>();
-        Map<String, Integer> testCounts = new HashMap<>();
-        for (EveAdminModels.AdminExamItem ex : out) {
-            if (ex == null) continue;
-            int subCnt = ex.parentExamId.trim().isEmpty()
-                    ? (ex.subExamCount > 0 ? ex.subExamCount : countSubExams(ex.id))
-                    : 0;
-            int testCnt = ex.liveTestCount >= 0 ? ex.liveTestCount : Math.max(0, ex.totalTestCount);
-            subCounts.put(ex.id, subCnt);
-            testCounts.put(ex.id, testCnt);
-        }
-        sortExams(out, sortMode, testCounts, subCounts);
-        return out;
-    }
-
     private void updateList() {
-        if (pagerTabs != null) {
-            listView = pagerTabs.getActiveListView();
-            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
-            for (int tab = TAB_LIVE; tab <= TAB_ARCHIVED; tab++) {
-                if (!loading && exams.isEmpty() && !errorText.isEmpty()) {
-                    pagerTabs.showEmptyState(
-                            tab,
-                            forbidden ? "Permission Required" : "Couldn't Load Exams",
-                            forbidden ? "Your admin role does not include permission to view the exam catalog." : errorText,
-                            StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
-                            "Retry",
-                            this::reload);
-                } else if (!loading && exams.isEmpty()) {
-                    pagerTabs.showEmptyState(
-                            tab,
-                            "No Exams Yet",
-                            canManageExams()
-                                    ? "Tap + in the top bar to create your first exam."
-                                    : "No exams available in catalog.",
-                            StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
-                            null,
-                            null);
-                } else if (!loading && filterExamsForTab(tab).isEmpty()) {
-                    pagerTabs.showEmptyState(
-                            tab,
-                            "No Exams Matched",
-                            searchQuery.trim().isEmpty()
-                                    ? "No exams in this status."
-                                    : "No exams matched \"" + searchQuery.trim() + "\".",
-                            StickerEmptyView.STICKER_TYPE_SEARCH,
-                            null,
-                            null);
-                } else {
-                    pagerTabs.hideEmptyState(tab);
-                }
-            }
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        }
+        if (chrome == null) {
+            return;
+        }
+        if (isHubMode()) {
+            chrome.hideEmptyState();
+            return;
+        }
+        if (!loading && exams.isEmpty() && !errorText.isEmpty()) {
+            chrome.showEmptyState(
+                    forbidden ? "Permission Required" : "Couldn't Load Exams",
+                    forbidden ? "Your admin role does not include permission to view the exam catalog." : errorText,
+                    StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    "Retry",
+                    this::reload);
+        } else if (!loading && exams.isEmpty()) {
+            chrome.showEmptyState(
+                    "No Exams Yet",
+                    canManageExams()
+                            ? "Tap + in the top bar to create your first exam."
+                            : "No exams available in catalog.",
+                    StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    null,
+                    null);
+        } else if (!loading && filteredExams.isEmpty()) {
+            chrome.showEmptyState(
+                    "No Exams Matched",
+                    searchQuery.trim().isEmpty()
+                            ? "No exams in this status."
+                            : "No exams matched \"" + searchQuery.trim() + "\".",
+                    StickerEmptyView.STICKER_TYPE_SEARCH,
+                    null,
+                    null);
+        } else {
+            chrome.hideEmptyState();
         }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        fillTabItems(statusFilter, items, adapter);
+        if (isHubMode()) {
+            fillHubItems(items);
+        } else {
+            fillExamListItems(items, adapter);
+        }
     }
 
-    private void fillTabItems(int tabFilter, ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(UItem.asSpace(dp(8)));
+    private void fillHubItems(ArrayList<UItem> items) {
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
         if (!errorText.isEmpty()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_retry,
+                    "Retry Loading Exams",
+                    errorText,
+                    "Retry"));
+            items.add(UItem.asShadow(null));
+        }
+
+        boolean showCounts = !(loading && exams.isEmpty());
+        int liveCount = 0;
+        int liveSubCount = 0;
+        int hiddenCount = 0;
+        int draftCount = 0;
+        int pausedCount = 0;
+        int archivedCount = 0;
+        for (EveAdminModels.AdminExamItem exam : exams) {
+            if (exam == null) continue;
+            if (shouldIncludeExamInDirectory(exam, TAB_LIVE, "")) {
+                liveCount++;
+            } else if (matchesStatusFilter(exam, TAB_LIVE) && !exam.parentExamId.trim().isEmpty()) {
+                liveSubCount++;
+            } else if (shouldIncludeExamInDirectory(exam, TAB_HIDDEN, "")) {
+                hiddenCount++;
+                if (exam.isPaused()) {
+                    pausedCount++;
+                } else if (exam.isDraft()) {
+                    draftCount++;
+                }
+            } else if (shouldIncludeExamInDirectory(exam, TAB_ARCHIVED, "")) {
+                archivedCount++;
+            }
+        }
+
+        String liveSubtitle = (showCounts && liveSubCount > 0)
+                ? ("Visible to students \u2022 " + liveSubCount + (liveSubCount == 1 ? " sub-exam" : " sub-exams"))
+                : "Published exams visible to students";
+
+        items.add(UItem.asHeader("Exam Status"));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_LIVE,
+                IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                R.drawable.msg_select,
+                "Live",
+                liveSubtitle,
+                showCounts ? String.valueOf(liveCount) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_HIDDEN,
+                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                R.drawable.msg_archive_hide,
+                "Hidden",
+                showCounts ? buildHiddenCategorySubtitle(draftCount, pausedCount) : "Draft and paused exams",
+                showCounts ? String.valueOf(hiddenCount) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_ARCHIVED,
+                IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
+                R.drawable.msg_archive,
+                "Archived",
+                "Archived exams hidden from students",
+                showCounts ? String.valueOf(archivedCount) : null));
+        items.add(UItem.asShadow(
+                exams.isEmpty() && !loading && errorText.isEmpty()
+                        ? (canManageExams()
+                                ? "No exams yet. Tap + in the top bar to create your first exam."
+                                : "No exams available in catalog.")
+                        : "Tap a category to view and manage its exams."));
+    }
+
+    private void fillExamListItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
+        if (!errorText.isEmpty() && !exams.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
@@ -756,19 +884,16 @@ public class EveAdminExamsFragment extends BaseFragment {
             return;
         }
 
-        List<EveAdminModels.AdminExamItem> tabExams = (tabFilter == statusFilter)
-                ? filteredExams
-                : filterExamsForTab(tabFilter);
-        if (tabExams.isEmpty()) {
+        if (filteredExams.isEmpty()) {
             return;
         }
 
-        boolean tabReorder = reorderMode && tabFilter == TAB_LIVE && adapter != null;
+        boolean tabReorder = reorderMode && isCategoryListMode() && statusFilter == TAB_LIVE && adapter != null;
         if (tabReorder) {
             adapter.reorderSectionStart();
         }
-        for (int i = 0; i < tabExams.size(); i++) {
-            EveAdminModels.AdminExamItem exam = tabExams.get(i);
+        for (int i = 0; i < filteredExams.size(); i++) {
+            EveAdminModels.AdminExamItem exam = filteredExams.get(i);
             String statusLabel;
             int badgeStyle;
             if (exam.isArchived()) {
@@ -810,7 +935,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                             statusLabel,
                             badgeStyle)));
         }
-        if (reorderMode && adapter != null) {
+        if (tabReorder) {
             adapter.reorderSectionEnd();
         }
     }
@@ -846,6 +971,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             @Override
             public void onSuccess(Void data) {
                 if (destroyed) return;
+                notifyCatalogChanged();
                 BulletinFactory.of(EveAdminExamsFragment.this)
                         .createSimpleBulletin(R.raw.contact_check, "Exam order saved").show();
             }
@@ -869,6 +995,12 @@ public class EveAdminExamsFragment extends BaseFragment {
         if (item == null || reorderMode) return;
         if (item.id == ID_RETRY) {
             reload();
+        } else if (item.id == ID_CAT_LIVE) {
+            openCategory(TAB_LIVE);
+        } else if (item.id == ID_CAT_HIDDEN) {
+            openCategory(TAB_HIDDEN);
+        } else if (item.id == ID_CAT_ARCHIVED) {
+            openCategory(TAB_ARCHIVED);
         } else if (item.id >= BASE_EXAM_ID) {
             int idx = item.id - BASE_EXAM_ID;
             if (idx >= 0 && idx < filteredExams.size()) {
@@ -881,7 +1013,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                     updateList();
                     return;
                 }
-                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, generatedTests, this::reload));
+                EveAdminUiChrome.safePresentFragment(this, new EveAdminExamDetailFragment(exam, generatedTests, this::reloadAndNotify));
             }
         }
     }
@@ -927,13 +1059,13 @@ public class EveAdminExamsFragment extends BaseFragment {
                 ItemOptions.makeOptions(this, view, allowManageExams), listView, view, getResourceProvider());
         if (allowManageExams) {
             options.add(R.drawable.msg_edit, "Edit", () ->
-                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reload)));
+                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forEditExam(exam, this::reloadAndNotify)));
             if (exam.parentExamId.trim().isEmpty()) {
                 options.add(R.drawable.msg_add, "Add Sub-Exam", () ->
-                        EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCreateSubExam(exam, this::reload)));
+                        EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCreateSubExam(exam, this::reloadAndNotify)));
             }
             options.add(R.drawable.msg_copy, "Clone", () ->
-                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reload)));
+                    EveAdminUiChrome.safePresentFragment(this, EveAdminExamEditorFragment.forCloneExam(exam, this::reloadAndNotify)));
             ItemOptions statusSub = options.makeSwipeback();
             statusSub.add(R.drawable.ic_ab_back, "Back", options::closeSwipeback);
             statusSub.addGap();
@@ -973,7 +1105,7 @@ public class EveAdminExamsFragment extends BaseFragment {
 
     private void showAddExamChooser() {
         EveAdminUiChrome.safePresentFragment(
-                this, EveAdminExamEditorFragment.forCreateExam(this::reload));
+                this, EveAdminExamEditorFragment.forCreateExam(this::reloadAndNotify));
     }
 
     private void showSmartSortSheet() {
@@ -1079,7 +1211,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                     BulletinFactory.of(EveAdminExamsFragment.this)
                             .createSimpleBulletin(R.raw.contact_check, msg).show();
                 }
-                reload();
+                reloadAndNotify();
             }
 
             @Override
@@ -1087,7 +1219,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                 if (destroyed) return;
                 BulletinFactory.of(EveAdminExamsFragment.this).createErrorBulletin(
                         message != null ? message : "Bulk update failed.").show();
-                reload();
+                reloadAndNotify();
             }
         };
         repo.runWithAdminToken(cb, token -> {
@@ -1121,7 +1253,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                 if (destroyed) return;
                 org.telegram.ui.eve.exams.EveExamRepository.getInstance().loadExams(true);
                 BulletinFactory.of(EveAdminExamsFragment.this).createSimpleBulletin(R.raw.contact_check, msg).show();
-                reload();
+                reloadAndNotify();
             }
 
             @Override
@@ -1159,7 +1291,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                                 () -> restoreArchivedExam(exam.id, previousMode),
                                 () -> {})
                         .show();
-                reload();
+                reloadAndNotify();
             }
 
             @Override
@@ -1183,7 +1315,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                 if (destroyed) return;
                 BulletinFactory.of(EveAdminExamsFragment.this)
                         .createSimpleBulletin(R.raw.contact_check, "Exam restored").show();
-                reload();
+                reloadAndNotify();
             }
 
             @Override
@@ -1241,7 +1373,7 @@ public class EveAdminExamsFragment extends BaseFragment {
                     }
                     exams = remaining;
                     applyFilter();
-                    reload();
+                    reloadAndNotify();
                 });
     }
 }

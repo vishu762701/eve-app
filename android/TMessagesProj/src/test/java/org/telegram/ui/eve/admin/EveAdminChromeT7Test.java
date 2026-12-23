@@ -624,76 +624,6 @@ public class EveAdminChromeT7Test {
             testsFrag.onFragmentDestroy();
         }
 
-        EveAdminExamsFragment dirFrag = new EveAdminExamsFragment();
-        try {
-            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
-            sabField.setAccessible(true);
-            sabField.set(dirFrag, dirFrag.createSimpleActionBar(context));
-            assertNotNull(dirFrag.createView(context));
-            java.lang.reflect.Field tabsField = EveAdminExamsFragment.class.getDeclaredField("pagerTabs");
-            tabsField.setAccessible(true);
-            EveAdminUiChrome.PagerTabs tabs = (EveAdminUiChrome.PagerTabs) tabsField.get(dirFrag);
-            assertNotNull(tabs);
-            assertNotNull(tabs.viewPager);
-            assertNotNull(tabs.tabsView);
-            java.lang.reflect.Field chromeField = EveAdminExamsFragment.class.getDeclaredField("chrome");
-            chromeField.setAccessible(true);
-            EveAdminUiChrome.Chrome dirChrome = (EveAdminUiChrome.Chrome) chromeField.get(dirFrag);
-            assertNotNull(dirChrome);
-            assertSame(dirChrome.rootView, tabs.viewPager.getParent());
-            assertSame(dirChrome.rootView, tabs.tabsContainer.getParent());
-            assertTrue("viewPager must sit underneath actionBarFadeView in z-order",
-                    dirChrome.rootView.indexOfChild(tabs.viewPager) < dirChrome.rootView.indexOfChild(dirChrome.actionBarFadeView));
-            assertTrue("tabsContainer must float above actionBarFadeView in z-order",
-                    dirChrome.rootView.indexOfChild(tabs.tabsContainer) > dirChrome.rootView.indexOfChild(dirChrome.actionBarFadeView));
-            assertTrue("tabsContainer must use transparent backdrop over GlassFadeBlurredDrawable",
-                    tabs.tabsContainer.getBackground() instanceof android.graphics.drawable.ColorDrawable
-                            && ((android.graphics.drawable.ColorDrawable) tabs.tabsContainer.getBackground()).getColor()
-                                    == android.graphics.Color.TRANSPARENT);
-            int expectedBarBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(dirFrag.getSimpleActionBar(), 0);
-            int tabsBarHeightPx = org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
-            android.widget.FrameLayout.LayoutParams tabsLp =
-                    (android.widget.FrameLayout.LayoutParams) tabs.tabsContainer.getLayoutParams();
-            android.widget.FrameLayout.LayoutParams pagerLp =
-                    (android.widget.FrameLayout.LayoutParams) tabs.viewPager.getLayoutParams();
-            assertEquals("viewPager must span edge-to-edge with topMargin = 0", 0, pagerLp.topMargin);
-            assertEquals("viewPager must be MATCH_PARENT height",
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT, pagerLp.height);
-            assertEquals("tabsLp.topMargin must match barBottom on frame 0", expectedBarBottom, tabsLp.topMargin);
-            assertEquals("tabsLp.height must equal TABS_BAR_HEIGHT_DP", tabsBarHeightPx, tabsLp.height);
-            assertEquals("actionBarFadeView height must cover header + tabs",
-                    expectedBarBottom + tabsBarHeightPx, dirChrome.actionBarFadeView.getLayoutParams().height);
-            assertFalse("Page list must disable clipToPadding so rows scroll cleanly under glass",
-                    tabs.getActiveListView().getClipToPadding());
-            android.widget.FrameLayout.LayoutParams listLp =
-                    (android.widget.FrameLayout.LayoutParams) tabs.getActiveListView().getLayoutParams();
-            assertEquals("Page list effective row-0 top offset must clear header + tabs cleanly",
-                    expectedBarBottom + tabsBarHeightPx,
-                    listLp.topMargin + tabs.getActiveListView().getPaddingTop());
-
-            int updatedBarBottom = expectedBarBottom + org.telegram.messenger.AndroidUtilities.dp(24);
-            tabs.applyTopMargin(updatedBarBottom);
-            assertEquals("tabsLp.topMargin must update via setTopMarginSafe", updatedBarBottom, tabsLp.topMargin);
-            assertEquals("actionBarFadeView height must track updated barBottom + tabs",
-                    updatedBarBottom + tabsBarHeightPx, dirChrome.actionBarFadeView.getLayoutParams().height);
-            assertNull("Tabbed fragment getListViewForSimpleGlass must return null to avoid performCreateViewImpl overwrite",
-                    dirFrag.getListViewForSimpleGlass());
-            assertEquals("Tab selector must have zero grey rectangular touch flash", 0, tabs.tabsView.listView.getSelectorDrawableColor());
-            assertEquals(3, tabs.getTabCount());
-            assertEquals("Live", tabs.getLabels()[0]);
-            assertEquals("Hidden", tabs.getLabels()[1]);
-            assertEquals("Archived", tabs.getLabels()[2]);
-            java.lang.reflect.Field moreField = EveAdminExamsFragment.class.getDeclaredField("moreMenuItem");
-            moreField.setAccessible(true);
-            org.telegram.ui.ActionBar.ActionBarMenuItem moreItem =
-                    (org.telegram.ui.ActionBar.ActionBarMenuItem) moreField.get(dirFrag);
-            assertNotNull(moreItem);
-            assertNotNull(moreItem.getSubItem(41));
-            assertNull(moreItem.getSubItem(44));
-        } finally {
-            dirFrag.onFragmentDestroy();
-        }
-
         // 3-tab status filter verification (Live = live+inherit; Hidden = draft+paused; Archived = archived)
         EveAdminModels.AdminExamItem liveExam = new EveAdminModels.AdminExamItem(
                 "e-live", "Live Exam", "SSC", 60, 100, "T1", "0.25", "live", "");
@@ -705,6 +635,134 @@ public class EveAdminChromeT7Test {
                 "e-draft", "Draft Exam", "SSC", 60, 100, "T1", "0.25", "draft", "");
         EveAdminModels.AdminExamItem archivedExam = new EveAdminModels.AdminExamItem(
                 "e-arch", "Archived Exam", "SSC", 60, 100, "T1", "0.25", "archived", "");
+
+        EveAdminModels.AdminExamItem subLive = new EveAdminModels.AdminExamItem(
+                "s-live", "Sub Live", "SSC", 60, 100, "T1", "0.25", "live", "", "e-live", "", "", "");
+        EveAdminModels.AdminExamItem subDraft = new EveAdminModels.AdminExamItem(
+                "s-draft", "Sub Draft", "SSC", 60, 100, "T1", "0.25", "draft", "", "e-live", "", "", "");
+        EveAdminModels.AdminExamItem subArchived = new EveAdminModels.AdminExamItem(
+                "s-arch", "Sub Archived", "SSC", 60, 100, "T1", "0.25", "archived", "", "e-live", "", "", "");
+
+        // Hub mode: Telegram Settings-style 3-row category hub with native icons and NO top tab pills
+        EveAdminExamsFragment hubFrag = new EveAdminExamsFragment();
+        try {
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(hubFrag, hubFrag.createSimpleActionBar(context));
+            assertTrue(hubFrag.isHubMode());
+            assertNotNull(hubFrag.createView(context));
+            assertEquals("Exams", hubFrag.getSimpleActionBar().getTitle());
+            java.lang.reflect.Field chromeField = EveAdminExamsFragment.class.getDeclaredField("chrome");
+            chromeField.setAccessible(true);
+            EveAdminUiChrome.Chrome hubChrome = (EveAdminUiChrome.Chrome) chromeField.get(hubFrag);
+            assertNotNull(hubChrome);
+            assertSame("Hub fragment getListViewForSimpleGlass must return listView",
+                    hubChrome.listView, hubFrag.getListViewForSimpleGlass());
+            assertFalse("Hub list must disable clipToPadding so rows scroll cleanly under glass",
+                    hubChrome.listView.getClipToPadding());
+            for (int i = 0; i < hubChrome.rootView.getChildCount(); i++) {
+                assertFalse("Hub must not contain ViewPagerFixed top tabs",
+                        hubChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+            }
+            java.lang.reflect.Field searchField = EveAdminExamsFragment.class.getDeclaredField("searchItem");
+            searchField.setAccessible(true);
+            assertNull("Hub mode must hide search action", searchField.get(hubFrag));
+            java.lang.reflect.Field moreField = EveAdminExamsFragment.class.getDeclaredField("moreMenuItem");
+            moreField.setAccessible(true);
+            org.telegram.ui.ActionBar.ActionBarMenuItem hubMore =
+                    (org.telegram.ui.ActionBar.ActionBarMenuItem) moreField.get(hubFrag);
+            assertNotNull("Hub mode must keep overflow menu intact", hubMore);
+            assertNotNull(hubMore.getSubItem(41));
+            assertNull("Hub mode must hide Reorder menu item", hubMore.getSubItem(42));
+            assertNull("Hub mode must hide Select Multiple menu item", hubMore.getSubItem(43));
+            assertNull(hubMore.getSubItem(44));
+
+            java.lang.reflect.Field examsField = EveAdminExamsFragment.class.getDeclaredField("exams");
+            examsField.setAccessible(true);
+            examsField.set(hubFrag, java.util.Arrays.asList(
+                    liveExam, inheritExam, pausedExam, draftExam, archivedExam, subLive, subDraft, subArchived));
+            java.lang.reflect.Field loadingField = EveAdminExamsFragment.class.getDeclaredField("loading");
+            loadingField.setAccessible(true);
+            loadingField.set(hubFrag, false);
+
+            java.util.ArrayList<org.telegram.ui.Components.UItem> hubItems = new java.util.ArrayList<>();
+            java.lang.reflect.Method fillItems = EveAdminExamsFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillItems.setAccessible(true);
+            fillItems.invoke(hubFrag, hubItems, null);
+
+            org.telegram.ui.Components.UItem liveRow = null;
+            org.telegram.ui.Components.UItem hiddenRow = null;
+            org.telegram.ui.Components.UItem archivedRow = null;
+            int categoryRows = 0;
+            for (org.telegram.ui.Components.UItem u : hubItems) {
+                assertFalse("Hub must not emit VIEW_TYPE_SLIDE pill tabs",
+                        u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SLIDE);
+                if (u.id == 201) { liveRow = u; categoryRows++; }
+                else if (u.id == 202) { hiddenRow = u; categoryRows++; }
+                else if (u.id == 203) { archivedRow = u; categoryRows++; }
+            }
+            assertEquals("Hub must render exactly 3 category rows", 3, categoryRows);
+            assertNotNull(liveRow);
+            assertNotNull(hiddenRow);
+            assertNotNull(archivedRow);
+            assertEquals("Live", liveRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_select, liveRow.iconResId);
+            assertEquals("2", liveRow.textValue.toString());
+            assertTrue(liveRow.subtext.toString().contains("1 sub-exam"));
+            assertEquals("Hidden", hiddenRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_archive_hide, hiddenRow.iconResId);
+            assertEquals("3", hiddenRow.textValue.toString());
+            assertEquals("2 draft \u2022 1 paused", hiddenRow.subtext.toString());
+            assertEquals("Archived", archivedRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_archive, archivedRow.iconResId);
+            assertEquals("2", archivedRow.textValue.toString());
+        } finally {
+            hubFrag.onFragmentDestroy();
+        }
+
+        // Category list mode: filtered list with NO top tab pills and full directory overflow menu
+        EveAdminExamsFragment catFrag = new EveAdminExamsFragment(EveAdminExamsFragment.TAB_LIVE);
+        try {
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(catFrag, catFrag.createSimpleActionBar(context));
+            assertFalse(catFrag.isHubMode());
+            assertNotNull(catFrag.createView(context));
+            assertEquals("Live Exams", catFrag.getSimpleActionBar().getTitle());
+            java.lang.reflect.Field chromeField = EveAdminExamsFragment.class.getDeclaredField("chrome");
+            chromeField.setAccessible(true);
+            EveAdminUiChrome.Chrome catChrome = (EveAdminUiChrome.Chrome) chromeField.get(catFrag);
+            assertNotNull(catChrome);
+            assertSame("Category list getListViewForSimpleGlass must return listView",
+                    catChrome.listView, catFrag.getListViewForSimpleGlass());
+            for (int i = 0; i < catChrome.rootView.getChildCount(); i++) {
+                assertFalse("Category list must not contain ViewPagerFixed top tabs",
+                        catChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+            }
+            java.lang.reflect.Field searchField = EveAdminExamsFragment.class.getDeclaredField("searchItem");
+            searchField.setAccessible(true);
+            assertNotNull("Category list must provide search action", searchField.get(catFrag));
+            java.lang.reflect.Field moreField = EveAdminExamsFragment.class.getDeclaredField("moreMenuItem");
+            moreField.setAccessible(true);
+            org.telegram.ui.ActionBar.ActionBarMenuItem moreItem =
+                    (org.telegram.ui.ActionBar.ActionBarMenuItem) moreField.get(catFrag);
+            assertNotNull(moreItem);
+            assertNotNull(moreItem.getSubItem(41));
+            assertNull(moreItem.getSubItem(44));
+        } finally {
+            catFrag.onFragmentDestroy();
+        }
+
+        assertEquals("Live Exams", EveAdminExamsFragment.getCategoryTitle(EveAdminExamsFragment.TAB_LIVE));
+        assertEquals("Hidden Exams", EveAdminExamsFragment.getCategoryTitle(EveAdminExamsFragment.TAB_HIDDEN));
+        assertEquals("Archived Exams", EveAdminExamsFragment.getCategoryTitle(EveAdminExamsFragment.TAB_ARCHIVED));
+        assertEquals("Exams", EveAdminExamsFragment.getCategoryTitle(EveAdminExamsFragment.CATEGORY_HUB));
+        assertEquals("Draft and paused exams", EveAdminExamsFragment.buildHiddenCategorySubtitle(0, 0));
+        assertEquals("2 draft", EveAdminExamsFragment.buildHiddenCategorySubtitle(2, 0));
+        assertEquals("3 paused", EveAdminExamsFragment.buildHiddenCategorySubtitle(0, 3));
+        assertEquals("2 draft \u2022 1 paused", EveAdminExamsFragment.buildHiddenCategorySubtitle(2, 1));
+
         assertTrue(EveAdminExamsFragment.matchesStatusFilter(liveExam, EveAdminExamsFragment.TAB_LIVE));
         assertTrue(EveAdminExamsFragment.matchesStatusFilter(inheritExam, EveAdminExamsFragment.TAB_LIVE));
         assertFalse(EveAdminExamsFragment.matchesStatusFilter(pausedExam, EveAdminExamsFragment.TAB_LIVE));
@@ -724,12 +782,6 @@ public class EveAdminChromeT7Test {
         assertTrue(EveAdminExamsFragment.matchesStatusFilter(archivedExam, EveAdminExamsFragment.TAB_ARCHIVED));
 
         // Hidden & Archived tabs include matching sub-exams even with empty query; Live tab keeps top-level only
-        EveAdminModels.AdminExamItem subLive = new EveAdminModels.AdminExamItem(
-                "s-live", "Sub Live", "SSC", 60, 100, "T1", "0.25", "live", "", "e-live", "", "", "");
-        EveAdminModels.AdminExamItem subDraft = new EveAdminModels.AdminExamItem(
-                "s-draft", "Sub Draft", "SSC", 60, 100, "T1", "0.25", "draft", "", "e-live", "", "", "");
-        EveAdminModels.AdminExamItem subArchived = new EveAdminModels.AdminExamItem(
-                "s-arch", "Sub Archived", "SSC", 60, 100, "T1", "0.25", "archived", "", "e-live", "", "", "");
         assertFalse(EveAdminExamsFragment.shouldIncludeExamInDirectory(subLive, EveAdminExamsFragment.TAB_LIVE, ""));
         assertTrue(EveAdminExamsFragment.shouldIncludeExamInDirectory(subDraft, EveAdminExamsFragment.TAB_HIDDEN, ""));
         assertTrue(EveAdminExamsFragment.shouldIncludeExamInDirectory(subArchived, EveAdminExamsFragment.TAB_ARCHIVED, ""));

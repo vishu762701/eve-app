@@ -210,7 +210,6 @@ public class EveAdminMission5FragmentsSmokeTest {
         getList.setAccessible(true);
         RecyclerListView list = (RecyclerListView) getList.invoke(fragment);
         boolean isPagerTabsFragment = fragment instanceof EveAdminStudentsFragment
-                || fragment instanceof EveAdminExamsFragment
                 || fragment instanceof EveAdminGeneratedTestsReviewFragment
                 || fragment instanceof EveAdminBannersFragment;
         if (isPagerTabsFragment) {

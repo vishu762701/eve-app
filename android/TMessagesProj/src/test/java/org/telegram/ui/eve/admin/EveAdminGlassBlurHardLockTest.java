@@ -805,7 +805,7 @@ public class EveAdminGlassBlurHardLockTest {
             String body = m.group(1).replaceAll("//.*", "").replaceAll("/\\*.*?\\*/", "").replaceAll("\\s+", " ").trim();
             assertEquals("getListViewForSimpleGlass() must return null in " + f.getName(), "return null;", body);
         }
-        assertEquals("Expected all 9 attachViewPagerTabs callers", 9, callerCount);
+        assertEquals("Expected all 8 attachViewPagerTabs callers", 8, callerCount);
     }
 
     @Test
