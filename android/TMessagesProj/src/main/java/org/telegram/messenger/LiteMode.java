@@ -336,6 +336,18 @@ public class LiteMode {
 
         int prevValue = value;
         value = preferences.getInt("lite_mode6", defaultValue);
+        // EVE-SHIM: enable FLAG_LIQUID_GLASS by default once on API 33+ high-perf devices (fresh and lite_mode6 upgrades)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && SharedConfig.getDevicePerformanceClass() == SharedConfig.PERFORMANCE_CLASS_HIGH
+                && !preferences.getBoolean("eve_liquid_glass_default_v1", false)) {
+            if (value != PRESET_POWER_SAVER) {
+                value |= FLAG_LIQUID_GLASS;
+            }
+            preferences.edit()
+                    .putInt("lite_mode6", value)
+                    .putBoolean("eve_liquid_glass_default_v1", true)
+                    .apply();
+        }
         if (loaded) {
             onFlagsUpdate(prevValue, value);
         }

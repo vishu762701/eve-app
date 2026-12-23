@@ -79,12 +79,13 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.Components.ViewPagerFixed;
+import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
+import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
-import org.telegram.utils.glass.fade.GlassFadeRangeParams;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -153,6 +154,7 @@ public final class EveAdminUiChrome {
             this.resourcesProvider = resourcesProvider;
             this.baseListTopPadPx = Math.max(0, baseListTopPadPx);
             this.bgColorKey = bgColorKey;
+            updateNavigationBarFadeVisibility();
         }
 
         public void setManageFadeExternally(boolean manageFadeExternally) {
@@ -173,7 +175,6 @@ public final class EveAdminUiChrome {
             if (simpleGlass != null && !(actionBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable)) {
                 actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
             }
-            configureTopFadeRanges(actionBarFadeView.getBackground());
             actionBarFadeView.invalidate();
         }
 
@@ -192,8 +193,17 @@ public final class EveAdminUiChrome {
 
         public void setHideNavigationBarFade(boolean hide) {
             this.hideNavigationBarFade = hide;
+            updateNavigationBarFadeVisibility();
+        }
+
+        private void updateNavigationBarFadeVisibility() {
+            updateNavigationBarFadeVisibility(navigationBarHeight);
+        }
+
+        private void updateNavigationBarFadeVisibility(int navHeightPx) {
             if (navigationBarFadeView != null) {
-                navigationBarFadeView.setVisibility(hide ? View.GONE : View.VISIBLE);
+                final boolean visible = !hideNavigationBarFade && navHeightPx >= dp(40);
+                navigationBarFadeView.setVisibility(visible ? View.VISIBLE : View.GONE);
             }
         }
 
@@ -237,9 +247,7 @@ public final class EveAdminUiChrome {
                 emptyView.setPadding(0, effectiveTop + barHeightPx + extraTopInsetPx, 0, navigationBarHeight + extraBottomPadPx);
             }
             setViewHeightSafe(navigationBarFadeView, Math.max(0, navigationBarHeight));
-            if (navigationBarFadeView != null) {
-                navigationBarFadeView.setVisibility(hideNavigationBarFade ? View.GONE : View.VISIBLE);
-            }
+            updateNavigationBarFadeVisibility();
         }
 
         private StickerEmptyView ensureEmptyView(int stickerType) {
@@ -357,16 +365,6 @@ public final class EveAdminUiChrome {
         public int getEffectiveListTopPadPx() {
             return baseListTopPadPx + barCompensationPx;
         }
-    }
-
-    private static void configureTopFadeRanges(@Nullable Drawable drawable) {
-        if (!(drawable instanceof GlassFadeBlurredDrawable)) {
-            return;
-        }
-        GlassFadeBlurredDrawable fade = (GlassFadeBlurredDrawable) drawable;
-        fade.setMaskRange(GlassFadeRangeParams.FILL);
-        fade.setOverlayRange(GlassFadeRangeParams.FILL);
-        fade.setOverlayOnlyRange(GlassFadeRangeParams.FILL);
     }
 
     private static void updateFadeDrawableColors(@Nullable View fadeView) {
@@ -553,7 +551,6 @@ public final class EveAdminUiChrome {
         actionBarFadeView.setClickable(false);
         if (simpleGlass != null) {
             actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
-            configureTopFadeRanges(actionBarFadeView.getBackground());
         }
 
         final View navigationBarFadeView = new View(context);
@@ -603,6 +600,11 @@ public final class EveAdminUiChrome {
                 int barH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
                 int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
                 setViewHeightSafe(navigationBarFadeView, Math.max(0, insetBottom));
+                if (holder[0] != null) {
+                    holder[0].updateNavigationBarFadeVisibility(insetBottom);
+                } else {
+                    navigationBarFadeView.setVisibility(insetBottom >= dp(40) ? View.VISIBLE : View.GONE);
+                }
                 if (holder[0] != null && holder[0].clipListBelowHeader) {
                     holder[0].syncHeaderBackdropAppearance();
                     if (barH > 0) {
@@ -1543,10 +1545,10 @@ public final class EveAdminUiChrome {
             setTopMarginSafe(tabsContainer, safeTop);
             setViewHeightSafe(chrome.actionBarFadeView, safeTop + dp(TABS_BAR_HEIGHT_DP));
             if (chrome.actionBarFadeView != null) {
-                configureTopFadeRanges(chrome.actionBarFadeView.getBackground());
                 chrome.actionBarFadeView.invalidate();
             }
             setViewHeightSafe(chrome.navigationBarFadeView, safeBottom);
+            chrome.updateNavigationBarFadeVisibility(safeBottom);
             int emptyTopPad = safeTop + dp(TABS_BAR_HEIGHT_DP);
             for (int i = 0; i < listViews.length; i++) {
                 UniversalRecyclerView lv = listViews[i];
@@ -1590,7 +1592,6 @@ public final class EveAdminUiChrome {
             tabsContainer.setBackgroundColor(Color.TRANSPARENT);
             setViewHeightSafe(chrome.actionBarFadeView, lastBarBottomPx + dp(TABS_BAR_HEIGHT_DP));
             if (chrome.actionBarFadeView != null) {
-                configureTopFadeRanges(chrome.actionBarFadeView.getBackground());
                 chrome.actionBarFadeView.invalidate();
             }
             chrome.navigationBarFadeView.invalidate();
@@ -1638,9 +1639,6 @@ public final class EveAdminUiChrome {
 
         final int pageBg = Theme.getColor(pageBgColorKey, rp);
         chrome.rootView.setBackgroundColor(ColorUtils.setAlphaComponent(pageBg, 255));
-        if (chrome.actionBarFadeView != null) {
-            configureTopFadeRanges(chrome.actionBarFadeView.getBackground());
-        }
         syncGlassBackground(fragment, chrome.simpleGlass, pageBgColorKey, rp, chrome.actionBarFadeView, chrome.navigationBarFadeView);
         final FrameLayout[] pageContainers = new FrameLayout[count];
         final UniversalRecyclerView[] listViews = new UniversalRecyclerView[count];
@@ -1759,13 +1757,24 @@ public final class EveAdminUiChrome {
 
         FrameLayout tabsContainer = new FrameLayout(context);
         tabsContainer.setClickable(true);
+        tabsContainer.setClipChildren(false);
+        tabsContainer.setClipToPadding(false);
         tabsContainer.setBackgroundColor(Color.TRANSPARENT);
 
-        // Selector type 3 = upstream Telegram animated sliding underline indicator (no grey box highlight)
-        ViewPagerFixed.TabsView tabsView = viewPager.createTabsView(true, 3);
+        // Floating glass pill matching StatisticActivity.java (mainTabs provider, 28dp radius, GlassEngine registration via factory)
+        ViewPagerFixed.TabsView tabsView = viewPager.createTabsView(true, ViewPagerFixed.SELECTOR_TYPE_BUBBLE_STYLE);
         tabsView.tabMarginDp = count >= 4 ? 10 : 12;
+        tabsView.setClipToPadding(false);
         configureTransparentTabSelector(tabsView);
-        tabsContainer.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        if (chrome.simpleGlass != null) {
+            BlurredBackgroundDrawable tabsViewBackground = chrome.simpleGlass.factory
+                    .create(tabsView, BlurredBackgroundProviderImpl.mainTabs(rp));
+            tabsViewBackground.setRadius(dp(28.0f));
+            tabsViewBackground.setPadding(dp(4));
+            tabsView.setBlurredBackground(tabsViewBackground);
+        }
+        tabsContainer.addView(tabsView, LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL, 8, 0, 8, 0));
 
         int fadeIdx = chrome.rootView.indexOfChild(chrome.actionBarFadeView);
         if (fadeIdx < 0) {

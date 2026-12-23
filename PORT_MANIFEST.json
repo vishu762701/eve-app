@@ -1259,8 +1259,21 @@
       "path": "android/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java",
       "upstream_path": "TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java",
       "upstream_sha256": "8318a4aaa74e93a32481925a8ac621a48065dcbf8a086ca74d15fbdfd63bd40a",
-      "mode": "VERBATIM",
-      "eve_sha256": "8318a4aaa74e93a32481925a8ac621a48065dcbf8a086ca74d15fbdfd63bd40a"
+      "mode": "SHIM",
+      "eve_sha256": "d88441c4886a037b4d51d63f922358d18669912ee4750ce3c150d21326fd0477",
+      "reason": "EVE-SHIM: enable FLAG_LIQUID_GLASS by default once on API 33+ high-performance devices (fresh and lite_mode6 upgrades)",
+      "source_blocks": [
+        {
+          "upstream_lines": "1-338",
+          "target_lines": "1-338",
+          "sha256": "6967456bf3ce8c95246e6957f253a23f89c3ac0a486ee38dec1f8199a63686ce"
+        },
+        {
+          "upstream_lines": "339-425",
+          "target_lines": "351-437",
+          "sha256": "c611e7481bc4c285398ce424a2f06d9aab27793418a233eac490819f0f0557e4"
+        }
+      ]
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java",
@@ -25204,7 +25217,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "31843b9029c57dd6277351cd935ec11270242607af475fdbbd559bf3efa2304a"
+      "eve_sha256": "c5d8da1619c8731e6851d1e573818db6d6ebd9813ddf6b2d74e1330d0a199874"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUserModels.java",

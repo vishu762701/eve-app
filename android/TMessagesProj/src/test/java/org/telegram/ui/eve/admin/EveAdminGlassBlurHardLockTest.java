@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.location.Location;
@@ -31,9 +32,13 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
+import org.telegram.messenger.LiteMode;
+import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -42,6 +47,8 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBar;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.ViewPagerFixed;
+import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveTelegramSessionManager;
 import org.telegram.ui.eve.auth.EveUserProfile;
@@ -419,12 +426,297 @@ public class EveAdminGlassBlurHardLockTest {
         assertNull("tabbed simpleGlass clipView must be null", clipViewField.get(simpleGlass));
 
         GlassFadeBlurredDrawable topFade = (GlassFadeBlurredDrawable) chrome.actionBarFadeView.getBackground();
-        for (String fieldName : new String[] { "maskRange", "overlayRange", "overlayOnlyRange" }) {
-            Field f = GlassFadeBlurredDrawable.class.getDeclaredField(fieldName);
+        assertTopFadeUsesUpstreamRanges(topFade);
+    }
+
+    private static void assertTopFadeUsesUpstreamRanges(GlassFadeBlurredDrawable topFade) throws Exception {
+        String[] fieldNames = new String[] { "maskRange", "overlayRange", "overlayOnlyRange" };
+        int[] expectedHeights = new int[] {
+                AndroidUtilities.dp(32),
+                AndroidUtilities.dp(56),
+                AndroidUtilities.dp(48)
+        };
+        for (int i = 0; i < fieldNames.length; i++) {
+            Field f = GlassFadeBlurredDrawable.class.getDeclaredField(fieldNames[i]);
             f.setAccessible(true);
             GlassFadeRangeParams range = (GlassFadeRangeParams) f.get(topFade);
-            assertEquals(fieldName + " must use FILL (-1) to prevent flat clamped band", -1, range.height);
+            assertEquals(fieldNames[i] + " must match upstream createActionBarFadeDrawable() range",
+                    expectedHeights[i], range.height);
         }
+    }
+
+    @Test
+    public void liteMode_enablesLiquidGlassByDefaultOnApi33HighAndRespectsUpgradePowerSaverAndUserToggle() throws Exception {
+        SharedPreferences prefs = MessagesController.getGlobalMainSettings();
+        boolean hadLiteMode6 = prefs.contains("lite_mode6");
+        int prevLiteMode6 = prefs.getInt("lite_mode6", 0);
+        boolean hadDefaultFlag = prefs.contains("eve_liquid_glass_default_v1");
+        boolean prevDefaultFlag = prefs.getBoolean("eve_liquid_glass_default_v1", false);
+
+        Field overridePerfF = SharedConfig.class.getDeclaredField("overrideDevicePerformanceClass");
+        overridePerfF.setAccessible(true);
+        int prevOverridePerf = overridePerfF.getInt(null);
+
+        Field loadedF = LiteMode.class.getDeclaredField("loaded");
+        loadedF.setAccessible(true);
+        boolean prevLoaded = loadedF.getBoolean(null);
+
+        Field valueF = LiteMode.class.getDeclaredField("value");
+        valueF.setAccessible(true);
+        int prevValue = valueF.getInt(null);
+
+        Field powerSaverF = LiteMode.class.getDeclaredField("powerSaverLevel");
+        powerSaverF.setAccessible(true);
+        int prevPowerSaver = powerSaverF.getInt(null);
+
+        Field lastPowerSaverF = LiteMode.class.getDeclaredField("lastPowerSaverApplied");
+        lastPowerSaverF.setAccessible(true);
+        boolean prevLastPowerSaver = lastPowerSaverF.getBoolean(null);
+
+        Field lastBatteryF = LiteMode.class.getDeclaredField("lastBatteryLevel");
+        lastBatteryF.setAccessible(true);
+        int prevLastBattery = lastBatteryF.getInt(null);
+
+        try {
+            overridePerfF.setInt(null, SharedConfig.PERFORMANCE_CLASS_HIGH);
+            powerSaverF.setInt(null, 0);
+            lastPowerSaverF.setBoolean(null, false);
+            lastBatteryF.setInt(null, 100);
+
+            // 1. Fresh install on API 35 (>= 33) + HIGH performance class enables FLAG_LIQUID_GLASS
+            prefs.edit().remove("lite_mode6").remove("eve_liquid_glass_default_v1").commit();
+            loadedF.setBoolean(null, false);
+            LiteMode.loadPreference();
+            assertTrue("Fresh install on API 33+ HIGH must enable FLAG_LIQUID_GLASS",
+                    LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+            assertTrue("One-time migration flag must be persisted",
+                    prefs.getBoolean("eve_liquid_glass_default_v1", false));
+
+            // 2. Subsequent user toggle OFF must be respected across reload
+            LiteMode.toggleFlag(LiteMode.FLAG_LIQUID_GLASS, false);
+            loadedF.setBoolean(null, false);
+            LiteMode.loadPreference();
+            assertFalse("User toggle OFF must not be overwritten on reload",
+                    LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+
+            // 3. Upgrade from lite_mode6 without FLAG_LIQUID_GLASS enables it once
+            prefs.edit()
+                    .putInt("lite_mode6", LiteMode.PRESET_HIGH & ~LiteMode.FLAG_LIQUID_GLASS)
+                    .remove("eve_liquid_glass_default_v1")
+                    .commit();
+            loadedF.setBoolean(null, false);
+            LiteMode.loadPreference();
+            assertTrue("Upgrade from lite_mode6 on API 33+ HIGH must enable FLAG_LIQUID_GLASS",
+                    LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+
+            // 4. Persisted PRESET_POWER_SAVER (0) must NOT be flipped on by migration
+            prefs.edit()
+                    .putInt("lite_mode6", LiteMode.PRESET_POWER_SAVER)
+                    .remove("eve_liquid_glass_default_v1")
+                    .commit();
+            loadedF.setBoolean(null, false);
+            LiteMode.loadPreference();
+            assertFalse("Migration must respect persisted PRESET_POWER_SAVER",
+                    LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+
+            // 5. Runtime power saver still suppresses FLAG_LIQUID_GLASS while preserving setting
+            prefs.edit()
+                    .putInt("lite_mode6", LiteMode.PRESET_HIGH | LiteMode.FLAG_LIQUID_GLASS)
+                    .putBoolean("eve_liquid_glass_default_v1", true)
+                    .commit();
+            loadedF.setBoolean(null, false);
+            LiteMode.loadPreference();
+            assertTrue(LiteMode.isEnabledSetting(LiteMode.FLAG_LIQUID_GLASS));
+            powerSaverF.setInt(null, 100);
+            assertFalse("Active power saver must disable FLAG_LIQUID_GLASS at runtime",
+                    LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+            assertTrue("Active power saver must preserve user setting",
+                    LiteMode.isEnabledSetting(LiteMode.FLAG_LIQUID_GLASS));
+            powerSaverF.setInt(null, 0);
+
+            // 6. Non-HIGH performance class keeps FLAG_LIQUID_GLASS OFF by default
+            overridePerfF.setInt(null, SharedConfig.PERFORMANCE_CLASS_AVERAGE);
+            prefs.edit().remove("lite_mode6").remove("eve_liquid_glass_default_v1").commit();
+            loadedF.setBoolean(null, false);
+            LiteMode.loadPreference();
+            assertFalse("Non-HIGH performance class must keep FLAG_LIQUID_GLASS OFF by default",
+                    LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS));
+        } finally {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (hadLiteMode6) {
+                editor.putInt("lite_mode6", prevLiteMode6);
+            } else {
+                editor.remove("lite_mode6");
+            }
+            if (hadDefaultFlag) {
+                editor.putBoolean("eve_liquid_glass_default_v1", prevDefaultFlag);
+            } else {
+                editor.remove("eve_liquid_glass_default_v1");
+            }
+            editor.commit();
+            overridePerfF.setInt(null, prevOverridePerf);
+            loadedF.setBoolean(null, prevLoaded);
+            valueF.setInt(null, prevValue);
+            powerSaverF.setInt(null, prevPowerSaver);
+            lastPowerSaverF.setBoolean(null, prevLastPowerSaver);
+            lastBatteryF.setInt(null, prevLastBattery);
+        }
+    }
+
+    @Test
+    public void topFadeRanges_useUpstream32_56_48DpOnPlainAndTabbedChrome() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+
+        BaseFragment plainFrag = new BaseFragment() {
+        };
+        GlassEngine plainEngine = new GlassEngine();
+        BaseFragmentSimpleGlass plainGlass = new BaseFragmentSimpleGlass(plainEngine, () -> Color.WHITE);
+        EveAdminUiChrome.Chrome plainChrome = EveAdminUiChrome.setup(
+                plainFrag, context, plainFrag.createSimpleActionBar(context), plainGlass, plainEngine, null,
+                "Plain Fade", null, true, (items, adapter) -> { }, null, null, null);
+        assertTopFadeUsesUpstreamRanges((GlassFadeBlurredDrawable) plainChrome.actionBarFadeView.getBackground());
+        plainChrome.syncHeaderBackdropAppearance();
+        assertTopFadeUsesUpstreamRanges((GlassFadeBlurredDrawable) plainChrome.actionBarFadeView.getBackground());
+
+        BaseFragment tabbedFrag = new BaseFragment() {
+        };
+        SimpleActionBar tabbedBar = tabbedFrag.createSimpleActionBar(context);
+        GlassEngine tabbedEngine = new GlassEngine();
+        BaseFragmentSimpleGlass tabbedGlass = new BaseFragmentSimpleGlass(tabbedEngine, () -> Color.WHITE);
+        EveAdminUiChrome.Chrome tabbedChrome = EveAdminUiChrome.setup(
+                tabbedFrag, context, tabbedBar, tabbedGlass, tabbedEngine, null,
+                "Tabbed Fade", null, false, (items, adapter) -> { }, null, null, null);
+        EveAdminUiChrome.PagerTabs pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                tabbedFrag, context, tabbedChrome, tabbedBar, null, true,
+                Theme.key_windowBackgroundGray, new String[] { "A", "B" }, 0,
+                (idx, items, adapter) -> { }, null, null, idx -> { });
+        assertTopFadeUsesUpstreamRanges((GlassFadeBlurredDrawable) tabbedChrome.actionBarFadeView.getBackground());
+        pagerTabs.updateColors();
+        assertTopFadeUsesUpstreamRanges((GlassFadeBlurredDrawable) tabbedChrome.actionBarFadeView.getBackground());
+    }
+
+    @Test
+    public void navigationBarFadeView_matchesUpstream40DpVisibilityThreshold() {
+        Context context = ApplicationProvider.getApplicationContext();
+        int threshold = AndroidUtilities.dp(40);
+
+        BaseFragment plainFrag = new BaseFragment() {
+        };
+        SimpleActionBar bar = plainFrag.createSimpleActionBar(context);
+        GlassEngine engine = new GlassEngine();
+        BaseFragmentSimpleGlass simpleGlass = new BaseFragmentSimpleGlass(engine, () -> Color.WHITE);
+        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+                plainFrag, context, bar, simpleGlass, engine, null,
+                "Nav Fade", null, true, (items, adapter) -> { }, null, null, null);
+
+        assertEquals("Initial nav fade must be GONE when nav height is 0",
+                View.GONE, chrome.navigationBarFadeView.getVisibility());
+
+        WindowInsetsCompat belowThreshold = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 60, 0, threshold - 1))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(chrome.rootView, belowThreshold);
+        assertEquals("Nav fade must be GONE when nav height < dp(40)",
+                View.GONE, chrome.navigationBarFadeView.getVisibility());
+
+        WindowInsetsCompat atThreshold = new WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 60, 0, threshold))
+                .build();
+        ViewCompat.dispatchApplyWindowInsets(chrome.rootView, atThreshold);
+        assertEquals("Nav fade must be VISIBLE when nav height >= dp(40)",
+                View.VISIBLE, chrome.navigationBarFadeView.getVisibility());
+
+        chrome.setHideNavigationBarFade(true);
+        assertEquals("Nav fade must respect hideNavigationBarFade=true",
+                View.GONE, chrome.navigationBarFadeView.getVisibility());
+        chrome.setHideNavigationBarFade(false);
+        assertEquals("Nav fade must become VISIBLE again when unhidden at >= dp(40)",
+                View.VISIBLE, chrome.navigationBarFadeView.getVisibility());
+
+        EveAdminUiChrome.PagerTabs pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                plainFrag, context, chrome, bar, null, true,
+                Theme.key_windowBackgroundGray, new String[] { "One", "Two" }, 0,
+                (idx, items, adapter) -> { }, null, null, idx -> { });
+        pagerTabs.applyBottomInset(threshold - 1);
+        assertEquals("Tabbed nav fade must be GONE at < dp(40)",
+                View.GONE, chrome.navigationBarFadeView.getVisibility());
+        pagerTabs.applyBottomInset(threshold);
+        assertEquals("Tabbed nav fade must be VISIBLE at >= dp(40)",
+                View.VISIBLE, chrome.navigationBarFadeView.getVisibility());
+        pagerTabs.applyBottomInset(0);
+        assertEquals("Tabbed nav fade must be GONE at 0",
+                View.GONE, chrome.navigationBarFadeView.getVisibility());
+    }
+
+    @Test
+    public void pagerTabs_usesFloatingMainTabsGlassPillRegisteredWithGlassEngine() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        BaseFragment frag = new BaseFragment() {
+        };
+        SimpleActionBar bar = frag.createSimpleActionBar(context);
+        GlassEngine engine = new GlassEngine();
+        BaseFragmentSimpleGlass simpleGlass = new BaseFragmentSimpleGlass(engine, () -> Color.WHITE);
+
+        EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
+                frag, context, bar, simpleGlass, engine, null,
+                "Glass Pill", null, false, (items, adapter) -> { }, null, null, null);
+        EveAdminUiChrome.PagerTabs pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
+                frag, context, chrome, bar, null, true,
+                Theme.key_windowBackgroundGray, new String[] { "All", "Active", "Done" }, 0,
+                (idx, items, adapter) -> { }, null, null, idx -> { });
+
+        assertTrue("tabsContainer must keep transparent ColorDrawable",
+                pagerTabs.tabsContainer.getBackground() instanceof ColorDrawable
+                        && ((ColorDrawable) pagerTabs.tabsContainer.getBackground()).getColor() == Color.TRANSPARENT);
+        assertFalse("tabsContainer must not clip pill shadow", pagerTabs.tabsContainer.getClipChildren());
+        assertFalse("tabsContainer must not clip to padding", pagerTabs.tabsContainer.getClipToPadding());
+
+        assertTrue("tabsView must use BlurredBackgroundDrawable floating glass pill",
+                pagerTabs.tabsView.getBackground() instanceof BlurredBackgroundDrawable);
+        BlurredBackgroundDrawable pill = (BlurredBackgroundDrawable) pagerTabs.tabsView.getBackground();
+
+        Field tabsBgF = ViewPagerFixed.TabsView.class.getDeclaredField("blurredBackgroundDrawable");
+        tabsBgF.setAccessible(true);
+        assertEquals("tabsView must register pill via setBlurredBackground for theme updates",
+                pill, tabsBgF.get(pagerTabs.tabsView));
+
+        Field boundPropsF = BlurredBackgroundDrawable.class.getDeclaredField("boundProps");
+        boundPropsF.setAccessible(true);
+        Object boundProps = boundPropsF.get(pill);
+        Field radiiF = boundProps.getClass().getDeclaredField("radii");
+        radiiF.setAccessible(true);
+        float[] radii = (float[]) radiiF.get(boundProps);
+        assertEquals("floating pill radius must be dp(28)", AndroidUtilities.dp(28.0f), radii[0], 0.01f);
+
+        Field colorProviderF = BlurredBackgroundDrawable.class.getDeclaredField("colorProvider");
+        colorProviderF.setAccessible(true);
+        assertNotNull("floating pill must use BlurredBackgroundProviderImpl.mainTabs color provider",
+                colorProviderF.get(pill));
+
+        Field statesF = GlassEngine.class.getDeclaredField("viewPositionStates");
+        statesF.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        List<Object> states = (List<Object>) statesF.get(engine);
+        boolean registered = false;
+        for (Object state : states) {
+            Field viewF = state.getClass().getDeclaredField("view");
+            Field drawableF = state.getClass().getDeclaredField("drawable");
+            viewF.setAccessible(true);
+            drawableF.setAccessible(true);
+            if (viewF.get(state) == pagerTabs.tabsView && drawableF.get(state) == pill) {
+                registered = true;
+                break;
+            }
+        }
+        assertTrue("floating pill drawable must be registered with GlassEngine", registered);
+
+        ViewGroup.MarginLayoutParams tabsViewLp = (ViewGroup.MarginLayoutParams) pagerTabs.tabsView.getLayoutParams();
+        assertEquals("tabsView must inset horizontally by dp(8)", AndroidUtilities.dp(8), tabsViewLp.leftMargin);
+        assertEquals("tabsView must inset horizontally by dp(8)", AndroidUtilities.dp(8), tabsViewLp.rightMargin);
+
+        pagerTabs.updateColors();
+        assertEquals("updateColors must keep floating pill drawable attached",
+                pill, pagerTabs.tabsView.getBackground());
     }
 
     @Test
@@ -650,7 +942,11 @@ public class EveAdminGlassBlurHardLockTest {
             LinearLayout inspectBar = (LinearLayout) stickyF.get(inspect);
             EveAdminUiChrome.Chrome inspectChrome = (EveAdminUiChrome.Chrome) chromeF.get(inspect);
             assertEquals(View.GONE, inspectBar.getVisibility());
-            assertEquals(View.VISIBLE, inspectChrome.navigationBarFadeView.getVisibility());
+            assertEquals("nav fade must stay GONE when nav inset is 0 (< dp(40))",
+                    View.GONE, inspectChrome.navigationBarFadeView.getVisibility());
+            ViewCompat.dispatchApplyWindowInsets(inspectChrome.rootView, insets);
+            assertEquals("nav fade must be VISIBLE in Admin Inspection mode when nav inset >= dp(40)",
+                    View.VISIBLE, inspectChrome.navigationBarFadeView.getVisibility());
         } finally {
             EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(0);
             context.getSharedPreferences("eve_auth_prefs", Context.MODE_PRIVATE)
