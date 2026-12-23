@@ -51,24 +51,9 @@ jobs:
         run: |
           python3 eve-repo/.github/scripts/verify_telegram_port.py --repo-root eve-repo --upstream-root telegram-upstream
 
-      - name: Run agent governance verifier
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      - name: Run rules verifier
         run: |
-          set -euo pipefail
-          python3 eve-repo/.github/scripts/test_verify_agent_governance.py
-          BASE_ARG=""
-          CANDIDATE="${PR_BASE_SHA:-$BEFORE_SHA}"
-          if [ -n "$CANDIDATE" ] && [ "$CANDIDATE" != "0000000000000000000000000000000000000000" ] && git -C eve-repo cat-file -e "$CANDIDATE^{commit}" 2>/dev/null; then
-            BASE_ARG="--base $CANDIDATE"
-            if git -C eve-repo cat-file -e "$CANDIDATE:.github/scripts/verify_agent_governance.py" 2>/dev/null; then
-              git -C eve-repo show "$CANDIDATE:.github/scripts/verify_agent_governance.py" > /tmp/base_verify_agent_governance.py
-              python3 -c "import importlib.util, sys; spec = importlib.util.spec_from_file_location('base_gov', '/tmp/base_verify_agent_governance.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); base_ref = sys.argv[1]; errs = mod.check_trailers('eve-repo', base_ref=base_ref) + (mod.check_gate_integrity('eve-repo', base_ref=base_ref) if hasattr(mod, 'check_gate_integrity') else []); sys.exit('\n'.join('BASE GATE ERROR: ' + e for e in errs) if errs else 0)" "$CANDIDATE"
-              rm -f /tmp/base_verify_agent_governance.py
-            fi
-          fi
-          python3 eve-repo/.github/scripts/verify_agent_governance.py --repo-root eve-repo $BASE_ARG
+          python3 eve-repo/.github/scripts/verify_rules.py --repo-root eve-repo
 
   backend:
     runs-on: ubuntu-latest

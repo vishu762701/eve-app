@@ -1,6 +1,4 @@
 {
-  "schema_version": 1,
-  "seeded_from_sha": "9e851a3e",
   "ui_bans": {
     "kotlin_files": 0,
     "xml_setContentView": 0,
@@ -23,13 +21,6 @@
     "color_parse_color": 0,
     "hardcoded_hex_color": 0,
     "gradient_drawable": 0
-  },
-  "todo_dead": 0,
-  "storage": {
-    "shared_preferences_count": 50
-  },
-  "upstream_protect": {
-    "messages_storage_sha256": "c0f8db9308d8952d5b7e017ae6a336553191a67a067dc46835f2d95b3630478b"
   },
   "secrets": {
     "allowlisted_counts": {

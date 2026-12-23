@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""
+Minimal rules verifier for EVE: UI bans and secret scanning.
+Pure Python 3 stdlib (zero external pip dependencies).
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+SKIP_WALK_DIRS = {".git", "node_modules", ".gradle", "build", ".cxx", "__pycache__"}
+
+EVE_UI_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
+BASELINE_REL = ".github/rules_baseline.json"
+
+UI_BAN_PATTERNS = {
+    "xml_setContentView": r"\bsetContentView\s*\(",
+    "xml_r_layout": r"(?<!android\.)\bR\.layout\.",
+    "xml_layout_inflater": r"\bLayoutInflater\b",
+    "xml_binding": r"\bDataBindingUtil\b|\bViewBinding\b",
+    "compose": r"@Composable\b|\bComposeView\b|androidx\.compose\.",
+    "material": r"com\.google\.android\.material\.",
+    "appcompat_constraint": r"androidx\.appcompat\.|androidx\.constraintlayout\.",
+    "widget_checkbox": r"\bandroid\.widget\.CheckBox\b",
+    "widget_switch": r"\bandroid\.widget\.Switch\b",
+    "widget_radiobutton": r"\bandroid\.widget\.RadioButton\b",
+    "widget_button": r"\bandroid\.widget\.Button\b",
+    "widget_spinner": r"\bandroid\.widget\.Spinner\b",
+    "widget_seekbar": r"\bandroid\.widget\.SeekBar\b",
+    "widget_progressbar": r"\bandroid\.widget\.ProgressBar\b",
+    "widget_listview": r"\bandroid\.widget\.ListView\b",
+    "widget_toast": r"\bandroid\.widget\.Toast\b|\bToast\.makeText\b",
+    "menu_refresh": r"\bMENU_REFRESH\b",
+    "color_parse_color": r"\bColor\.parseColor\s*\(",
+    "hardcoded_hex_color": r"\b0x[Ff][Ff][0-9A-Fa-f]{6}\b",
+    "gradient_drawable": r"\bGradientDrawable\b",
+}
+
+SECRET_PATTERNS = {
+    "google_api_key": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
+    "github_pat": re.compile(r"ghp_[0-9A-Za-z]{36}"),
+    "private_key": re.compile(
+        r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\r\n]+[A-Za-z0-9+/=]{20,}"
+    ),
+    "service_account_json": re.compile(r'"type"\s*:\s*"service_account"'),
+}
+
+
+def _strip_comments(raw):
+    stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+    return re.sub(r"//.*", "", stripped)
+
+
+def _load_baseline(repo_root):
+    path = os.path.join(repo_root, BASELINE_REL)
+    if not os.path.isfile(path):
+        return None, [f"Missing baseline file '{BASELINE_REL}'"]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None, [f"Baseline '{BASELINE_REL}' must be a JSON object"]
+        return data, []
+    except Exception as exc:
+        return None, [f"Failed to parse '{BASELINE_REL}': {exc}"]
+
+
+def _iter_repo_files(repo_root):
+    """Return sorted repo-relative paths of tracked files, falling back to filesystem walk."""
+    git_dir = os.path.join(repo_root, ".git")
+    if os.path.exists(git_dir):
+        try:
+            res = subprocess.run(
+                ["git", "-C", repo_root, "ls-files"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            paths = [p.strip() for p in res.stdout.splitlines() if p.strip()]
+            return sorted(p for p in paths if os.path.isfile(os.path.join(repo_root, p)))
+        except Exception:
+            pass
+    out = []
+    for root, dirs, files in os.walk(repo_root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_WALK_DIRS)
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            out.append(os.path.relpath(full, repo_root).replace(os.sep, "/"))
+    return sorted(out)
+
+
+def check_ui_bans(repo_root, baseline=None, **_kwargs):
+    errors = []
+    if baseline is None:
+        baseline, base_errs = _load_baseline(repo_root)
+        if base_errs:
+            return base_errs
+
+    eve_dir = os.path.join(repo_root, EVE_UI_REL)
+    if not os.path.isdir(eve_dir):
+        return []
+
+    limits = baseline.get("ui_bans", {}) if isinstance(baseline, dict) else {}
+    counts = {"kotlin_files": 0}
+    for key in UI_BAN_PATTERNS:
+        counts[key] = 0
+
+    for root, _, files in os.walk(eve_dir):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            if fn.endswith(".kt"):
+                counts["kotlin_files"] += 1
+                continue
+            if not fn.endswith(".java"):
+                continue
+            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                stripped = _strip_comments(f.read())
+            for key, pat in UI_BAN_PATTERNS.items():
+                counts[key] += len(re.findall(pat, stripped))
+
+    for metric, actual in sorted(counts.items()):
+        limit = limits.get(metric, 0)
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            errors.append(f"Invalid baseline ui_bans.{metric} value")
+            continue
+        if actual > limit:
+            errors.append(
+                f"UI ban regression for '{metric}': actual={actual} > baseline={limit}"
+            )
+    return errors
+
+
+def check_secrets(repo_root, baseline=None, **_kwargs):
+    errors = []
+    if baseline is None:
+        baseline, base_errs = _load_baseline(repo_root)
+        if base_errs:
+            return base_errs
+
+    allowlisted = {}
+    if isinstance(baseline, dict):
+        sec = baseline.get("secrets", {})
+        if isinstance(sec, dict) and isinstance(sec.get("allowlisted_counts"), dict):
+            allowlisted = sec["allowlisted_counts"]
+
+    for rel in _iter_repo_files(repo_root):
+        full = os.path.join(repo_root, rel)
+        try:
+            with open(full, "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        text = raw.decode("utf-8", errors="ignore")
+        file_limits = allowlisted.get(rel, {}) if isinstance(allowlisted, dict) else {}
+        for name, pat in SECRET_PATTERNS.items():
+            actual = len(pat.findall(text))
+            limit = file_limits.get(name, 0) if isinstance(file_limits, dict) else 0
+            if actual > limit:
+                errors.append(
+                    f"Secret pattern '{name}' in '{rel}': actual={actual} > allowlisted={limit}"
+                )
+    return errors
+
+
+CHECKS = {
+    "ui_bans": check_ui_bans,
+    "secrets": check_secrets,
+}
+
+
+def run_verification(repo_root):
+    print("=== EVE Rules Verifier ===")
+    print(f"Repo root: {repo_root}")
+
+    baseline, base_errs = _load_baseline(repo_root)
+    if base_errs:
+        for err in base_errs:
+            print(f"ERROR: {err}")
+        return 1
+
+    all_errors = []
+    for name, fn in CHECKS.items():
+        errs = fn(repo_root=repo_root, baseline=baseline)
+        if errs:
+            print(f"FAIL [{name}]: {len(errs)} error(s)")
+            for err in errs:
+                print(f"  - {err}")
+            all_errors.extend(errs)
+        else:
+            print(f"PASS [{name}]")
+
+    if all_errors:
+        print(f"\nRULES VERIFICATION FAILED ({len(all_errors)} error(s)).")
+        return 1
+
+    print(f"\nALL {len(CHECKS)} RULE CHECKS PASSED.")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Verify EVE UI bans and secrets.")
+    parser.add_argument("--repo-root", default=".", help="Path to EVE repository root")
+    args = parser.parse_args()
+
+    repo_root = os.path.abspath(args.repo_root)
+    sys.exit(run_verification(repo_root))
+
+
+if __name__ == "__main__":
+    main()

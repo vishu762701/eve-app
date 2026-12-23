@@ -1,1 +1,1 @@
-Read ../AGENTS.md first — it is the only rulebook.
+Read [../AGENTS.md](../AGENTS.md) — the only rulebook for Eve.
