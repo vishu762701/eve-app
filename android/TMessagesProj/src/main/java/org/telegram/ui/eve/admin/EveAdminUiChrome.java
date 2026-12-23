@@ -82,6 +82,7 @@ import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
+import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -106,6 +107,9 @@ public final class EveAdminUiChrome {
         public final SizeNotifierFrameLayout rootView;
         public final UniversalRecyclerView listView;
         public final View actionBarFadeView;
+        public final View navigationBarFadeView;
+        @Nullable private final BaseFragmentSimpleGlass simpleGlass;
+        @Nullable private final GlassEngine glassEngine;
         private final Theme.ResourcesProvider resourcesProvider;
         private final int baseListTopPadPx;
         private final int bgColorKey;
@@ -122,12 +126,18 @@ public final class EveAdminUiChrome {
                 SizeNotifierFrameLayout rootView,
                 UniversalRecyclerView listView,
                 View actionBarFadeView,
+                View navigationBarFadeView,
+                @Nullable BaseFragmentSimpleGlass simpleGlass,
+                @Nullable GlassEngine glassEngine,
                 Theme.ResourcesProvider resourcesProvider,
                 int baseListTopPadPx,
                 int bgColorKey) {
             this.rootView = rootView;
             this.listView = listView;
             this.actionBarFadeView = actionBarFadeView;
+            this.navigationBarFadeView = navigationBarFadeView;
+            this.simpleGlass = simpleGlass;
+            this.glassEngine = glassEngine;
             this.resourcesProvider = resourcesProvider;
             this.baseListTopPadPx = Math.max(0, baseListTopPadPx);
             this.bgColorKey = bgColorKey;
@@ -148,10 +158,10 @@ public final class EveAdminUiChrome {
         }
 
         public void syncHeaderBackdropAppearance() {
-            if (clipListBelowHeader) {
-                actionBarFadeView.setBackground(
-                        createSoftTopFadeFallbackDrawable(bgColorKey, resourcesProvider));
+            if (simpleGlass != null && !(actionBarFadeView.getBackground() instanceof GlassFadeBlurredDrawable)) {
+                actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
             }
+            actionBarFadeView.invalidate();
         }
 
         public void setExtraTopInsetPx(int extraTopInsetPx) {
@@ -190,6 +200,7 @@ public final class EveAdminUiChrome {
             if (emptyView != null) {
                 emptyView.setPadding(0, effectiveTop + barHeightPx + extraTopInsetPx, 0, navigationBarHeight);
             }
+            setViewHeightSafe(navigationBarFadeView, Math.max(0, navigationBarHeight));
         }
 
         private StickerEmptyView ensureEmptyView(int stickerType) {
@@ -457,23 +468,20 @@ public final class EveAdminUiChrome {
 
         final View actionBarFadeView = new View(context);
         actionBarFadeView.setClickable(false);
-        actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(bgColorKey, resourcesProvider));
+        if (simpleGlass != null) {
+            actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
+        }
+
+        final View navigationBarFadeView = new View(context);
+        navigationBarFadeView.setClickable(false);
+        if (simpleGlass != null) {
+            navigationBarFadeView.setBackground(simpleGlass.createNavigationBarFadeDrawable(navigationBarFadeView));
+        }
 
         final EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout contentView = new EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout(context) {
             @Override
             protected boolean isActionBarChild(@NonNull View child) {
-                return child == simpleActionBar || child == actionBarFadeView;
-            }
-
-            @Override
-            protected void dispatchDraw(Canvas canvas) {
-                super.dispatchDraw(canvas);
-                if (holder[0] != null && holder[0].navigationBarHeight > 0) {
-                    AndroidUtilities.drawNavigationBarProtection(
-                            canvas, this,
-                            Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider),
-                            holder[0].navigationBarHeight);
-                }
+                return child == simpleActionBar || child == actionBarFadeView || child == navigationBarFadeView;
             }
 
             @Override
@@ -482,6 +490,7 @@ public final class EveAdminUiChrome {
                     super.updateColors();
                     setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
                     actionBarFadeView.invalidate();
+                    navigationBarFadeView.invalidate();
                     if (simpleActionBar != null) {
                         simpleActionBar.updateColors();
                     }
@@ -505,6 +514,8 @@ public final class EveAdminUiChrome {
                 contentView.setBackgroundColor(ColorUtils.setAlphaComponent(Theme.getColor(bgColorKey, resourcesProvider), 255));
                 int insetTop = Math.max(holder[0] != null ? holder[0].topInset : 0, AndroidUtilities.statusBarHeight);
                 int barH = simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0;
+                int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
+                setViewHeightSafe(navigationBarFadeView, Math.max(0, insetBottom));
                 if (holder[0] != null && holder[0].clipListBelowHeader) {
                     holder[0].syncHeaderBackdropAppearance();
                     if (barH > 0) {
@@ -512,7 +523,6 @@ public final class EveAdminUiChrome {
                     }
                     holder[0].applyListTopInsets();
                 } else {
-                    int insetBottom = holder[0] != null ? holder[0].navigationBarHeight : 0;
                     if (holder[0] == null || !holder[0].manageFadeExternally) {
                         updateActionBarFadeHeight(actionBarFadeView, insetTop, barH);
                     }
@@ -529,6 +539,7 @@ public final class EveAdminUiChrome {
 
         contentView.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
         contentView.addView(actionBarFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.TOP));
+        contentView.addView(navigationBarFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.BOTTOM));
 
         if (simpleActionBar != null) {
             simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
@@ -553,7 +564,7 @@ public final class EveAdminUiChrome {
             });
         }
 
-        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, resourcesProvider, horizontalPadTop, bgColorKey);
+        final Chrome chrome = new Chrome(contentView, listView, actionBarFadeView, navigationBarFadeView, simpleGlass, glassEngine, resourcesProvider, horizontalPadTop, bgColorKey);
         holder[0] = chrome;
 
         updateActionBarFadeHeight(actionBarFadeView, AndroidUtilities.statusBarHeight, simpleActionBar != null ? simpleActionBar.getMeasuredHeight() : 0);
@@ -572,53 +583,6 @@ public final class EveAdminUiChrome {
         });
 
         return chrome;
-    }
-
-    private static android.graphics.drawable.Drawable createSoftTopFadeFallbackDrawable(
-            int bgColorKey,
-            @Nullable Theme.ResourcesProvider resourcesProvider) {
-        return new android.graphics.drawable.Drawable() {
-            private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private int cachedColor = 0;
-            private int cachedHeight = -1;
-
-            @Override
-            public void draw(@NonNull Canvas canvas) {
-                android.graphics.Rect b = getBounds();
-                if (b.isEmpty()) return;
-                int baseColor = Theme.getColor(bgColorKey, resourcesProvider);
-                int h = b.height();
-                if (bgPaint.getShader() == null || cachedColor != baseColor || cachedHeight != h) {
-                    cachedColor = baseColor;
-                    cachedHeight = h;
-                    int solidTop = Theme.multAlpha(baseColor, 1.0f);
-                    int midUpper = Theme.multAlpha(baseColor, 0.88f);
-                    int softEdge = Theme.multAlpha(baseColor, 0.35f);
-                    int transparent = Theme.multAlpha(baseColor, 0f);
-                    bgPaint.setShader(new android.graphics.LinearGradient(
-                            0f, b.top, 0f, b.bottom,
-                            new int[]{solidTop, midUpper, softEdge, transparent},
-                            new float[]{0f, 0.50f, 0.78f, 1f},
-                            android.graphics.Shader.TileMode.CLAMP));
-                }
-                canvas.drawRect(b, bgPaint);
-            }
-
-            @Override
-            public void setAlpha(int alpha) {
-                bgPaint.setAlpha(alpha);
-            }
-
-            @Override
-            public void setColorFilter(@Nullable android.graphics.ColorFilter colorFilter) {
-                bgPaint.setColorFilter(colorFilter);
-            }
-
-            @Override
-            public int getOpacity() {
-                return android.graphics.PixelFormat.TRANSLUCENT;
-            }
-        };
     }
 
     public static boolean canInvalidateGlass(@Nullable BaseFragment fragment) {
@@ -1253,9 +1217,9 @@ public final class EveAdminUiChrome {
             boolean tabsVisible) {
         int safeBarBottom = Math.max(AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight(), barBottomPx);
         if (actionBarFadeView != null) {
-            actionBarFadeView.setBackground(createSoftTopFadeFallbackDrawable(fadeBgColorKey, rp));
             int fadeHeight = tabsVisible ? safeBarBottom : (safeBarBottom + dp(8));
             setViewHeightSafe(actionBarFadeView, fadeHeight);
+            actionBarFadeView.invalidate();
         }
         if (tabsContainer != null) {
             tabsContainer.setBackgroundColor(Color.TRANSPARENT);
