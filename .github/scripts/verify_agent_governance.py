@@ -26,7 +26,7 @@ ALLOWED_ROOT_FILES = {
     ".gitignore",
     ".gitmodules",
 }
-ALLOWED_ROOT_DIRS = {".git", ".github", "android", "backend", "docs"}
+ALLOWED_ROOT_DIRS = {".git", ".github", ".agents", "android", "backend", "docs"}
 JUNK_EXTENSIONS = (".bak", ".orig", ".log", ".apk", ".zip")
 SKIP_WALK_DIRS = {".git", "node_modules", ".gradle", "build", ".cxx", "__pycache__"}
 
@@ -35,13 +35,56 @@ TELEGRAM_JAVA_REL = "android/TMessagesProj/src/main/java/org/telegram"
 MESSAGES_STORAGE_REL = "android/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java"
 BASELINE_REL = ".github/governance_baseline.json"
 CUSTOM_ALLOWLIST_REL = ".github/ui_custom_allowlist.txt"
+BUILD_WORKFLOW_REL = ".github/workflows/build.yml"
 
 GOVERNANCE_PROTECTED_PATHS = (
     ".github/scripts/",
     ".github/workflows/",
+    ".agents/",
     "AGENTS.md",
+    "GEMINI.md",
+    "CLAUDE.md",
+    "BUILD_FAILURE_RULES.md",
+    "docs/MISSION_PROMPT_TEMPLATE.md",
     ".github/ui_custom_allowlist.txt",
     ".github/governance_baseline.json",
+)
+
+REQUIRED_ENFORCEMENT_FILES = (
+    "AGENTS.md",
+    "GEMINI.md",
+    "CLAUDE.md",
+    "BUILD_FAILURE_RULES.md",
+    "docs/MISSION_PROMPT_TEMPLATE.md",
+    ".github/scripts/verify_agent_governance.py",
+    ".github/scripts/test_verify_agent_governance.py",
+    ".github/scripts/verify_telegram_port.py",
+    ".github/scripts/ci_watch.py",
+    ".github/scripts/test_ci_watch.py",
+    ".agents/hooks.json",
+    ".agents/hooks/stop_ci_guard.py",
+    ".agents/hooks/test_stop_ci_guard.py",
+    ".agents/skills/eve-engineering/SKILL.md",
+    ".agents/skills/eve-review/SKILL.md",
+    ".agents/skills/eve-release/SKILL.md",
+)
+
+REQUIRED_WORKFLOW_JOBS = (
+    "telegram-port-integrity",
+    "backend",
+    "build",
+)
+
+REQUIRED_WORKFLOW_CALLS = (
+    "verify_telegram_port.py",
+    "verify_agent_governance.py",
+    "test_verify_agent_governance.py",
+    "unittest discover",
+    "npm ci",
+    "npm run build",
+    "npm test",
+    "testDebugUnitTest",
+    "assembleAfatDebug",
 )
 
 AGENTS_MAX_BYTES = 11 * 1024
@@ -72,6 +115,11 @@ UI_BAN_PATTERNS = {
     "gradient_drawable": r"\bGradientDrawable\b",
 }
 
+SP_JSON_CACHE_RE = re.compile(
+    r"(?:putString\s*\([^;]*(?:json|JSON|toString\(\)|KEY_CACHED_|KEY_ACCOUNT_PROFILE_PREFIX|draftKey\(\))"
+    r"|PREFS_DRAFTS)"
+)
+
 SECRET_PATTERNS = {
     "google_api_key": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     "github_pat": re.compile(r"ghp_[0-9A-Za-z]{36}"),
@@ -81,8 +129,17 @@ SECRET_PATTERNS = {
     "service_account_json": re.compile(r'"type"\s*:\s*"service_account"'),
 }
 
+WEAKEN_WORKFLOW_RE = re.compile(
+    r"\bcontinue-on-error\s*:\s*true\b|\|\|\s*true\b|\bif\s*:\s*(?:\$\{\{\s*)?false\b"
+)
+WEAKEN_TEST_RE = re.compile(r"@Ignore\b|\.skip\s*\(|test\.todo\s*\(")
+SUPPRESSION_RE = re.compile(
+    r"\bEVE-NULL-OK\s*:|\bEVE-COLOR-DATA\s*:|#\s*noqa\b|#\s*type:\s*ignore\b|@SuppressWarnings\b"
+)
+
 KNOWN_PATH_PREFIXES = (
     ".github/",
+    ".agents/",
     "android/",
     "backend/",
     "docs/",
@@ -357,6 +414,7 @@ def check_secrets(repo_root, baseline=None, **_kwargs):
 
 
 def check_storage(repo_root, baseline=None, **_kwargs):
+    """Distinguish ad-hoc SharedPreferences JSON caches from scalar settings prefs."""
     errors = []
     if baseline is None:
         baseline, base_errs = _load_baseline(repo_root)
@@ -367,26 +425,98 @@ def check_storage(repo_root, baseline=None, **_kwargs):
     if not os.path.isdir(eve_dir):
         return []
 
-    pat = re.compile(r"\bSharedPreferences\b|\bgetSharedPreferences\s*\(")
-    actual = 0
+    json_cache_actual = 0
+    hits = []
     for root, _, files in os.walk(eve_dir):
         for fn in sorted(files):
             if not fn.endswith(".java"):
                 continue
             full = os.path.join(root, fn)
+            rel = os.path.relpath(full, repo_root).replace(os.sep, "/")
             with open(full, "r", encoding="utf-8", errors="ignore") as f:
                 stripped = _strip_comments(f.read())
-            actual += len(pat.findall(stripped))
+            if "SharedPreferences" not in stripped:
+                continue
+            found = SP_JSON_CACHE_RE.findall(stripped)
+            if found:
+                json_cache_actual += len(found)
+                hits.append(f"{rel}({len(found)})")
 
-    limit = 0
-    if isinstance(baseline, dict):
-        st = baseline.get("storage", {})
-        if isinstance(st, dict):
-            limit = st.get("shared_preferences_count", 0)
-    if actual > limit:
+    st = baseline.get("storage", {}) if isinstance(baseline, dict) else {}
+    json_limit = 0
+    if isinstance(st, dict):
+        if "shared_preferences_json_cache_count" in st:
+            json_limit = st["shared_preferences_json_cache_count"]
+        else:
+            # Fallback only when running against older baseline schemas.
+            json_limit = st.get("shared_preferences_count", 0)
+    if not isinstance(json_limit, int) or isinstance(json_limit, bool):
+        return ["Invalid baseline storage.shared_preferences_json_cache_count value"]
+
+    if json_cache_actual > json_limit:
+        sample = ", ".join(hits[:5])
         errors.append(
-            f"SharedPreferences regression in eve/: actual={actual} > baseline={limit} (use EveStorage)"
+            f"SharedPreferences JSON cache regression in eve/: "
+            f"actual={json_cache_actual} > baseline={json_limit} ({sample}; use EveStorage)"
         )
+    return errors
+
+
+def check_ci_enforcement(repo_root, **_kwargs):
+    """Ensure cross-agent adapters, skills, CI watcher, Stop hook, and build.yml wiring exist."""
+    errors = []
+    for rel in REQUIRED_ENFORCEMENT_FILES:
+        path = os.path.join(repo_root, rel)
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            errors.append(f"Missing or empty governance enforcement file '{rel}'")
+
+    hooks_path = os.path.join(repo_root, ".agents", "hooks.json")
+    if os.path.isfile(hooks_path):
+        try:
+            with open(hooks_path, "r", encoding="utf-8") as f:
+                hooks_cfg = json.load(f)
+        except Exception as exc:
+            errors.append(f"Invalid JSON in '.agents/hooks.json': {exc}")
+            hooks_cfg = None
+        if isinstance(hooks_cfg, dict):
+            has_active_stop = False
+            for _name, spec in hooks_cfg.items():
+                if not isinstance(spec, dict) or spec.get("enabled") is False:
+                    continue
+                stop_handlers = spec.get("Stop")
+                if isinstance(stop_handlers, list):
+                    for h in stop_handlers:
+                        if (
+                            isinstance(h, dict)
+                            and h.get("type", "command") == "command"
+                            and "stop_ci_guard.py" in str(h.get("command") or "")
+                        ):
+                            has_active_stop = True
+            if not has_active_stop:
+                errors.append(
+                    "'.agents/hooks.json' must define an enabled Stop hook invoking stop_ci_guard.py"
+                )
+        elif hooks_cfg is not None:
+            errors.append("'.agents/hooks.json' must be a JSON object")
+
+    wf_path = os.path.join(repo_root, BUILD_WORKFLOW_REL)
+    if not os.path.isfile(wf_path):
+        errors.append(f"Missing required workflow '{BUILD_WORKFLOW_REL}'")
+    else:
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_text = f.read()
+        for job_id in REQUIRED_WORKFLOW_JOBS:
+            if not re.search(rf"^\s{{2}}{re.escape(job_id)}:\s*$", wf_text, flags=re.M):
+                errors.append(f"Required job '{job_id}' missing from '{BUILD_WORKFLOW_REL}'")
+        for token in REQUIRED_WORKFLOW_CALLS:
+            if token not in wf_text:
+                errors.append(f"Required check/command '{token}' missing from '{BUILD_WORKFLOW_REL}'")
+        if re.search(r"npm\s+install\s+--no-package-lock", wf_text):
+            errors.append(f"Non-deterministic 'npm install --no-package-lock' found in '{BUILD_WORKFLOW_REL}'")
+        for idx, line in enumerate(wf_text.splitlines(), 1):
+            if WEAKEN_WORKFLOW_RE.search(line):
+                errors.append(f"Check bypass/weakening pattern in '{BUILD_WORKFLOW_REL}:{idx}': '{line.strip()}'")
+
     return errors
 
 
@@ -462,6 +592,11 @@ def check_upstream_protect(repo_root, baseline=None, base_ref=None, **_kwargs):
 
 
 def check_trailers(repo_root, base_ref=None, **_kwargs):
+    """Require `Gate-Change:` trailer on commits modifying protected governance files.
+
+    Per-requirement Mission:/Req:/Scope:/Deleted: trailers are optional under GOV-01
+    Kill-Critic governance so ordinary PR commits do not require rigid syntax.
+    """
     if not base_ref or _is_zero_sha(base_ref):
         return []
 
@@ -481,9 +616,6 @@ def check_trailers(repo_root, base_ref=None, **_kwargs):
         lines = block.splitlines()
         sha = lines[0].strip()
         body = "\n".join(lines[1:])
-        for trailer in ("Mission:", "Req:", "Scope:", "Deleted:"):
-            if not re.search(rf"^{re.escape(trailer)}\s+\S+", body, flags=re.M):
-                errors.append(f"Commit {sha[:8]} missing required '{trailer}' trailer")
 
         try:
             changed = subprocess.run(
@@ -569,10 +701,27 @@ def _extract_dict_keys_from_source(src_text, var_name):
     return None
 
 
+def _extract_tuple_items_from_source(src_text, var_name):
+    try:
+        tree = ast.parse(src_text)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == var_name and isinstance(node.value, (ast.Tuple, ast.List, ast.Set)):
+                    items = set()
+                    for elt in node.value.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            items.add(elt.value)
+                    return items
+    return None
+
+
 def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
     errors = []
 
-    build_yml_path = os.path.join(repo_root, ".github", "workflows", "build.yml")
+    build_yml_path = os.path.join(repo_root, BUILD_WORKFLOW_REL)
     if os.path.isfile(build_yml_path):
         with open(build_yml_path, "r", encoding="utf-8") as f:
             yml_lines = f.read().splitlines()
@@ -583,11 +732,10 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
                 continue
             if in_integrity_job and re.match(r"^\s{2}[a-zA-Z0-9_-]+:\s*$", line):
                 in_integrity_job = False
-            if in_integrity_job:
-                if re.search(r"\bcontinue-on-error\s*:\s*true\b|\|\|\s*true\b|\bif\s*:\s*false\b", line):
-                    errors.append(
-                        f"Weakened verifier step in .github/workflows/build.yml:{idx}: '{line.strip()}'"
-                    )
+            if in_integrity_job and WEAKEN_WORKFLOW_RE.search(line):
+                errors.append(
+                    f"Weakened verifier step in {BUILD_WORKFLOW_REL}:{idx}: '{line.strip()}'"
+                )
 
     if not base_ref or _is_zero_sha(base_ref):
         return errors
@@ -620,10 +768,14 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
             old_todo = base_bl.get("todo_dead", 0)
             if isinstance(cur_todo, int) and isinstance(old_todo, int) and cur_todo > old_todo:
                 errors.append(f"Baseline ratchet regression todo_dead: {cur_todo} > base {old_todo}")
-            cur_sp = baseline.get("storage", {}).get("shared_preferences_count", 0)
-            old_sp = base_bl.get("storage", {}).get("shared_preferences_count", 0)
-            if isinstance(cur_sp, int) and isinstance(old_sp, int) and cur_sp > old_sp:
-                errors.append(f"Baseline ratchet regression shared_preferences_count: {cur_sp} > base {old_sp}")
+            for sp_key in ("shared_preferences_count", "shared_preferences_json_cache_count"):
+                cur_st = baseline.get("storage", {})
+                old_st = base_bl.get("storage", {})
+                if sp_key in cur_st and sp_key in old_st:
+                    cur_sp = cur_st.get(sp_key, 0)
+                    old_sp = old_st.get(sp_key, 0)
+                    if isinstance(cur_sp, int) and isinstance(old_sp, int) and cur_sp > old_sp:
+                        errors.append(f"Baseline ratchet regression {sp_key}: {cur_sp} > base {old_sp}")
             cur_sec = baseline.get("secrets", {}).get("allowlisted_counts", {})
             old_sec = base_bl.get("secrets", {}).get("allowlisted_counts", {})
             if isinstance(cur_sec, dict) and isinstance(old_sec, dict):
@@ -647,14 +799,20 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
     if base_script is not None:
         old_checks = _extract_dict_keys_from_source(base_script, "CHECKS")
         if old_checks is not None:
-            dropped = sorted(old_checks - set(CHECKS.keys()))
-            for chk in dropped:
+            for chk in sorted(old_checks - set(CHECKS.keys())):
                 errors.append(f"Governance check '{chk}' present in {base_ref[:8]} was deleted")
         old_bans = _extract_dict_keys_from_source(base_script, "UI_BAN_PATTERNS")
         if old_bans is not None:
-            dropped_bans = sorted(old_bans - set(UI_BAN_PATTERNS.keys()))
-            for ban in dropped_bans:
+            for ban in sorted(old_bans - set(UI_BAN_PATTERNS.keys())):
                 errors.append(f"UI ban pattern '{ban}' present in {base_ref[:8]} was deleted")
+        old_prot = _extract_tuple_items_from_source(base_script, "GOVERNANCE_PROTECTED_PATHS")
+        if old_prot is not None:
+            for p in sorted(old_prot - set(GOVERNANCE_PROTECTED_PATHS)):
+                errors.append(f"Protected governance path '{p}' present in {base_ref[:8]} was dropped")
+        old_req = _extract_tuple_items_from_source(base_script, "REQUIRED_ENFORCEMENT_FILES")
+        if old_req is not None:
+            for p in sorted(old_req - set(REQUIRED_ENFORCEMENT_FILES)):
+                errors.append(f"Required enforcement file '{p}' present in {base_ref[:8]} was dropped")
 
     try:
         wf_diff = subprocess.run(
@@ -666,7 +824,7 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
         for line in wf_diff.splitlines():
             if line.startswith("+") and not line.startswith("+++"):
                 added = line[1:]
-                if re.search(r"\bcontinue-on-error\s*:\s*true\b|\|\|\s*true\b|\bif\s*:\s*false\b", added):
+                if WEAKEN_WORKFLOW_RE.search(added):
                     errors.append(f"Weakened CI workflow line added: '{added.strip()}'")
     except Exception as exc:
         errors.append(f"Failed workflow diff check: {exc}")
@@ -676,6 +834,7 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
             [
                 "git", "-C", repo_root, "diff", "-U0", f"{base_ref}..HEAD", "--",
                 "android/TMessagesProj/src/test/", "backend/test/",
+                ".github/scripts/test_*.py", ".agents/hooks/test_*.py",
             ],
             capture_output=True,
             text=True,
@@ -684,10 +843,28 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
         for line in test_diff.splitlines():
             if line.startswith("+") and not line.startswith("+++"):
                 added = line[1:]
-                if re.search(r"@Ignore\b|\.skip\s*\(", added):
+                if WEAKEN_TEST_RE.search(added):
                     errors.append(f"Test skip annotation/call added: '{added.strip()}'")
     except Exception as exc:
         errors.append(f"Failed test diff check: {exc}")
+
+    try:
+        sup_diff = subprocess.run(
+            [
+                "git", "-C", repo_root, "diff", "-U0", f"{base_ref}..HEAD", "--",
+                EVE_UI_REL, "backend/src/", ".github/scripts/ci_watch.py", ".agents/hooks/stop_ci_guard.py",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for line in sup_diff.splitlines():
+            if line.startswith("+") and not line.startswith("+++"):
+                added = line[1:]
+                if SUPPRESSION_RE.search(added):
+                    errors.append(f"Suppression marker added: '{added.strip()}'")
+    except Exception as exc:
+        errors.append(f"Failed suppression diff check: {exc}")
 
     return errors
 
@@ -704,6 +881,7 @@ CHECKS = {
     "trailers": check_trailers,
     "doc_paths": check_doc_paths,
     "gate_integrity": check_gate_integrity,
+    "ci_enforcement": check_ci_enforcement,
 }
 
 
@@ -728,7 +906,11 @@ def run_verification(repo_root, base_ref=None):
                 print(f"  - {err}")
             all_errors.extend(errs)
         else:
-            note = " (skipped: no --base)" if name in ("trailers", "gate_integrity") and (not base_ref or _is_zero_sha(base_ref)) else ""
+            note = (
+                " (skipped: no --base)"
+                if name in ("trailers", "gate_integrity") and (not base_ref or _is_zero_sha(base_ref))
+                else ""
+            )
             print(f"PASS [{name}]{note}")
 
     if all_errors:

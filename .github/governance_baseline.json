@@ -26,7 +26,8 @@
   },
   "todo_dead": 0,
   "storage": {
-    "shared_preferences_count": 50
+    "shared_preferences_count": 50,
+    "shared_preferences_json_cache_count": 12
   },
   "upstream_protect": {
     "messages_storage_sha256": "c0f8db9308d8952d5b7e017ae6a336553191a67a067dc46835f2d95b3630478b"
