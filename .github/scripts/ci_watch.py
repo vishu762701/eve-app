@@ -187,13 +187,18 @@ def missing_required_workflows(selected_runs, required_workflows):
     return [w for w in required_workflows if w not in present]
 
 
-def evaluate_run_and_jobs(run_detail, required_jobs):
+def evaluate_run_and_jobs(run_detail, required_jobs, expected_sha=None):
     """Return (is_success, errors, job_summary_list)."""
     errors = []
     status = str(run_detail.get("status") or "unknown")
     conclusion = str(run_detail.get("conclusion") or "unknown")
     wname = run_detail.get("workflowName") or "(unknown workflow)"
     rid = run_detail.get("databaseId")
+    detail_sha = str(run_detail.get("headSha") or "").strip().lower()
+    if expected_sha and detail_sha and detail_sha != expected_sha.lower():
+        errors.append(
+            f"Workflow '{wname}' run {rid} SHA mismatch: expected {expected_sha}, got {detail_sha}"
+        )
     if status != "completed":
         errors.append(f"Workflow '{wname}' run {rid} is not completed (status={status}, conclusion={conclusion})")
     elif conclusion != "success":
@@ -217,7 +222,10 @@ def evaluate_run_and_jobs(run_detail, required_jobs):
             "url": job.get("url") or "",
         })
         if jname:
-            job_map[jname] = (jstatus, jconc)
+            # Never let a later passing duplicate mask an earlier non-success entry.
+            prev = job_map.get(jname)
+            if prev is None or (prev == ("completed", "success") and (jstatus, jconc) != ("completed", "success")):
+                job_map[jname] = (jstatus, jconc)
 
     for req_job in required_jobs:
         if req_job not in job_map:
@@ -380,6 +388,12 @@ def watch_ci(
                     break
 
             run_id = run.get("databaseId")
+            if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+                all_ok = False
+                report["errors"].append(
+                    f"Required workflow '{wname}' ({ev}) returned invalid databaseId: {run_id!r}"
+                )
+                continue
             run_url = run.get("url") or ""
             status = str(run.get("status") or "unknown")
             watch_note = None
@@ -419,7 +433,9 @@ def watch_ci(
                 report["errors"].append(str(exc))
                 return 1, report
 
-            run_ok, run_errors, job_summaries = evaluate_run_and_jobs(detail, required_jobs)
+            run_ok, run_errors, job_summaries = evaluate_run_and_jobs(
+                detail, required_jobs, expected_sha=target_sha
+            )
             rec = {
                 "workflowName": detail.get("workflowName") or wname,
                 "event": detail.get("event") or ev,

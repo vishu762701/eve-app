@@ -3,7 +3,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./hooks/stop_ci_guard.py",
+        "command": "if [ -f ./hooks/stop_ci_guard.py ]; then exec python3 ./hooks/stop_ci_guard.py; else exec python3 .agents/hooks/stop_ci_guard.py; fi",
         "timeout": 15
       }
     ]

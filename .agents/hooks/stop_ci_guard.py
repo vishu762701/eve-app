@@ -23,7 +23,9 @@ REQUIRED_WORKFLOW_NAME = "Build Eve APK"
 ALLOWED_EVENTS = {"push", "pull_request"}
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 GIT_PUSH_RE = re.compile(
-    r"(?:^|[;&|]\s*|\n\s*)git(?:\s+-C\s+(?:\"[^\"]+\"|'[^']+'|\S+))?\s+push\b"
+    r"(?:^|[;&|]\s*|\n\s*|\"|')(?:env\s+\S+=\S+\s+|timeout\s+\S+\s+)?git"
+    r"(?:\s+(?:-C|-c|--git-dir|--work-tree)\s+(?:[^\s='\"=]+=(?:\"[^\"]*\"|'[^']*'|\S+)|\"[^\"]*\"|'[^']*'|\S+)|\s+--[a-z-]+(?:=(?:\"[^\"]*\"|'[^']*'|\S+))?)*"
+    r"\s+push\b"
 )
 DRY_RUN_RE = re.compile(r"(?:^|\s)(?:--dry-run|-n)(?:\s|$)")
 
@@ -146,6 +148,13 @@ def get_head_sha(repo_root, runner=subprocess.run):
     return sha.lower(), None
 
 
+def _safe_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def check_ci_for_sha(repo_root, sha, which_fn=shutil.which, runner=subprocess.run):
     """Return (is_green, message) for required CI runs matching exact SHA."""
     if not which_fn("gh"):
@@ -194,8 +203,10 @@ def check_ci_for_sha(repo_root, sha, which_fn=shutil.which, runner=subprocess.ru
             continue
         if event not in ALLOWED_EVENTS:
             continue
-        if wname and wname != REQUIRED_WORKFLOW_NAME:
+        if wname != REQUIRED_WORKFLOW_NAME:
             continue
+        if _safe_int(run.get("databaseId")) is None:
+            return False, f"malformed databaseId in `gh run list` output for {sha[:8]}"
         matching.append(run)
 
     if not matching:
@@ -205,9 +216,10 @@ def check_ci_for_sha(repo_root, sha, which_fn=shutil.which, runner=subprocess.ru
     latest_by_event = {}
     for run in matching:
         ev = str(run.get("event") or "")
-        rid = int(run.get("databaseId") or 0)
+        rid = _safe_int(run.get("databaseId")) or 0
         prev = latest_by_event.get(ev)
-        if prev is None or rid > int(prev.get("databaseId") or 0):
+        prev_id = _safe_int(prev.get("databaseId")) or 0 if prev is not None else -1
+        if prev is None or rid > prev_id:
             latest_by_event[ev] = run
 
     not_green = []

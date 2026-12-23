@@ -443,13 +443,9 @@ def check_storage(repo_root, baseline=None, **_kwargs):
                 hits.append(f"{rel}({len(found)})")
 
     st = baseline.get("storage", {}) if isinstance(baseline, dict) else {}
-    json_limit = 0
-    if isinstance(st, dict):
-        if "shared_preferences_json_cache_count" in st:
-            json_limit = st["shared_preferences_json_cache_count"]
-        else:
-            # Fallback only when running against older baseline schemas.
-            json_limit = st.get("shared_preferences_count", 0)
+    if not isinstance(st, dict) or "shared_preferences_json_cache_count" not in st:
+        return ["Missing baseline storage.shared_preferences_json_cache_count"]
+    json_limit = st["shared_preferences_json_cache_count"]
     if not isinstance(json_limit, int) or isinstance(json_limit, bool):
         return ["Invalid baseline storage.shared_preferences_json_cache_count value"]
 
@@ -491,7 +487,13 @@ def check_ci_enforcement(repo_root, **_kwargs):
                             and h.get("type", "command") == "command"
                             and "stop_ci_guard.py" in str(h.get("command") or "")
                         ):
-                            has_active_stop = True
+                            timeout = h.get("timeout", 30)
+                            if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 30:
+                                has_active_stop = True
+                            else:
+                                errors.append(
+                                    f"'.agents/hooks.json' Stop hook timeout must be integer 1..30s (got {timeout!r})"
+                                )
             if not has_active_stop:
                 errors.append(
                     "'.agents/hooks.json' must define an enabled Stop hook invoking stop_ci_guard.py"
@@ -603,7 +605,7 @@ def check_trailers(repo_root, base_ref=None, **_kwargs):
     errors = []
     try:
         log_res = subprocess.run(
-            ["git", "-C", repo_root, "log", "--format=%H%n%B%n==END_COMMIT==", f"{base_ref}..HEAD"],
+            ["git", "-C", repo_root, "log", "--no-merges", "--format=%H%n%B%n==END_COMMIT==", f"{base_ref}..HEAD"],
             capture_output=True,
             text=True,
             check=True,
@@ -768,14 +770,17 @@ def check_gate_integrity(repo_root, baseline=None, base_ref=None, **_kwargs):
             old_todo = base_bl.get("todo_dead", 0)
             if isinstance(cur_todo, int) and isinstance(old_todo, int) and cur_todo > old_todo:
                 errors.append(f"Baseline ratchet regression todo_dead: {cur_todo} > base {old_todo}")
-            for sp_key in ("shared_preferences_count", "shared_preferences_json_cache_count"):
-                cur_st = baseline.get("storage", {})
-                old_st = base_bl.get("storage", {})
-                if sp_key in cur_st and sp_key in old_st:
-                    cur_sp = cur_st.get(sp_key, 0)
-                    old_sp = old_st.get(sp_key, 0)
-                    if isinstance(cur_sp, int) and isinstance(old_sp, int) and cur_sp > old_sp:
-                        errors.append(f"Baseline ratchet regression {sp_key}: {cur_sp} > base {old_sp}")
+            cur_st = baseline.get("storage", {})
+            old_st = base_bl.get("storage", {})
+            if isinstance(cur_st, dict) and isinstance(old_st, dict):
+                for sp_key in ("shared_preferences_count", "shared_preferences_json_cache_count"):
+                    if sp_key in old_st and sp_key not in cur_st:
+                        errors.append(f"Baseline storage key '{sp_key}' present in {base_ref[:8]} was deleted")
+                    elif sp_key in cur_st and sp_key in old_st:
+                        cur_sp = cur_st.get(sp_key, 0)
+                        old_sp = old_st.get(sp_key, 0)
+                        if isinstance(cur_sp, int) and isinstance(old_sp, int) and cur_sp > old_sp:
+                            errors.append(f"Baseline ratchet regression {sp_key}: {cur_sp} > base {old_sp}")
             cur_sec = baseline.get("secrets", {}).get("allowlisted_counts", {})
             old_sec = base_bl.get("secrets", {}).get("allowlisted_counts", {})
             if isinstance(cur_sec, dict) and isinstance(old_sec, dict):

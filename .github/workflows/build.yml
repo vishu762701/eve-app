@@ -62,6 +62,7 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           python3 eve-repo/.github/scripts/test_verify_agent_governance.py
@@ -71,8 +72,25 @@ jobs:
             BASE_ARG="--base $CANDIDATE"
             if git -C eve-repo cat-file -e "$CANDIDATE:.github/scripts/verify_agent_governance.py" 2>/dev/null; then
               git -C eve-repo show "$CANDIDATE:.github/scripts/verify_agent_governance.py" > /tmp/base_verify_agent_governance.py
-              python3 -c "import importlib.util, sys; spec = importlib.util.spec_from_file_location('base_gov', '/tmp/base_verify_agent_governance.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); base_ref = sys.argv[1]; errs = mod.check_trailers('eve-repo', base_ref=base_ref) + (mod.check_gate_integrity('eve-repo', base_ref=base_ref) if hasattr(mod, 'check_gate_integrity') else []); sys.exit('\n'.join('BASE GATE ERROR: ' + e for e in errs) if errs else 0)" "$CANDIDATE"
+              BASE_CHECK_DIR="eve-repo"
+              # On pull_request events actions/checkout checks out GitHub's synthetic merge commit,
+              # whose auto-generated message lacks commit trailers. Check base rules against the
+              # actual PR head commits while the candidate verifier still checks the merged tree.
+              if [ -n "${PR_HEAD_SHA:-}" ] && git -C eve-repo cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null; then
+                git -C eve-repo worktree add --detach /tmp/pr_head_check "$PR_HEAD_SHA" >/dev/null
+                BASE_CHECK_DIR="/tmp/pr_head_check"
+              fi
+              set +e
+              python3 -c "import importlib.util, sys; spec = importlib.util.spec_from_file_location('base_gov', '/tmp/base_verify_agent_governance.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); repo_dir, base_ref = sys.argv[1], sys.argv[2]; errs = mod.check_trailers(repo_dir, base_ref=base_ref) + (mod.check_gate_integrity(repo_dir, base_ref=base_ref) if hasattr(mod, 'check_gate_integrity') else []); sys.exit('\n'.join('BASE GATE ERROR: ' + e for e in errs) if errs else 0)" "$BASE_CHECK_DIR" "$CANDIDATE"
+              BASE_STATUS=$?
+              set -e
+              if [ "$BASE_CHECK_DIR" = "/tmp/pr_head_check" ]; then
+                git -C eve-repo worktree remove --force /tmp/pr_head_check >/dev/null
+              fi
               rm -f /tmp/base_verify_agent_governance.py
+              if [ "$BASE_STATUS" -ne 0 ]; then
+                exit "$BASE_STATUS"
+              fi
             fi
           fi
           python3 eve-repo/.github/scripts/verify_agent_governance.py --repo-root eve-repo $BASE_ARG
@@ -236,9 +254,13 @@ jobs:
       - name: Summarize Android CI failures (diagnostic only)
         if: ${{ failure() }}
         run: |
+          GRADLE_LOG="ci-android-unit.log"
+          if [ -s ci-android-build.log ]; then
+            GRADLE_LOG="ci-android-build.log"
+          fi
           python3 .github/scripts/ci_failure_report.py \
             --unit android/TMessagesProj/build/test-results/testDebugUnitTest \
-            --gradle-log ci-android-unit.log \
+            --gradle-log "$GRADLE_LOG" \
             --source-root android/TMessagesProj/src
 
       - name: Upload build failure logs

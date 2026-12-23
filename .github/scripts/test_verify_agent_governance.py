@@ -341,6 +341,21 @@ class VerifyAgentGovernanceTest(unittest.TestCase):
         self.assertTrue(any("extra_base_check" in e for e in errs))
         self.assertTrue(any("dropped_protected/" in e for e in errs))
 
+    def test_gate_integrity_blocks_deleted_storage_ratchet_key(self):
+        base = _init_git(self.tmp)
+        tampered_bl = json.loads(json.dumps(self.baseline))
+        del tampered_bl["storage"]["shared_preferences_json_cache_count"]
+        _write(os.path.join(self.tmp, vag.BASELINE_REL), json.dumps(tampered_bl, indent=2))
+        subprocess.run(["git", "-C", self.tmp, "add", vag.BASELINE_REL], check=True)
+        subprocess.run(
+            ["git", "-C", self.tmp, "commit", "-q", "-m", "drop key", "-m", "Gate-Change: T7"],
+            check=True,
+        )
+        storage_errs = vag.check_storage(self.tmp, tampered_bl)
+        self.assertTrue(any("Missing baseline storage.shared_preferences_json_cache_count" in e for e in storage_errs))
+        gate_errs = vag.check_gate_integrity(self.tmp, tampered_bl, base_ref=base)
+        self.assertTrue(any("shared_preferences_json_cache_count" in e and "deleted" in e for e in gate_errs))
+
     def test_gate_integrity_blocks_test_skip_in_workflow_or_script_tests(self):
         base = _init_git(self.tmp)
         _write(

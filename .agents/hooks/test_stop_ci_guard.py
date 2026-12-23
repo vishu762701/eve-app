@@ -236,6 +236,85 @@ class StopCiGuardTest(unittest.TestCase):
         )
         self.assertEqual(res["decision"], "continue")
 
+    def test_push_with_git_c_flag_detected(self):
+        self._write_transcript([
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "git -c credential.helper='!gh auth git-credential' push -u origin gov/branch"}}}
+        ])
+
+        def fake_runner(cmd, **_kwargs):
+            if cmd[0] == "git":
+                return _cp(0, SHA_A + "\n")
+            return _cp(0, "[]")
+
+        res = guard.evaluate_stop_hook(
+            self._base_payload(), env={}, which_fn=lambda _: "/usr/bin/gh", runner=fake_runner
+        )
+        self.assertEqual(res["decision"], "continue")
+
+    def test_failure_cancelled_skipped_runs_return_continue(self):
+        self._write_transcript([
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin gov/branch"}}}
+        ])
+        for conc in ("failure", "cancelled", "skipped"):
+            def fake_runner(cmd, _c=conc, **_kwargs):
+                if cmd[0] == "git":
+                    return _cp(0, SHA_A + "\n")
+                return _cp(0, json.dumps([{
+                    "databaseId": 500,
+                    "workflowName": "Build Eve APK",
+                    "event": "pull_request",
+                    "headSha": SHA_A,
+                    "status": "completed",
+                    "conclusion": _c,
+                    "url": "https://github.com/example/runs/500",
+                }]))
+
+            res = guard.evaluate_stop_hook(
+                self._base_payload(), env={}, which_fn=lambda _: "/usr/bin/gh", runner=fake_runner
+            )
+            self.assertEqual(res["decision"], "continue", msg=f"expected continue for {conc}")
+            self.assertIn(conc, res["reason"])
+
+    def test_missing_workflow_name_and_malformed_run_id_return_continue(self):
+        self._write_transcript([
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin gov/branch"}}}
+        ])
+
+        def missing_name_runner(cmd, **_kwargs):
+            if cmd[0] == "git":
+                return _cp(0, SHA_A + "\n")
+            return _cp(0, json.dumps([{
+                "databaseId": 501,
+                "workflowName": "",
+                "event": "push",
+                "headSha": SHA_A,
+                "status": "completed",
+                "conclusion": "success",
+            }]))
+
+        res = guard.evaluate_stop_hook(
+            self._base_payload(), env={}, which_fn=lambda _: "/usr/bin/gh", runner=missing_name_runner
+        )
+        self.assertEqual(res["decision"], "continue")
+
+        def bad_id_runner(cmd, **_kwargs):
+            if cmd[0] == "git":
+                return _cp(0, SHA_A + "\n")
+            return _cp(0, json.dumps([{
+                "databaseId": "not-an-int",
+                "workflowName": "Build Eve APK",
+                "event": "push",
+                "headSha": SHA_A,
+                "status": "completed",
+                "conclusion": "success",
+            }]))
+
+        res2 = guard.evaluate_stop_hook(
+            self._base_payload(), env={}, which_fn=lambda _: "/usr/bin/gh", runner=bad_id_runner
+        )
+        self.assertEqual(res2["decision"], "continue")
+        self.assertIn("databaseId", res2["reason"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
