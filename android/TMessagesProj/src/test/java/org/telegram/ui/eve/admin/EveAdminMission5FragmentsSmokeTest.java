@@ -266,8 +266,10 @@ public class EveAdminMission5FragmentsSmokeTest {
             assertEquals("EveAdminRoleEditFragment background must be fully opaque", 255,
                     android.graphics.Color.alpha(bgColor));
             if (root instanceof android.view.ViewGroup) {
-                assertTrue("EveAdminRoleEditFragment rootView must clip children",
+                assertFalse("EveAdminRoleEditFragment rootView must not clip overscan children",
                         ((android.view.ViewGroup) root).getClipChildren());
+                assertFalse("EveAdminRoleEditFragment rootView must not clip to padding",
+                        ((android.view.ViewGroup) root).getClipToPadding());
             }
             assertTrue(fragment.canBeginSlide());
             fragment.prepareFragmentToSlide(true, true);
