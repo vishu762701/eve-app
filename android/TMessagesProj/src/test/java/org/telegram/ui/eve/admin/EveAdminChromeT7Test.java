@@ -905,7 +905,9 @@ public class EveAdminChromeT7Test {
         EveAdminExamDetailFragment detailHubFrag = new EveAdminExamDetailFragment(
                 subExam, java.util.Collections.emptyList(), null, ownerProfile);
         try {
-            detailHubFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(detailHubFrag, detailHubFrag.createSimpleActionBar(context));
             assertTrue(detailHubFrag.isHubMode());
             assertNotNull(detailHubFrag.createView(context));
             assertEquals("English", detailHubFrag.getSimpleActionBar().getTitle());
@@ -971,7 +973,9 @@ public class EveAdminChromeT7Test {
         EveAdminExamDetailFragment leafFrag = new EveAdminExamDetailFragment(
                 subExam, java.util.Collections.emptyList(), null, ownerProfile, EveAdminExamDetailFragment.TAB_TESTS);
         try {
-            leafFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(leafFrag, leafFrag.createSimpleActionBar(context));
             assertFalse(leafFrag.isHubMode());
             assertNotNull(leafFrag.createView(context));
             assertEquals("Tests", leafFrag.getSimpleActionBar().getTitle());
@@ -1572,38 +1576,23 @@ public class EveAdminChromeT7Test {
         EveAdminExamDetailFragment detailFrag = new EveAdminExamDetailFragment(
                 leafExam, java.util.Collections.emptyList(), null);
         try {
-            detailFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(detailFrag, detailFrag.createSimpleActionBar(context));
             assertNotNull(detailFrag.createView(context));
-            java.lang.reflect.Field stackContF = EveAdminExamDetailFragment.class.getDeclaredField("tabsStackContainer");
-            stackContF.setAccessible(true);
-            android.widget.LinearLayout stackCont = (android.widget.LinearLayout) stackContF.get(detailFrag);
-            java.lang.reflect.Field tabsContF = EveAdminExamDetailFragment.class.getDeclaredField("tabsContainer");
-            tabsContF.setAccessible(true);
-            View tabsCont = (View) tabsContF.get(detailFrag);
-            java.lang.reflect.Field pagerF = EveAdminExamDetailFragment.class.getDeclaredField("viewPager");
-            pagerF.setAccessible(true);
-            View pager = (View) pagerF.get(detailFrag);
             java.lang.reflect.Field chromeF = EveAdminExamDetailFragment.class.getDeclaredField("chrome");
             chromeF.setAccessible(true);
             EveAdminUiChrome.Chrome detailChrome = (EveAdminUiChrome.Chrome) chromeF.get(detailFrag);
-            int expectedBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(detailFrag.getSimpleActionBar(), 0);
-            android.widget.FrameLayout.LayoutParams stackLp = (android.widget.FrameLayout.LayoutParams) stackCont.getLayoutParams();
-            android.widget.LinearLayout.LayoutParams tabsLp = (android.widget.LinearLayout.LayoutParams) tabsCont.getLayoutParams();
-            android.widget.LinearLayout.LayoutParams pagerLp = (android.widget.LinearLayout.LayoutParams) pager.getLayoutParams();
-            assertEquals(android.widget.LinearLayout.VERTICAL, stackCont.getOrientation());
-            assertSame(stackCont, tabsCont.getParent());
-            assertSame(stackCont, pager.getParent());
-            assertEquals(expectedBottom, stackLp.topMargin);
-            assertEquals(tabsBarHeightPx, tabsLp.height);
-            assertEquals(0, pagerLp.height);
-            assertEquals(1f, pagerLp.weight, 0.001f);
-            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable
-                    && ((android.graphics.drawable.ColorDrawable) tabsCont.getBackground()).getColor()
-                            == android.graphics.Color.TRANSPARENT);
+            assertTrue(detailFrag.isHubMode());
+            assertSame("Leaf hub getListViewForSimpleGlass must return listView",
+                    detailChrome.listView, detailFrag.getListViewForSimpleGlass());
+            assertFalse("Leaf hub list must disable clipToPadding", detailChrome.listView.getClipToPadding());
+            for (int i = 0; i < detailChrome.rootView.getChildCount(); i++) {
+                assertFalse("Leaf hub must not host ViewPagerFixed",
+                        detailChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+            }
             assertFalse("actionBarFadeView must use soft top fade instead of solid ColorDrawable",
                     detailChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
-            EveAdminUiChrome.setTopMarginSafe(stackCont, expectedBottom + tabsBarHeightPx);
-            assertEquals(expectedBottom + tabsBarHeightPx, stackLp.topMargin);
         } finally {
             detailFrag.onFragmentDestroy();
         }

@@ -787,8 +787,8 @@ public class EveLeaderboardFragment extends BaseFragment {
             int navBarHeightPx) {
         int safeNav = Math.max(0, navBarHeightPx);
         if (stickyVisibility == View.VISIBLE) {
-            int effectiveSticky = stickyHeightPx > 0 ? stickyHeightPx : dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
-            return effectiveSticky + safeNav + dp(12);
+            int effectiveSticky = stickyHeightPx > 0 ? stickyHeightPx : dp(84);
+            return effectiveSticky + safeNav + dp(20);
         }
         return safeNav + dp(20);
     }
@@ -805,8 +805,8 @@ public class EveLeaderboardFragment extends BaseFragment {
         int vis = stickyYourRankBar != null ? stickyYourRankBar.getVisibility() : View.GONE;
         int pillH = stickyYourRankBar != null ? stickyYourRankBar.getHeight() : 0;
         if (chrome != null) {
-            int effectivePillH = pillH > 0 ? pillH : dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
-            chrome.setExtraBottomPadPx(vis == View.VISIBLE ? effectivePillH + dp(12) : dp(20));
+            int effectivePillH = pillH > 0 ? pillH : dp(84);
+            chrome.setExtraBottomPadPx(vis == View.VISIBLE ? effectivePillH + dp(20) : dp(20));
         } else {
             int bottomPad = computeLeaderboardBottomPaddingPx(vis, pillH, safeNav);
             if (listView.getPaddingBottom() != bottomPad) {
