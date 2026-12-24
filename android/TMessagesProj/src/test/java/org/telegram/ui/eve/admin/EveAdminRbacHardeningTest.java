@@ -357,6 +357,10 @@ public class EveAdminRbacHardeningTest {
             assertTrue("Owner must see direct Open in Telegram link (109) when configured", ownerItems.stream().anyMatch(u -> u.id == 109));
             assertEquals("https://t.me/eve_official", EveAdminBroadcastsFragment.buildTelegramChannelUrl("@eve_official"));
             assertEquals("https://t.me/eve_official", EveAdminBroadcastsFragment.buildTelegramChannelUrl("https://t.me/eve_official"));
+            assertEquals("https://t.me/+AbCdEf123456", EveAdminBroadcastsFragment.buildTelegramChannelUrl("https://t.me/+AbCdEf123456"));
+            assertTrue(EveAdminBroadcastsFragment.isValidTelegramChannelInputOrEmpty("https://t.me/+AbCdEf123456"));
+            assertTrue(EveAdminBroadcastsFragment.isValidTelegramChannelInputOrEmpty("@eve_official"));
+            assertFalse(EveAdminBroadcastsFragment.isValidTelegramChannelInputOrEmpty("@ab"));
             assertEquals("", EveAdminBroadcastsFragment.buildTelegramChannelUrl(""));
             ownerBcFrag.onFragmentDestroy();
         });

@@ -872,7 +872,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.outline_revert_24,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Queue Sync",
                     errorText,
                     "Retry"));
@@ -883,21 +883,21 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_PENDING,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.outline_message_time_24,
+                R.drawable.eve_ic_fluent_clock,
                 "Pending",
                 null,
                 showCounts ? String.valueOf(pendingTests.size()) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_APPROVED,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.filled_bot_approve_24,
+                R.drawable.eve_ic_fluent_check_circle,
                 "Approved",
                 null,
                 showCounts ? String.valueOf(approvedTests.size()) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_REJECTED,
                 IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                R.drawable.filled_bot_decline_24,
+                R.drawable.eve_ic_fluent_dismiss_circle,
                 "Rejected",
                 null,
                 showCounts ? String.valueOf(rejectedTests.size()) : null));
@@ -910,7 +910,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.outline_revert_24,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Queue Sync",
                     errorText,
                     "Retry"));
@@ -962,7 +962,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.outline_revert_24,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Queue Sync",
                     errorText,
                     "Retry"));
@@ -982,7 +982,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_APPROVE_ALL_CLEAN,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.filled_bot_approve_24,
+                        R.drawable.eve_ic_fluent_check_circle,
                         "Approve All Clean (" + cleanPending + ")",
                         "Re-verifies zero errors before publishing",
                         "Approve"));

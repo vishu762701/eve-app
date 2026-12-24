@@ -417,7 +417,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.outline_revert_24,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Banners",
                     errorText,
                     "Retry"));
@@ -435,21 +435,21 @@ public class EveAdminBannersFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_HOME,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.menu_sidebar_top,
+                R.drawable.eve_ic_fluent_home,
                 "Home",
                 null,
                 showCounts ? String.valueOf(filterForCategory(TAB_HOME).size()) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_POPUPS,
                 IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
-                R.drawable.menu_stream_pip,
+                R.drawable.eve_ic_fluent_popup,
                 "Popups",
                 null,
                 showCounts ? String.valueOf(filterForCategory(TAB_POPUPS).size()) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_EXAMS,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.dialog_media_checklist_20,
+                R.drawable.eve_ic_fluent_full_mocks,
                 "Exams",
                 null,
                 showCounts ? String.valueOf(filterForCategory(TAB_EXAMS).size()) : null));
@@ -479,7 +479,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.outline_revert_24,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Banners",
                     errorText,
                     "Retry"));

@@ -99,8 +99,59 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
     }
 
     @NonNull
-    public static String buildTelegramChannelUrl(@Nullable String rawUsername) {
-        String clean = EveAdminConfigSubScreens.normalizeTelegramUsername(rawUsername);
+    public static String normalizeTelegramChannelInput(@Nullable String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim();
+        if (cleaned.isEmpty()) return "";
+        String lower = cleaned.toLowerCase(Locale.US);
+        // Preserve private invite links (https://t.me/+<hash> or https://t.me/joinchat/<hash>)
+        if (lower.startsWith("https://www.t.me/+") || lower.startsWith("http://www.t.me/+")
+                || lower.startsWith("https://t.me/+") || lower.startsWith("http://t.me/+")
+                || lower.startsWith("t.me/+")) {
+            int plusIdx = cleaned.indexOf('+');
+            String hash = cleaned.substring(plusIdx + 1).trim();
+            int qIdx = hash.indexOf('?');
+            if (qIdx >= 0) hash = hash.substring(0, qIdx);
+            while (hash.endsWith("/")) hash = hash.substring(0, hash.length() - 1).trim();
+            return hash.isEmpty() ? "" : ("https://t.me/+" + hash);
+        }
+        if (lower.startsWith("https://www.t.me/joinchat/") || lower.startsWith("http://www.t.me/joinchat/")
+                || lower.startsWith("https://t.me/joinchat/") || lower.startsWith("http://t.me/joinchat/")
+                || lower.startsWith("t.me/joinchat/")) {
+            int idx = lower.indexOf("joinchat/") + "joinchat/".length();
+            String hash = cleaned.substring(idx).trim();
+            int qIdx = hash.indexOf('?');
+            if (qIdx >= 0) hash = hash.substring(0, qIdx);
+            while (hash.endsWith("/")) hash = hash.substring(0, hash.length() - 1).trim();
+            return hash.isEmpty() ? "" : ("https://t.me/joinchat/" + hash);
+        }
+        if (cleaned.startsWith("+") && cleaned.length() > 1) {
+            return "https://t.me/" + cleaned;
+        }
+        String user = EveAdminConfigSubScreens.normalizeTelegramUsername(cleaned);
+        return user.isEmpty() ? "" : ("@" + user);
+    }
+
+    public static boolean isValidTelegramChannelInputOrEmpty(@Nullable String normalized) {
+        if (normalized == null || normalized.isEmpty()) return true;
+        if (normalized.startsWith("https://t.me/+")) {
+            return normalized.substring("https://t.me/+".length()).matches("[A-Za-z0-9_-]{6,64}");
+        }
+        if (normalized.startsWith("https://t.me/joinchat/")) {
+            return normalized.substring("https://t.me/joinchat/".length()).matches("[A-Za-z0-9_-]{6,64}");
+        }
+        if (normalized.startsWith("@")) {
+            return EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty(normalized.substring(1));
+        }
+        return EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty(normalized);
+    }
+
+    @NonNull
+    public static String buildTelegramChannelUrl(@Nullable String rawValue) {
+        String normalized = normalizeTelegramChannelInput(rawValue);
+        if (normalized.isEmpty()) return "";
+        if (normalized.startsWith("https://t.me/")) return normalized;
+        String clean = normalized.startsWith("@") ? normalized.substring(1) : normalized;
         return clean.isEmpty() ? "" : ("https://t.me/" + clean);
     }
 
@@ -276,11 +327,11 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         if (forbidden) {
             return "Permission required";
         }
-        String cleanUser = appConfig != null
-                ? EveAdminConfigSubScreens.normalizeTelegramUsername(appConfig.officialTelegramChannelUsername)
+        String normalized = appConfig != null
+                ? normalizeTelegramChannelInput(appConfig.officialTelegramChannelUsername)
                 : "";
-        if (!cleanUser.isEmpty()) {
-            return "@" + cleanUser;
+        if (!normalized.isEmpty()) {
+            return normalized.startsWith("https://t.me/") ? "Private Channel Linked" : normalized;
         }
         return "Official Telegram Channel";
     }
@@ -418,30 +469,30 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         EveAdminUiChrome.AvatarRowCell.BADGE_BLUE)));
         items.add(UItem.asShadow(null));
 
-        // Card 2: Direct Telegram Channel Link
-        String cleanUser = appConfig != null
-                ? EveAdminConfigSubScreens.normalizeTelegramUsername(appConfig.officialTelegramChannelUsername)
+        // Card 2: Linked Telegram Channel
+        String normalizedLink = appConfig != null
+                ? normalizeTelegramChannelInput(appConfig.officialTelegramChannelUsername)
                 : "";
-        String channelUrl = buildTelegramChannelUrl(cleanUser);
+        String channelUrl = buildTelegramChannelUrl(normalizedLink);
 
-        items.add(UItem.asHeader("Telegram Channel"));
+        items.add(UItem.asHeader("Linked Telegram Channel"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_TELEGRAM_CHANNEL_USERNAME,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.settings_channel,
-                "Channel Username",
-                cleanUser.isEmpty() ? "Not linked yet \u2022 Tap to link @username" : ("@" + cleanUser),
+                "Telegram Channel Link",
+                normalizedLink.isEmpty() ? "Not linked yet \u2022 Tap to paste @username or t.me/ link" : normalizedLink,
                 "Edit"));
         if (!channelUrl.isEmpty()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_OPEN_TELEGRAM_CHANNEL,
                     IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                     R.drawable.filled_share,
-                    "Open in Telegram",
+                    "Open Channel",
                     channelUrl,
                     null));
         }
-        items.add(UItem.asShadow("Students open this official Telegram channel directly for announcements, updates, and discussions."));
+        items.add(UItem.asShadow("Supports @username, https://t.me/<username>, and private https://t.me/+<hash> invite links. Students open this channel directly."));
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -470,11 +521,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
             return;
         }
         try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(intent);
-        } catch (ActivityNotFoundException e) {
-            BulletinFactory.of(this).createErrorBulletin("No app available to open " + url).show();
+            org.telegram.messenger.browser.Browser.openUrl(activity, url);
         } catch (Throwable t) {
             FileLog.e("EveAdminBroadcastsFragment: openTelegramChannel failed", t);
             BulletinFactory.of(this).createErrorBulletin("Unable to open Telegram channel.").show();
@@ -493,8 +540,8 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         int btnBgPressed = Theme.getColor(Theme.key_featuredStickers_addButtonPressed, rp);
         int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
 
-        String currentClean = appConfig != null
-                ? EveAdminConfigSubScreens.normalizeTelegramUsername(appConfig.officialTelegramChannelUsername)
+        String currentNormalized = appConfig != null
+                ? normalizeTelegramChannelInput(appConfig.officialTelegramChannelUsername)
                 : "";
 
         LinearLayout outer = new LinearLayout(activity);
@@ -506,7 +553,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         outer.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 10, 0, 8));
 
         TextView titleTv = new TextView(activity);
-        titleTv.setText("Telegram Channel Username");
+        titleTv.setText("Linked Telegram Channel");
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f);
         titleTv.setTypeface(AndroidUtilities.bold());
         titleTv.setTextColor(textBlack);
@@ -514,7 +561,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         outer.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         TextView descTv = new TextView(activity);
-        descTv.setText("Enter your official Telegram channel @username or t.me/ link. Leave empty to unlink.");
+        descTv.setText("Paste @username, https://t.me/<username>, or a private invite link (https://t.me/+<hash>). Leave empty to unlink.");
         descTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         descTv.setTextColor(textGray);
         descTv.setPadding(dp(20), 0, dp(20), dp(12));
@@ -524,14 +571,14 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f);
         input.setTextColor(textBlack);
         input.setHintTextColor(textGray);
-        input.setHint("@yourchannel or https://t.me/yourchannel");
+        input.setHint("@channel or https://t.me/+inviteHash");
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setBackgroundDrawable(Theme.createEditTextDrawable(activity, false));
         input.setCursorColor(blue);
         input.setCursorSize(dp(20));
         input.setCursorWidth(1.5f);
-        input.setText(currentClean.isEmpty() ? "" : ("@" + currentClean));
+        input.setText(currentNormalized);
         input.setSelection(input.getText() != null ? input.getText().length() : 0);
         outer.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 0, 20, 14));
 
@@ -562,28 +609,28 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         });
         saveBtn.setOnClickListener(v -> {
             String raw = input.getText() != null ? input.getText().toString() : "";
-            String clean = EveAdminConfigSubScreens.normalizeTelegramUsername(raw);
-            if (!EveAdminConfigSubScreens.isValidTelegramUsernameOrEmpty(clean)) {
+            String normalized = normalizeTelegramChannelInput(raw);
+            if (!isValidTelegramChannelInputOrEmpty(normalized)) {
                 BulletinFactory bf = sheet.topBulletinContainer != null
                         ? BulletinFactory.of(sheet.topBulletinContainer, rp)
                         : BulletinFactory.of(EveAdminBroadcastsFragment.this);
-                bf.createErrorBulletin("Use 5–32 chars (letters, digits, underscore) starting with a letter.").show();
+                bf.createErrorBulletin("Enter a valid @username, t.me/<username>, or t.me/+<hash> invite link.").show();
                 return;
             }
             AndroidUtilities.hideKeyboard(input);
             sheet.dismiss();
-            saveTelegramChannelUsername(clean);
+            saveTelegramChannelUsername(normalized);
         });
 
         sheet.setOnDismissListener(d -> AndroidUtilities.hideKeyboard(input));
         showDialog(sheet);
     }
 
-    private void saveTelegramChannelUsername(@NonNull String cleanUsername) {
+    private void saveTelegramChannelUsername(@NonNull String normalizedValue) {
         if (destroyed) return;
         JSONObject patch = new JSONObject();
         try {
-            patch.put("officialTelegramChannelUsername", cleanUsername.isEmpty() ? "" : ("@" + cleanUsername));
+            patch.put("officialTelegramChannelUsername", normalizedValue);
         } catch (Exception ignored) {
         }
         EveAdminRepository.ResultCallback<EveAdminModels.AppConfigModel> cb =
@@ -599,7 +646,7 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
                         BulletinFactory.of(EveAdminBroadcastsFragment.this)
                                 .createSimpleBulletin(
                                         R.raw.contact_check,
-                                        cleanUsername.isEmpty() ? "Telegram channel unlinked" : ("Linked @" + cleanUsername))
+                                        normalizedValue.isEmpty() ? "Telegram channel unlinked" : ("Linked " + normalizedValue))
                                 .show();
                     }
 

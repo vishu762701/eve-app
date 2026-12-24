@@ -536,13 +536,29 @@ public final class EveTelegramSessionManager {
         }
         final int account = UserConfig.selectedAccount;
         EveBackendClient.AppConfigResult cfg = EveExamRepository.getInstance().getCachedAppConfig();
-        EveVirtualPeerRegistry.registerVirtualAnnouncementsChannel(
-                account,
-                cfg != null ? cfg.announcementChannelName : null,
-                null,
-                0);
-        Bundle args = EveVirtualPeerRegistry.buildAnnouncementsVirtualChatArgs(cfg);
-        org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(host, new ChatActivity(args));
+        String rawChannel = cfg != null ? cfg.officialTelegramChannelUsername : "";
+        String normalized = org.telegram.ui.eve.admin.EveAdminBroadcastsFragment.normalizeTelegramChannelInput(rawChannel);
+        String url = org.telegram.ui.eve.admin.EveAdminBroadcastsFragment.buildTelegramChannelUrl(normalized);
+        if (!url.isEmpty()) {
+            try {
+                if (normalized.startsWith("@") && isRealMtprotoSession(account)) {
+                    MessagesController.getInstance(account).openByUserName(normalized.substring(1), host, 1);
+                } else {
+                    org.telegram.messenger.browser.Browser.openUrl(host.getParentActivity(), url);
+                }
+                return;
+            } catch (Throwable t) {
+                FileLog.e("EveTelegramSessionManager: openAnnouncementsDestination failed", t);
+            }
+        }
+        try {
+            org.telegram.ui.Components.BulletinFactory.of(host)
+                    .createSimpleBulletin(
+                            org.telegram.messenger.R.raw.info,
+                            "No official Telegram channel linked yet.")
+                    .show();
+        } catch (Throwable ignored) {
+        }
     }
 
     public boolean openTelegramLinkExternal(@Nullable BaseFragment host, @Nullable String rawUsername) {

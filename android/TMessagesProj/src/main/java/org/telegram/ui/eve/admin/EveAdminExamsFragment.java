@@ -799,7 +799,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Exams",
                     errorText,
                     "Retry"));
@@ -839,21 +839,21 @@ public class EveAdminExamsFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_LIVE,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_select,
+                R.drawable.eve_ic_fluent_check_circle,
                 "Live",
                 liveSubtitle,
                 showCounts ? String.valueOf(liveCount) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_HIDDEN,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_archive_hide,
+                R.drawable.eve_ic_fluent_eye_off,
                 "Hidden",
                 showCounts ? buildHiddenCategorySubtitle(draftCount, pausedCount) : "Draft and paused exams",
                 showCounts ? String.valueOf(hiddenCount) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_ARCHIVED,
                 IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
-                R.drawable.msg_archive,
+                R.drawable.eve_ic_fluent_archive,
                 "Archived",
                 "Archived exams hidden from students",
                 showCounts ? String.valueOf(archivedCount) : null));
@@ -871,7 +871,7 @@ public class EveAdminExamsFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Exams",
                     errorText,
                     "Retry"));

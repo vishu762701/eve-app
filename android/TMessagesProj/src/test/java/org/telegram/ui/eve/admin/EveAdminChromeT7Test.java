@@ -707,15 +707,15 @@ public class EveAdminChromeT7Test {
             assertNotNull(hiddenRow);
             assertNotNull(archivedRow);
             assertEquals("Live", liveRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_select, liveRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_check_circle, liveRow.iconResId);
             assertEquals("2", liveRow.textValue.toString());
             assertTrue(liveRow.subtext.toString().contains("1 sub-exam"));
             assertEquals("Hidden", hiddenRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_archive_hide, hiddenRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_eye_off, hiddenRow.iconResId);
             assertEquals("3", hiddenRow.textValue.toString());
             assertEquals("2 draft \u2022 1 paused", hiddenRow.subtext.toString());
             assertEquals("Archived", archivedRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_archive, archivedRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_archive, archivedRow.iconResId);
             assertEquals("2", archivedRow.textValue.toString());
         } finally {
             hubFrag.onFragmentDestroy();
@@ -948,7 +948,7 @@ public class EveAdminChromeT7Test {
             assertNotNull("Hub renders Syllabus row (132)", syllabusRow);
             assertNotNull("Hub renders Settings row (133)", settingsRow);
             assertEquals("Tests", testsRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.dialog_media_checklist_20, testsRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_full_mocks, testsRow.iconResId);
             assertEquals("0", testsRow.textValue.toString());
             assertEquals("Syllabus", syllabusRow.text.toString());
             assertEquals(org.telegram.messenger.R.drawable.settings_folders, syllabusRow.iconResId);

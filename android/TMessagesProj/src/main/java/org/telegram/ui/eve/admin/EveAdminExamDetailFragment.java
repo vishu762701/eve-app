@@ -1173,7 +1173,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                         ID_REORDER_SUB_EXAMS,
                         subExamReorderMode ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
                         subExamReorderMode ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
-                        subExamReorderMode ? R.drawable.ic_ab_done : R.drawable.msg_list,
+                        subExamReorderMode ? R.drawable.ic_ab_done : R.drawable.eve_ic_fluent_topic_wise,
                         subExamReorderMode ? "Done Reordering Sub-Exams" : "Reorder Sub-Exams",
                         subExamReorderMode ? "Hold & drag sub-exams above to change order" : "Arrange display order of sub-exams",
                         subExamReorderMode ? "Done" : "Drag"));
@@ -1312,7 +1312,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             sectionRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_TESTS,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.dialog_media_checklist_20,
+                    R.drawable.eve_ic_fluent_full_mocks,
                     "Tests",
                     testsSub,
                     testsValue));

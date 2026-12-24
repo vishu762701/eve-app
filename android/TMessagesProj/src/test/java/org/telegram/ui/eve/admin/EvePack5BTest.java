@@ -406,9 +406,9 @@ public class EvePack5BTest {
         assertEquals("3", pendingRow.textValue.toString());
         assertEquals("1", approvedRow.textValue.toString());
         assertEquals("1", rejectedRow.textValue.toString());
-        assertEquals(org.telegram.messenger.R.drawable.outline_message_time_24, pendingRow.iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.filled_bot_approve_24, approvedRow.iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.filled_bot_decline_24, rejectedRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_clock, pendingRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_check_circle, approvedRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_dismiss_circle, rejectedRow.iconResId);
         CharSequence sub = hubFrag.getSimpleActionBar() != null ? hubFrag.getSimpleActionBar().getSubtitle() : "";
         assertFalse(sub != null && sub.toString().toLowerCase().contains("gen errors"));
         hubFrag.onFragmentDestroy();
@@ -482,11 +482,11 @@ public class EvePack5BTest {
         fillBanners.invoke(bannersHub, bannerHubItems, null);
         assertEquals(org.telegram.messenger.R.drawable.settings_folders,
                 bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_ALL).findFirst().get().iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.menu_sidebar_top,
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_home,
                 bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_HOME).findFirst().get().iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.menu_stream_pip,
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_popup,
                 bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_POPUPS).findFirst().get().iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.dialog_media_checklist_20,
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_full_mocks,
                 bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_EXAMS).findFirst().get().iconResId);
         assertEquals(org.telegram.messenger.R.drawable.settings_gift,
                 bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_WISHES).findFirst().get().iconResId);

@@ -278,7 +278,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     forbidden ? "Permission Required" : "Retry Loading Settings",
                     errorText,
                     "Retry"));
@@ -309,14 +309,14 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
                 ID_HUB_MAINTENANCE,
                 maintActive ? IconBackgroundColors.RED.top : IconBackgroundColors.GREEN.top,
                 maintActive ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_settings,
+                R.drawable.filled_profile_settings,
                 "Maintenance",
                 maintSub,
                 maintActive ? "Active" : "Online"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_PUBLISHING,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_folders,
+                R.drawable.settings_folders,
                 "Exam Publishing",
                 "Default publish mode for Inherit exams",
                 "live".equalsIgnoreCase(config.defaultPublishMode) ? "Live" : "Draft"));
@@ -336,14 +336,14 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_TELEGRAM_LINKS,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_channel,
+                R.drawable.settings_channel,
                 "Telegram Links",
                 supSummary,
                 linkBadge));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_LEGAL_COPY,
                 IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                R.drawable.msg_info,
+                R.drawable.eve_ic_fluent_info,
                 "About",
                 "About EVE, Privacy Policy & Terms of Service",
                 "Open"));
@@ -353,7 +353,7 @@ public class EveAdminMaintenanceConfigFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_UPDATES,
                 IconBackgroundColors.GRAY.top, IconBackgroundColors.GRAY.bottom,
-                R.drawable.msg_download,
+                R.drawable.eve_ic_fluent_download,
                 "App Updates",
                 "Force update & supported app version targets",
                 null));

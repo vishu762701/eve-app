@@ -240,7 +240,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY_SUMMARY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Summary",
                     errorText,
                     "Retry"
@@ -255,7 +255,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_KPI_GROSS_NET,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                    R.drawable.msg_stats,
+                    R.drawable.eve_ic_fluent_overview,
                     String.format(Locale.US, "Net: \u20B9%.0f • Gross: \u20B9%.0f",
                             summaryData.netCollectionsInr, summaryData.grossCollectionsInr),
                     String.format(Locale.US, "Refunds: \u20B9%.0f • Discounts: \u20B9%.0f",
@@ -265,7 +265,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_KPI_WINDOWS,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_calendar2,
+                    R.drawable.eve_ic_fluent_calendar,
                     String.format(Locale.US, "7d: \u20B9%.0f • 30d: \u20B9%.0f",
                             summaryData.last7dRevenueInr, summaryData.last30dRevenueInr),
                     String.format(Locale.US, "14d IST total: \u20B9%.0f • Success rate: %.1f%%",
@@ -276,7 +276,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
                     ID_KPI_ORDERS,
                     summaryData.pendingOrders > 0 ? IconBackgroundColors.ORANGE.top : IconBackgroundColors.GRAY.top,
                     summaryData.pendingOrders > 0 ? IconBackgroundColors.ORANGE.bottom : IconBackgroundColors.GRAY.bottom,
-                    R.drawable.msg_info,
+                    R.drawable.eve_ic_fluent_info,
                     String.format(Locale.US, "%d Paid • %d Pending • %d Failed • %d Refunded",
                             summaryData.paidOrders, summaryData.pendingOrders,
                             summaryData.failedOrders, summaryData.refundedOrders),
@@ -318,7 +318,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_GATES,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.msg_permissions,
+                R.drawable.eve_ic_fluent_lock,
                 "Free vs Premium Gates",
                 "Attempt limits, topic/PYQ, explanations, rank & cutoff locks",
                 gatesBadge
@@ -327,7 +327,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_COUPONS,
                 IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
-                R.drawable.msg_gift_premium,
+                R.drawable.eve_ic_fluent_tag,
                 "Coupons & Offers",
                 "Promo codes, caps, expiry & live redemption counts",
                 couponsBadge
@@ -339,7 +339,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CHECKOUT_SETTINGS,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_settings_old,
+                R.drawable.filled_profile_settings,
                 "Checkout & Play Settings",
                 "Mode: " + checkoutMode + " • Merchant VPA is Owner-only",
                 "play_billing".equalsIgnoreCase(checkoutMode) ? "Play" : "UPI"
@@ -354,7 +354,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SUBSCRIBERS,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_groups,
+                R.drawable.settings_account,
                 "Premium Subscribers",
                 "Search by phone/EV-ID, grant scoped plans, extend or revoke",
                 subsBadge
@@ -365,7 +365,7 @@ public class EveAdminPremiumHubFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_PAYMENT_ORDERS,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_payment_card,
+                R.drawable.eve_ic_fluent_payment,
                 "Payment Orders",
                 "Cursor-paginated ledger, event timeline, refund & masked CSV",
                 ordersBadge
