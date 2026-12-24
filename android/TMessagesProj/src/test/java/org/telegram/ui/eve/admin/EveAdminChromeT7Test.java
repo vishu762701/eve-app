@@ -1611,7 +1611,9 @@ public class EveAdminChromeT7Test {
         org.telegram.ui.eve.exams.EveExamTestsFragment testsFrag =
                 new org.telegram.ui.eve.exams.EveExamTestsFragment(studentExam);
         try {
-            testsFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(testsFrag, testsFrag.createSimpleActionBar(context));
             assertTrue(testsFrag.isHubMode());
             assertNotNull(testsFrag.createView(context));
             for (String removedField : new String[]{"tabsStackContainer", "tabsContainer", "tabsView", "viewPager", "tabListViews", "errorEmptyView"}) {
