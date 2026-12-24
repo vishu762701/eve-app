@@ -805,11 +805,12 @@ public class EveAdminGlassBlurHardLockTest {
             String body = m.group(1).replaceAll("//.*", "").replaceAll("/\\*.*?\\*/", "").replaceAll("\\s+", " ").trim();
             assertEquals("getListViewForSimpleGlass() must return null in " + f.getName(), "return null;", body);
         }
-        assertEquals("Expected all 6 attachViewPagerTabs callers", 6, callerCount);
+        assertEquals("Expected all 5 attachViewPagerTabs callers", 5, callerCount);
 
         String[] hubConverted = new String[] {
                 "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminGeneratedTestsReviewFragment.java",
-                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannersFragment.java"
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannersFragment.java",
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveTestResultFragment.java"
         };
         for (String rel : hubConverted) {
             String src = new String(Files.readAllBytes(new File(repoRoot, rel).toPath()), StandardCharsets.UTF_8);
@@ -1016,5 +1017,25 @@ public class EveAdminGlassBlurHardLockTest {
         assertFalse("EveExamTestsFragment must remove applyFloatingTabbedBackdrop", code.contains("applyFloatingTabbedBackdrop"));
         assertFalse("EveExamTestsFragment must not set opaque listView background", code.contains("listView.setBackgroundColor("));
         assertFalse("EveExamTestsFragment must not set opaque pageList background", code.contains("pageList.setBackgroundColor("));
+    }
+
+    @Test
+    public void studentTestResultHub_usesSingleListGlassAndNoLegacyTabs() throws Exception {
+        File resultSource = new File(resolveRepoRoot(),
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveTestResultFragment.java");
+        String code = new String(Files.readAllBytes(resultSource.toPath()), StandardCharsets.UTF_8);
+        assertFalse("EveTestResultFragment must remove pagerTabs", code.contains("pagerTabs"));
+        assertFalse("EveTestResultFragment must remove ViewPagerFixed", code.contains("ViewPagerFixed"));
+        assertFalse("EveTestResultFragment must remove TABS_BAR_HEIGHT_DP", code.contains("TABS_BAR_HEIGHT_DP"));
+        assertFalse("EveTestResultFragment must remove attachViewPagerTabs", code.contains("attachViewPagerTabs("));
+        assertFalse("EveTestResultFragment must not set opaque listView background", code.contains("listView.setBackgroundColor("));
+        assertFalse("EveTestResultFragment must remove inline leaderboard actions card", code.contains("ID_LB_ACTIONS"));
+        assertFalse("EveTestResultFragment must remove bindLeaderboardActionsCard", code.contains("bindLeaderboardActionsCard"));
+        assertTrue("EveTestResultFragment ResultCardFactory must set MATCH_PARENT width",
+                code.contains("ViewGroup.LayoutParams.MATCH_PARENT"));
+        assertTrue("EveTestResultFragment Leaderboard sub-screen must put View Full Leaderboard in overflow menu",
+                code.contains("SUB_VIEW_FULL_LEADERBOARD"));
+        assertFalse("EveTestResultFragment PaletteAdapter must not use harsh black stroke on focused pill",
+                code.contains("isFocused ? black"));
     }
 }

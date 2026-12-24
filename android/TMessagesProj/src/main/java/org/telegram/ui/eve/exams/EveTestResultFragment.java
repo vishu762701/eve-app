@@ -12,6 +12,7 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.text.TextUtils;
@@ -43,11 +44,13 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.RadioColorCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.EditTextBoldCursor;
+import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
 import org.telegram.ui.eve.admin.EveAnimatedEmojiHelper;
 import org.telegram.ui.eve.auth.EveAuthManager;
@@ -62,16 +65,16 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Telegram-native 3-tab Result & Analysis experience (Overview | Review | Leaderboard)
- * with Overview drill-downs, Dynamic Auto-Cutoff category inspector, horizontal question
- * palette, 4-option expandable solution cards, bilingual EN/HI toggle, and PDF export.
+ * Telegram Settings-style full-width 3-card Result Hub (Card 1: {@code Overview}, {@code Review},
+ * {@code Leaderboard}; Card 2: standalone {@code View Result PDF}; Card 3: standalone {@code Retake Test})
+ * plus dedicated full-width sub-screens for Overview, Review, and Leaderboard.
  */
 public class EveTestResultFragment extends BaseFragment {
 
-    private static final int TAB_OVERVIEW = 0;
-    private static final int TAB_REVIEW = 1;
-    private static final int TAB_LEADERBOARD = 2;
-    private static final int TABS_BAR_HEIGHT_DP = EveAdminUiChrome.TABS_BAR_HEIGHT_DP;
+    public static final int MODE_HUB = 0;
+    public static final int MODE_OVERVIEW = 1;
+    public static final int MODE_REVIEW = 2;
+    public static final int MODE_LEADERBOARD = 3;
 
     private static final int FILTER_ALL = 0;
     private static final int FILTER_CORRECT = 1;
@@ -82,8 +85,7 @@ public class EveTestResultFragment extends BaseFragment {
 
     private static final int MENU_TOGGLE_LANG = 1;
     private static final int MENU_MORE = 2;
-    private static final int SUB_DOWNLOAD_PDF = 101;
-    private static final int SUB_RETAKE_TEST = 102;
+    private static final int SUB_VIEW_FULL_LEADERBOARD = 101;
 
     private static final int ID_HERO_CARD = 100;
     private static final int ID_STATISTICS_SECTION = 110;
@@ -95,6 +97,12 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int ID_REATTEMPT_WRONG_CARD = 144;
     private static final int ID_WEAK_TOPIC_PRACTICE = 145;
 
+    static final int ID_HUB_OVERVIEW = 171;
+    static final int ID_HUB_REVIEW = 172;
+    static final int ID_HUB_LEADERBOARD = 173;
+    static final int ID_HUB_DOWNLOAD_PDF = 174;
+    static final int ID_HUB_RETAKE = 175;
+
     private static final int ID_REVIEW_PALETTE = 200;
     private static final int ID_REVIEW_FILTERS = 210;
     private static final int ID_ANSWER_CHANGES_CARD = 146;
@@ -102,7 +110,6 @@ public class EveTestResultFragment extends BaseFragment {
     private static final int ID_TOGGLE_HIDE_ANSWERS_ROW = 221;
 
     private static final int ID_LB_HERO = 300;
-    private static final int ID_LB_ACTIONS = 310;
 
     private static final int BASE_ANSWER_ID = 1000;
 
@@ -195,6 +202,7 @@ public class EveTestResultFragment extends BaseFragment {
         return new CutoffEvaluation(true, cleared, isDynamic, false, cat, label);
     }
 
+    private final int mode;
     private final EveExamModels.ExamSummary exam;
     private final EveExamModels.GeneratedTestSummary test;
     private final String attemptKey;
@@ -202,11 +210,9 @@ public class EveTestResultFragment extends BaseFragment {
 
     private EveAdminUiChrome.Chrome chrome;
     private UniversalRecyclerView listView;
-    @Nullable private EveAdminUiChrome.PagerTabs pagerTabs;
     @Nullable private SimpleActionBarMenuItem langMenuItem;
 
     private boolean preferHindi = safeIsHindiSelected();
-    private int currentTab = TAB_OVERVIEW;
     private int currentFilter = FILTER_ALL;
     private String topicFilter = "";
     private boolean loadingReattemptDrill = false;
@@ -248,12 +254,56 @@ public class EveTestResultFragment extends BaseFragment {
             EveExamModels.GeneratedTestSummary test,
             String attemptKey,
             EveExamModels.AttemptResult result) {
+        this(MODE_HUB, exam, test, attemptKey, result, null, "", FILTER_ALL, null, null);
+    }
+
+    public EveTestResultFragment(
+            int mode,
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable EveExamModels.GeneratedTestSummary test,
+            @Nullable String attemptKey,
+            @Nullable EveExamModels.AttemptResult result,
+            @Nullable EveExamModels.LeaderboardStats initialLeaderboardStats) {
+        this(mode, exam, test, attemptKey, result, initialLeaderboardStats, "", FILTER_ALL, null, null);
+    }
+
+    private EveTestResultFragment(
+            int mode,
+            @Nullable EveExamModels.ExamSummary exam,
+            @Nullable EveExamModels.GeneratedTestSummary test,
+            @Nullable String attemptKey,
+            @Nullable EveExamModels.AttemptResult result,
+            @Nullable EveExamModels.LeaderboardStats initialLeaderboardStats,
+            @Nullable String initialTopicFilter,
+            int initialReviewFilter,
+            @Nullable List<EveExamModels.AttemptResult> initialHistoryList,
+            @Nullable List<EveExamModels.GeneratedTestSummary> initialExamTests) {
+        this.mode = (mode >= MODE_HUB && mode <= MODE_LEADERBOARD) ? mode : MODE_HUB;
         this.exam = exam;
         this.test = test;
         this.attemptKey = attemptKey != null && !attemptKey.isEmpty()
                 ? attemptKey
                 : (result != null ? result.examId : "");
         this.result = result;
+        this.leaderboardStats = initialLeaderboardStats;
+        this.topicFilter = initialTopicFilter != null ? initialTopicFilter.trim() : "";
+        this.currentFilter = (initialReviewFilter >= FILTER_ALL && initialReviewFilter <= FILTER_SLOW_CORRECT)
+                ? initialReviewFilter
+                : FILTER_ALL;
+        if (initialHistoryList != null && !initialHistoryList.isEmpty()) {
+            this.historyList = new ArrayList<>(initialHistoryList);
+        }
+        if (initialExamTests != null && !initialExamTests.isEmpty()) {
+            this.examTests = new ArrayList<>(initialExamTests);
+        }
+    }
+
+    public int getMode() {
+        return mode;
+    }
+
+    public boolean isHubMode() {
+        return mode == MODE_HUB;
     }
 
     @Override
@@ -269,7 +319,7 @@ public class EveTestResultFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return null;
+        return listView;
     }
 
     @Override
@@ -287,12 +337,29 @@ public class EveTestResultFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        String rawTitle = result != null && !result.examName.isEmpty() ? result.examName : "Test Result";
-        CharSequence title = EveAnimatedEmojiHelper.decode(
-                rawTitle, simpleActionBar != null ? simpleActionBar.getTitleFontMetricsInt() : null);
-        String sub = result != null
-                ? (LocaleController.getString(R.string.EveScore) + ": " + formatScore(result.score) + " / " + result.total)
-                : null;
+        String rawExamName = result != null && !result.examName.isEmpty() ? result.examName : "Test Result";
+        CharSequence title;
+        CharSequence sub;
+        if (mode == MODE_OVERVIEW) {
+            title = "Overview";
+            sub = EveAnimatedEmojiHelper.decode(
+                    rawExamName, simpleActionBar != null ? simpleActionBar.getTitleFontMetricsInt() : null);
+        } else if (mode == MODE_REVIEW) {
+            title = "Review";
+            sub = EveAnimatedEmojiHelper.decode(
+                    rawExamName, simpleActionBar != null ? simpleActionBar.getTitleFontMetricsInt() : null);
+        } else if (mode == MODE_LEADERBOARD) {
+            title = LocaleController.getString(R.string.EveLeaderboard);
+            sub = EveAnimatedEmojiHelper.decode(
+                    rawExamName, simpleActionBar != null ? simpleActionBar.getTitleFontMetricsInt() : null);
+        } else {
+            title = EveAnimatedEmojiHelper.decode(
+                    rawExamName, simpleActionBar != null ? simpleActionBar.getTitleFontMetricsInt() : null);
+            sub = result != null
+                    ? (LocaleController.getString(R.string.EveScore) + ": "
+                            + formatScore(result.score) + " / " + formatScore(result.getScoreDenominator()))
+                    : null;
+        }
 
         chrome = EveAdminUiChrome.setup(
                 this,
@@ -304,6 +371,7 @@ public class EveTestResultFragment extends BaseFragment {
                 title,
                 sub,
                 true,
+                false,
                 this::fillItems,
                 this::onClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
@@ -313,74 +381,58 @@ public class EveTestResultFragment extends BaseFragment {
                             finishFragment();
                         } else if (id == MENU_TOGGLE_LANG) {
                             toggleResultLanguage();
-                        } else if (id == SUB_DOWNLOAD_PDF) {
-                            exportResultPdf();
-                        } else if (id == SUB_RETAKE_TEST) {
-                            promptReattempt();
+                        } else if (id == SUB_VIEW_FULL_LEADERBOARD) {
+                            openLeaderboard();
                         }
                     }
                 },
                 this::onThemeColorsUpdated
         );
-        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
-                this,
-                context,
-                chrome,
-                simpleActionBar,
-                getResourceProvider(),
-                true,
-                Theme.key_windowBackgroundGray,
-                new String[] { "Overview", "Review", "Leaderboard" },
-                currentTab,
-                this::fillTabItems,
-                (tabIdx, item, view, pos, x, y) -> {
-                    currentTab = tabIdx;
-                    listView = pagerTabs.getActiveListView();
-                    onClick(item, view, pos, x, y);
-                },
-                null,
-                page -> {
-                    if (page != null && page >= TAB_OVERVIEW && page <= TAB_LEADERBOARD) {
-                        currentTab = page;
-                        listView = pagerTabs.getActiveListView();
-                    }
-                }
-        );
-        listView = pagerTabs.getActiveListView();
+        listView = chrome.listView;
 
+        langMenuItem = null;
         if (simpleActionBar != null) {
-            SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            langMenuItem = menu.addItem(MENU_TOGGLE_LANG, R.drawable.msg_translate, getResourceProvider());
-            EveExamModels.ExamSummary resolved = resolveExamSummary();
-            boolean hasHindi = hasAnyHindiAnswer() || (resolved != null && resolved.isBilingual());
-            langMenuItem.setVisibility(hasHindi ? View.VISIBLE : View.GONE);
-
-            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-            moreItem.addSubItem(SUB_DOWNLOAD_PDF, R.drawable.msg_view_file, "Download Result & Solutions PDF");
-            if (exam != null || !TextUtils.isEmpty(attemptKey)) {
-                moreItem.addSubItem(SUB_RETAKE_TEST, R.drawable.msg_retry, "Retake Test");
+            if (mode == MODE_REVIEW) {
+                EveExamModels.ExamSummary resolved = resolveExamSummary();
+                boolean hasHindi = hasAnyHindiAnswer() || (resolved != null && resolved.isBilingual());
+                if (hasHindi) {
+                    SimpleActionBarMenu menu = simpleActionBar.createMenu();
+                    langMenuItem = menu.addItem(MENU_TOGGLE_LANG, R.drawable.msg_translate, getResourceProvider());
+                    langMenuItem.setVisibility(View.VISIBLE);
+                }
+            } else if (mode == MODE_LEADERBOARD && isLeaderboardEnabled()) {
+                SimpleActionBarMenu menu = simpleActionBar.createMenu();
+                SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+                moreItem.addSubItem(SUB_VIEW_FULL_LEADERBOARD, R.drawable.msg_stats, "View Full Leaderboard");
             }
         }
 
-        try {
-            historyList = EveExamRepository.getInstance().getCachedAttemptHistory();
-        } catch (Throwable ignored) {
-            FileLog.e("EveTestResult: failed to load cached attempt history", ignored);
-        }
-        String srcExamId = resolveSourceExamId();
-        if (!TextUtils.isEmpty(srcExamId)) {
+        if (historyList.isEmpty() && (mode == MODE_HUB || mode == MODE_OVERVIEW)) {
             try {
-                List<EveExamModels.GeneratedTestSummary> cachedTests = EveExamRepository.getInstance().getCachedTestsForExam(srcExamId);
-                if (cachedTests != null && !cachedTests.isEmpty()) {
-                    examTests = cachedTests;
-                }
+                historyList = EveExamRepository.getInstance().getCachedAttemptHistory();
             } catch (Throwable ignored) {
-                FileLog.e("EveTestResult: failed to load cached exam tests", ignored);
+                FileLog.e("EveTestResult: failed to load cached attempt history", ignored);
+            }
+        }
+        if (examTests.isEmpty() && (mode == MODE_HUB || mode == MODE_OVERVIEW)) {
+            String srcExamId = resolveSourceExamId();
+            if (!TextUtils.isEmpty(srcExamId)) {
+                try {
+                    List<EveExamModels.GeneratedTestSummary> cachedTests =
+                            EveExamRepository.getInstance().getCachedTestsForExam(srcExamId);
+                    if (cachedTests != null && !cachedTests.isEmpty()) {
+                        examTests = cachedTests;
+                    }
+                } catch (Throwable ignored) {
+                    FileLog.e("EveTestResult: failed to load cached exam tests", ignored);
+                }
             }
         }
 
         fragmentView = chrome.rootView;
-        initialRefreshGate.scheduleAfterCreate(this);
+        if (result != null && mode != MODE_REVIEW) {
+            initialRefreshGate.scheduleAfterCreate(this);
+        }
         return chrome.rootView;
     }
 
@@ -390,10 +442,19 @@ public class EveTestResultFragment extends BaseFragment {
         initialRefreshGate.onTransitionAnimationEnd(isOpen, backward);
     }
 
+    @Override
+    public void onResume() {
+        super.onResume();
+        boolean latestHindi = safeIsHindiSelected();
+        if (latestHindi != preferHindi) {
+            preferHindi = latestHindi;
+            updateList();
+        }
+    }
+
     private void onThemeColorsUpdated() {
-        if (pagerTabs != null) {
-            pagerTabs.updateColors();
-            pagerTabs.updateAll(false);
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.notifyDataSetChanged();
         }
     }
 
@@ -406,14 +467,18 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void loadRankBanner() {
-        if (TextUtils.isEmpty(attemptKey) || result == null) {
+        if (TextUtils.isEmpty(attemptKey) || result == null || mode == MODE_REVIEW) {
             return;
         }
-        rankText = LocaleController.getString(R.string.EveYourRank) + ": Loading...";
-        updateList();
+        if (leaderboardStats == null) {
+            rankText = LocaleController.getString(R.string.EveYourRank) + ": Loading...";
+            updateList();
+        }
         EveExamRepository.getInstance().loadLeaderboard(attemptKey, (bundle, err) -> {
             if (destroyed) return;
-            leaderboardStats = bundle != null ? bundle.stats : null;
+            if (bundle != null) {
+                leaderboardStats = bundle.stats;
+            }
             if (leaderboardStats == null || leaderboardStats.myRank == null) {
                 rankText = "";
             } else {
@@ -427,24 +492,26 @@ public class EveTestResultFragment extends BaseFragment {
             }
             updateList();
         });
-        if (historyList.isEmpty()) {
-            EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
-                if (destroyed) return;
-                if (list != null && !list.isEmpty()) {
-                    historyList = list;
-                    updateList();
-                }
-            });
-        }
-        String srcExamId = resolveSourceExamId();
-        if (!TextUtils.isEmpty(srcExamId) && examTests.isEmpty()) {
-            EveExamRepository.getInstance().loadTestsForExam(srcExamId, (loaded, err) -> {
-                if (destroyed) return;
-                if (loaded != null && !loaded.isEmpty()) {
-                    examTests = loaded;
-                    updateList();
-                }
-            });
+        if (mode == MODE_HUB || mode == MODE_OVERVIEW) {
+            if (historyList.isEmpty()) {
+                EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
+                    if (destroyed) return;
+                    if (list != null && !list.isEmpty()) {
+                        historyList = list;
+                        updateList();
+                    }
+                });
+            }
+            String srcExamId = resolveSourceExamId();
+            if (!TextUtils.isEmpty(srcExamId) && examTests.isEmpty()) {
+                EveExamRepository.getInstance().loadTestsForExam(srcExamId, (loaded, err) -> {
+                    if (destroyed) return;
+                    if (loaded != null && !loaded.isEmpty()) {
+                        examTests = loaded;
+                        updateList();
+                    }
+                });
+            }
         }
     }
 
@@ -536,9 +603,8 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void updateList() {
-        if (pagerTabs != null) {
-            listView = pagerTabs.getActiveListView();
-            pagerTabs.updateAll(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
         }
     }
 
@@ -733,26 +799,132 @@ public class EveTestResultFragment extends BaseFragment {
                 new EveResultDetailFragment(mode, resolveExamSummary(), test, attemptKey, result, leaderboardStats));
     }
 
-    private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        fillTabItems(currentTab, items, adapter);
+    private boolean isLeaderboardEnabled() {
+        if (result != null && !result.leaderboardEnabled) {
+            return false;
+        }
+        EveExamModels.ExamSummary resolved = resolveExamSummary();
+        return resolved == null || resolved.enableLeaderboard;
     }
 
-    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(UItem.asSpace(dp(8)));
+    private boolean canRetake() {
+        return exam != null || !TextUtils.isEmpty(attemptKey);
+    }
+
+    private void openSubMode(int targetMode) {
+        if (result == null) return;
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                new EveTestResultFragment(
+                        targetMode,
+                        resolveExamSummary(),
+                        test,
+                        attemptKey,
+                        result,
+                        leaderboardStats,
+                        "",
+                        FILTER_ALL,
+                        historyList,
+                        examTests));
+    }
+
+    private static String buildHubOverviewSubtitle(@NonNull EveExamModels.AttemptResult r) {
+        return LocaleController.getString(R.string.EveScore) + ": "
+                + formatScore(r.score) + " / " + formatScore(r.getScoreDenominator())
+                + " \u2022 " + r.getAccuracyPercent() + "% accuracy";
+    }
+
+    private static String buildHubReviewSubtitle(@NonNull EveExamModels.AttemptResult r) {
+        return r.correct + " right \u2022 " + r.wrong + " wrong \u2022 " + r.unattempted + " skipped";
+    }
+
+    private static String buildHubLeaderboardSubtitle(
+            @Nullable EveExamModels.LeaderboardStats stats,
+            String fallbackRankText) {
+        if (stats != null && stats.myRank != null && stats.participants > 0) {
+            if (stats.myPercentile != null) {
+                return String.format(Locale.US, "Rank #%d / %d \u2022 %.1f%%ile",
+                        stats.myRank, stats.participants, stats.myPercentile);
+            }
+            return "Rank #" + stats.myRank + " / " + stats.participants
+                    + " \u2022 Topper: " + formatScore(stats.topperScore);
+        }
+        if (!TextUtils.isEmpty(fallbackRankText) && fallbackRankText.contains("Loading")) {
+            return "Loading rank & percentile...";
+        }
+        if (stats != null) {
+            return stats.participants + " ranked \u2022 View standings";
+        }
+        return "Rankings & percentile";
+    }
+
+    private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
 
         if (result == null) {
             items.add(UItem.asShadow("Result unavailable."));
             return;
         }
 
-        if (tabIndex == TAB_OVERVIEW) {
+        if (mode == MODE_OVERVIEW) {
             fillOverviewTab(items);
-        } else if (tabIndex == TAB_REVIEW) {
+        } else if (mode == MODE_REVIEW) {
             fillReviewTab(items);
-        } else {
+        } else if (mode == MODE_LEADERBOARD) {
             fillLeaderboardTab(items);
+        } else {
+            fillHubItems(items);
         }
         items.add(UItem.asShadow(null));
+    }
+
+    private void fillHubItems(ArrayList<UItem> items) {
+        // Card 1: Main 3-row navigation card (Overview, Review, Leaderboard)
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_OVERVIEW,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_stats,
+                "Overview",
+                buildHubOverviewSubtitle(result),
+                null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_REVIEW,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.filled_poll_multiple_24,
+                "Review",
+                buildHubReviewSubtitle(result),
+                null));
+        if (isLeaderboardEnabled()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_LEADERBOARD,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.filled_rating_crown,
+                    LocaleController.getString(R.string.EveLeaderboard),
+                    buildHubLeaderboardSubtitle(leaderboardStats, rankText),
+                    null));
+        }
+
+        // Card 2: Standalone View Result PDF card
+        items.add(UItem.asShadow(null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_DOWNLOAD_PDF,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.msg_view_file,
+                "View Result PDF",
+                "Score summary & solutions PDF",
+                null));
+
+        // Card 3: Standalone Retake Test card (only when retake is allowed)
+        if (canRetake()) {
+            items.add(UItem.asShadow(null));
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_RETAKE,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_retry,
+                    "Retake Test",
+                    "Reset and start a fresh attempt",
+                    null));
+        }
     }
 
     private void fillOverviewTab(ArrayList<UItem> items) {
@@ -1000,33 +1172,37 @@ public class EveTestResultFragment extends BaseFragment {
 
     private void fillReviewTab(ArrayList<UItem> items) {
         final List<EveExamModels.AttemptAnswerReview> answers = result.answers != null ? result.answers : Collections.emptyList();
-        if (!answers.isEmpty()) {
-            items.add(ResultCardFactory.of(ID_REVIEW_PALETTE, new CardBinder() {
-                @Override
-                public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
-                    bindQuestionPaletteCard(root, rp, answers, focusedReviewIndex, qIdx -> jumpToReviewQuestion(qIdx));
-                }
-
-                @Override
-                public String key() {
-                    return "rev_palette_" + answers.size() + "_" + focusedReviewIndex;
-                }
-            }));
-            items.add(UItem.asShadow(null));
+        if (answers.isEmpty()) {
+            items.add(UItem.asShadow("No question review data available for this attempt."));
+            return;
         }
+        items.add(ResultCardFactory.of(ID_REVIEW_PALETTE, new CardBinder() {
+            @Override
+            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
+                bindQuestionPaletteCard(root, rp, answers, focusedReviewIndex, qIdx -> jumpToReviewQuestion(qIdx));
+            }
+
+            @Override
+            public String key() {
+                return "rev_palette_" + answers.size() + "_" + focusedReviewIndex;
+            }
+        }));
+        items.add(UItem.asShadow(null));
 
         EveExamModels.ExamSummary resolvedExam = resolveExamSummary();
         if (hasAnyHindiAnswer() || (resolvedExam != null && resolvedExam.isBilingual())) {
             items.add(UItem.asButton(
                     ID_TOGGLE_LANG_ROW,
                     R.drawable.msg_translate,
-                    preferHindi ? "Solution Language: Hindi (Tap for EN)" : "Solution Language: English (Tap for HI)"));
+                    "Solution Language",
+                    preferHindi ? "Hindi" : "English"));
         }
 
         items.add(UItem.asButton(
                 ID_TOGGLE_HIDE_ANSWERS_ROW,
                 R.drawable.msg_secret,
-                hideAnswersInReview ? "Answers Hidden (Tap to Show All)" : "Hide Answers (Re-Solve Mode)"));
+                "Hide Answers",
+                hideAnswersInReview ? "On" : "Off"));
 
         final int avgSecondsPerQ = (!answers.isEmpty() && result.timeTakenSeconds > 0)
                 ? Math.max(1, Math.round(result.timeTakenSeconds / (float) answers.size()))
@@ -1116,7 +1292,7 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void fillLeaderboardTab(ArrayList<UItem> items) {
-        if ((result != null && !result.leaderboardEnabled) || (exam != null && !exam.enableLeaderboard)) {
+        if (!isLeaderboardEnabled()) {
             items.add(UItem.asShadow("Leaderboard is disabled for this exam."));
             return;
         }
@@ -1133,25 +1309,6 @@ public class EveTestResultFragment extends BaseFragment {
                 return "lb_hero_" + r + "_" + result.score;
             }
         }));
-        items.add(UItem.asShadow(null));
-
-        items.add(ResultCardFactory.of(ID_LB_ACTIONS, new CardBinder() {
-            @Override
-            public void bind(LinearLayout root, Theme.ResourcesProvider rp) {
-                bindLeaderboardActionsCard(
-                        root,
-                        rp,
-                        exam != null || !TextUtils.isEmpty(attemptKey),
-                        v -> openLeaderboard(),
-                        v -> promptReattempt()
-                );
-            }
-
-            @Override
-            public String key() {
-                return "lb_actions_" + (exam != null || !TextUtils.isEmpty(attemptKey));
-            }
-        }));
     }
 
     private void jumpToReviewQuestion(int qIdx) {
@@ -1160,13 +1317,29 @@ public class EveTestResultFragment extends BaseFragment {
         }
         focusedReviewIndex = qIdx;
         EveExamModels.AttemptAnswerReview targetAns = result.answers.get(qIdx);
-        boolean hiddenByFilter = targetAns != null && (
-                (currentFilter == FILTER_CORRECT && !targetAns.isCorrect())
-                        || (currentFilter == FILTER_WRONG && (targetAns.isUnattempted() || targetAns.isCorrect()))
-                        || (currentFilter == FILTER_SKIPPED && !targetAns.isUnattempted())
-        );
+        boolean hiddenByFilter = false;
+        if (targetAns != null) {
+            if (currentFilter == FILTER_CORRECT && !targetAns.isCorrect()) {
+                hiddenByFilter = true;
+            } else if (currentFilter == FILTER_WRONG && (targetAns.isUnattempted() || targetAns.isCorrect())) {
+                hiddenByFilter = true;
+            } else if (currentFilter == FILTER_SKIPPED && !targetAns.isUnattempted()) {
+                hiddenByFilter = true;
+            } else if (currentFilter == FILTER_FAST_WRONG || currentFilter == FILTER_SLOW_CORRECT) {
+                TimeInsights insights = classifyTimeInsights(result.answers, result.timeTakenSeconds);
+                if (currentFilter == FILTER_FAST_WRONG && !insights.isFastWrong(targetAns)) {
+                    hiddenByFilter = true;
+                } else if (currentFilter == FILTER_SLOW_CORRECT && !insights.isSlowCorrect(targetAns)) {
+                    hiddenByFilter = true;
+                }
+            }
+        }
         if (hiddenByFilter) {
             currentFilter = FILTER_ALL;
+        }
+        if (!TextUtils.isEmpty(topicFilter) && targetAns != null
+                && !topicFilter.equalsIgnoreCase(targetAns.topic != null ? targetAns.topic.trim() : "")) {
+            topicFilter = "";
         }
         updateList();
         if (listView != null) {
@@ -1185,7 +1358,10 @@ public class EveTestResultFragment extends BaseFragment {
                     }
                 }
                 if (targetPos >= 0 && listView.getLayoutManager() instanceof LinearLayoutManager) {
-                    int topOffset = AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight() + dp(TABS_BAR_HEIGHT_DP + 8);
+                    int barH = simpleActionBar != null && simpleActionBar.getMeasuredHeight() > 0
+                            ? simpleActionBar.getMeasuredHeight()
+                            : (AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight());
+                    int topOffset = barH + dp(8);
                     ((LinearLayoutManager) listView.getLayoutManager()).scrollToPositionWithOffset(targetPos, topOffset);
                 }
             });
@@ -1207,7 +1383,17 @@ public class EveTestResultFragment extends BaseFragment {
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) return;
-        if (item.id == ID_TOGGLE_LANG_ROW) {
+        if (item.id == ID_HUB_OVERVIEW) {
+            openSubMode(MODE_OVERVIEW);
+        } else if (item.id == ID_HUB_REVIEW) {
+            openSubMode(MODE_REVIEW);
+        } else if (item.id == ID_HUB_LEADERBOARD) {
+            openSubMode(MODE_LEADERBOARD);
+        } else if (item.id == ID_HUB_DOWNLOAD_PDF) {
+            exportResultPdf();
+        } else if (item.id == ID_HUB_RETAKE) {
+            promptReattempt();
+        } else if (item.id == ID_TOGGLE_LANG_ROW) {
             toggleResultLanguage();
         } else if (item.id == ID_TOGGLE_HIDE_ANSWERS_ROW) {
             hideAnswersInReview = !hideAnswersInReview;
@@ -1445,7 +1631,7 @@ public class EveTestResultFragment extends BaseFragment {
             EveExamModels.AttemptResult r,
             View.OnClickListener onDetails) {
         Context ctx = root.getContext();
-        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        root.setPadding(dp(12), dp(14), dp(12), dp(16));
         addSectionHeaderRow(root, rp, "Statistics", onDetails);
 
         LinearLayout row = new LinearLayout(ctx);
@@ -1457,10 +1643,10 @@ public class EveTestResultFragment extends BaseFragment {
         int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
 
-        addMetricTile(row, String.valueOf(r.correct), "Right", green, 3);
-        addMetricTile(row, String.valueOf(r.wrong), "Wrong", red, 3);
-        addMetricTile(row, String.valueOf(r.unattempted), "Unattempted", gray, 3);
-        addMetricTile(row, r.getAccuracyPercent() + "%", "Accuracy", accent, 3);
+        addMetricTile(row, String.valueOf(r.correct), "Right", green, 2);
+        addMetricTile(row, String.valueOf(r.wrong), "Wrong", red, 2);
+        addMetricTile(row, String.valueOf(r.unattempted), "Skipped", gray, 2);
+        addMetricTile(row, r.getAccuracyPercent() + "%", "Accuracy", accent, 2);
 
         if (r.blankPenaltyTotal > 0.001 || r.explicitECount > 0) {
             TextView extra = new TextView(ctx);
@@ -1827,29 +2013,37 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void jumpToReviewWithFilter(int filterId) {
-        currentTab = TAB_REVIEW;
-        currentFilter = filterId;
-        topicFilter = "";
-        if (pagerTabs != null) {
-            pagerTabs.selectTab(TAB_REVIEW, true);
-        }
-        updateList();
-        if (listView != null) {
-            listView.scrollToPosition(0);
-        }
+        if (result == null) return;
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                new EveTestResultFragment(
+                        MODE_REVIEW,
+                        resolveExamSummary(),
+                        test,
+                        attemptKey,
+                        result,
+                        leaderboardStats,
+                        "",
+                        filterId,
+                        historyList,
+                        examTests));
     }
 
     private void jumpToReviewWithTopic(@NonNull String topic) {
-        currentTab = TAB_REVIEW;
-        currentFilter = FILTER_ALL;
-        topicFilter = topic.trim();
-        if (pagerTabs != null) {
-            pagerTabs.selectTab(TAB_REVIEW, true);
-        }
-        updateList();
-        if (listView != null) {
-            listView.scrollToPosition(0);
-        }
+        if (result == null) return;
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                new EveTestResultFragment(
+                        MODE_REVIEW,
+                        resolveExamSummary(),
+                        test,
+                        attemptKey,
+                        result,
+                        leaderboardStats,
+                        topic.trim(),
+                        FILTER_ALL,
+                        historyList,
+                        examTests));
     }
 
     private void startWrongAndSkippedDrill() {
@@ -2327,10 +2521,11 @@ public class EveTestResultFragment extends BaseFragment {
             if (!tagText.isEmpty()) {
                 TextView tagTv = new TextView(ctx);
                 tagTv.setText(tagText);
+                tagTv.setSingleLine(true);
                 tagTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
                 tagTv.setTypeface(AndroidUtilities.bold());
                 tagTv.setTextColor(textCol);
-                optRow.addView(tagTv);
+                optRow.addView(tagTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
             }
             root.addView(optRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
         }
@@ -2496,43 +2691,6 @@ public class EveTestResultFragment extends BaseFragment {
         root.addView(batchLine);
     }
 
-    private static void bindLeaderboardActionsCard(
-            LinearLayout root,
-            Theme.ResourcesProvider rp,
-            boolean canRetake,
-            View.OnClickListener onLeaderboard,
-            View.OnClickListener onRetake) {
-        Context ctx = root.getContext();
-        root.setPadding(dp(16), dp(14), dp(16), dp(16));
-        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int selector = Theme.getColor(Theme.key_listSelector, rp);
-
-        TextView primaryBtn = new TextView(ctx);
-        primaryBtn.setText("View Full Leaderboard");
-        primaryBtn.setGravity(Gravity.CENTER);
-        primaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
-        primaryBtn.setTypeface(AndroidUtilities.bold());
-        primaryBtn.setTextColor(btnText);
-        primaryBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), accent, Theme.multAlpha(btnText, 0.18f)));
-        primaryBtn.setOnClickListener(onLeaderboard);
-        root.addView(primaryBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0, 0, 0, canRetake ? 10 : 0));
-
-        if (canRetake) {
-            TextView secondaryBtn = new TextView(ctx);
-            secondaryBtn.setText("Retake Test");
-            secondaryBtn.setGravity(Gravity.CENTER);
-            secondaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            secondaryBtn.setTypeface(AndroidUtilities.bold());
-            secondaryBtn.setTextColor(black);
-            secondaryBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), grayBg, selector));
-            secondaryBtn.setOnClickListener(onRetake);
-            root.addView(secondaryBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 44));
-        }
-    }
-
     private static void addSectionHeaderRow(
             LinearLayout root,
             Theme.ResourcesProvider rp,
@@ -2571,7 +2729,7 @@ public class EveTestResultFragment extends BaseFragment {
         LinearLayout col = new LinearLayout(ctx);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(4), dp(10), dp(4), dp(10));
+        col.setPadding(dp(2), dp(10), dp(2), dp(10));
         col.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(color, 0.10f)));
 
         TextView val = new TextView(ctx);
@@ -2585,10 +2743,11 @@ public class EveTestResultFragment extends BaseFragment {
 
         TextView lbl = new TextView(ctx);
         lbl.setText(lblText);
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
         lbl.setTextColor(color);
         lbl.setGravity(Gravity.CENTER);
         lbl.setSingleLine(true);
+        lbl.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(lbl);
 
         row.addView(col, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, marginH, 0, marginH, 0));
@@ -2692,15 +2851,17 @@ public class EveTestResultFragment extends BaseFragment {
             int red = Theme.getColor(Theme.key_text_RedRegular, rp);
             int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
             int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
             int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
             int selector = Theme.getColor(Theme.key_listSelector, rp);
 
+            boolean isUnattempted = ans == null || ans.isUnattempted();
+            boolean isFocused = position == focusedIdx;
             int fill;
             int textCol;
-            if (ans == null || ans.isUnattempted()) {
-                fill = grayBg;
-                textCol = gray;
+            if (isUnattempted) {
+                fill = isFocused ? Theme.multAlpha(accent, 0.14f) : grayBg;
+                textCol = isFocused ? accent : gray;
             } else if (ans.isCorrect()) {
                 fill = green;
                 textCol = btnText;
@@ -2708,9 +2869,10 @@ public class EveTestResultFragment extends BaseFragment {
                 fill = red;
                 textCol = btnText;
             }
-            boolean isFocused = position == focusedIdx;
-            int stroke = isFocused ? black : Theme.multAlpha(gray, 0.35f);
-            int strokeW = isFocused ? Math.max(2, dp(2f)) : Math.max(1, dp(1f));
+            int stroke = isFocused
+                    ? accent
+                    : (isUnattempted ? Theme.multAlpha(gray, 0.25f) : Color.TRANSPARENT);
+            int strokeW = isFocused ? Math.max(2, dp(2f)) : (isUnattempted ? Math.max(1, dp(1f)) : 0);
             tv.setTextColor(textCol);
             tv.setBackground(EveResultDetailFragment.createRoundedBorderSelectorDrawable(
                     dp(18), fill, stroke, strokeW, selector));
@@ -2733,6 +2895,9 @@ public class EveTestResultFragment extends BaseFragment {
         @Override
         public LinearLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
             LinearLayout layout = new LinearLayout(context);
+            layout.setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
             layout.setOrientation(LinearLayout.VERTICAL);
             layout.setTag(rp);
             return layout;

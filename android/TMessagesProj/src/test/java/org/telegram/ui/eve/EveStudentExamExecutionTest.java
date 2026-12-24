@@ -892,10 +892,269 @@ public class EveStudentExamExecutionTest {
         assertTrue(hist.hasMultipleAttempts);
 
         EveTestResultFragment resultFrag = new EveTestResultFragment(exam, null, "ex-1__t-1", result);
+        assertEquals(EveTestResultFragment.MODE_HUB, resultFrag.getMode());
+        assertTrue(resultFrag.isHubMode());
         EveResultDetailFragment detailFrag = new EveResultDetailFragment(
                 EveResultDetailFragment.MODE_STATISTICS, exam, null, "ex-1__t-1", result, null);
         assertNotNull(resultFrag);
         assertNotNull(detailFrag);
+    }
+
+    @Test
+    public void testResultHubAndSubScreens_emitThreeCardHubAndSingleListGlass() throws Exception {
+        Context ctx = ApplicationProvider.getApplicationContext();
+        List<EveExamModels.AttemptAnswerReview> answers = Arrays.asList(
+                new EveExamModels.AttemptAnswerReview(
+                        "q1", 1, "Q1", "", "A", "OptA", "", "A", "OptA", "", "Exp1", "", "Polity", false, 15),
+                new EveExamModels.AttemptAnswerReview(
+                        "q2", 2, "Q2", "", "B", "OptB", "", "C", "OptC", "", "Exp2", "", "History", false, 30)
+        );
+        EveExamModels.AttemptResult result = new EveExamModels.AttemptResult(
+                "att-hub-1", "ex-hub__t-1", "SSC CGL Mock 1", "SSC", "Student",
+                0.75, 2, 1, 1, 0, 1733200000000L, 45, 1, answers);
+        EveExamModels.ExamSummary exam = new EveExamModels.ExamSummary(
+                "ex-hub", "SSC CGL", 60, "SSC", 2, "Mock 1", "0.25", "", "live", 0L, 1, "Mock 1", 0);
+
+        java.lang.reflect.Method getGlassLv = EveTestResultFragment.class.getDeclaredMethod("getListViewForSimpleGlass");
+        getGlassLv.setAccessible(true);
+        java.lang.reflect.Field lvField = EveTestResultFragment.class.getDeclaredField("listView");
+        lvField.setAccessible(true);
+        java.lang.reflect.Method fillItems = EveTestResultFragment.class.getDeclaredMethod(
+                "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+        fillItems.setAccessible(true);
+
+        // 1. Hub mode: 3-card layout, single RecyclerListView under simpleGlass, no duplicate overflow menu
+        EveTestResultFragment hub = new EveTestResultFragment(exam, null, "ex-hub__t-1", result);
+        hub.createSimpleActionBar(ctx);
+        View hubRoot = hub.createView(ctx);
+        try {
+            assertNotNull(hubRoot);
+            org.telegram.ui.Components.RecyclerListView hubList =
+                    (org.telegram.ui.Components.RecyclerListView) lvField.get(hub);
+            assertNotNull(hubList);
+            assertTrue(hubList == getGlassLv.invoke(hub));
+            org.junit.Assert.assertNull("Non-bilingual Hub must not render duplicate overflow menu",
+                    hub.getSimpleActionBar().getMenu());
+
+            java.util.ArrayList<org.telegram.ui.Components.UItem> items = new java.util.ArrayList<>();
+            fillItems.invoke(hub, items, null);
+            java.util.List<Integer> positiveIds = new java.util.ArrayList<>();
+            java.util.List<Integer> shadowIndices = new java.util.ArrayList<>();
+            for (int i = 0; i < items.size(); i++) {
+                org.telegram.ui.Components.UItem u = items.get(i);
+                if (u.id > 0) positiveIds.add(u.id);
+                if (u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW) {
+                    shadowIndices.add(i);
+                    assertTrue("Hub shadows must be blank section separators",
+                            u.text == null || u.text.length() == 0);
+                }
+            }
+            // Card 1: 171 (Overview), 172 (Review), 173 (Leaderboard) | shadow | Card 2: 174 (View Result PDF) | shadow | Card 3: 175 (Retake Test) | shadow
+            assertEquals(Arrays.asList(171, 172, 173, 174, 175), positiveIds);
+            assertEquals("Hub must separate 3 cards with 2 inter-card shadows + 1 trailing shadow", 3, shadowIndices.size());
+            assertEquals(173, items.get(shadowIndices.get(0) - 1).id);
+            assertEquals(174, items.get(shadowIndices.get(0) + 1).id);
+            assertEquals(174, items.get(shadowIndices.get(1) - 1).id);
+            assertEquals(175, items.get(shadowIndices.get(1) + 1).id);
+            assertEquals(175, items.get(shadowIndices.get(2) - 1).id);
+            org.telegram.ui.Components.UItem pdfRow = items.stream().filter(u -> u.id == 174).findFirst().orElse(null);
+            assertNotNull(pdfRow);
+            assertEquals("View Result PDF", pdfRow.text.toString());
+            org.telegram.ui.Components.UItem retakeRow = items.stream().filter(u -> u.id == 175).findFirst().orElse(null);
+            assertNotNull(retakeRow);
+            assertEquals("Retake Test", retakeRow.text.toString());
+            assertTrue("Hub subtitle must show concise score summary",
+                    hub.getSimpleActionBar().getSubtitle() != null
+                            && hub.getSimpleActionBar().getSubtitle().toString().startsWith("Score:"));
+        } finally {
+            hub.onFragmentDestroy();
+        }
+
+        // 2. Overview sub-screen
+        EveTestResultFragment overview = new EveTestResultFragment(
+                EveTestResultFragment.MODE_OVERVIEW, exam, null, "ex-hub__t-1", result, null);
+        overview.createSimpleActionBar(ctx);
+        overview.createView(ctx);
+        try {
+            assertFalse(overview.isHubMode());
+            assertTrue(lvField.get(overview) == getGlassLv.invoke(overview));
+            org.junit.Assert.assertNull("Overview must not add overflow menu",
+                    overview.getSimpleActionBar().getMenu());
+            java.util.ArrayList<org.telegram.ui.Components.UItem> ovItems = new java.util.ArrayList<>();
+            fillItems.invoke(overview, ovItems, null);
+            assertTrue(ovItems.stream().anyMatch(u -> u.id == 100));
+            assertTrue(ovItems.stream().anyMatch(u -> u.id == 110));
+            assertTrue(ovItems.stream().anyMatch(u -> u.id == 120));
+            assertTrue(ovItems.stream().anyMatch(u -> u.id == 130));
+            assertTrue(ovItems.stream().anyMatch(u -> u.id == 140));
+        } finally {
+            overview.onFragmentDestroy();
+        }
+
+        // 3. Review sub-screen (populated + empty answers + clean Solution Language value row)
+        EveTestResultFragment review = new EveTestResultFragment(
+                EveTestResultFragment.MODE_REVIEW, exam, null, "ex-hub__t-1", result, null);
+        review.createSimpleActionBar(ctx);
+        review.createView(ctx);
+        try {
+            assertTrue(lvField.get(review) == getGlassLv.invoke(review));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> revItems = new java.util.ArrayList<>();
+            fillItems.invoke(review, revItems, null);
+            assertTrue(revItems.stream().anyMatch(u -> u.id == 200));
+            assertTrue(revItems.stream().anyMatch(u -> u.id == 210));
+            assertTrue(revItems.stream().anyMatch(u -> u.id == 1000));
+            org.telegram.ui.Components.UItem hideRow = revItems.stream().filter(u -> u.id == 221).findFirst().orElse(null);
+            assertNotNull(hideRow);
+            assertEquals("Hide Answers", hideRow.text.toString());
+            assertEquals("Off", hideRow.textValue.toString());
+        } finally {
+            review.onFragmentDestroy();
+        }
+
+        EveExamModels.ExamSummary bilingualExam = new EveExamModels.ExamSummary(
+                "ex-hub-bi", "SSC CGL", 60, "SSC", 2, "Mock 1", "0.25", "", "live", 0L, 1, "Mock 1", 0,
+                false, "", "", -1, "", "", Collections.emptyMap(), 1, "bilingual");
+        EveTestResultFragment biReview = new EveTestResultFragment(
+                EveTestResultFragment.MODE_REVIEW, bilingualExam, null, "ex-hub-bi__t-1", result, null);
+        biReview.createSimpleActionBar(ctx);
+        biReview.createView(ctx);
+        try {
+            assertNotNull("Bilingual Review must provide language toggle action",
+                    biReview.getSimpleActionBar().getMenu());
+            java.util.ArrayList<org.telegram.ui.Components.UItem> biItems = new java.util.ArrayList<>();
+            fillItems.invoke(biReview, biItems, null);
+            org.telegram.ui.Components.UItem langRow = biItems.stream().filter(u -> u.id == 220).findFirst().orElse(null);
+            assertNotNull(langRow);
+            assertEquals("Solution Language", langRow.text.toString());
+            assertNotNull(langRow.textValue);
+        } finally {
+            biReview.onFragmentDestroy();
+        }
+
+        EveExamModels.AttemptResult noAnswerResult = new EveExamModels.AttemptResult(
+                "att-empty", "ex-hub__t-1", "SSC CGL Mock 1", "SSC", "Student",
+                0.0, 2, 0, 0, 2, 1733200000000L, 10, 1, Collections.emptyList());
+        EveTestResultFragment emptyReview = new EveTestResultFragment(
+                EveTestResultFragment.MODE_REVIEW, exam, null, "ex-hub__t-1", noAnswerResult, null);
+        emptyReview.createSimpleActionBar(ctx);
+        emptyReview.createView(ctx);
+        try {
+            java.util.ArrayList<org.telegram.ui.Components.UItem> emptyRevItems = new java.util.ArrayList<>();
+            fillItems.invoke(emptyReview, emptyRevItems, null);
+            assertTrue(emptyRevItems.stream().anyMatch(u ->
+                    u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW
+                            && u.text != null && u.text.toString().contains("No question review data")));
+        } finally {
+            emptyReview.onFragmentDestroy();
+        }
+
+        // 4. Leaderboard sub-screen (View Full Leaderboard in overflow menu, no Retake/actions card)
+        EveTestResultFragment lbSub = new EveTestResultFragment(
+                EveTestResultFragment.MODE_LEADERBOARD, exam, null, "ex-hub__t-1", result, null);
+        lbSub.createSimpleActionBar(ctx);
+        lbSub.createView(ctx);
+        try {
+            assertTrue(lvField.get(lbSub) == getGlassLv.invoke(lbSub));
+            assertNotNull("Leaderboard sub-screen must provide overflow menu with View Full Leaderboard",
+                    lbSub.getSimpleActionBar().getMenu());
+            assertNotNull("Overflow item (MENU_MORE=2) must exist",
+                    lbSub.getSimpleActionBar().getMenu().getItem(2));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> lbSubItems = new java.util.ArrayList<>();
+            fillItems.invoke(lbSub, lbSubItems, null);
+            assertTrue(lbSubItems.stream().anyMatch(u -> u.id == 300));
+            assertFalse("Leaderboard sub-screen must remove inline actions/Retake card",
+                    lbSubItems.stream().anyMatch(u -> u.id == 310));
+        } finally {
+            lbSub.onFragmentDestroy();
+        }
+
+        EveExamModels.AttemptResult noLbResult = new EveExamModels.AttemptResult(
+                "att-nolb", "ex-hub__t-1", "SSC CGL Mock 1", "SSC", "Student",
+                0.0, 2, 0, 0, 2, 1733200000000L, 10, 1, Collections.emptyList(),
+                2.0, 0.0, 0.0, 0.0, 2, 0, false, false, 10.0, 1.0, "0", "0", false);
+        EveTestResultFragment hubNoLb = new EveTestResultFragment(exam, null, "ex-hub__t-1", noLbResult);
+        hubNoLb.createSimpleActionBar(ctx);
+        hubNoLb.createView(ctx);
+        try {
+            java.util.ArrayList<org.telegram.ui.Components.UItem> noLbItems = new java.util.ArrayList<>();
+            fillItems.invoke(hubNoLb, noLbItems, null);
+            assertFalse("Hub must hide Leaderboard row when disabled",
+                    noLbItems.stream().anyMatch(u -> u.id == 173));
+        } finally {
+            hubNoLb.onFragmentDestroy();
+        }
+
+        EveTestResultFragment lbDisabled = new EveTestResultFragment(
+                EveTestResultFragment.MODE_LEADERBOARD, exam, null, "ex-hub__t-1", noLbResult, null);
+        lbDisabled.createSimpleActionBar(ctx);
+        lbDisabled.createView(ctx);
+        try {
+            org.junit.Assert.assertNull("Disabled Leaderboard sub-screen must not render empty overflow menu",
+                    lbDisabled.getSimpleActionBar().getMenu());
+            java.util.ArrayList<org.telegram.ui.Components.UItem> disItems = new java.util.ArrayList<>();
+            fillItems.invoke(lbDisabled, disItems, null);
+            assertTrue(disItems.stream().anyMatch(u ->
+                    u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW
+                            && u.text != null && u.text.toString().contains("disabled")));
+        } finally {
+            lbDisabled.onFragmentDestroy();
+        }
+
+        // 5. ResultCardFactory creates full-width MATCH_PARENT views
+        Class<?> cardFactoryCls = Class.forName("org.telegram.ui.eve.exams.EveTestResultFragment$ResultCardFactory");
+        java.lang.reflect.Constructor<?> cfCtor = cardFactoryCls.getDeclaredConstructor();
+        cfCtor.setAccessible(true);
+        Object cardFactory = cfCtor.newInstance();
+        java.lang.reflect.Method createViewM = cardFactoryCls.getDeclaredMethod(
+                "createView",
+                Context.class,
+                org.telegram.ui.Components.RecyclerListView.class,
+                int.class,
+                int.class,
+                org.telegram.ui.ActionBar.Theme.ResourcesProvider.class);
+        View cardView = (View) createViewM.invoke(cardFactory, ctx, null, 0, 0, null);
+        assertNotNull(cardView.getLayoutParams());
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, cardView.getLayoutParams().width);
+    }
+
+    @Test
+    public void leaderboardEmptyState_marksHeroAndSummaryAsShadowToPreventStrayDivider() throws Exception {
+        Class<?> heroFactoryCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$HeroHeaderFactory");
+        java.lang.reflect.Constructor<?> heroCtor = heroFactoryCls.getDeclaredConstructor();
+        heroCtor.setAccessible(true);
+        org.telegram.ui.Components.UItem.UItemFactory<?> heroFactory =
+                (org.telegram.ui.Components.UItem.UItemFactory<?>) heroCtor.newInstance();
+        assertTrue("HeroHeaderFactory must return isShadow() == true so empty state uses field_carret_empty instead of greydivider_bottom",
+                heroFactory.isShadow());
+
+        Class<?> summaryFactoryCls = Class.forName("org.telegram.ui.eve.exams.EveLeaderboardFragment$RankSummaryFactory");
+        java.lang.reflect.Constructor<?> summaryCtor = summaryFactoryCls.getDeclaredConstructor();
+        summaryCtor.setAccessible(true);
+        org.telegram.ui.Components.UItem.UItemFactory<?> summaryFactory =
+                (org.telegram.ui.Components.UItem.UItemFactory<?>) summaryCtor.newInstance();
+        assertTrue("RankSummaryFactory must return isShadow() == true", summaryFactory.isShadow());
+
+        Context ctx = ApplicationProvider.getApplicationContext();
+        EveLeaderboardFragment emptyLb = new EveLeaderboardFragment("ex-empty", "Empty Exam", false);
+        emptyLb.createSimpleActionBar(ctx);
+        emptyLb.createView(ctx);
+        try {
+            java.lang.reflect.Field loadingF = EveLeaderboardFragment.class.getDeclaredField("loading");
+            loadingF.setAccessible(true);
+            loadingF.setBoolean(emptyLb, false);
+            java.lang.reflect.Method fillItems = EveLeaderboardFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillItems.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> items = new java.util.ArrayList<>();
+            fillItems.invoke(emptyLb, items, null);
+            assertEquals("Empty state emits [space, hero, emptyShadow]", 3, items.size());
+            assertTrue(org.telegram.ui.Components.UniversalAdapter.isShadow(items.get(0).viewType));
+            assertTrue("Hero item must be shadow in UniversalAdapter",
+                    org.telegram.ui.Components.UniversalAdapter.isShadow(items.get(1).viewType));
+            assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW, items.get(2).viewType);
+        } finally {
+            emptyLb.onFragmentDestroy();
+        }
     }
 
     @Test

@@ -1362,6 +1362,12 @@ public class EveLeaderboardFragment extends BaseFragment {
         }
 
         @Override
+        public boolean isShadow() {
+            // Prevent UniversalAdapter from adding R.drawable.greydivider_bottom directly below the hero sticker in empty state.
+            return true;
+        }
+
+        @Override
         public LinearLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
             LinearLayout root = new LinearLayout(context);
             root.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1486,6 +1492,12 @@ public class EveLeaderboardFragment extends BaseFragment {
         @Override
         public boolean isClickable() {
             return areVisualCardsClickable();
+        }
+
+        @Override
+        public boolean isShadow() {
+            // Standalone bordered card; prevent UniversalAdapter from inserting a greydivider_bottom below it in empty state.
+            return true;
         }
 
         @Override

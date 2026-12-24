@@ -25449,7 +25449,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "8c87fd96be87d6f4c7dcebe6c49faea6c9a618e3f9d3286e55836fffc1302ae3"
+      "eve_sha256": "7025b58ca21d041c17d093c261db81141ce8e26d0ea00f43dd4e9636a363cce1"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EvePdfHelper.java",
@@ -25521,7 +25521,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "625e0afe3e296fa10413cc308f47f9601bc96a8f385c9284722d112549df4418"
+      "eve_sha256": "810e64f0d0cbbb200a68da9b146c4fc22ec4eaf35fabcea46848393650667dee"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/media/EvePackAssetView.java",
