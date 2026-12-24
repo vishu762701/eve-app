@@ -919,13 +919,15 @@ public class EveStudentExamExecutionTest {
         getGlassLv.setAccessible(true);
         java.lang.reflect.Field lvField = EveTestResultFragment.class.getDeclaredField("listView");
         lvField.setAccessible(true);
+        java.lang.reflect.Field sabField = org.telegram.ui.ActionBar.BaseFragment.class.getDeclaredField("simpleActionBar");
+        sabField.setAccessible(true);
         java.lang.reflect.Method fillItems = EveTestResultFragment.class.getDeclaredMethod(
                 "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
         fillItems.setAccessible(true);
 
         // 1. Hub mode: 3-card layout, single RecyclerListView under simpleGlass, no duplicate overflow menu
         EveTestResultFragment hub = new EveTestResultFragment(exam, null, "ex-hub__t-1", result);
-        hub.createSimpleActionBar(ctx);
+        sabField.set(hub, hub.createSimpleActionBar(ctx));
         View hubRoot = hub.createView(ctx);
         try {
             assertNotNull(hubRoot);
@@ -973,7 +975,7 @@ public class EveStudentExamExecutionTest {
         // 2. Overview sub-screen
         EveTestResultFragment overview = new EveTestResultFragment(
                 EveTestResultFragment.MODE_OVERVIEW, exam, null, "ex-hub__t-1", result, null);
-        overview.createSimpleActionBar(ctx);
+        sabField.set(overview, overview.createSimpleActionBar(ctx));
         overview.createView(ctx);
         try {
             assertFalse(overview.isHubMode());
@@ -994,7 +996,7 @@ public class EveStudentExamExecutionTest {
         // 3. Review sub-screen (populated + empty answers + clean Solution Language value row)
         EveTestResultFragment review = new EveTestResultFragment(
                 EveTestResultFragment.MODE_REVIEW, exam, null, "ex-hub__t-1", result, null);
-        review.createSimpleActionBar(ctx);
+        sabField.set(review, review.createSimpleActionBar(ctx));
         review.createView(ctx);
         try {
             assertTrue(lvField.get(review) == getGlassLv.invoke(review));
@@ -1016,7 +1018,7 @@ public class EveStudentExamExecutionTest {
                 false, "", "", -1, "", "", Collections.emptyMap(), 1, "bilingual");
         EveTestResultFragment biReview = new EveTestResultFragment(
                 EveTestResultFragment.MODE_REVIEW, bilingualExam, null, "ex-hub-bi__t-1", result, null);
-        biReview.createSimpleActionBar(ctx);
+        sabField.set(biReview, biReview.createSimpleActionBar(ctx));
         biReview.createView(ctx);
         try {
             assertNotNull("Bilingual Review must provide language toggle action",
@@ -1036,7 +1038,7 @@ public class EveStudentExamExecutionTest {
                 0.0, 2, 0, 0, 2, 1733200000000L, 10, 1, Collections.emptyList());
         EveTestResultFragment emptyReview = new EveTestResultFragment(
                 EveTestResultFragment.MODE_REVIEW, exam, null, "ex-hub__t-1", noAnswerResult, null);
-        emptyReview.createSimpleActionBar(ctx);
+        sabField.set(emptyReview, emptyReview.createSimpleActionBar(ctx));
         emptyReview.createView(ctx);
         try {
             java.util.ArrayList<org.telegram.ui.Components.UItem> emptyRevItems = new java.util.ArrayList<>();
@@ -1051,7 +1053,7 @@ public class EveStudentExamExecutionTest {
         // 4. Leaderboard sub-screen (View Full Leaderboard in overflow menu, no Retake/actions card)
         EveTestResultFragment lbSub = new EveTestResultFragment(
                 EveTestResultFragment.MODE_LEADERBOARD, exam, null, "ex-hub__t-1", result, null);
-        lbSub.createSimpleActionBar(ctx);
+        sabField.set(lbSub, lbSub.createSimpleActionBar(ctx));
         lbSub.createView(ctx);
         try {
             assertTrue(lvField.get(lbSub) == getGlassLv.invoke(lbSub));
@@ -1073,7 +1075,7 @@ public class EveStudentExamExecutionTest {
                 0.0, 2, 0, 0, 2, 1733200000000L, 10, 1, Collections.emptyList(),
                 2.0, 0.0, 0.0, 0.0, 2, 0, false, false, 10.0, 1.0, "0", "0", false);
         EveTestResultFragment hubNoLb = new EveTestResultFragment(exam, null, "ex-hub__t-1", noLbResult);
-        hubNoLb.createSimpleActionBar(ctx);
+        sabField.set(hubNoLb, hubNoLb.createSimpleActionBar(ctx));
         hubNoLb.createView(ctx);
         try {
             java.util.ArrayList<org.telegram.ui.Components.UItem> noLbItems = new java.util.ArrayList<>();
@@ -1086,7 +1088,7 @@ public class EveStudentExamExecutionTest {
 
         EveTestResultFragment lbDisabled = new EveTestResultFragment(
                 EveTestResultFragment.MODE_LEADERBOARD, exam, null, "ex-hub__t-1", noLbResult, null);
-        lbDisabled.createSimpleActionBar(ctx);
+        sabField.set(lbDisabled, lbDisabled.createSimpleActionBar(ctx));
         lbDisabled.createView(ctx);
         try {
             org.junit.Assert.assertNull("Disabled Leaderboard sub-screen must not render empty overflow menu",
