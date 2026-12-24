@@ -965,9 +965,10 @@ public class EveStudentExamExecutionTest {
             org.telegram.ui.Components.UItem retakeRow = items.stream().filter(u -> u.id == 175).findFirst().orElse(null);
             assertNotNull(retakeRow);
             assertEquals("Retake Test", retakeRow.text.toString());
-            assertTrue("Hub subtitle must show concise score summary",
-                    hub.getSimpleActionBar().getSubtitle() != null
-                            && hub.getSimpleActionBar().getSubtitle().toString().startsWith("Score:"));
+            String hubSub = hub.getSimpleActionBar().getSubtitle();
+            assertNotNull("Hub subtitle must show concise score summary", hubSub);
+            assertTrue("Hub subtitle must show concise score summary: " + hubSub,
+                    hubSub.endsWith(": 0.75 / 2"));
         } finally {
             hub.onFragmentDestroy();
         }
