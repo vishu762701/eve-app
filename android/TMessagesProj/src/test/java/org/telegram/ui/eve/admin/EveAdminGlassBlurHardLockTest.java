@@ -805,11 +805,12 @@ public class EveAdminGlassBlurHardLockTest {
             String body = m.group(1).replaceAll("//.*", "").replaceAll("/\\*.*?\\*/", "").replaceAll("\\s+", " ").trim();
             assertEquals("getListViewForSimpleGlass() must return null in " + f.getName(), "return null;", body);
         }
-        assertEquals("Expected all 5 attachViewPagerTabs callers", 5, callerCount);
+        assertEquals("Expected all 4 attachViewPagerTabs callers", 4, callerCount);
 
         String[] hubConverted = new String[] {
                 "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminGeneratedTestsReviewFragment.java",
                 "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannersFragment.java",
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBroadcastsFragment.java",
                 "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveTestResultFragment.java"
         };
         for (String rel : hubConverted) {
