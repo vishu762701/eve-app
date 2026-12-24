@@ -2039,9 +2039,9 @@ public final class EveAdminUiChrome {
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.HORIZONTAL);
         container.setGravity(Gravity.CENTER_VERTICAL);
-        container.setClipChildren(true);
-        container.setClipToPadding(true);
-        container.setPadding(dp(5), dp(4), dp(14), dp(4));
+        container.setClipChildren(false);
+        container.setClipToPadding(false);
+        container.setPadding(dp(5), dp(2), dp(14), dp(2));
 
         AvatarDrawable avatarDrawable = new AvatarDrawable();
         BackupImageView avatarView = new BackupImageView(context);
@@ -2051,14 +2051,19 @@ public final class EveAdminUiChrome {
         LinearLayout textCol = new LinearLayout(context);
         textCol.setOrientation(LinearLayout.VERTICAL);
         textCol.setGravity(Gravity.CENTER_VERTICAL);
+        textCol.setClipChildren(false);
+        textCol.setClipToPadding(false);
 
         LinearLayout titleRow = new LinearLayout(context);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setClipChildren(false);
+        titleRow.setClipToPadding(false);
 
         AnimatedEmojiSpan.TextViewEmojis titleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16.5f);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
         titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setIncludeFontPadding(false);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleRow.addView(titleView, new LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0f) {
@@ -2074,11 +2079,13 @@ public final class EveAdminUiChrome {
         textCol.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
 
         TextView subtitleView = new TextView(context);
-        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        subtitleView.setIncludeFontPadding(false);
+        subtitleView.setPadding(0, 0, 0, dp(2));
         subtitleView.setSingleLine(true);
         subtitleView.setEllipsize(TextUtils.TruncateAt.END);
         subtitleView.setVisibility(View.GONE);
-        textCol.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+        textCol.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 0));
 
         container.addView(textCol, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
         simpleActionBar.addView(

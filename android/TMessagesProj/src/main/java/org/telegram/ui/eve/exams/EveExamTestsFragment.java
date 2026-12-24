@@ -70,7 +70,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Telegram Settings-style 3-row Exam Hub ({@code Full Mocks}, {@code Topic-Wise}, {@code PYQ})
+ * Telegram Settings-style 3-card Exam Hub (Card 1: {@code Full Mocks} / {@code Topic-Wise} / {@code PYQ};
+ * Card 2: standalone {@code Leaderboard}; Card 3: {@code Exam Info} &amp; {@code Result History})
  * and dedicated single-category list screens with native animated duck {@link StickerEmptyView}
  * empty states, search, overflow menu, Admin {@code +} &amp; long-press menus, and
  * {@link EveExamChatRowCell} rows scrolling edge-to-edge under Liquid Glass.
@@ -80,7 +81,6 @@ public class EveExamTestsFragment extends BaseFragment {
     private static final int MENU_SEARCH = 1;
     private static final int MENU_MORE = 2;
     private static final int MENU_ADMIN_ADD = 3;
-    private static final int MENU_LEADERBOARD = 4;
     private static final int SUB_LEADERBOARD = 101;
     private static final int SUB_HISTORY = 102;
     private static final int SUB_EXAM_INFO = 104;
@@ -100,6 +100,9 @@ public class EveExamTestsFragment extends BaseFragment {
     static final int ID_CAT_FULL = 161;
     static final int ID_CAT_TOPIC = 162;
     static final int ID_CAT_PYQ = 163;
+    static final int ID_HUB_LEADERBOARD = 164;
+    static final int ID_HUB_EXAM_INFO = 165;
+    static final int ID_HUB_HISTORY = 166;
     private static final int ID_RETRY = 200;
     private static final int BASE_TEST_ID = 100_000;
 
@@ -112,8 +115,6 @@ public class EveExamTestsFragment extends BaseFragment {
     private SimpleActionBarMenuItem searchItem;
     @Nullable
     private SimpleActionBarMenuItem adminAddItem;
-    @Nullable
-    private SimpleActionBarMenuItem leaderboardMenuItem;
     private int loadTestsSeq = 0;
     @Nullable
     private Runnable loadTestsTimeoutRunnable;
@@ -466,7 +467,7 @@ public class EveExamTestsFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
-                        } else if (id == MENU_LEADERBOARD || id == SUB_LEADERBOARD) {
+                        } else if (id == SUB_LEADERBOARD) {
                             openExamLeaderboard();
                         } else if (id == SUB_HISTORY) {
                             EveAdminUiChrome.safePresentFragment(EveExamTestsFragment.this, new EveResultHistoryFragment());
@@ -519,15 +520,16 @@ public class EveExamTestsFragment extends BaseFragment {
 
         boolean examAdmin = isExamAdmin();
         boolean leaderboardAllowed = exam == null || exam.enableLeaderboard;
+        boolean hasSyllabus = exam != null && exam.hasSyllabus();
+        boolean hubHasOverflow = hasSyllabus;
         avatarHeader = null;
         searchItem = null;
         adminAddItem = null;
-        leaderboardMenuItem = null;
         if (simpleActionBar != null) {
             if (hubMode) {
                 int menuReserveDp = examAdmin
-                        ? (leaderboardAllowed ? 136 : 92)
-                        : (leaderboardAllowed ? 92 : 52);
+                        ? (hubHasOverflow ? 112 : 64)
+                        : (hubHasOverflow ? 64 : 16);
                 avatarHeader = EveAdminUiChrome.attachAvatarActionBarHeader(
                         context,
                         simpleActionBar,
@@ -542,59 +544,57 @@ public class EveExamTestsFragment extends BaseFragment {
                             exam != null ? exam.avatarUrl : "",
                             exam != null ? exam.avatarEmoji : "",
                             exam != null ? exam.avatarColor : -1);
-                    avatarHeader.setOnClickListener(v -> {
-                        if (isExamAdmin()) {
-                            openExamAdminDetail();
-                        } else {
-                            showExamInfoDialog();
-                        }
-                    });
+                    avatarHeader.setOnClickListener(examAdmin
+                            ? v -> openExamAdminDetail()
+                            : v -> showExamInfoDialog());
                 }
             }
 
-            SimpleActionBarMenu menu = simpleActionBar.createMenu();
-            if (examAdmin) {
-                adminAddItem = menu.addItem(MENU_ADMIN_ADD, R.drawable.msg_add, getResourceProvider());
-                adminAddItem.addSubItem(SUB_CREATE_WITH_GEMINI, R.drawable.msg_bot, "Create Test with Gemini");
-                adminAddItem.addSubItem(SUB_MANAGE_EXAM, R.drawable.msg_settings, "Manage Exam");
-                adminAddItem.addSubItem(SUB_ASSEMBLE_BANK, R.drawable.msg_list, "Assemble from Question Bank");
-            }
-            if (hubMode) {
-                if (leaderboardAllowed) {
-                    leaderboardMenuItem = menu.addItem(MENU_LEADERBOARD, R.drawable.msg_stats, getResourceProvider());
-                    leaderboardMenuItem.setContentDescription(LocaleController.getString(R.string.EveLeaderboard));
+            if (examAdmin || !hubMode || hubHasOverflow) {
+                SimpleActionBarMenu menu = simpleActionBar.createMenu();
+                if (examAdmin) {
+                    adminAddItem = menu.addItem(MENU_ADMIN_ADD, R.drawable.msg_add, getResourceProvider());
+                    adminAddItem.addSubItem(SUB_CREATE_WITH_GEMINI, R.drawable.msg_bot, "Create Test with Gemini");
+                    adminAddItem.addSubItem(SUB_MANAGE_EXAM, R.drawable.msg_settings, "Manage Exam");
+                    adminAddItem.addSubItem(SUB_ASSEMBLE_BANK, R.drawable.msg_list, "Assemble from Question Bank");
                 }
-            } else {
-                searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider());
-                searchItem.setIsSearchField(true)
-                        .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
-                            @Override
-                            public void onSearchExpand() {
-                                applyFilter("");
-                            }
+                if (!hubMode) {
+                    searchItem = menu.addItem(MENU_SEARCH, R.drawable.outline_header_search, getResourceProvider());
+                    searchItem.setIsSearchField(true)
+                            .setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+                                @Override
+                                public void onSearchExpand() {
+                                    applyFilter("");
+                                }
 
-                            @Override
-                            public void onSearchCollapse() {
-                                applyFilter("");
-                            }
+                                @Override
+                                public void onSearchCollapse() {
+                                    applyFilter("");
+                                }
 
-                            @Override
-                            public void onTextChanged(EditText editText) {
-                                String next = editText.getText() != null ? editText.getText().toString() : "";
-                                applyFilter(next);
-                            }
-                        });
-                searchItem.setSearchFieldHint("Search " + getTestKindFilterLabel(categoryFilter).toLowerCase(Locale.US));
-            }
+                                @Override
+                                public void onTextChanged(EditText editText) {
+                                    String next = editText.getText() != null ? editText.getText().toString() : "";
+                                    applyFilter(next);
+                                }
+                            });
+                    searchItem.setSearchFieldHint("Search " + getTestKindFilterLabel(categoryFilter).toLowerCase(Locale.US));
 
-            SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-            if (leaderboardAllowed) {
-                moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
-            }
-            moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
-            moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
-            if (exam != null && exam.hasSyllabus()) {
-                moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
+                    SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+                    if (leaderboardAllowed) {
+                        moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
+                    }
+                    moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
+                    moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
+                    if (hasSyllabus) {
+                        moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
+                    }
+                } else if (hubHasOverflow) {
+                    // On Hub, Leaderboard/Result History/Exam Info live in Cards 2 & 3;
+                    // only show overflow if Syllabus PDF remains so an empty menu never renders.
+                    SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+                    moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
+                }
             }
         }
 
@@ -1127,6 +1127,7 @@ public class EveExamTestsFragment extends BaseFragment {
         if (exam == null) {
             return;
         }
+        // Card 1: Mock Tests
         ArrayList<UItem> categoryRows = new ArrayList<>(3);
         if (exam.enableFullTests) {
             categoryRows.add(SettingsActivity.SettingCell.Factory.of(
@@ -1159,6 +1160,40 @@ public class EveExamTestsFragment extends BaseFragment {
             items.add(UItem.asHeader("Mock Tests"));
             items.addAll(categoryRows);
         }
+
+        // Card 2: Standalone Leaderboard card
+        if (exam.enableLeaderboard) {
+            if (!categoryRows.isEmpty()) {
+                items.add(UItem.asShadow(null));
+            }
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_LEADERBOARD,
+                    IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
+                    R.drawable.filled_rating_crown,
+                    LocaleController.getString(R.string.EveLeaderboard),
+                    "Rankings and top scores",
+                    null));
+        }
+
+        // Card 3: Grouped 2-row card (Exam Info first, Result History second)
+        if (!categoryRows.isEmpty() || exam.enableLeaderboard) {
+            items.add(UItem.asShadow(null));
+        }
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_EXAM_INFO,
+                IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
+                R.drawable.settings_faq,
+                "Exam Info",
+                "Time limit, marking rules and access",
+                null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_HISTORY,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.outline_message_time_24,
+                LocaleController.getString(R.string.EveResultHistory),
+                "Past attempts and scores",
+                null));
+        items.add(UItem.asShadow(null));
     }
 
     private void fillCategoryItems(ArrayList<UItem> items) {
@@ -1319,6 +1354,18 @@ public class EveExamTestsFragment extends BaseFragment {
         }
         if (item.id == ID_CAT_PYQ) {
             openCategory(TEST_FILTER_PYQ);
+            return;
+        }
+        if (item.id == ID_HUB_LEADERBOARD) {
+            openExamLeaderboard();
+            return;
+        }
+        if (item.id == ID_HUB_HISTORY) {
+            EveAdminUiChrome.safePresentFragment(this, new EveResultHistoryFragment());
+            return;
+        }
+        if (item.id == ID_HUB_EXAM_INFO) {
+            showExamInfoDialog();
             return;
         }
         if (item.id == ID_RETRY) {

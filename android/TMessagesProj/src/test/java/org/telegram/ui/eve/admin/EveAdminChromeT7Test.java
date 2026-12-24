@@ -1668,28 +1668,81 @@ public class EveAdminChromeT7Test {
             testsChrome.syncHeaderBackdropAppearance();
             assertFalse("syncHeaderBackdropAppearance must keep soft top fade drawable",
                     testsChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
-            java.lang.reflect.Field lbMenuF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("leaderboardMenuItem");
-            lbMenuF.setAccessible(true);
-            assertNotNull("Student hub must keep Leaderboard action accessible", lbMenuF.get(testsFrag));
+            // Verify center ActionBar pill subtitle descender fix (no clip for g, y, p on "Teaching")
+            java.lang.reflect.Field avatarHeaderF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("avatarHeader");
+            avatarHeaderF.setAccessible(true);
+            EveAdminUiChrome.AvatarHeaderHandle avatarHandle =
+                    (EveAdminUiChrome.AvatarHeaderHandle) avatarHeaderF.get(testsFrag);
+            assertNotNull("Student hub must attach center avatar header pill", avatarHandle);
+            assertFalse("Center pill container must disable clipChildren to protect descenders",
+                    avatarHandle.container.getClipChildren());
+            assertFalse("Center pill container must disable clipToPadding to protect descenders",
+                    avatarHandle.container.getClipToPadding());
+            assertTrue("Center pill vertical padding must stay <= dp(2) for 2-line height inside 46dp pill",
+                    avatarHandle.container.getPaddingTop() <= org.telegram.messenger.AndroidUtilities.dp(2)
+                            && avatarHandle.container.getPaddingBottom() <= org.telegram.messenger.AndroidUtilities.dp(2));
+            java.lang.reflect.Field subViewF = EveAdminUiChrome.AvatarHeaderHandle.class.getDeclaredField("subtitleView");
+            subViewF.setAccessible(true);
+            android.widget.TextView pillSub = (android.widget.TextView) subViewF.get(avatarHandle);
+            assertFalse("Center pill subtitle must disable includeFontPadding",
+                    pillSub.getIncludeFontPadding());
+            assertTrue("Center pill subtitle must keep >= dp(2) bottom descender clearance",
+                    pillSub.getPaddingBottom() >= org.telegram.messenger.AndroidUtilities.dp(2));
+
+            // Hub mode eliminates duplicate top-bar/menu entries (Leaderboard/History/Info/Syllabus live in Cards 2 & 3)
             java.lang.reflect.Field hubSearchF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("searchItem");
             hubSearchF.setAccessible(true);
             assertNull("Student hub must hide search action", hubSearchF.get(testsFrag));
+            assertNull("Student hub must not duplicate menu/overflow when actions are in Cards 2 & 3",
+                    testsFrag.getSimpleActionBar().getMenu());
 
             java.lang.reflect.Method fillStudentItems = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
             fillStudentItems.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> studentHubItems = new java.util.ArrayList<>();
             fillStudentItems.invoke(testsFrag, studentHubItems, null);
-            assertEquals("Student hub must emit exactly 3 category rows",
-                    3, studentHubItems.stream().filter(u -> u.id > 0).count());
-            assertFalse("Student hub must not emit shadow footer fluff",
-                    studentHubItems.stream().anyMatch(u -> u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW));
+            assertTrue("Student hub shadows must be blank section separators with zero hint fluff",
+                    studentHubItems.stream()
+                            .filter(u -> u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW)
+                            .allMatch(u -> u.text == null || u.text.length() == 0));
+            // Exact 3-card order:
+            // Card 1 ("Mock Tests"): 161 (Full Mocks), 162 (Topic-Wise), 163 (PYQ)
+            // shadow gap
+            // Card 2 (standalone): 164 (Leaderboard)
+            // shadow gap
+            // Card 3 (2-row grouped): 165 (Exam Info), 166 (Result History)
+            // trailing shadow
+            java.util.List<Integer> positiveIds = new java.util.ArrayList<>();
+            java.util.List<Integer> shadowIndices = new java.util.ArrayList<>();
+            for (int i = 0; i < studentHubItems.size(); i++) {
+                org.telegram.ui.Components.UItem u = studentHubItems.get(i);
+                if (u.id > 0) positiveIds.add(u.id);
+                if (u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW) {
+                    shadowIndices.add(i);
+                }
+            }
+            assertEquals(java.util.Arrays.asList(161, 162, 163, 164, 165, 166), positiveIds);
+            assertEquals("Student hub must separate the 3 cards cleanly with 2 inter-card shadows + 1 trailing shadow",
+                    3, shadowIndices.size());
+            assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW,
+                    studentHubItems.get(shadowIndices.get(0)).viewType);
+            assertEquals(163, studentHubItems.get(shadowIndices.get(0) - 1).id);
+            assertEquals(164, studentHubItems.get(shadowIndices.get(0) + 1).id);
+            assertEquals(164, studentHubItems.get(shadowIndices.get(1) - 1).id);
+            assertEquals(165, studentHubItems.get(shadowIndices.get(1) + 1).id);
+            assertEquals(166, studentHubItems.get(shadowIndices.get(2) - 1).id);
             org.telegram.ui.Components.UItem fullRow = studentHubItems.stream().filter(u -> u.id == 161).findFirst().orElse(null);
             org.telegram.ui.Components.UItem topicRow = studentHubItems.stream().filter(u -> u.id == 162).findFirst().orElse(null);
             org.telegram.ui.Components.UItem pyqRow = studentHubItems.stream().filter(u -> u.id == 163).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem lbRow = studentHubItems.stream().filter(u -> u.id == 164).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem infoRow = studentHubItems.stream().filter(u -> u.id == 165).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem histRow = studentHubItems.stream().filter(u -> u.id == 166).findFirst().orElse(null);
             assertNotNull(fullRow);
             assertNotNull(topicRow);
             assertNotNull(pyqRow);
+            assertNotNull(lbRow);
+            assertNotNull(infoRow);
+            assertNotNull(histRow);
             assertEquals("Full Mocks", fullRow.text.toString());
             assertEquals(org.telegram.messenger.R.drawable.filled_poll_correct_24, fullRow.iconResId);
             assertNull("Full Mocks must not show right-side count", fullRow.textValue);
@@ -1699,6 +1752,10 @@ public class EveAdminChromeT7Test {
             assertEquals("PYQ", pyqRow.text.toString());
             assertEquals(org.telegram.messenger.R.drawable.filled_poll_deadline_24, pyqRow.iconResId);
             assertNull("PYQ must not show right-side count", pyqRow.textValue);
+            assertEquals(org.telegram.messenger.R.drawable.filled_rating_crown, lbRow.iconResId);
+            assertEquals("Exam Info", infoRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.settings_faq, infoRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.outline_message_time_24, histRow.iconResId);
             for (org.telegram.ui.Components.UItem u : studentHubItems) {
                 if (u.text != null) {
                     assertFalse("No bracket count in title: " + u.text, u.text.toString().contains("(0)"));
