@@ -1576,18 +1576,18 @@ public class EveExamTestsFragment extends BaseFragment {
                 .create());
     }
 
-    static final class ExamInfoRow {
-        final String label;
-        final String value;
+    public static final class ExamInfoRow {
+        public final String label;
+        public final String value;
 
-        ExamInfoRow(@NonNull String label, @NonNull String value) {
+        public ExamInfoRow(@NonNull String label, @NonNull String value) {
             this.label = label;
             this.value = value;
         }
     }
 
     @NonNull
-    static String formatExamInfoHeaderSubtitle(@NonNull EveExamModels.ExamSummary exam) {
+    public static String formatExamInfoHeaderSubtitle(@NonNull EveExamModels.ExamSummary exam) {
         String category = !TextUtils.isEmpty(exam.category) ? exam.category.trim() : "General";
         String access;
         if ("premium".equalsIgnoreCase(exam.accessRule)) {
@@ -1601,7 +1601,7 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     @NonNull
-    static String formatExamInfoMarkingScheme(@NonNull EveExamModels.ExamSummary exam) {
+    public static String formatExamInfoMarkingScheme(@NonNull EveExamModels.ExamSummary exam) {
         String posText = "+" + org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(
                 exam.marksPerQuestion > 0 ? exam.marksPerQuestion : 1.0) + " Correct";
         String rawNeg = exam.negativeMarkingText != null ? exam.negativeMarkingText.trim() : "";
@@ -1613,7 +1613,7 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     @NonNull
-    static List<ExamInfoRow> buildExamInfoRows(
+    public static List<ExamInfoRow> buildExamInfoRows(
             @NonNull EveExamModels.ExamSummary exam,
             @Nullable List<EveExamModels.GeneratedTestSummary> liveTestList) {
         List<ExamInfoRow> rows = new ArrayList<>();
