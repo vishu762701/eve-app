@@ -374,7 +374,7 @@ public class EveAdminInsightsAndSystemFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CRASH_REPORTS,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_warning,
+                    R.drawable.eve_ic_custom_alert_circle,
                     "Crash & Security Reports",
                     "App crash signatures & security monitor",
                     "Open"));

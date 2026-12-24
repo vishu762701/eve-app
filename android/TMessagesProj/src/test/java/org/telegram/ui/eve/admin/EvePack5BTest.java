@@ -407,8 +407,8 @@ public class EvePack5BTest {
         assertEquals("1", approvedRow.textValue.toString());
         assertEquals("1", rejectedRow.textValue.toString());
         assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_clock, pendingRow.iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_check_circle, approvedRow.iconResId);
-        assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_dismiss_circle, rejectedRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_custom_approved, approvedRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.eve_ic_custom_rejected, rejectedRow.iconResId);
         CharSequence sub = hubFrag.getSimpleActionBar() != null ? hubFrag.getSimpleActionBar().getSubtitle() : "";
         assertFalse(sub != null && sub.toString().toLowerCase().contains("gen errors"));
         hubFrag.onFragmentDestroy();

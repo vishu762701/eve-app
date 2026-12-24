@@ -392,7 +392,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_ADMIN_REFRESH,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.eve_ic_fluent_flag,
+                        R.drawable.eve_ic_custom_alert_circle,
                         "Partial Sync Warning",
                         snapshot.partialWarnings.get(0),
                         "Retry"));
@@ -500,7 +500,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_ACTION_OPEN_REPORTS,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_report,
+                        R.drawable.eve_ic_custom_reported_warning,
                         openReportsCount + (openReportsCount == 1 ? " Open Report" : " Open Reports"),
                         "Student question reports need attention",
                         String.valueOf(openReportsCount)));
@@ -516,7 +516,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_EXAMS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.settings_folders,
+                        R.drawable.eve_ic_fluent_full_mocks,
                         "Exams",
                         activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Bank",
                         String.valueOf(snapshot.totalExams)));
@@ -606,7 +606,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_MODERATION_INBOX,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.eve_ic_fluent_flag,
+                        R.drawable.eve_ic_custom_reported_warning,
                         "Reported Questions",
                         "Flagged questions & student feedback",
                         hasSnapshot && openReportsCount > 0 ? String.valueOf(openReportsCount) : null));
@@ -615,7 +615,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_INSIGHTS_SYSTEM,
                         IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                        R.drawable.eve_ic_fluent_overview,
+                        R.drawable.eve_ic_custom_analytics_leaf,
                         "Analytics & Health",
                         hasSnapshot
                                 ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct))

@@ -707,7 +707,7 @@ public class EveAdminChromeT7Test {
             assertNotNull(hiddenRow);
             assertNotNull(archivedRow);
             assertEquals("Live", liveRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_check_circle, liveRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_custom_approved, liveRow.iconResId);
             assertEquals("2", liveRow.textValue.toString());
             assertTrue(liveRow.subtext.toString().contains("1 sub-exam"));
             assertEquals("Hidden", hiddenRow.text.toString());
@@ -951,7 +951,7 @@ public class EveAdminChromeT7Test {
             assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_full_mocks, testsRow.iconResId);
             assertEquals("0", testsRow.textValue.toString());
             assertEquals("Syllabus", syllabusRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.settings_folders, syllabusRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_syllabus, syllabusRow.iconResId);
             assertEquals("PDF", syllabusRow.textValue.toString());
             assertEquals("Settings", settingsRow.text.toString());
             assertEquals(org.telegram.messenger.R.drawable.filled_profile_settings, settingsRow.iconResId);
@@ -1749,7 +1749,7 @@ public class EveAdminChromeT7Test {
             assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_full_mocks, fullRow.iconResId);
             assertNull("Full Mocks must not show right-side count", fullRow.textValue);
             assertEquals("Topic-Wise", topicRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_topic_wise, topicRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.filled_poll_multiple_24, topicRow.iconResId);
             assertNull("Topic-Wise must not show right-side count", topicRow.textValue);
             assertEquals("PYQ", pyqRow.text.toString());
             assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_pyq, pyqRow.iconResId);

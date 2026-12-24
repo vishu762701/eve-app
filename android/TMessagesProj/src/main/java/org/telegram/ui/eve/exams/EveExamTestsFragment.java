@@ -1070,7 +1070,7 @@ public class EveExamTestsFragment extends BaseFragment {
             categoryRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CAT_TOPIC,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.eve_ic_fluent_topic_wise,
+                    R.drawable.filled_poll_multiple_24,
                     "Topic-Wise",
                     "Focused practice by syllabus topic",
                     null));

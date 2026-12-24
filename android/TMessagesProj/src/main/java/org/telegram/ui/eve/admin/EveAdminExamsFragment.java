@@ -839,7 +839,7 @@ public class EveAdminExamsFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_LIVE,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.eve_ic_fluent_check_circle,
+                R.drawable.eve_ic_custom_approved,
                 "Live",
                 liveSubtitle,
                 showCounts ? String.valueOf(liveCount) : null));

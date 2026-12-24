@@ -1322,7 +1322,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             sectionRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_SYLLABUS,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.settings_folders,
+                    R.drawable.eve_ic_fluent_syllabus,
                     "Syllabus",
                     buildHubSyllabusSubtitle(exam, topicCount),
                     buildHubSyllabusBadge(exam, topicCount)));

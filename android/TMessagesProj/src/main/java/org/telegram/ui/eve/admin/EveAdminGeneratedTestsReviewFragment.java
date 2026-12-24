@@ -890,14 +890,14 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_APPROVED,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.eve_ic_fluent_check_circle,
+                R.drawable.eve_ic_custom_approved,
                 "Approved",
                 null,
                 showCounts ? String.valueOf(approvedTests.size()) : null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_REJECTED,
                 IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                R.drawable.eve_ic_fluent_dismiss_circle,
+                R.drawable.eve_ic_custom_rejected,
                 "Rejected",
                 null,
                 showCounts ? String.valueOf(rejectedTests.size()) : null));
@@ -982,7 +982,7 @@ public class EveAdminGeneratedTestsReviewFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_APPROVE_ALL_CLEAN,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.eve_ic_fluent_check_circle,
+                        R.drawable.eve_ic_custom_approved,
                         "Approve All Clean (" + cleanPending + ")",
                         "Re-verifies zero errors before publishing",
                         "Approve"));

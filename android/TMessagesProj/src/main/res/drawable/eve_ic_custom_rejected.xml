@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <!-- Source: owner-selected filled-error-svgrepo-com.svg (verbatim pathData) -->
+    <group
+        android:pivotX="512"
+        android:pivotY="512"
+        android:scaleX="0.90"
+        android:scaleY="0.90">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M512 128a384 384 0 1 1 0 768A384 384 0 0 1 512 128z m155.136 228.864a38.336 38.336 0 0 0-54.272 0L512 457.728 411.136 356.864a38.336 38.336 0 1 0-54.272 54.272L457.728 512 356.864 612.864a38.336 38.336 0 1 0 54.272 54.272L512 566.272l100.864 100.864 6.016 4.928a38.4 38.4 0 0 0 53.12-53.184l-4.864-6.016L566.272 512l100.864-100.864a38.4 38.4 0 0 0 0-54.272z" />
+    </group>
+</vector>
