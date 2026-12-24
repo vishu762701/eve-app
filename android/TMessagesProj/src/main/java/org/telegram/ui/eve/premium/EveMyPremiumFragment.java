@@ -201,7 +201,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_STATUS_BANNER,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_info,
+                    R.drawable.filled_info,
                     verifyingPurchase ? "Verifying with Server..." : "Purchase Status",
                     verifyingPurchase ? "Confirming your Google Play purchase securely..." : statusMessage,
                     null

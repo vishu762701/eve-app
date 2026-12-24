@@ -1757,10 +1757,10 @@ public class EveAdminChromeT7Test {
             assertEquals(org.telegram.messenger.R.drawable.filled_rating_crown, lbRow.iconResId);
             assertEquals("Syllabus", sylMissingRow.text.toString());
             assertEquals("Not uploaded yet", sylMissingRow.subtext.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_view_file, sylMissingRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.msg_filled_data_files, sylMissingRow.iconResId);
             assertEquals("Exam Info", infoRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_info, infoRow.iconResId);
-            assertEquals(org.telegram.messenger.R.drawable.outline_message_time_24, histRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.filled_info, infoRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.filled_premium_hours, histRow.iconResId);
             for (org.telegram.ui.Components.UItem u : studentHubItems) {
                 if (u.text != null) {
                     assertFalse("No bracket count in title: " + u.text, u.text.toString().contains("(0)"));
@@ -1802,7 +1802,7 @@ public class EveAdminChromeT7Test {
             assertNotNull(sylRow);
             assertEquals("Syllabus", sylRow.text.toString());
             assertEquals("Official exam syllabus PDF", sylRow.subtext.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_view_file, sylRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.msg_filled_data_files, sylRow.iconResId);
         } finally {
             sylHub.onFragmentDestroy();
         }

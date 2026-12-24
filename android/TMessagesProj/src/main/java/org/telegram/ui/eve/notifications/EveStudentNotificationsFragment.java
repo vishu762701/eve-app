@@ -543,7 +543,7 @@ public class EveStudentNotificationsFragment extends BaseFragment {
                     BASE_ITEM_ID + i,
                     unread ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
                     unread ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
-                    R.drawable.msg_notifications,
+                    R.drawable.settings_sounds,
                     title,
                     sub.toString(),
                     unread ? "NEW" : null

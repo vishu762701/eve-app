@@ -272,7 +272,7 @@ public class EveResultHistoryFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_ATTEMPT_ID + i,
                     badge.top, badge.bottom,
-                    R.drawable.msg_stats,
+                    R.drawable.msg_filled_datausage,
                     item.examName,
                     dateStr,
                     rightValue));

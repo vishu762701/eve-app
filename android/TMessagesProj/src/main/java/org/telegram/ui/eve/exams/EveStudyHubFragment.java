@@ -425,7 +425,7 @@ public class EveStudyHubFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MISTAKE_PRACTICE_CTA,
                         IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                        R.drawable.msg_retry,
+                        R.drawable.filled_poll_revote_24,
                         "Practice My Mistakes (" + cap + ")",
                         "Focused mini-drill \u2022 Auto-marks newly correct as mastered",
                         "Start"));
@@ -481,7 +481,7 @@ public class EveStudyHubFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_MISTAKE_ID + i,
                         color.top, color.bottom,
-                        m.mastered ? R.drawable.msg_select : R.drawable.msg_report,
+                        m.mastered ? R.drawable.filled_poll_correct_24 : R.drawable.msg_report,
                         title,
                         sub.toString(),
                         badge));
@@ -663,14 +663,14 @@ public class EveStudyHubFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_STREAK_STATUS,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_recent,
+                    R.drawable.filled_fire,
                     streakTitle,
                     streakSub,
                     summary.goalProgressPercent() + "%"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_EDIT_GOAL,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.msg_edit,
+                    R.drawable.filled_profile_edit_24,
                     "Daily Question Goal",
                     "Tap to set daily target (5–200 questions)",
                     summary.dailyQuestionGoal + "/day"));
@@ -696,7 +696,7 @@ public class EveStudyHubFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_WEAK_TOPIC_ID + i,
                         color.top, color.bottom,
-                        R.drawable.msg_stats,
+                        R.drawable.msg_filled_datausage,
                         topicTitle,
                         t.correctCount + " / " + t.attemptedCount + " correct • " + t.wrongCount + " wrong",
                         t.accuracyPercent + "%"));
@@ -762,7 +762,7 @@ public class EveStudyHubFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         BASE_BOOKMARK_ID + i,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_view_file,
+                        R.drawable.msg_filled_data_files,
                         qTitle,
                         sub,
                         note.isEmpty() ? null : "Note"));

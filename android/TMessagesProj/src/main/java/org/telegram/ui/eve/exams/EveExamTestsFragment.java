@@ -1106,21 +1106,21 @@ public class EveExamTestsFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_SYLLABUS,
                 IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                R.drawable.msg_view_file,
+                R.drawable.msg_filled_data_files,
                 "Syllabus",
                 hasSyllabus ? "Official exam syllabus PDF" : "Not uploaded yet",
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_EXAM_INFO,
                 IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
-                R.drawable.msg_info,
+                R.drawable.filled_info,
                 "Exam Info",
                 "Time limit, marking rules and access",
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_HISTORY,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.outline_message_time_24,
+                R.drawable.filled_premium_hours,
                 LocaleController.getString(R.string.EveResultHistory),
                 "Past attempts and scores",
                 null));
@@ -1572,43 +1572,15 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private void showExamInfoDialog() {
-        Activity activity = getParentActivity();
-        if (activity == null || exam == null) return;
-        StringBuilder sb = new StringBuilder();
-        sb.append(LocaleController.getString(R.string.EveCategory)).append(": ").append(exam.category).append("\n");
-        sb.append(LocaleController.getString(R.string.EveTimeLimit)).append(": ").append(exam.timeLimitMinutes).append(" min");
-        if (exam.omrFifthOptionEnabled && exam.extraMinutesForE > 0) {
-            sb.append(" (+").append(exam.extraMinutesForE).append("m Option E)");
-        }
-        sb.append("\n");
-        sb.append(LocaleController.getString(R.string.EveQuestionsPerTest)).append(": ").append(exam.questionCount)
-                .append(" (Total Marks: ").append(org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(exam.totalMarks)).append(")\n");
-        sb.append(LocaleController.getString(R.string.EveNegativeMarking)).append(": ").append(exam.negativeMarkingText).append("\n");
-        if (exam.omrFifthOptionEnabled) {
-            sb.append("OMR 5th Option (Option E): Active (Blank penalty: ")
-                    .append(exam.blankPenaltyText)
-                    .append(", >").append(org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(exam.disqualifyBlankPct))
-                    .append("% unmarked disqualifies)\n");
-        }
-        if ("premium".equalsIgnoreCase(exam.accessRule)) {
-            sb.append("Access: EVE Premium Required\n");
-        } else if ("first_n_free".equalsIgnoreCase(exam.accessRule)) {
-            sb.append("Access: First ").append(Math.max(1, exam.freeMockLimit)).append(" Mock Test(s) Free\n");
-        } else {
-            sb.append("Access: Free for All\n");
-        }
-        if (!TextUtils.isEmpty(exam.targetExamDate)) {
-            sb.append("Target Exam Date: ").append(exam.targetExamDate).append("\n");
-        }
-        sb.append("Live Mock Tests: ").append(Math.max(liveTests.size(), exam.liveTestCount));
-        if (!TextUtils.isEmpty(exam.nextTestLabel)) {
-            sb.append("\nLatest Test: ").append(exam.nextTestLabel);
-        }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle(EveAnimatedEmojiHelper.decode(exam.examName, null));
-        builder.setMessage(sb.toString());
-        builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
-        showDialog(builder.create());
+        if (exam == null) return;
+        EveExamInfoBottomSheet.show(
+                this,
+                exam,
+                Math.max(liveTests.size(), exam.liveTestCount),
+                exam.subExamCount,
+                false,
+                exam.hasSyllabus() ? this::openExamSyllabus : null,
+                exam.enableLeaderboard ? this::openExamLeaderboard : null);
     }
 
     @NonNull

@@ -1371,4 +1371,93 @@ public class EveStudentExamExecutionTest {
                 avatarView.getImageReceiver().getImageWidth() > 0
                         && avatarView.getImageReceiver().getImageHeight() > 0);
     }
+
+    @Test
+    public void examInfoBottomSheet_formatsDynamicFieldsAndHidesOptionalRowsWhenEmpty() {
+        assertEquals("Bilingual (EN / HI)", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatLanguageLabel("bilingual"));
+        assertEquals("Hindi", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatLanguageLabel("hindi"));
+        assertEquals("English", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatLanguageLabel("english"));
+        assertEquals("None", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatNegativeMarkingLabel("0"));
+        assertEquals("-0.25", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatNegativeMarkingLabel("0.25"));
+        assertEquals("-1/3", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatNegativeMarkingLabel("-1/3"));
+
+        EveExamModels.ExamSummary minimal = new EveExamModels.ExamSummary(
+                "ex-min", "SSC CGL", 60, "SSC", 100, "Mock 1", "0.5", "", "live", 0L, 4, "", 0);
+        List<org.telegram.ui.eve.exams.EveExamInfoBottomSheet.InfoRow> minRows =
+                org.telegram.ui.eve.exams.EveExamInfoBottomSheet.buildDetailRows(minimal, 4, 0, false);
+        assertTrue(minRows.stream().anyMatch(r -> "Access".equals(r.label) && "Free for All".equals(r.value)));
+        assertTrue(minRows.stream().anyMatch(r -> "Live Mock Tests".equals(r.label) && "4".equals(r.value)));
+        assertFalse(minRows.stream().anyMatch(r -> "Target Exam Date".equals(r.label)));
+        assertFalse(minRows.stream().anyMatch(r -> "OMR 5th Option".equals(r.label)));
+        assertFalse(minRows.stream().anyMatch(r -> "Latest Test".equals(r.label)));
+
+        EveExamModels.ExamSummary richParent = new EveExamModels.ExamSummary(
+                "ex-ras", "RAS", 180, "State PSC", 150, "Mock 1", "1/3", "", "live", 0L, 2, "Test 2", 0,
+                false, "", "", -1, "/api/exams/ex-ras/syllabus?k=tg%3A1%3AA", "ras.pdf", null, 1, "bilingual",
+                2, 3, "first_n_free", 2, "2026-12-30", true, true, false, true,
+                "manual", 2024, null, 30, 200.0, 1.33, true, "1/3", 10.0, 10);
+        assertEquals("180 min (+10m E)", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatDurationLabel(richParent));
+        assertEquals("First 2 Mock Test(s) Free", org.telegram.ui.eve.exams.EveExamInfoBottomSheet.formatAccessLabel(richParent));
+        List<org.telegram.ui.eve.exams.EveExamInfoBottomSheet.InfoRow> richRows =
+                org.telegram.ui.eve.exams.EveExamInfoBottomSheet.buildDetailRows(richParent, 2, 3, true);
+        assertTrue(richRows.stream().anyMatch(r -> "Target Exam Date".equals(r.label)));
+        assertTrue(richRows.stream().anyMatch(r -> "Sub-Exams".equals(r.label) && "3".equals(r.value)));
+        assertTrue(richRows.stream().anyMatch(r -> "OMR 5th Option".equals(r.label)));
+        assertTrue(richRows.stream().anyMatch(r -> "Syllabus PDF".equals(r.label) && "Official syllabus attached".equals(r.value)));
+    }
+
+    @Test
+    public void pdfViewer_disablesBaseFragmentDefaultListParamsAndPlacesFadeScrimsBelowHeader() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        org.telegram.ui.eve.exams.EveInAppPdfViewerFragment viewer =
+                org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forRemoteSyllabus(
+                        "ex-1", "RAS", "/api/exams/ex-1/syllabus?k=tg%3A1%3AA", "ras.pdf");
+        java.lang.reflect.Field sabField = org.telegram.ui.ActionBar.BaseFragment.class.getDeclaredField("simpleActionBar");
+        sabField.setAccessible(true);
+        sabField.set(viewer, viewer.createSimpleActionBar(context));
+        View root = viewer.createView(context);
+        try {
+            assertTrue(root instanceof android.widget.FrameLayout);
+            android.widget.FrameLayout frame = (android.widget.FrameLayout) root;
+
+            java.lang.reflect.Method shouldDefault = org.telegram.ui.ActionBar.BaseFragment.class
+                    .getDeclaredMethod("shouldApplyDefaultSimpleGlassListParams");
+            shouldDefault.setAccessible(true);
+            assertFalse("PDF viewer must manage its own BaseFragmentSimpleGlass list params",
+                    (Boolean) shouldDefault.invoke(viewer));
+
+            java.lang.reflect.Method useFade = org.telegram.ui.ActionBar.BaseFragment.class
+                    .getDeclaredMethod("useFadeDrawableForActionBar");
+            useFade.setAccessible(true);
+            assertFalse("PDF viewer uses dedicated actionBarFadeView scrim instead of header background",
+                    (Boolean) useFade.invoke(viewer));
+
+            java.lang.reflect.Method drawNav = org.telegram.ui.ActionBar.BaseFragment.class
+                    .getDeclaredMethod("drawEdgeNavigationBar");
+            drawNav.setAccessible(true);
+            assertFalse("PDF viewer manages dedicated navigationBarFadeView scrim",
+                    (Boolean) drawNav.invoke(viewer));
+
+            java.lang.reflect.Field fadeField = org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.class
+                    .getDeclaredField("actionBarFadeView");
+            fadeField.setAccessible(true);
+            View fadeView = (View) fadeField.get(viewer);
+            assertNotNull(fadeView);
+            int fadeIdx = frame.indexOfChild(fadeView);
+            int barIdx = frame.indexOfChild(viewer.getSimpleActionBar());
+            assertTrue("actionBarFadeView must sit below simpleActionBar", fadeIdx >= 0 && barIdx > fadeIdx);
+
+            java.lang.reflect.Field listField = org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.class
+                    .getDeclaredField("listView");
+            listField.setAccessible(true);
+            org.telegram.ui.Components.RecyclerListView lv =
+                    (org.telegram.ui.Components.RecyclerListView) listField.get(viewer);
+            assertEquals("PDF listView must keep 0 horizontal padding for pure glass overscan math",
+                    0, lv.getPaddingLeft());
+            assertEquals("PDF listView must keep 0 horizontal padding for pure glass overscan math",
+                    0, lv.getPaddingRight());
+        } finally {
+            viewer.onFragmentDestroy();
+        }
+    }
 }
