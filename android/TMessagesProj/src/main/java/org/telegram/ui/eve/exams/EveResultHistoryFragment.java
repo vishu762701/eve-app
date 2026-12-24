@@ -240,7 +240,7 @@ public class EveResultHistoryFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading History",
                     errorMessage,
                     "Retry"));
@@ -272,7 +272,7 @@ public class EveResultHistoryFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     BASE_ATTEMPT_ID + i,
                     badge.top, badge.bottom,
-                    R.drawable.msg_filled_datausage,
+                    R.drawable.eve_ic_fluent_overview,
                     item.examName,
                     dateStr,
                     rightValue));

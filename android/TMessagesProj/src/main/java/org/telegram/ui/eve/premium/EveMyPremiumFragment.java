@@ -201,7 +201,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_STATUS_BANNER,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.filled_info,
+                    R.drawable.eve_ic_fluent_info,
                     verifyingPurchase ? "Verifying with Server..." : "Purchase Status",
                     verifyingPurchase ? "Confirming your Google Play purchase securely..." : statusMessage,
                     null
@@ -211,7 +211,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
         if (!errorText.isEmpty() && snapshot == null) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry, "Retry Loading Plans", errorText, "Retry"));
+                    R.drawable.eve_ic_fluent_retake, "Retry Loading Plans", errorText, "Retry"));
         }
 
         if (loading && snapshot == null) {

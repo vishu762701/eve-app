@@ -75,7 +75,9 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     private static final float MIN_SCALE = 1.0f;
     private static final float MAX_SCALE = 4.0f;
     private static final float DOUBLE_TAP_SCALE = 2.2f;
-    private static final int MAX_RENDER_WIDTH_PX = 2200;
+    private static final int MAX_BASE_RENDER_WIDTH_PX = 2048;
+    private static final int MAX_RENDER_WIDTH_PX = 2800;
+    private static final long MAX_BITMAP_PIXELS = 5_500_000L;
 
     @Nullable private File localPdfFile;
     @Nullable private final String remoteExamId;
@@ -86,7 +88,8 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
 
     private SizeNotifierFrameLayout rootLayout;
     private FrameLayout zoomContainer;
-    private View actionBarFadeView;
+    private View headerScrimView;
+    private View headerDividerView;
     private View navigationBarFadeView;
     private RecyclerListView listView;
     private LinearLayoutManager layoutManager;
@@ -100,6 +103,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     private int lastNavInsetPx = 0;
     private int lastMeasuredBarHeightPx = 0;
     private int lastListWidthPx = 0;
+    private int lastZoomEdgePadPx = 0;
     private boolean hasAppliedInsets = false;
 
     @Nullable private PdfRenderer pdfRenderer;
@@ -108,9 +112,10 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     private ExecutorService renderExecutor;
     private int pageCount = 0;
     private float[] pageAspectRatios = new float[0];
-    private int targetRenderWidthPx = 1080;
+    private int targetRenderWidthPx = 1440;
 
-    private LruCache<Integer, Bitmap> pageBitmapCache;
+    private LruCache<String, Bitmap> pageBitmapCache;
+    private final java.util.Map<Integer, java.lang.ref.WeakReference<Bitmap>> lastDisplayedBitmapByPage = new java.util.HashMap<>();
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
     private final AtomicBoolean downloadInFlight = new AtomicBoolean(false);
     private boolean savingToPublic = false;
@@ -198,19 +203,31 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         return false;
     }
 
-    private void syncHeaderFadeHeights() {
+    private int resolveHeaderBottomPx() {
         int effectiveTop = hasAppliedInsets
                 ? Math.max(0, lastTopInsetPx)
                 : Math.max(lastTopInsetPx, AndroidUtilities.statusBarHeight);
         int barH = lastMeasuredBarHeightPx > 0
                 ? Math.max(ActionBar.getCurrentActionBarHeight(), lastMeasuredBarHeightPx - effectiveTop)
                 : ActionBar.getCurrentActionBarHeight();
-        if (actionBarFadeView != null) {
-            int fadeH = effectiveTop + barH + dp(6);
-            ViewGroup.LayoutParams lp = actionBarFadeView.getLayoutParams();
-            if (lp != null && lp.height != fadeH) {
-                lp.height = fadeH;
-                actionBarFadeView.setLayoutParams(lp);
+        return effectiveTop + barH;
+    }
+
+    private void syncHeaderFadeHeights() {
+        int headerBottomPx = resolveHeaderBottomPx();
+        if (headerScrimView != null) {
+            ViewGroup.LayoutParams lp = headerScrimView.getLayoutParams();
+            if (lp != null && lp.height != headerBottomPx) {
+                lp.height = headerBottomPx;
+                headerScrimView.setLayoutParams(lp);
+            }
+        }
+        if (headerDividerView != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) headerDividerView.getLayoutParams();
+            int targetTop = Math.max(0, headerBottomPx - 1);
+            if (lp != null && lp.topMargin != targetTop) {
+                lp.topMargin = targetTop;
+                headerDividerView.setLayoutParams(lp);
             }
         }
         if (navigationBarFadeView != null) {
@@ -224,33 +241,65 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         }
     }
 
+    private void setViewTopMargin(@Nullable View v, int topMarginPx) {
+        if (v == null || !(v.getLayoutParams() instanceof FrameLayout.LayoutParams)) {
+            return;
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+        if (lp.topMargin != topMarginPx) {
+            lp.topMargin = topMarginPx;
+            v.setLayoutParams(lp);
+        }
+    }
+
     private void applyContentInsets() {
-        int effectiveTop = hasAppliedInsets
-                ? Math.max(0, lastTopInsetPx)
-                : Math.max(lastTopInsetPx, AndroidUtilities.statusBarHeight);
-        int barH = lastMeasuredBarHeightPx > 0
-                ? Math.max(ActionBar.getCurrentActionBarHeight(), lastMeasuredBarHeightPx - effectiveTop)
-                : ActionBar.getCurrentActionBarHeight();
-        int topContentPad = barH + dp(12);
-        int bottomContentPad = dp(24);
+        int headerBottomPx = resolveHeaderBottomPx();
+        int bottomContentPad = lastNavInsetPx + dp(24);
+        // Hard clip PDF viewport & overlays below SimpleActionBar so zoomed pages/borders never bleed behind title
+        setViewTopMargin(zoomContainer, headerBottomPx);
+        setViewTopMargin(loadingContainer, headerBottomPx);
+        setViewTopMargin(errorEmptyView, headerBottomPx);
         if (listView != null) {
-            boolean atTop = layoutManager == null || layoutManager.findFirstVisibleItemPosition() <= 0;
             listView.setClipToPadding(false);
-            BaseFragmentSimpleGlass.setListViewParams(
-                    listView, effectiveTop, lastNavInsetPx, topContentPad, bottomContentPad);
-            if (atTop && layoutManager != null && pageCount > 0) {
-                layoutManager.scrollToPositionWithOffset(0, 0);
+            int targetTopPad = dp(10) + lastZoomEdgePadPx;
+            int targetBottomPad = bottomContentPad + lastZoomEdgePadPx;
+            if (listView.getPaddingLeft() != 0
+                    || listView.getPaddingRight() != 0
+                    || listView.getPaddingTop() != targetTopPad
+                    || listView.getPaddingBottom() != targetBottomPad) {
+                listView.setPadding(0, targetTopPad, 0, targetBottomPad);
             }
         }
-        int overlayTop = effectiveTop + topContentPad;
-        int overlayBottom = lastNavInsetPx + bottomContentPad;
         if (loadingContainer != null) {
-            loadingContainer.setPadding(dp(24), overlayTop, dp(24), overlayBottom);
+            loadingContainer.setPadding(dp(24), dp(24), dp(24), bottomContentPad);
         }
         if (errorEmptyView != null) {
-            errorEmptyView.setPadding(0, overlayTop, 0, lastNavInsetPx);
+            errorEmptyView.setPadding(0, dp(16), 0, lastNavInsetPx);
         }
         syncHeaderFadeHeights();
+    }
+
+    private void syncZoomEdgePaddingForScale(float scale) {
+        if (listView == null || zoomContainer == null) {
+            return;
+        }
+        int containerH = zoomContainer.getHeight();
+        if (containerH <= 0) {
+            return;
+        }
+        int nextEdgePad = scale <= 1.01f
+                ? 0
+                : Math.round((containerH * (1f - 1f / scale)) / 2f);
+        if (nextEdgePad == lastZoomEdgePadPx) {
+            return;
+        }
+        int deltaPad = nextEdgePad - lastZoomEdgePadPx;
+        lastZoomEdgePadPx = nextEdgePad;
+        int bottomContentPad = lastNavInsetPx + dp(24);
+        listView.setPadding(0, dp(10) + nextEdgePad, 0, bottomContentPad + nextEdgePad);
+        if (deltaPad != 0 && pageCount > 0) {
+            listView.scrollBy(0, deltaPad);
+        }
     }
 
     @Override
@@ -259,10 +308,10 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         setHasOwnBackground(true);
         final Theme.ResourcesProvider rp = getResourceProvider();
 
-        int maxMemBytes = (int) Math.min(24L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 8L);
-        pageBitmapCache = new LruCache<Integer, Bitmap>(Math.max(4 * 1024 * 1024, maxMemBytes)) {
+        int maxMemBytes = (int) Math.min(40L * 1024L * 1024L, Runtime.getRuntime().maxMemory() / 6L);
+        pageBitmapCache = new LruCache<String, Bitmap>(Math.max(8 * 1024 * 1024, maxMemBytes)) {
             @Override
-            protected int sizeOf(Integer key, Bitmap value) {
+            protected int sizeOf(String key, Bitmap value) {
                 return value != null && !value.isRecycled() ? value.getAllocationByteCount() : 0;
             }
         };
@@ -291,8 +340,11 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 if (simpleGlass != null) {
                     simpleGlass.setBackgroundColor(bg);
                 }
-                if (actionBarFadeView != null) {
-                    actionBarFadeView.invalidate();
+                if (headerScrimView != null) {
+                    headerScrimView.setBackgroundColor(bg);
+                }
+                if (headerDividerView != null) {
+                    headerDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
                 }
                 if (navigationBarFadeView != null) {
                     navigationBarFadeView.invalidate();
@@ -481,6 +533,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                     if (pageBitmapCache != null) {
                         pageBitmapCache.evictAll();
                     }
+                    lastDisplayedBitmapByPage.clear();
                     if (listView.getAdapter() != null) {
                         listView.post(() -> {
                             if (!destroyed.get() && listView != null && listView.getAdapter() != null) {
@@ -489,6 +542,9 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                         });
                     }
                 }
+            }
+            if (newH > 0 && zoomScale > 1.01f) {
+                syncZoomEdgePaddingForScale(zoomScale);
             }
         });
 
@@ -515,13 +571,16 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         errorEmptyView.setVisibility(View.GONE);
         rootLayout.addView(errorEmptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-        // Progressive Liquid Glass fade scrims (match EveAdminUiChrome Z-order)
-        actionBarFadeView = new View(context);
-        actionBarFadeView.setClickable(false);
-        if (simpleGlass != null) {
-            actionBarFadeView.setBackground(simpleGlass.createActionBarFadeDrawable(actionBarFadeView));
-        }
-        rootLayout.addView(actionBarFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.TOP));
+        // Solid theme-matched header backdrop + crisp hairline divider separating PDF pages from title/counter
+        headerScrimView = new View(context);
+        headerScrimView.setClickable(true);
+        headerScrimView.setBackgroundColor(initialBg);
+        rootLayout.addView(headerScrimView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 0, Gravity.TOP));
+
+        headerDividerView = new View(context);
+        headerDividerView.setClickable(false);
+        headerDividerView.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
+        rootLayout.addView(headerDividerView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 1, Gravity.TOP));
 
         navigationBarFadeView = new View(context);
         navigationBarFadeView.setClickable(false);
@@ -587,7 +646,34 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     }
 
     private int computeTargetRenderWidth(int viewWidthPx) {
-        return Math.max(640, Math.min(MAX_RENDER_WIDTH_PX, Math.round(viewWidthPx * 1.4f)));
+        return Math.max(1080, Math.min(MAX_BASE_RENDER_WIDTH_PX, Math.round(viewWidthPx * 1.8f)));
+    }
+
+    private int computeActiveRenderWidthPx() {
+        int baseW = targetRenderWidthPx;
+        if (zoomScale < 1.5f) {
+            return baseW;
+        }
+        int viewW = lastListWidthPx > 0 ? lastListWidthPx : baseW;
+        int zoomW = Math.round(viewW * Math.min(2.6f, zoomScale));
+        // Round to 256px buckets so tiny pinch tweaks reuse cached bitmaps instead of thrashing renderer
+        int bucketed = ((zoomW + 127) / 256) * 256;
+        return Math.max(baseW, Math.min(MAX_RENDER_WIDTH_PX, bucketed));
+    }
+
+    private void upgradeVisiblePagesResolution() {
+        if (destroyed.get() || listView == null || layoutManager == null || pageCount <= 0) {
+            return;
+        }
+        int desiredW = computeActiveRenderWidthPx();
+        int first = Math.max(0, layoutManager.findFirstVisibleItemPosition());
+        int last = Math.min(pageCount - 1, layoutManager.findLastVisibleItemPosition());
+        for (int pos = first; pos <= last; pos++) {
+            RecyclerView.ViewHolder vh = listView.findViewHolderForAdapterPosition(pos);
+            if (vh != null && vh.itemView.getTag() instanceof ImageView) {
+                requestPageBitmap(pos, (ImageView) vh.itemView.getTag(), desiredW);
+            }
+        }
     }
 
     private void setupZoomDetectors(@NonNull Context context) {
@@ -624,6 +710,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 float focusY = detector.getFocusY();
 
                 zoomScale = nextScale;
+                syncZoomEdgePaddingForScale(zoomScale);
                 if (zoomScale <= 1.01f) {
                     zoomScale = MIN_SCALE;
                     panX = 0f;
@@ -643,9 +730,10 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             public void onScaleEnd(@NonNull ScaleGestureDetector detector) {
                 isPinching = false;
                 if (zoomScale <= 1.02f && (zoomScale != MIN_SCALE || panX != 0f)) {
-                    animateZoomTo(MIN_SCALE, 0f);
+                    animateZoomTo(MIN_SCALE, 0f, zoomContainer != null ? zoomContainer.getHeight() / 2f : 0f);
                 } else {
                     updatePageCounterSubtitle();
+                    upgradeVisiblePagesResolution();
                 }
             }
         });
@@ -658,11 +746,11 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 }
                 listView.stopScroll();
                 if (zoomScale > 1.05f) {
-                    animateZoomTo(MIN_SCALE, 0f);
+                    animateZoomTo(MIN_SCALE, 0f, zoomContainer.getHeight() / 2f);
                 } else {
                     float centerX = zoomContainer.getWidth() / 2f;
                     float targetPanX = clampPanX((centerX - e.getX()) * (DOUBLE_TAP_SCALE - 1f), DOUBLE_TAP_SCALE);
-                    animateZoomTo(DOUBLE_TAP_SCALE, targetPanX);
+                    animateZoomTo(DOUBLE_TAP_SCALE, targetPanX, e.getY());
                 }
                 return true;
             }
@@ -692,13 +780,15 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         listView.setTranslationY(0f);
     }
 
-    private void animateZoomTo(float targetScale, float targetPanX) {
-        if (listView == null) return;
+    private void animateZoomTo(float targetScale, float targetPanX, float anchorY) {
+        if (listView == null || zoomContainer == null) return;
         cancelZoomAnimation();
         final float startScale = zoomScale;
         final float startPanX = panX;
         final float endScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, targetScale));
         final float endPanX = clampPanX(targetPanX, endScale);
+        final float centerY = zoomContainer.getHeight() / 2f;
+        final float[] prevScaleRef = new float[] { startScale };
 
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(220L);
@@ -706,8 +796,18 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         animator.addUpdateListener(anim -> {
             if (destroyed.get() || listView == null) return;
             float t = (float) anim.getAnimatedValue();
+            float prevScale = prevScaleRef[0];
             zoomScale = startScale + (endScale - startScale) * t;
             panX = startPanX + (endPanX - startPanX) * t;
+            syncZoomEdgePaddingForScale(zoomScale);
+            if (prevScale > 0f && zoomScale > 0f && Math.abs(zoomScale - prevScale) > 0.0005f) {
+                float ratio = zoomScale / prevScale;
+                int scrollDy = Math.round(((anchorY - centerY) * (ratio - 1f)) / zoomScale);
+                if (scrollDy != 0) {
+                    listView.scrollBy(0, scrollDy);
+                }
+            }
+            prevScaleRef[0] = zoomScale;
             applyZoomTransformImmediate();
         });
         animator.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -716,8 +816,10 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 if (!destroyed.get()) {
                     zoomScale = endScale;
                     panX = endPanX;
+                    syncZoomEdgePaddingForScale(zoomScale);
                     applyZoomTransformImmediate();
                     updatePageCounterSubtitle();
+                    upgradeVisiblePagesResolution();
                 }
             }
         });
@@ -989,16 +1091,30 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     }
 
     private void requestPageBitmap(int pageIndex, @NonNull ImageView targetView) {
+        requestPageBitmap(pageIndex, targetView, computeActiveRenderWidthPx());
+    }
+
+    private void requestPageBitmap(int pageIndex, @NonNull ImageView targetView, int requestedRenderW) {
         if (destroyed.get() || pageBitmapCache == null) {
             return;
         }
+        final int clampedReqW = Math.max(640, Math.min(MAX_RENDER_WIDTH_PX, requestedRenderW));
+        final String cacheKey = pageIndex + "@" + clampedReqW;
         targetView.setTag(Integer.valueOf(pageIndex));
-        Bitmap cached = pageBitmapCache.get(pageIndex);
+        Bitmap cached = pageBitmapCache.get(cacheKey);
         if (cached != null && !cached.isRecycled()) {
+            lastDisplayedBitmapByPage.put(pageIndex, new java.lang.ref.WeakReference<>(cached));
             targetView.setImageBitmap(cached);
             return;
         }
-        targetView.setImageDrawable(null);
+        // Keep previous crisp/base bitmap visible while higher-DPI zoom bitmap renders (zero flicker)
+        java.lang.ref.WeakReference<Bitmap> fallbackRef = lastDisplayedBitmapByPage.get(pageIndex);
+        Bitmap fallback = fallbackRef != null ? fallbackRef.get() : null;
+        if (fallback != null && !fallback.isRecycled()) {
+            targetView.setImageBitmap(fallback);
+        } else {
+            targetView.setImageDrawable(null);
+        }
         if (renderExecutor == null || renderExecutor.isShutdown()) {
             return;
         }
@@ -1014,12 +1130,13 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                     page = pdfRenderer.openPage(pageIndex);
                     int pageW = Math.max(1, page.getWidth());
                     int pageH = Math.max(1, page.getHeight());
-                    int renderW = targetRenderWidthPx;
+                    int renderW = clampedReqW;
                     int renderH = Math.max(1, Math.round((float) renderW * (float) pageH / (float) pageW));
-                    if (renderH > 3200) {
-                        float clamp = 3200f / (float) renderH;
-                        renderH = 3200;
-                        renderW = Math.max(1, Math.round(renderW * clamp));
+                    long pixels = (long) renderW * (long) renderH;
+                    if (pixels > MAX_BITMAP_PIXELS) {
+                        double clamp = Math.sqrt((double) MAX_BITMAP_PIXELS / (double) pixels);
+                        renderW = Math.max(1, (int) Math.floor(renderW * clamp));
+                        renderH = Math.max(1, (int) Math.floor(renderH * clamp));
                     }
                     Bitmap bmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888);
                     Canvas canvas = new Canvas(bmp);
@@ -1044,13 +1161,14 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 return;
             }
             if (pageBitmapCache != null) {
-                pageBitmapCache.put(pageIndex, rendered);
+                pageBitmapCache.put(cacheKey, rendered);
             }
             final Bitmap finalBitmap = rendered;
             AndroidUtilities.runOnUIThread(() -> {
                 if (destroyed.get() || finalBitmap.isRecycled()) {
                     return;
                 }
+                lastDisplayedBitmapByPage.put(pageIndex, new java.lang.ref.WeakReference<>(finalBitmap));
                 Object tag = targetView.getTag();
                 if (tag instanceof Integer && ((Integer) tag).intValue() == pageIndex) {
                     targetView.setImageBitmap(finalBitmap);
@@ -1092,6 +1210,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             pageBitmapCache.evictAll();
             pageBitmapCache = null;
         }
+        lastDisplayedBitmapByPage.clear();
         super.onFragmentDestroy();
     }
 

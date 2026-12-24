@@ -511,7 +511,7 @@ public class EveStudentNotificationsFragment extends BaseFragment {
                     ID_RETRY,
                     IconBackgroundColors.RED.top,
                     IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Notifications",
                     errorText,
                     "Retry"
@@ -543,7 +543,7 @@ public class EveStudentNotificationsFragment extends BaseFragment {
                     BASE_ITEM_ID + i,
                     unread ? IconBackgroundColors.BLUE.top : IconBackgroundColors.GRAY.top,
                     unread ? IconBackgroundColors.BLUE.bottom : IconBackgroundColors.GRAY.bottom,
-                    R.drawable.settings_sounds,
+                    R.drawable.eve_ic_fluent_alert,
                     title,
                     sub.toString(),
                     unread ? "NEW" : null

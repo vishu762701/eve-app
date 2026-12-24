@@ -1746,21 +1746,21 @@ public class EveAdminChromeT7Test {
             assertNotNull(infoRow);
             assertNotNull(histRow);
             assertEquals("Full Mocks", fullRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.filled_poll_correct_24, fullRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_full_mocks, fullRow.iconResId);
             assertNull("Full Mocks must not show right-side count", fullRow.textValue);
             assertEquals("Topic-Wise", topicRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.filled_poll_multiple_24, topicRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_topic_wise, topicRow.iconResId);
             assertNull("Topic-Wise must not show right-side count", topicRow.textValue);
             assertEquals("PYQ", pyqRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.filled_poll_deadline_24, pyqRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_pyq, pyqRow.iconResId);
             assertNull("PYQ must not show right-side count", pyqRow.textValue);
             assertEquals(org.telegram.messenger.R.drawable.filled_rating_crown, lbRow.iconResId);
             assertEquals("Syllabus", sylMissingRow.text.toString());
             assertEquals("Not uploaded yet", sylMissingRow.subtext.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_filled_data_files, sylMissingRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_syllabus, sylMissingRow.iconResId);
             assertEquals("Exam Info", infoRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.filled_info, infoRow.iconResId);
-            assertEquals(org.telegram.messenger.R.drawable.filled_premium_hours, histRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_info, infoRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_history, histRow.iconResId);
             for (org.telegram.ui.Components.UItem u : studentHubItems) {
                 if (u.text != null) {
                     assertFalse("No bracket count in title: " + u.text, u.text.toString().contains("(0)"));
@@ -1802,7 +1802,7 @@ public class EveAdminChromeT7Test {
             assertNotNull(sylRow);
             assertEquals("Syllabus", sylRow.text.toString());
             assertEquals("Official exam syllabus PDF", sylRow.subtext.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_filled_data_files, sylRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.eve_ic_fluent_syllabus, sylRow.iconResId);
         } finally {
             sylHub.onFragmentDestroy();
         }

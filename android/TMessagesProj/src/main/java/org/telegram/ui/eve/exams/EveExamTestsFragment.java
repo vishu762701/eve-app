@@ -16,10 +16,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONObject;
@@ -35,6 +37,8 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -46,6 +50,7 @@ import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.admin.EveAdminAvatarChrome;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.admin.EveAdminExamDetailFragment;
 import org.telegram.ui.eve.admin.EveAdminExamPromptFragment;
@@ -1056,7 +1061,7 @@ public class EveExamTestsFragment extends BaseFragment {
             categoryRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CAT_FULL,
                     IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                    R.drawable.filled_poll_correct_24,
+                    R.drawable.eve_ic_fluent_full_mocks,
                     "Full Mocks",
                     "Complete exam-pattern mock tests",
                     null));
@@ -1065,7 +1070,7 @@ public class EveExamTestsFragment extends BaseFragment {
             categoryRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CAT_TOPIC,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.filled_poll_multiple_24,
+                    R.drawable.eve_ic_fluent_topic_wise,
                     "Topic-Wise",
                     "Focused practice by syllabus topic",
                     null));
@@ -1074,7 +1079,7 @@ public class EveExamTestsFragment extends BaseFragment {
             categoryRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CAT_PYQ,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.filled_poll_deadline_24,
+                    R.drawable.eve_ic_fluent_pyq,
                     "PYQ",
                     "Previous year question papers",
                     null));
@@ -1106,21 +1111,21 @@ public class EveExamTestsFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_SYLLABUS,
                 IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                R.drawable.msg_filled_data_files,
+                R.drawable.eve_ic_fluent_syllabus,
                 "Syllabus",
                 hasSyllabus ? "Official exam syllabus PDF" : "Not uploaded yet",
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_EXAM_INFO,
                 IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
-                R.drawable.filled_info,
+                R.drawable.eve_ic_fluent_info,
                 "Exam Info",
                 "Time limit, marking rules and access",
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_HISTORY,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.filled_premium_hours,
+                R.drawable.eve_ic_fluent_history,
                 LocaleController.getString(R.string.EveResultHistory),
                 "Past attempts and scores",
                 null));
@@ -1151,7 +1156,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_RETRY,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_retry,
+                        R.drawable.eve_ic_fluent_retake,
                         "Retry Loading Tests",
                         errorMessage,
                         "Retry"));
@@ -1571,16 +1576,232 @@ public class EveExamTestsFragment extends BaseFragment {
                 .create());
     }
 
+    static final class ExamInfoRow {
+        final String label;
+        final String value;
+
+        ExamInfoRow(@NonNull String label, @NonNull String value) {
+            this.label = label;
+            this.value = value;
+        }
+    }
+
+    @NonNull
+    static String formatExamInfoHeaderSubtitle(@NonNull EveExamModels.ExamSummary exam) {
+        String category = !TextUtils.isEmpty(exam.category) ? exam.category.trim() : "General";
+        String access;
+        if ("premium".equalsIgnoreCase(exam.accessRule)) {
+            access = "EVE Premium";
+        } else if ("first_n_free".equalsIgnoreCase(exam.accessRule)) {
+            access = "First " + Math.max(1, exam.freeMockLimit) + " Free";
+        } else {
+            access = "Free for All";
+        }
+        return category + " \u2022 " + access;
+    }
+
+    @NonNull
+    static String formatExamInfoMarkingScheme(@NonNull EveExamModels.ExamSummary exam) {
+        String posText = "+" + org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(
+                exam.marksPerQuestion > 0 ? exam.marksPerQuestion : 1.0) + " Correct";
+        String rawNeg = exam.negativeMarkingText != null ? exam.negativeMarkingText.trim() : "";
+        if (rawNeg.isEmpty() || "0".equals(rawNeg) || "0.0".equals(rawNeg) || "none".equalsIgnoreCase(rawNeg)) {
+            return posText + " \u2022 No Negative Marking";
+        }
+        String negFormatted = rawNeg.startsWith("-") ? rawNeg : ("-" + rawNeg);
+        return posText + " \u2022 " + negFormatted + " Negative";
+    }
+
+    @NonNull
+    static List<ExamInfoRow> buildExamInfoRows(
+            @NonNull EveExamModels.ExamSummary exam,
+            @Nullable List<EveExamModels.GeneratedTestSummary> liveTestList) {
+        List<ExamInfoRow> rows = new ArrayList<>();
+
+        // 1. Duration (+ Option E extra minutes when enabled)
+        String duration = Math.max(0, exam.timeLimitMinutes) + " min";
+        if (exam.omrFifthOptionEnabled && exam.extraMinutesForE > 0) {
+            duration += " (+" + exam.extraMinutesForE + " min Option E)";
+        }
+        rows.add(new ExamInfoRow("Duration", duration));
+
+        // 2. Questions & Marks
+        String totalMarksText = org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(exam.totalMarks);
+        String qLabel = exam.questionCount == 1 ? "Question" : "Questions";
+        rows.add(new ExamInfoRow("Questions & Marks", exam.questionCount + " " + qLabel + " \u2022 " + totalMarksText + " Marks"));
+
+        // 3. Marking Scheme (+correct & -negative)
+        rows.add(new ExamInfoRow("Marking Scheme", formatExamInfoMarkingScheme(exam)));
+
+        // 4. OMR 5th Option (only when enabled)
+        if (exam.omrFifthOptionEnabled) {
+            String blankPen = !TextUtils.isEmpty(exam.blankPenaltyText) ? exam.blankPenaltyText.trim() : "0";
+            String disq = org.telegram.ui.eve.admin.EveAdminModels.MarkingRules.formatCompactNumber(exam.disqualifyBlankPct);
+            String omrValue = "Blank penalty: " + blankPen + " \u2022 >" + disq + "% unmarked disqualifies";
+            rows.add(new ExamInfoRow("OMR 5th Option (Option E)", omrValue));
+        }
+
+        // 5. Live Tests (with compact breakdown when test list is loaded)
+        int listSize = liveTestList != null ? liveTestList.size() : 0;
+        int totalLive = Math.max(listSize, exam.liveTestCount);
+        String liveText = String.valueOf(totalLive);
+        if (liveTestList != null && !liveTestList.isEmpty()) {
+            int fullCnt = 0;
+            int topicCnt = 0;
+            int pyqCnt = 0;
+            for (EveExamModels.GeneratedTestSummary t : liveTestList) {
+                if (t == null) continue;
+                if (t.isPyq()) {
+                    pyqCnt++;
+                } else if (t.isTopicWise()) {
+                    topicCnt++;
+                } else {
+                    fullCnt++;
+                }
+            }
+            List<String> parts = new ArrayList<>(3);
+            if (fullCnt > 0) parts.add("Full: " + fullCnt);
+            if (topicCnt > 0) parts.add("Topic: " + topicCnt);
+            if (pyqCnt > 0) parts.add("PYQ: " + pyqCnt);
+            if (!parts.isEmpty()) {
+                liveText += " (" + TextUtils.join(" \u2022 ", parts) + ")";
+            }
+        }
+        rows.add(new ExamInfoRow("Live Tests", liveText));
+
+        // 6. Target Exam Date (only when non-empty)
+        if (!TextUtils.isEmpty(exam.targetExamDate)) {
+            rows.add(new ExamInfoRow("Target Exam Date", exam.targetExamDate.trim()));
+        }
+
+        return rows;
+    }
+
     private void showExamInfoDialog() {
-        if (exam == null) return;
-        EveExamInfoBottomSheet.show(
-                this,
-                exam,
-                Math.max(liveTests.size(), exam.liveTestCount),
-                exam.subExamCount,
-                false,
-                exam.hasSyllabus() ? this::openExamSyllabus : null,
-                exam.enableLeaderboard ? this::openExamLeaderboard : null);
+        Activity activity = getParentActivity();
+        if (activity == null || activity.isFinishing() || exam == null) {
+            return;
+        }
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int dialogBg = Theme.getColor(Theme.key_dialogBackground, rp);
+        int textBlack = Theme.getColor(Theme.key_dialogTextBlack, rp);
+        int textGray = Theme.getColor(Theme.key_dialogTextGray3, rp);
+        int dividerColor = Theme.getColor(Theme.key_divider, rp);
+        int btnBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnBgPressed = Theme.getColor(Theme.key_featuredStickers_addButtonPressed, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+
+        LinearLayout outer = new LinearLayout(activity);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(dialogBg);
+
+        // Drag handle pill (matches official Telegram BottomSheets)
+        View handle = new View(activity);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), ColorUtils.setAlphaComponent(textGray, 90)));
+        outer.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 10, 0, 8));
+
+        ScrollView scrollView = new ScrollView(activity);
+        scrollView.setVerticalScrollBarEnabled(false);
+        scrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        // Header: Centered avatar/emoji + bold exam title + concise Category • Access subtitle
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER_HORIZONTAL);
+        header.setPadding(dp(24), dp(8), dp(24), dp(14));
+
+        AvatarDrawable avatarDrawable = new AvatarDrawable();
+        BackupImageView avatarView = new BackupImageView(activity);
+        EveAdminAvatarChrome.bindExamAvatar(
+                avatarView,
+                avatarDrawable,
+                exam.id,
+                exam.examName,
+                exam.avatarUrl,
+                exam.avatarEmoji,
+                exam.avatarColor,
+                56,
+                rp);
+        header.addView(avatarView, LayoutHelper.createLinear(56, 56, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12));
+
+        TextView titleView = new TextView(activity);
+        titleView.setText(EveAnimatedEmojiHelper.decode(exam.examName, titleView.getPaint().getFontMetricsInt()));
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19f);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(textBlack);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setMaxLines(2);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView subtitleView = new TextView(activity);
+        subtitleView.setText(formatExamInfoHeaderSubtitle(exam));
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        subtitleView.setTextColor(textGray);
+        subtitleView.setGravity(Gravity.CENTER);
+        subtitleView.setSingleLine(true);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+
+        body.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        View topDivider = new View(activity);
+        topDivider.setBackgroundColor(dividerColor);
+        body.addView(topDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 20, 0, 20, 0));
+
+        // Structured TextDetail-style key-value rows with subtle hairline dividers
+        List<ExamInfoRow> rows = buildExamInfoRows(exam, liveTests);
+        for (int i = 0; i < rows.size(); i++) {
+            ExamInfoRow row = rows.get(i);
+            LinearLayout rowLayout = new LinearLayout(activity);
+            rowLayout.setOrientation(LinearLayout.VERTICAL);
+            rowLayout.setPadding(dp(20), dp(11), dp(20), dp(11));
+
+            TextView valueTv = new TextView(activity);
+            valueTv.setText(row.value);
+            valueTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+            valueTv.setTextColor(textBlack);
+            rowLayout.addView(valueTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            TextView labelTv = new TextView(activity);
+            labelTv.setText(row.label);
+            labelTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            labelTv.setTextColor(textGray);
+            rowLayout.addView(labelTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+            body.addView(rowLayout, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            if (i < rows.size() - 1) {
+                View rowDivider = new View(activity);
+                rowDivider.setBackgroundColor(dividerColor);
+                body.addView(rowDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 20, 0, 20, 0));
+            }
+        }
+
+        scrollView.addView(body, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        outer.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+
+        BottomSheet sheet = new BottomSheet.Builder(activity, false, rp)
+                .setApplyTopPadding(false)
+                .setCustomView(outer)
+                .create();
+
+        // Bottom Action: Full-width official Telegram primary blue rounded button
+        TextView okButton = new TextView(activity);
+        okButton.setText("Got It");
+        okButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
+        okButton.setTypeface(AndroidUtilities.bold());
+        okButton.setTextColor(btnText);
+        okButton.setGravity(Gravity.CENTER);
+        okButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), btnBg, btnBgPressed));
+        okButton.setOnClickListener(v -> sheet.dismiss());
+        outer.addView(okButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 20, 12, 20, 16));
+
+        showDialog(sheet);
     }
 
     @NonNull

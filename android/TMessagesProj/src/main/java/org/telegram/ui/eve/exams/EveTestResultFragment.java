@@ -861,14 +861,14 @@ public class EveTestResultFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_REVIEW,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                R.drawable.filled_poll_multiple_24,
+                R.drawable.eve_ic_fluent_review,
                 "Review",
                 buildHubReviewSubtitle(result),
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_OVERVIEW,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_filled_datausage,
+                R.drawable.eve_ic_fluent_overview,
                 "Overview",
                 buildHubOverviewSubtitle(result),
                 null));
@@ -887,7 +887,7 @@ public class EveTestResultFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_DOWNLOAD_PDF,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_filled_data_files,
+                R.drawable.eve_ic_fluent_pdf,
                 "View Result PDF",
                 "Score summary & solutions PDF",
                 null));
@@ -898,7 +898,7 @@ public class EveTestResultFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_RETAKE,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.filled_poll_revote_24,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retake Test",
                     "Reset and start a fresh attempt",
                     null));
