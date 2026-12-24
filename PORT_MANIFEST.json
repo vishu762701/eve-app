@@ -25382,7 +25382,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "565d676e4fbac539086de7c3f38e5bcdf5279e155d18075fa762390c38d82087"
+      "eve_sha256": "3956272fe4165f6461076431e05ccdda76103833e7f7590b854d6dc84eca5da6"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveBannerSessionTracker.java",

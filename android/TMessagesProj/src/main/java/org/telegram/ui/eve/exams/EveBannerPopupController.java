@@ -75,37 +75,9 @@ public final class EveBannerPopupController {
     @Nullable private BackupImageView activeWishStickerView;
     @Nullable private BackupImageView activeWishEffectView;
     @Nullable private FireworksOverlay activeFireworksOverlay;
-    @Nullable private SnowOverlayView activeSnowOverlay;
+    @Nullable private SnowflakesEffect activeSnowEffect;
+    @Nullable private View activeSnowHost;
     @Nullable private Runnable autoDismissRunnable;
-
-    private static final class SnowOverlayView extends View {
-        @Nullable private SnowflakesEffect snowflakesEffect;
-        private boolean active = true;
-
-        SnowOverlayView(@NonNull Context context) {
-            super(context);
-            try {
-                snowflakesEffect = new SnowflakesEffect(1);
-                snowflakesEffect.setForcedColor(Color.WHITE);
-            } catch (Throwable ignored) {
-                snowflakesEffect = null;
-            }
-            setClickable(false);
-            setFocusable(false);
-        }
-
-        void stop() {
-            active = false;
-            snowflakesEffect = null;
-        }
-
-        @Override
-        protected void onDraw(@NonNull Canvas canvas) {
-            if (active && snowflakesEffect != null) {
-                snowflakesEffect.onDraw(this, canvas);
-            }
-        }
-    }
 
     private EveBannerPopupController() {
     }
@@ -313,25 +285,41 @@ public final class EveBannerPopupController {
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(true);
 
-        FrameLayout scrim = new FrameLayout(activity);
+        String effect = popup.getWishEffect();
+        boolean reducedMotion = EveBannerCardRenderer.isDataSaverOrReduceMotionEnabled(activity);
+        SnowflakesEffect snowEffect = null;
+        if (!reducedMotion && EveAdminModels.BannerItem.WISH_EFFECT_SNOW.equals(effect)) {
+            try {
+                snowEffect = new SnowflakesEffect(1);
+                snowEffect.setForcedColor(Color.WHITE);
+            } catch (Throwable ignored) {
+                snowEffect = null;
+            }
+        }
+        final SnowflakesEffect finalSnowEffect = snowEffect;
+
+        FrameLayout scrim = new FrameLayout(activity) {
+            @Override
+            protected void onDraw(@NonNull Canvas canvas) {
+                super.onDraw(canvas);
+                if (activeSnowHost == this && activeSnowEffect != null) {
+                    activeSnowEffect.onDraw(this, canvas);
+                }
+            }
+        };
         scrim.setBackgroundColor(Color.argb(165, 0, 0, 0));
+        if (finalSnowEffect != null) {
+            scrim.setWillNotDraw(false);
+        }
         scrim.setOnClickListener(v -> dismissIfActive());
 
-        // Native Telegram celebration overlays behind/around the floating sticker
-        String effect = popup.getWishEffect();
+        // Native Telegram fireworks overlay behind/around the floating sticker
         FireworksOverlay fireworks = null;
-        SnowOverlayView snowView = null;
-        boolean reducedMotion = EveBannerCardRenderer.isDataSaverOrReduceMotionEnabled(activity);
-        if (!reducedMotion) {
-            if (EveAdminModels.BannerItem.WISH_EFFECT_FIREWORKS.equals(effect)) {
-                fireworks = new FireworksOverlay(activity);
-                fireworks.setClickable(false);
-                fireworks.setFocusable(false);
-                scrim.addView(fireworks, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-            } else if (EveAdminModels.BannerItem.WISH_EFFECT_SNOW.equals(effect)) {
-                snowView = new SnowOverlayView(activity);
-                scrim.addView(snowView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-            }
+        if (!reducedMotion && EveAdminModels.BannerItem.WISH_EFFECT_FIREWORKS.equals(effect)) {
+            fireworks = new FireworksOverlay(activity);
+            fireworks.setClickable(false);
+            fireworks.setFocusable(false);
+            scrim.addView(fireworks, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         }
 
         // Transparent floating vertical column (ZERO box, ZERO card gradient)
@@ -470,7 +458,8 @@ public final class EveBannerPopupController {
         this.activeWishStickerView = stickerView;
         this.activeWishEffectView = effectOverlayView;
         this.activeFireworksOverlay = fireworks;
-        this.activeSnowOverlay = snowView;
+        this.activeSnowEffect = finalSnowEffect;
+        this.activeSnowHost = finalSnowEffect != null ? scrim : null;
 
         try {
             dialog.show();
@@ -809,14 +798,9 @@ public final class EveBannerPopupController {
             } catch (Throwable ignored) {}
             activeFireworksOverlay = null;
         }
-        if (activeSnowOverlay != null) {
-            try {
-                activeSnowOverlay.stop();
-                if (activeSnowOverlay.getParent() instanceof android.view.ViewGroup) {
-                    ((android.view.ViewGroup) activeSnowOverlay.getParent()).removeView(activeSnowOverlay);
-                }
-            } catch (Throwable ignored) {}
-            activeSnowOverlay = null;
+        if (activeSnowEffect != null || activeSnowHost != null) {
+            activeSnowEffect = null;
+            activeSnowHost = null;
         }
     }
 
