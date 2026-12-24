@@ -1051,24 +1051,21 @@ public class EveStudentExamExecutionTest {
             emptyReview.onFragmentDestroy();
         }
 
-        // 4. Leaderboard sub-screen (View Full Leaderboard in overflow menu, no Retake/actions card)
-        EveTestResultFragment lbSub = new EveTestResultFragment(
-                EveTestResultFragment.MODE_LEADERBOARD, exam, null, "ex-hub__t-1", result, null);
-        sabField.set(lbSub, lbSub.createSimpleActionBar(ctx));
-        lbSub.createView(ctx);
+        // 4. Unified Leaderboard flow: Hub row opens EveLeaderboardFragment directly (no MODE_LEADERBOARD)
+        org.telegram.ui.Components.UItem hubLbRow = null;
+        EveTestResultFragment hubCheck = new EveTestResultFragment(exam, null, "ex-hub__t-1", result);
+        sabField.set(hubCheck, hubCheck.createSimpleActionBar(ctx));
+        hubCheck.createView(ctx);
         try {
-            assertTrue(lvField.get(lbSub) == getGlassLv.invoke(lbSub));
-            assertNotNull("Leaderboard sub-screen must provide overflow menu with View Full Leaderboard",
-                    lbSub.getSimpleActionBar().getMenu());
-            assertNotNull("Overflow item (MENU_MORE=2) must exist",
-                    lbSub.getSimpleActionBar().getMenu().getItem(2));
-            java.util.ArrayList<org.telegram.ui.Components.UItem> lbSubItems = new java.util.ArrayList<>();
-            fillItems.invoke(lbSub, lbSubItems, null);
-            assertTrue(lbSubItems.stream().anyMatch(u -> u.id == 300));
-            assertFalse("Leaderboard sub-screen must remove inline actions/Retake card",
-                    lbSubItems.stream().anyMatch(u -> u.id == 310));
+            java.util.ArrayList<org.telegram.ui.Components.UItem> checkItems = new java.util.ArrayList<>();
+            fillItems.invoke(hubCheck, checkItems, null);
+            hubLbRow = checkItems.stream().filter(u -> u.id == 173).findFirst().orElse(null);
+            assertNotNull("Hub must include Leaderboard row when enabled", hubLbRow);
+            assertEquals("Rankings & percentile", hubLbRow.subtext.toString());
+            assertFalse("Hub Leaderboard subtitle must never flash Loading...",
+                    hubLbRow.subtext.toString().contains("Loading"));
         } finally {
-            lbSub.onFragmentDestroy();
+            hubCheck.onFragmentDestroy();
         }
 
         EveExamModels.AttemptResult noLbResult = new EveExamModels.AttemptResult(
@@ -1087,21 +1084,16 @@ public class EveStudentExamExecutionTest {
             hubNoLb.onFragmentDestroy();
         }
 
-        EveTestResultFragment lbDisabled = new EveTestResultFragment(
-                EveTestResultFragment.MODE_LEADERBOARD, exam, null, "ex-hub__t-1", noLbResult, null);
-        sabField.set(lbDisabled, lbDisabled.createSimpleActionBar(ctx));
-        lbDisabled.createView(ctx);
+        // Verify intermediate MODE_LEADERBOARD constant is removed (only Hub/Overview/Review exist)
+        boolean hasLegacyLbMode = false;
         try {
-            org.junit.Assert.assertNull("Disabled Leaderboard sub-screen must not render empty overflow menu",
-                    lbDisabled.getSimpleActionBar().getMenu());
-            java.util.ArrayList<org.telegram.ui.Components.UItem> disItems = new java.util.ArrayList<>();
-            fillItems.invoke(lbDisabled, disItems, null);
-            assertTrue(disItems.stream().anyMatch(u ->
-                    u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW
-                            && u.text != null && u.text.toString().contains("disabled")));
-        } finally {
-            lbDisabled.onFragmentDestroy();
+            EveTestResultFragment.class.getDeclaredField("MODE_LEADERBOARD");
+            hasLegacyLbMode = true;
+        } catch (NoSuchFieldException expected) {
+            hasLegacyLbMode = false;
         }
+        assertFalse("MODE_LEADERBOARD must be removed in favor of direct EveLeaderboardFragment navigation",
+                hasLegacyLbMode);
 
         // 5. ResultCardFactory creates full-width MATCH_PARENT views
         Class<?> cardFactoryCls = Class.forName("org.telegram.ui.eve.exams.EveTestResultFragment$ResultCardFactory");

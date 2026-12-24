@@ -95,7 +95,6 @@ public class EveExamTestsFragment extends BaseFragment {
     public static final int TEST_FILTER_TOPIC = 2;
     public static final int TEST_FILTER_PYQ = 3;
 
-    private static final int ID_LEADERBOARD_PREVIEW = 150;
     private static final int ID_EXAM_BANNER_SLOT = 151;
     static final int ID_CAT_FULL = 161;
     static final int ID_CAT_TOPIC = 162;
@@ -103,6 +102,7 @@ public class EveExamTestsFragment extends BaseFragment {
     static final int ID_HUB_LEADERBOARD = 164;
     static final int ID_HUB_EXAM_INFO = 165;
     static final int ID_HUB_HISTORY = 166;
+    static final int ID_HUB_SYLLABUS = 167;
     private static final int ID_RETRY = 200;
     private static final int BASE_TEST_ID = 100_000;
 
@@ -129,8 +129,6 @@ public class EveExamTestsFragment extends BaseFragment {
     private final List<TopicTestGroup> groupedTopicRows = new ArrayList<>();
     private final Map<String, EveExamModels.AttemptResult> latestAttemptsByKey = new HashMap<>();
     private final Map<String, EveExamModels.AttemptSessionSummary> activeSessionsByKey = new HashMap<>();
-    @Nullable
-    private EveExamModels.LeaderboardBundle leaderboardBundle;
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorMessage = "";
@@ -474,15 +472,7 @@ public class EveExamTestsFragment extends BaseFragment {
                         } else if (id == SUB_EXAM_INFO) {
                             showExamInfoDialog();
                         } else if (id == SUB_DOWNLOAD_SYLLABUS) {
-                            if (exam != null) {
-                                EvePdfHelper.downloadSyllabusPdf(
-                                        EveExamTestsFragment.this,
-                                        exam.id,
-                                        exam.examName,
-                                        exam.syllabusUrl,
-                                        exam.syllabusFileName
-                                );
-                            }
+                            openExamSyllabus();
                         } else if (id == SUB_MANAGE_EXAM) {
                             openExamAdminDetail();
                         } else if (id == SUB_ASSEMBLE_BANK) {
@@ -521,15 +511,12 @@ public class EveExamTestsFragment extends BaseFragment {
         boolean examAdmin = isExamAdmin();
         boolean leaderboardAllowed = exam == null || exam.enableLeaderboard;
         boolean hasSyllabus = exam != null && exam.hasSyllabus();
-        boolean hubHasOverflow = hasSyllabus;
         avatarHeader = null;
         searchItem = null;
         adminAddItem = null;
         if (simpleActionBar != null) {
             if (hubMode) {
-                int menuReserveDp = examAdmin
-                        ? (hubHasOverflow ? 112 : 64)
-                        : (hubHasOverflow ? 64 : 16);
+                int menuReserveDp = examAdmin ? 64 : 16;
                 avatarHeader = EveAdminUiChrome.attachAvatarActionBarHeader(
                         context,
                         simpleActionBar,
@@ -550,7 +537,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 }
             }
 
-            if (examAdmin || !hubMode || hubHasOverflow) {
+            if (examAdmin || !hubMode) {
                 SimpleActionBarMenu menu = simpleActionBar.createMenu();
                 if (examAdmin) {
                     adminAddItem = menu.addItem(MENU_ADMIN_ADD, R.drawable.msg_add, getResourceProvider());
@@ -589,38 +576,36 @@ public class EveExamTestsFragment extends BaseFragment {
                     if (hasSyllabus) {
                         moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
                     }
-                } else if (hubHasOverflow) {
-                    // On Hub, Leaderboard/Result History/Exam Info live in Cards 2 & 3;
-                    // only show overflow if Syllabus PDF remains so an empty menu never renders.
-                    SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-                    moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
                 }
             }
         }
 
-        EveExamRepository repo = EveExamRepository.getInstance();
-        hydrateAttemptHistory(repo.getCachedAttemptHistory());
-        hydrateAttemptSessions(repo.getCachedAttemptSessions());
-        if (exam != null && !TextUtils.isEmpty(exam.id)) {
-            leaderboardBundle = repo.getCachedLeaderboard(exam.id);
-            List<EveExamModels.GeneratedTestSummary> cached = repo.getCachedTestsForExam(exam.id);
-            if (cached != null && !cached.isEmpty()) {
-                tests = cached;
-                liveTests.clear();
-                for (EveExamModels.GeneratedTestSummary t : tests) {
-                    if (t != null && (examAdmin || t.isLive())) {
-                        liveTests.add(t);
+        if (!hubMode) {
+            EveExamRepository repo = EveExamRepository.getInstance();
+            hydrateAttemptHistory(repo.getCachedAttemptHistory());
+            hydrateAttemptSessions(repo.getCachedAttemptSessions());
+            if (exam != null && !TextUtils.isEmpty(exam.id)) {
+                List<EveExamModels.GeneratedTestSummary> cached = repo.getCachedTestsForExam(exam.id);
+                if (cached != null && !cached.isEmpty()) {
+                    tests = cached;
+                    liveTests.clear();
+                    for (EveExamModels.GeneratedTestSummary t : tests) {
+                        if (t != null && (examAdmin || t.isLive())) {
+                            liveTests.add(t);
+                        }
                     }
+                    Collections.sort(liveTests, NATURAL_TEST_COMPARATOR);
+                    loading = false;
                 }
-                Collections.sort(liveTests, NATURAL_TEST_COMPARATOR);
-                loading = false;
             }
         }
 
         applyCleanTheme();
         applyFilter("");
         fragmentView = chrome.rootView;
-        initialRefreshGate.scheduleAfterCreate(this);
+        if (!hubMode || examAdmin) {
+            initialRefreshGate.scheduleAfterCreate(this);
+        }
         return chrome.rootView;
     }
 
@@ -722,12 +707,12 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private void loadAll() {
+        if (isHubMode()) {
+            return;
+        }
         EveExamRepository repo = EveExamRepository.getInstance();
         hydrateAttemptHistory(repo.getCachedAttemptHistory());
         hydrateAttemptSessions(repo.getCachedAttemptSessions());
-        if (exam != null && !TextUtils.isEmpty(exam.id) && leaderboardBundle == null) {
-            leaderboardBundle = repo.getCachedLeaderboard(exam.id);
-        }
         repo.loadAttemptHistory((list, err) -> {
             if (destroyed || list == null) return;
             hydrateAttemptHistory(list);
@@ -738,44 +723,7 @@ public class EveExamTestsFragment extends BaseFragment {
             hydrateAttemptSessions(sessions);
             applyFilter(searchQuery);
         });
-        loadLeaderboardPreview();
         loadTests();
-    }
-
-    private void loadLeaderboardPreview() {
-        if (exam == null || TextUtils.isEmpty(exam.id)) {
-            return;
-        }
-        EveExamRepository.getInstance().loadLeaderboard(exam.id, (loaded, err) -> {
-            if (destroyed || loaded == null) return;
-            if (!leaderboardBundleEquals(leaderboardBundle, loaded)) {
-                leaderboardBundle = loaded;
-                updateList();
-            }
-        });
-    }
-
-    private static boolean leaderboardBundleEquals(
-            @Nullable EveExamModels.LeaderboardBundle a,
-            @Nullable EveExamModels.LeaderboardBundle b) {
-        if (a == b) return true;
-        if (a == null || b == null) return false;
-        if (a.entries.size() != b.entries.size()) return false;
-        int checkCount = Math.min(3, a.entries.size());
-        for (int i = 0; i < checkCount; i++) {
-            EveExamModels.LeaderboardEntry ea = a.entries.get(i);
-            EveExamModels.LeaderboardEntry eb = b.entries.get(i);
-            if (!TextUtils.equals(ea.userId, eb.userId)
-                    || !TextUtils.equals(ea.displayName, eb.displayName)
-                    || Double.compare(ea.score, eb.score) != 0) {
-                return false;
-            }
-        }
-        if (a.stats == null && b.stats == null) return true;
-        if (a.stats == null || b.stats == null) return false;
-        return a.stats.participants == b.stats.participants
-                && Objects.equals(a.stats.myRank, b.stats.myRank)
-                && Objects.equals(a.stats.myScore, b.stats.myScore);
     }
 
     private void hydrateAttemptHistory(@Nullable List<EveExamModels.AttemptResult> history) {
@@ -1175,7 +1123,7 @@ public class EveExamTestsFragment extends BaseFragment {
                     null));
         }
 
-        // Card 3: Grouped 2-row card (Exam Info first, Result History second)
+        // Card 3: Grouped info card (Exam Info, optional View Syllabus, Result History)
         if (!categoryRows.isEmpty() || exam.enableLeaderboard) {
             items.add(UItem.asShadow(null));
         }
@@ -1186,6 +1134,15 @@ public class EveExamTestsFragment extends BaseFragment {
                 "Exam Info",
                 "Time limit, marking rules and access",
                 null));
+        if (exam.hasSyllabus()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_HUB_SYLLABUS,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_view_file,
+                    "View Syllabus",
+                    "Official exam syllabus PDF",
+                    null));
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_HISTORY,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
@@ -1231,11 +1188,6 @@ public class EveExamTestsFragment extends BaseFragment {
 
         if (isActiveCategoryEmpty()) {
             return;
-        }
-
-        if (showPrimaryExtras && searchQuery.isEmpty() && leaderboardBundle != null && exam.enableLeaderboard) {
-            LeaderboardPreviewMeta previewMeta = buildLeaderboardPreviewMeta(leaderboardBundle, currentUid);
-            items.add(LeaderboardPreviewFactory.of(ID_LEADERBOARD_PREVIEW, previewMeta));
         }
 
         if (categoryFilter == TEST_FILTER_TOPIC) {
@@ -1330,6 +1282,18 @@ public class EveExamTestsFragment extends BaseFragment {
         }
     }
 
+    private void openExamSyllabus() {
+        if (exam == null || !exam.hasSyllabus()) {
+            return;
+        }
+        EvePdfHelper.downloadSyllabusPdf(
+                this,
+                exam.id,
+                exam.examName,
+                exam.syllabusUrl,
+                exam.syllabusFileName);
+    }
+
     private void openExamLeaderboard() {
         if (exam != null && !exam.enableLeaderboard) {
             BulletinFactory.of(this).createErrorBulletin("Leaderboard is disabled for this exam.").show();
@@ -1360,6 +1324,10 @@ public class EveExamTestsFragment extends BaseFragment {
             openExamLeaderboard();
             return;
         }
+        if (item.id == ID_HUB_SYLLABUS) {
+            openExamSyllabus();
+            return;
+        }
         if (item.id == ID_HUB_HISTORY) {
             EveAdminUiChrome.safePresentFragment(this, new EveResultHistoryFragment());
             return;
@@ -1370,10 +1338,6 @@ public class EveExamTestsFragment extends BaseFragment {
         }
         if (item.id == ID_RETRY) {
             loadTests();
-            return;
-        }
-        if (item.id == ID_LEADERBOARD_PREVIEW) {
-            openExamLeaderboard();
             return;
         }
         int idx = item.id - BASE_TEST_ID;
@@ -2052,211 +2016,5 @@ public class EveExamTestsFragment extends BaseFragment {
             footer = sb.toString();
         }
         return new LeaderboardPreviewMeta(participants, top, derivedRank, pill, footer);
-    }
-
-    private static final class PreviewViews {
-        final Theme.ResourcesProvider rp;
-        final LinearLayout card;
-        final TextView titleView;
-        final TextView countView;
-        final TextView rankPillView;
-        final LinearLayout podiumRow;
-        final LinearLayout[] slotBoxes = new LinearLayout[3];
-        final TextView[] medalViews = new TextView[3];
-        final TextView[] nameViews = new TextView[3];
-        final TextView[] scoreViews = new TextView[3];
-        final TextView footerView;
-
-        PreviewViews(
-                Theme.ResourcesProvider rp,
-                LinearLayout card,
-                TextView titleView,
-                TextView countView,
-                TextView rankPillView,
-                LinearLayout podiumRow,
-                TextView footerView) {
-            this.rp = rp;
-            this.card = card;
-            this.titleView = titleView;
-            this.countView = countView;
-            this.rankPillView = rankPillView;
-            this.podiumRow = podiumRow;
-            this.footerView = footerView;
-        }
-    }
-
-    private static final class LeaderboardPreviewFactory extends UItem.UItemFactory<LinearLayout> {
-        static {
-            setup(new LeaderboardPreviewFactory());
-        }
-
-        @Override
-        public LinearLayout createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
-            LinearLayout root = new LinearLayout(context);
-            root.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(dp(12), dp(6), dp(12), dp(6));
-
-            LinearLayout card = new LinearLayout(context);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(12), dp(10), dp(12), dp(10));
-            card.setDuplicateParentStateEnabled(true);
-
-            LinearLayout headerRow = new LinearLayout(context);
-            headerRow.setOrientation(LinearLayout.HORIZONTAL);
-            headerRow.setGravity(Gravity.CENTER_VERTICAL);
-
-            TextView titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
-            titleView.setTypeface(AndroidUtilities.bold());
-            titleView.setSingleLine(true);
-            headerRow.addView(titleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            TextView countView = new TextView(context);
-            countView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-            countView.setSingleLine(true);
-            countView.setEllipsize(TextUtils.TruncateAt.END);
-            headerRow.addView(countView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 6, 0, 6, 0));
-
-            TextView rankPillView = new TextView(context);
-            rankPillView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            rankPillView.setTypeface(AndroidUtilities.bold());
-            rankPillView.setSingleLine(true);
-            rankPillView.setPadding(dp(8), dp(3), dp(8), dp(3));
-            headerRow.addView(rankPillView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-            card.addView(headerRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            LinearLayout podiumRow = new LinearLayout(context);
-            podiumRow.setOrientation(LinearLayout.HORIZONTAL);
-            podiumRow.setBaselineAligned(false);
-            PreviewViews views = new PreviewViews(rp, card, titleView, countView, rankPillView, podiumRow, new TextView(context));
-
-            for (int i = 0; i < 3; i++) {
-                LinearLayout slot = new LinearLayout(context);
-                slot.setOrientation(LinearLayout.VERTICAL);
-                slot.setGravity(Gravity.CENTER_HORIZONTAL);
-                slot.setPadding(dp(6), dp(6), dp(6), dp(6));
-
-                TextView medalTv = new TextView(context);
-                medalTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
-                medalTv.setGravity(Gravity.CENTER);
-                views.medalViews[i] = medalTv;
-                slot.addView(medalTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-                TextView nameTv = new TextView(context);
-                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-                nameTv.setTypeface(AndroidUtilities.bold());
-                nameTv.setGravity(Gravity.CENTER);
-                nameTv.setSingleLine(true);
-                nameTv.setEllipsize(TextUtils.TruncateAt.END);
-                views.nameViews[i] = nameTv;
-                slot.addView(nameTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 1));
-
-                TextView scoreTv = new TextView(context);
-                scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-                scoreTv.setGravity(Gravity.CENTER);
-                scoreTv.setSingleLine(true);
-                views.scoreViews[i] = scoreTv;
-                slot.addView(scoreTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-
-                views.slotBoxes[i] = slot;
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
-                if (i > 0) lp.leftMargin = dp(6);
-                podiumRow.addView(slot, lp);
-            }
-            card.addView(podiumRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
-
-            views.footerView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-            views.footerView.setSingleLine(true);
-            views.footerView.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(views.footerView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
-
-            root.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            root.setTag(views);
-            return root;
-        }
-
-        @Override
-        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-            if (!(view.getTag() instanceof PreviewViews) || !(item.object instanceof LeaderboardPreviewMeta)) {
-                return;
-            }
-            PreviewViews views = (PreviewViews) view.getTag();
-            LeaderboardPreviewMeta meta = (LeaderboardPreviewMeta) item.object;
-            Theme.ResourcesProvider rp = views.rp;
-
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-            int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-            int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-            int blue = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-            int selector = Theme.getColor(Theme.key_listSelector, rp);
-
-            views.card.setBackground(EveResultDetailFragment.createRoundedBorderSelectorDrawable(
-                    dp(14), Theme.multAlpha(accent, 0.06f), Theme.multAlpha(accent, 0.18f), Math.max(1, dp(1)), selector));
-
-            CharSequence trophyTitle = Emoji.replaceEmoji("\uD83C\uDFC6 Leaderboard", views.titleView.getPaint().getFontMetricsInt(), false);
-            views.titleView.setText(trophyTitle != null ? trophyTitle : "Leaderboard");
-            views.titleView.setTextColor(black);
-
-            views.countView.setText(meta.participants > 0
-                    ? ("\u2022 " + meta.participants + " ranked")
-                    : "");
-            views.countView.setTextColor(gray);
-
-            views.rankPillView.setText(meta.rankPillText);
-            views.rankPillView.setTextColor(blue);
-            views.rankPillView.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(blue, 0.12f)));
-
-            if (meta.topThree.isEmpty()) {
-                views.podiumRow.setVisibility(View.GONE);
-            } else {
-                views.podiumRow.setVisibility(View.VISIBLE);
-                String[] medals = new String[] { "\uD83E\uDD47", "\uD83E\uDD48", "\uD83E\uDD49" };
-                for (int i = 0; i < 3; i++) {
-                    LinearLayout slotBox = views.slotBoxes[i];
-                    if (i >= meta.topThree.size()) {
-                        slotBox.setVisibility(View.INVISIBLE);
-                        continue;
-                    }
-                    slotBox.setVisibility(View.VISIBLE);
-                    LeaderboardPreviewSlot slot = meta.topThree.get(i);
-                    CharSequence mSeq = Emoji.replaceEmoji(medals[i], views.medalViews[i].getPaint().getFontMetricsInt(), false);
-                    views.medalViews[i].setText(mSeq != null ? mSeq : medals[i]);
-                    views.nameViews[i].setText(slot.isSelf ? (slot.displayName + " (You)") : slot.displayName);
-                    views.nameViews[i].setTextColor(slot.isSelf ? blue : black);
-                    views.scoreViews[i].setText(slot.scoreLabel);
-                    views.scoreViews[i].setTextColor(gray);
-                    slotBox.setBackground(Theme.createRoundRectDrawable(
-                            dp(10),
-                            slot.isSelf ? Theme.multAlpha(blue, 0.12f) : Theme.multAlpha(gray, 0.08f)));
-                }
-            }
-
-            if (TextUtils.isEmpty(meta.footerText)) {
-                views.footerView.setVisibility(View.GONE);
-            } else {
-                views.footerView.setVisibility(View.VISIBLE);
-                views.footerView.setText(meta.footerText);
-                views.footerView.setTextColor(meta.myRank != null && meta.myRank > 3 ? blue : gray);
-            }
-        }
-
-        @Override
-        public boolean equals(UItem a, UItem b) {
-            return a.id == b.id;
-        }
-
-        @Override
-        public boolean contentsEquals(UItem a, UItem b) {
-            return Objects.equals(a.object, b.object);
-        }
-
-        static UItem of(int id, @NonNull LeaderboardPreviewMeta meta) {
-            UItem item = UItem.ofFactory(LeaderboardPreviewFactory.class);
-            item.id = id;
-            item.object = meta;
-            return item;
-        }
     }
 }

@@ -1031,11 +1031,28 @@ public class EveAdminGlassBlurHardLockTest {
         assertFalse("EveTestResultFragment must not set opaque listView background", code.contains("listView.setBackgroundColor("));
         assertFalse("EveTestResultFragment must remove inline leaderboard actions card", code.contains("ID_LB_ACTIONS"));
         assertFalse("EveTestResultFragment must remove bindLeaderboardActionsCard", code.contains("bindLeaderboardActionsCard"));
+        assertFalse("EveTestResultFragment must remove intermediate MODE_LEADERBOARD", code.contains("MODE_LEADERBOARD"));
+        assertFalse("EveTestResultFragment must remove SUB_VIEW_FULL_LEADERBOARD", code.contains("SUB_VIEW_FULL_LEADERBOARD"));
+        assertFalse("EveTestResultFragment must remove fillLeaderboardTab", code.contains("fillLeaderboardTab"));
+        assertFalse("EveTestResultFragment must remove bindLeaderboardSummaryHero", code.contains("bindLeaderboardSummaryHero"));
+        assertFalse("EveTestResultFragment must not flash Loading... rankText on Hub", code.contains("Loading rank & percentile"));
         assertTrue("EveTestResultFragment ResultCardFactory must set MATCH_PARENT width",
                 code.contains("ViewGroup.LayoutParams.MATCH_PARENT"));
-        assertTrue("EveTestResultFragment Leaderboard sub-screen must put View Full Leaderboard in overflow menu",
-                code.contains("SUB_VIEW_FULL_LEADERBOARD"));
+        assertTrue("EveTestResultFragment must hydrate cached leaderboard synchronously",
+                code.contains("getCachedLeaderboard("));
+        assertTrue("EveTestResultFragment Hub Leaderboard row must call openLeaderboard()",
+                code.contains("openLeaderboard();"));
         assertFalse("EveTestResultFragment PaletteAdapter must not use harsh black stroke on focused pill",
                 code.contains("isFocused ? black"));
+
+        File examTestsSource = new File(resolveRepoRoot(),
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java");
+        String examCode = new String(Files.readAllBytes(examTestsSource.toPath()), StandardCharsets.UTF_8);
+        assertFalse("EveExamTestsFragment must remove LeaderboardPreviewFactory from category screens",
+                examCode.contains("LeaderboardPreviewFactory"));
+        assertFalse("EveExamTestsFragment must remove ID_LEADERBOARD_PREVIEW",
+                examCode.contains("ID_LEADERBOARD_PREVIEW"));
+        assertTrue("EveExamTestsFragment must place View Syllabus inside Card 3 via ID_HUB_SYLLABUS",
+                examCode.contains("ID_HUB_SYLLABUS"));
     }
 }

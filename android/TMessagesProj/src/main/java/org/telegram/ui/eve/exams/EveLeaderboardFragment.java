@@ -621,9 +621,13 @@ public class EveLeaderboardFragment extends BaseFragment {
         if (a.stats == null && b.stats == null) return true;
         if (a.stats == null || b.stats == null) return false;
         return a.stats.participants == b.stats.participants
+                && Double.compare(a.stats.topperScore, b.stats.topperScore) == 0
+                && Double.compare(a.stats.averageScore, b.stats.averageScore) == 0
                 && Objects.equals(a.stats.myRank, b.stats.myRank)
+                && Objects.equals(a.stats.myPercentile, b.stats.myPercentile)
                 && Objects.equals(a.stats.myScore, b.stats.myScore)
-                && Objects.equals(a.stats.nextRankScoreGap, b.stats.nextRankScoreGap);
+                && Objects.equals(a.stats.nextRankScoreGap, b.stats.nextRankScoreGap)
+                && Objects.equals(a.stats.dynamicCutoffs, b.stats.dynamicCutoffs);
     }
 
     private void updateHeaderSubtitle() {
@@ -1443,6 +1447,18 @@ public class EveLeaderboardFragment extends BaseFragment {
         @Override
         public boolean equals(UItem a, UItem b) {
             return a.id == b.id;
+        }
+
+        @Override
+        public boolean contentsEquals(UItem a, UItem b) {
+            if (!(a.object instanceof HeroHeaderPayload) || !(b.object instanceof HeroHeaderPayload)) {
+                return Objects.equals(a.object, b.object);
+            }
+            HeroHeaderPayload pa = (HeroHeaderPayload) a.object;
+            HeroHeaderPayload pb = (HeroHeaderPayload) b.object;
+            return TextUtils.equals(pa.examId, pb.examId)
+                    && TextUtils.equals(pa.titleText, pb.titleText)
+                    && TextUtils.equals(pa.theme.heroIcon, pb.theme.heroIcon);
         }
 
         static UItem of(

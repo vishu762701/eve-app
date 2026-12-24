@@ -1768,6 +1768,39 @@ public class EveAdminChromeT7Test {
             testsFrag.onFragmentDestroy();
         }
 
+        // Hub with syllabus PDF: View Syllabus lives inside Card 3 (Exam Info -> View Syllabus -> Result History) and NOT in top-right menu
+        org.telegram.ui.eve.exams.EveExamModels.ExamSummary syllabusExam =
+                new org.telegram.ui.eve.exams.EveExamModels.ExamSummary(
+                        "leaf-syl", "RAS", 180, "State PSC", 150, "Test 1", "1/3",
+                        "", "live", 0L, 1, "Mock 1", 0, false, "", "", -1,
+                        "/api/exams/leaf-syl/syllabus?k=tg%3A101%3ABQAC_ras&v=1700000000000", "ras.pdf", null);
+        org.telegram.ui.eve.exams.EveExamTestsFragment sylHub =
+                new org.telegram.ui.eve.exams.EveExamTestsFragment(syllabusExam);
+        try {
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(sylHub, sylHub.createSimpleActionBar(context));
+            assertNotNull(sylHub.createView(context));
+            assertNull("Hub with syllabus must NOT show overflow menu (View Syllabus lives in Card 3)",
+                    sylHub.getSimpleActionBar().getMenu());
+            java.lang.reflect.Method fillStudentItems = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillStudentItems.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> sylItems = new java.util.ArrayList<>();
+            fillStudentItems.invoke(sylHub, sylItems, null);
+            java.util.List<Integer> sylIds = new java.util.ArrayList<>();
+            for (org.telegram.ui.Components.UItem u : sylItems) {
+                if (u.id > 0) sylIds.add(u.id);
+            }
+            assertEquals(java.util.Arrays.asList(161, 162, 163, 164, 165, 167, 166), sylIds);
+            org.telegram.ui.Components.UItem sylRow = sylItems.stream().filter(u -> u.id == 167).findFirst().orElse(null);
+            assertNotNull(sylRow);
+            assertEquals("View Syllabus", sylRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_view_file, sylRow.iconResId);
+        } finally {
+            sylHub.onFragmentDestroy();
+        }
+
         // Single-category mode: title = category, subtitle = exam name, duck StickerEmptyView when empty
         org.telegram.ui.eve.exams.EveExamTestsFragment fullCatFrag =
                 new org.telegram.ui.eve.exams.EveExamTestsFragment(

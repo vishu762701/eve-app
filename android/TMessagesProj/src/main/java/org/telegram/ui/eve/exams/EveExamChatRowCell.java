@@ -94,25 +94,25 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
         textColumn.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         subtitleView = new TextView(context);
-        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         subtitleView.setSingleLine(true);
         subtitleView.setEllipsize(TextUtils.TruncateAt.END);
-        textColumn.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
+        textColumn.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
         badgeView = new TextView(context);
-        badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
         badgeView.setTypeface(AndroidUtilities.bold());
         badgeView.setSingleLine(true);
         badgeView.setGravity(Gravity.CENTER);
         badgeView.setMinWidth(dp(24));
-        badgeView.setPadding(dp(9), dp(3.5f), dp(9), dp(3.5f));
+        badgeView.setPadding(dp(10), dp(4), dp(10), dp(4));
 
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         if (LocaleController.isRTL) {
-            row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 14, 0, 8, 0));
-            row.addView(textColumn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
+            row.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 14, 0, 10, 0));
+            row.addView(textColumn, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 0, 0));
             row.addView(avatarView, LayoutHelper.createLinear(AVATAR_SIZE_DP, AVATAR_SIZE_DP, Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
         } else {
             row.addView(avatarView, LayoutHelper.createLinear(AVATAR_SIZE_DP, AVATAR_SIZE_DP, Gravity.CENTER_VERTICAL, 12, 0, 12, 0));
@@ -209,7 +209,7 @@ public final class EveExamChatRowCell extends FrameLayout implements Theme.Color
             badgeColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
         }
         badgeView.setTextColor(badgeColor);
-        badgeView.setBackground(Theme.createRoundRectDrawable(dp(12), Theme.multAlpha(badgeColor, 0.12f)));
+        badgeView.setBackground(Theme.createRoundRectDrawable(dp(11), Theme.multAlpha(badgeColor, 0.12f)));
     }
 
     @Override
