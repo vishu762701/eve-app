@@ -429,7 +429,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     forbidden ? "Permission Required" : "Retry Loading Analytics",
                     errorText,
                     "Retry"));
@@ -472,7 +472,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SUM_ATTEMPTS,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_stats,
+                R.drawable.eve_ic_fluent_overview,
                 "Total Graded Attempts",
                 "Counted student test submissions (" + rangeLabelForDays(selectedDays) + ")",
                 String.valueOf(totalAttempts)));
@@ -480,7 +480,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_SUM_EXAMS,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_folders,
+                    R.drawable.settings_folders,
                     selectedTopicExam != null ? "Active Sub-Exams" : "Active Exams",
                     "Exams with recorded student attempts",
                     activeExams + " / " + analytics.size()));
@@ -488,7 +488,7 @@ public class EveAdminExamAnalyticsFragment extends BaseFragment {
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SUM_AVG,
                 IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                R.drawable.msg_select,
+                R.drawable.eve_ic_fluent_review,
                 "Overall Average Score",
                 overallNormPct > 0.0
                         ? String.format(Locale.US, "Raw avg across %d attempts (%.1f%% normalized)", totalAttempts, overallNormPct)

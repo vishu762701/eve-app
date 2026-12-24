@@ -1169,11 +1169,14 @@ public class EveStudentExamExecutionTest {
             fillItems.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> items = new java.util.ArrayList<>();
             fillItems.invoke(emptyLb, items, null);
-            assertEquals("Empty state emits [space, hero, emptyShadow]", 3, items.size());
+            assertEquals("Empty state emits [space, hero, emptyLabel]", 3, items.size());
             assertTrue(org.telegram.ui.Components.UniversalAdapter.isShadow(items.get(0).viewType));
             assertTrue("Hero item must be shadow in UniversalAdapter",
                     org.telegram.ui.Components.UniversalAdapter.isShadow(items.get(1).viewType));
-            assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW, items.get(2).viewType);
+            assertTrue("Empty state label must be non-section shadow factory (no VIEW_TYPE_SHADOW divider bar)",
+                    org.telegram.ui.Components.UniversalAdapter.isShadow(items.get(2).viewType));
+            assertFalse("Empty state must not use VIEW_TYPE_SHADOW TextInfoPrivacyCell",
+                    items.get(2).viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW);
         } finally {
             emptyLb.onFragmentDestroy();
         }
@@ -1406,6 +1409,12 @@ public class EveStudentExamExecutionTest {
         assertTrue(richRows.stream().anyMatch(r -> "Duration".equals(r.label) && "180 min (+10 min Option E)".equals(r.value)));
         assertTrue(richRows.stream().anyMatch(r -> r.label.contains("OMR 5th Option")));
         assertTrue(richRows.stream().anyMatch(r -> "Target Exam Date".equals(r.label) && "2026-12-30".equals(r.value)));
+
+        // Sub-exam parent override matches EveSubExamsFragment parity
+        java.util.List<org.telegram.ui.eve.exams.EveExamTestsFragment.ExamInfoRow> parentRows =
+                org.telegram.ui.eve.exams.EveExamTestsFragment.buildExamInfoRows(noNegRich, null, 4);
+        assertTrue(parentRows.stream().anyMatch(r -> "Sub-Exams".equals(r.label) && "4".equals(r.value)));
+        assertFalse(parentRows.stream().anyMatch(r -> "Live Tests".equals(r.label)));
     }
 
     @Test

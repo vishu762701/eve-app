@@ -942,7 +942,7 @@ public class EveLeaderboardFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Leaderboard",
                     errorMessage,
                     "Retry"));
@@ -955,9 +955,11 @@ public class EveLeaderboardFragment extends BaseFragment {
 
         List<EveExamModels.LeaderboardEntry> allEntries = bundle != null ? bundle.entries : Collections.emptyList();
         if (allEntries.isEmpty()) {
-            items.add(UItem.asShadow(PERIOD_ALL_TIME.equals(activePeriod)
-                    ? LocaleController.getString(R.string.EveNoLeaderboard)
-                    : "No ranked mock-test attempts in this period yet."));
+            items.add(EmptyStateRowFactory.of(
+                    ID_RETRY + 1,
+                    PERIOD_ALL_TIME.equals(activePeriod)
+                            ? LocaleController.getString(R.string.EveNoLeaderboard)
+                            : "No ranked mock-test attempts in this period yet."));
             return;
         }
 
@@ -978,6 +980,57 @@ public class EveLeaderboardFragment extends BaseFragment {
             items.add(canInspect
                     ? InspectableRankRowFactory.of(BASE_ENTRY_ID + i, rank, entry, isSelf, topIcon, showDelta, lowPerfOrSaver)
                     : StaticRankRowFactory.of(BASE_ENTRY_ID + i, rank, entry, isSelf, topIcon, showDelta, lowPerfOrSaver));
+        }
+    }
+
+    /**
+     * Borderless empty-state label (no {@code TextInfoPrivacyCell} or {@code greydivider_*} shadow bar).
+     */
+    private static final class EmptyStateRowFactory extends UItem.UItemFactory<TextView> {
+        static {
+            setup(new EmptyStateRowFactory());
+        }
+
+        @Override
+        public boolean isClickable() {
+            return false;
+        }
+
+        @Override
+        public boolean isShadow() {
+            return true;
+        }
+
+        @Override
+        public TextView createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider rp) {
+            TextView tv = new TextView(context);
+            tv.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            tv.setTag(RecyclerListView.TAG_NOT_SECTION);
+            tv.setGravity(Gravity.CENTER);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+            tv.setPadding(dp(24), dp(16), dp(24), dp(24));
+            tv.setBackground(null);
+            return tv;
+        }
+
+        @Override
+        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+            if (!(view instanceof TextView)) {
+                return;
+            }
+            TextView tv = (TextView) view;
+            tv.setBackground(null);
+            tv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, null));
+            tv.setText(item.text != null ? item.text : "");
+        }
+
+        static UItem of(int id, CharSequence text) {
+            UItem item = UItem.ofFactory(EmptyStateRowFactory.class);
+            item.id = id;
+            item.text = text;
+            item.enabled = false;
+            item.hideDivider = true;
+            return item;
         }
     }
 

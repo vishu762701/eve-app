@@ -323,9 +323,10 @@ public class EveAdminRbacHardeningTest {
             ArrayList<UItem> bcItems = new ArrayList<>();
             fillBc.invoke(bcFrag, bcItems, null);
             assertEquals("Announcements", bcFrag.getSimpleActionBar().getTitle());
-            assertTrue("Moderator must see New Quiz action (104)", bcItems.stream().anyMatch(u -> u.id == 104));
-            assertFalse("Open Announcements Channel (108) must remain removed", bcItems.stream().anyMatch(u -> u.id == 108));
-            assertFalse("External TG Channel link (105) must remain removed", bcItems.stream().anyMatch(u -> u.id == 105));
+            assertNull("Simplified Announcements must remove top search/add menu",
+                    bcFrag.getSimpleActionBar().getMenu());
+            assertFalse("Moderator without send_broadcasts must not see New Quiz (104)", bcItems.stream().anyMatch(u -> u.id == 104));
+            assertFalse("Moderator without send_broadcasts must not see channel editor (102)", bcItems.stream().anyMatch(u -> u.id == 102));
             bcFrag.onFragmentDestroy();
         });
 
@@ -342,18 +343,21 @@ public class EveAdminRbacHardeningTest {
             setField(ownerBcFrag, "simpleActionBar", ownerBcFrag.createSimpleActionBar(context));
             ownerBcFrag.createView(context);
             setField(ownerBcFrag, "loading", false);
+            setField(ownerBcFrag, "appConfig", new EveAdminModels.AppConfigModel(
+                    1, false, "", "live", "EVE Updates", "", "@eve_official", ""));
             Method fillBc = EveAdminBroadcastsFragment.class.getDeclaredMethod("fillItems", ArrayList.class, UniversalAdapter.class);
             fillBc.setAccessible(true);
             ArrayList<UItem> ownerItems = new ArrayList<>();
             fillBc.invoke(ownerBcFrag, ownerItems, null);
             assertEquals("Announcements", ownerBcFrag.getSimpleActionBar().getTitle());
-            assertFalse("Open Announcements Channel (108) removed for Owner", ownerItems.stream().anyMatch(u -> u.id == 108));
-            assertFalse("External Telegram Community Link (105) removed for Owner", ownerItems.stream().anyMatch(u -> u.id == 105));
-            for (UItem u : ownerItems) {
-                String txt = u.text != null ? u.text.toString() : "";
-                assertFalse(txt.contains("Open Announcements Channel"));
-                assertFalse(txt.contains("External Telegram Community Link"));
-            }
+            assertNull("Simplified Announcements must remove top search/add menu",
+                    ownerBcFrag.getSimpleActionBar().getMenu());
+            assertTrue("Owner must see Announcement Channel identity (102)", ownerItems.stream().anyMatch(u -> u.id == 102));
+            assertTrue("Owner must see Telegram Channel Username editor (106)", ownerItems.stream().anyMatch(u -> u.id == 106));
+            assertTrue("Owner must see direct Open in Telegram link (109) when configured", ownerItems.stream().anyMatch(u -> u.id == 109));
+            assertEquals("https://t.me/eve_official", EveAdminBroadcastsFragment.buildTelegramChannelUrl("@eve_official"));
+            assertEquals("https://t.me/eve_official", EveAdminBroadcastsFragment.buildTelegramChannelUrl("https://t.me/eve_official"));
+            assertEquals("", EveAdminBroadcastsFragment.buildTelegramChannelUrl(""));
             ownerBcFrag.onFragmentDestroy();
         });
 

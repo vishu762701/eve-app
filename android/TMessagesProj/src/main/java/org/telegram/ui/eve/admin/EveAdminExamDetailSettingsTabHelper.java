@@ -36,7 +36,7 @@ final class EveAdminExamDetailSettingsTabHelper {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     EveAdminExamDetailFragment.ID_EDIT_SETTINGS,
                     IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                    R.drawable.msg_settings,
+                    R.drawable.filled_profile_settings,
                     "Exam Settings",
                     EveAdminExamDetailFragment.buildExamSettingsSummary(exam),
                     "Edit"));
@@ -56,7 +56,7 @@ final class EveAdminExamDetailSettingsTabHelper {
             insightsRows.add(SettingsActivity.SettingCell.Factory.of(
                     EveAdminExamDetailFragment.ID_EXAM_INSIGHTS,
                     IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_stats,
+                    R.drawable.eve_ic_fluent_overview,
                     "Exam Insights",
                     "Attempts, weak topics & question quality",
                     null));
@@ -68,7 +68,7 @@ final class EveAdminExamDetailSettingsTabHelper {
                     EveAdminExamDetailFragment.ID_HEALTH_CARD,
                     covPct >= 75 ? IconBackgroundColors.GREEN.top : IconBackgroundColors.ORANGE.top,
                     covPct >= 75 ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_info,
+                    R.drawable.eve_ic_fluent_info,
                     "Exam Health",
                     EveAdminExamDetailFragment.formatHealthCardLine(exam, healthSummary, allTests, System.currentTimeMillis()),
                     healthBadge));
@@ -77,7 +77,7 @@ final class EveAdminExamDetailSettingsTabHelper {
             insightsRows.add(SettingsActivity.SettingCell.Factory.of(
                     EveAdminExamDetailFragment.ID_QUESTION_FRESHNESS,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_stats,
+                    R.drawable.eve_ic_fluent_history,
                     "Question Freshness",
                     freshnessSummary != null
                             ? EveAdminQuestionFreshnessFragment.formatFreshnessHeadline(freshnessSummary)
@@ -98,7 +98,7 @@ final class EveAdminExamDetailSettingsTabHelper {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     EveAdminExamDetailFragment.ID_LEADERBOARD_APPEARANCE,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_palette,
+                    R.drawable.filled_card_color,
                     "Leaderboard Appearance",
                     hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
                     hasLbOverride ? "Custom" : "Global"));

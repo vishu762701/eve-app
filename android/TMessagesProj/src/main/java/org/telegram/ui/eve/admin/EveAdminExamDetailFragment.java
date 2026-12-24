@@ -1141,7 +1141,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_RETRY_CATALOG,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_retry,
+                        R.drawable.eve_ic_fluent_retake,
                         "Retry Loading Sub-Exams & Counts",
                         catalogError,
                         "Retry"));
@@ -1194,7 +1194,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 commonRows.add(SettingsActivity.SettingCell.Factory.of(
                         ID_EDIT_SETTINGS,
                         IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                        R.drawable.msg_settings,
+                        R.drawable.filled_profile_settings,
                         "Exam Settings",
                         buildExamSettingsSummary(exam),
                         "Edit"));
@@ -1203,7 +1203,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 commonRows.add(SettingsActivity.SettingCell.Factory.of(
                         ID_SYLLABUS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_folders,
+                        R.drawable.settings_folders,
                         "Common Syllabus PDF",
                         buildSyllabusSummary(),
                         null));
@@ -1213,7 +1213,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 commonRows.add(SettingsActivity.SettingCell.Factory.of(
                         ID_LEADERBOARD_APPEARANCE,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_palette,
+                        R.drawable.filled_card_color,
                         "Leaderboard Appearance",
                         hasLbOverride ? "Custom podium icons active for this exam" : "Inheriting global leaderboard appearance",
                         hasLbOverride ? "Custom" : "Global"));
@@ -1222,7 +1222,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 commonRows.add(SettingsActivity.SettingCell.Factory.of(
                         ID_EXAM_INSIGHTS,
                         IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                        R.drawable.msg_stats,
+                        R.drawable.eve_ic_fluent_overview,
                         "Exam Insights",
                         "Attempts, scores & weak topics across sub-exams",
                         null));
@@ -1231,7 +1231,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 commonRows.add(SettingsActivity.SettingCell.Factory.of(
                         ID_LEGACY_DIRECT_TESTS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_list,
+                        R.drawable.eve_ic_fluent_full_mocks,
                         "Legacy Direct Tests (" + testSummary.directTests + ")",
                         "Existing direct tests on this parent container",
                         "Legacy"));
@@ -1249,7 +1249,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY_CATALOG,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Exam Data",
                     catalogError,
                     "Retry"));
@@ -1281,7 +1281,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             ID_SETUP_READINESS,
                             IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                            R.drawable.msg_info,
+                            R.drawable.eve_ic_fluent_info,
                             "Setup Checklist",
                             setupSub,
                             readiness.completedCount() + "/4"));

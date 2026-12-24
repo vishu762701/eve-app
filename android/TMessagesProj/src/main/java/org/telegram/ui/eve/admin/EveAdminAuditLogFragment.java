@@ -430,7 +430,7 @@ public class EveAdminAuditLogFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Recent Actions",
                     errorText,
                     "Retry"));

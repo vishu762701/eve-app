@@ -316,22 +316,13 @@ public class EveSubExamsFragment extends BaseFragment {
     }
 
     private void showExamInfoDialog() {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        StringBuilder sb = new StringBuilder();
-        sb.append(LocaleController.getString(R.string.EveCategory)).append(": ").append(parentExam.category).append("\n");
-        sb.append(LocaleController.getString(R.string.EveTimeLimit)).append(": ").append(parentExam.timeLimitMinutes).append(" min\n");
-        sb.append(LocaleController.getString(R.string.EveQuestionsPerTest)).append(": ").append(parentExam.questionCount).append("\n");
-        sb.append(LocaleController.getString(R.string.EveNegativeMarking)).append(": ").append(parentExam.negativeMarkingText).append("\n");
-        sb.append("Sub-Exams: ").append(allSubExams.size());
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle(EveAnimatedEmojiHelper.decode(parentExam.examName, null));
-        builder.setMessage(sb.toString());
-        if (parentExam.hasSyllabus()) {
-            builder.setNegativeButton("Syllabus PDF", (d, w) -> downloadParentSyllabus());
-        }
-        builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
-        showDialog(builder.create());
+        if (parentExam == null) return;
+        EveExamTestsFragment.showExamInfoBottomSheet(
+                this,
+                parentExam,
+                null,
+                allSubExams.size(),
+                parentExam.hasSyllabus() ? this::downloadParentSyllabus : null);
     }
 
     @Override

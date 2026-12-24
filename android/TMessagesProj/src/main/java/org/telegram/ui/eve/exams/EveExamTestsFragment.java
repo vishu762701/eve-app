@@ -1616,6 +1616,14 @@ public class EveExamTestsFragment extends BaseFragment {
     public static List<ExamInfoRow> buildExamInfoRows(
             @NonNull EveExamModels.ExamSummary exam,
             @Nullable List<EveExamModels.GeneratedTestSummary> liveTestList) {
+        return buildExamInfoRows(exam, liveTestList, null);
+    }
+
+    @NonNull
+    public static List<ExamInfoRow> buildExamInfoRows(
+            @NonNull EveExamModels.ExamSummary exam,
+            @Nullable List<EveExamModels.GeneratedTestSummary> liveTestList,
+            @Nullable Integer subExamCountOverride) {
         List<ExamInfoRow> rows = new ArrayList<>();
 
         // 1. Duration (+ Option E extra minutes when enabled)
@@ -1641,33 +1649,37 @@ public class EveExamTestsFragment extends BaseFragment {
             rows.add(new ExamInfoRow("OMR 5th Option (Option E)", omrValue));
         }
 
-        // 5. Live Tests (with compact breakdown when test list is loaded)
-        int listSize = liveTestList != null ? liveTestList.size() : 0;
-        int totalLive = Math.max(listSize, exam.liveTestCount);
-        String liveText = String.valueOf(totalLive);
-        if (liveTestList != null && !liveTestList.isEmpty()) {
-            int fullCnt = 0;
-            int topicCnt = 0;
-            int pyqCnt = 0;
-            for (EveExamModels.GeneratedTestSummary t : liveTestList) {
-                if (t == null) continue;
-                if (t.isPyq()) {
-                    pyqCnt++;
-                } else if (t.isTopicWise()) {
-                    topicCnt++;
-                } else {
-                    fullCnt++;
+        // 5. Sub-Exams (for parent exams) OR Live Tests (with compact breakdown when loaded)
+        if (subExamCountOverride != null) {
+            rows.add(new ExamInfoRow("Sub-Exams", String.valueOf(Math.max(0, subExamCountOverride))));
+        } else {
+            int listSize = liveTestList != null ? liveTestList.size() : 0;
+            int totalLive = Math.max(listSize, exam.liveTestCount);
+            String liveText = String.valueOf(totalLive);
+            if (liveTestList != null && !liveTestList.isEmpty()) {
+                int fullCnt = 0;
+                int topicCnt = 0;
+                int pyqCnt = 0;
+                for (EveExamModels.GeneratedTestSummary t : liveTestList) {
+                    if (t == null) continue;
+                    if (t.isPyq()) {
+                        pyqCnt++;
+                    } else if (t.isTopicWise()) {
+                        topicCnt++;
+                    } else {
+                        fullCnt++;
+                    }
+                }
+                List<String> parts = new ArrayList<>(3);
+                if (fullCnt > 0) parts.add("Full: " + fullCnt);
+                if (topicCnt > 0) parts.add("Topic: " + topicCnt);
+                if (pyqCnt > 0) parts.add("PYQ: " + pyqCnt);
+                if (!parts.isEmpty()) {
+                    liveText += " (" + TextUtils.join(" \u2022 ", parts) + ")";
                 }
             }
-            List<String> parts = new ArrayList<>(3);
-            if (fullCnt > 0) parts.add("Full: " + fullCnt);
-            if (topicCnt > 0) parts.add("Topic: " + topicCnt);
-            if (pyqCnt > 0) parts.add("PYQ: " + pyqCnt);
-            if (!parts.isEmpty()) {
-                liveText += " (" + TextUtils.join(" \u2022 ", parts) + ")";
-            }
+            rows.add(new ExamInfoRow("Live Tests", liveText));
         }
-        rows.add(new ExamInfoRow("Live Tests", liveText));
 
         // 6. Target Exam Date (only when non-empty)
         if (!TextUtils.isEmpty(exam.targetExamDate)) {
@@ -1678,11 +1690,23 @@ public class EveExamTestsFragment extends BaseFragment {
     }
 
     private void showExamInfoDialog() {
-        Activity activity = getParentActivity();
-        if (activity == null || activity.isFinishing() || exam == null) {
+        if (exam == null) {
             return;
         }
-        Theme.ResourcesProvider rp = getResourceProvider();
+        showExamInfoBottomSheet(this, exam, liveTests, null, null);
+    }
+
+    public static void showExamInfoBottomSheet(
+            @NonNull BaseFragment host,
+            @NonNull EveExamModels.ExamSummary targetExam,
+            @Nullable List<EveExamModels.GeneratedTestSummary> liveTestList,
+            @Nullable Integer subExamCountOverride,
+            @Nullable Runnable onOpenSyllabus) {
+        Activity activity = host.getParentActivity();
+        if (activity == null || activity.isFinishing()) {
+            return;
+        }
+        Theme.ResourcesProvider rp = host.getResourceProvider();
         int dialogBg = Theme.getColor(Theme.key_dialogBackground, rp);
         int textBlack = Theme.getColor(Theme.key_dialogTextBlack, rp);
         int textGray = Theme.getColor(Theme.key_dialogTextGray3, rp);
@@ -1718,17 +1742,17 @@ public class EveExamTestsFragment extends BaseFragment {
         EveAdminAvatarChrome.bindExamAvatar(
                 avatarView,
                 avatarDrawable,
-                exam.id,
-                exam.examName,
-                exam.avatarUrl,
-                exam.avatarEmoji,
-                exam.avatarColor,
+                targetExam.id,
+                targetExam.examName,
+                targetExam.avatarUrl,
+                targetExam.avatarEmoji,
+                targetExam.avatarColor,
                 56,
                 rp);
         header.addView(avatarView, LayoutHelper.createLinear(56, 56, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12));
 
         TextView titleView = new TextView(activity);
-        titleView.setText(EveAnimatedEmojiHelper.decode(exam.examName, titleView.getPaint().getFontMetricsInt()));
+        titleView.setText(EveAnimatedEmojiHelper.decode(targetExam.examName, titleView.getPaint().getFontMetricsInt()));
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19f);
         titleView.setTypeface(AndroidUtilities.bold());
         titleView.setTextColor(textBlack);
@@ -1738,7 +1762,7 @@ public class EveExamTestsFragment extends BaseFragment {
         header.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         TextView subtitleView = new TextView(activity);
-        subtitleView.setText(formatExamInfoHeaderSubtitle(exam));
+        subtitleView.setText(formatExamInfoHeaderSubtitle(targetExam));
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
         subtitleView.setTextColor(textGray);
         subtitleView.setGravity(Gravity.CENTER);
@@ -1753,7 +1777,7 @@ public class EveExamTestsFragment extends BaseFragment {
         body.addView(topDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 20, 0, 20, 0));
 
         // Structured TextDetail-style key-value rows with subtle hairline dividers
-        List<ExamInfoRow> rows = buildExamInfoRows(exam, liveTests);
+        List<ExamInfoRow> rows = buildExamInfoRows(targetExam, liveTestList, subExamCountOverride);
         for (int i = 0; i < rows.size(); i++) {
             ExamInfoRow row = rows.get(i);
             LinearLayout rowLayout = new LinearLayout(activity);
@@ -1790,6 +1814,18 @@ public class EveExamTestsFragment extends BaseFragment {
                 .setCustomView(outer)
                 .create();
 
+        if (onOpenSyllabus != null && targetExam.hasSyllabus()) {
+            BottomSheet.BottomSheetCell syllabusCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+            syllabusCell.setTextAndIcon("View Syllabus PDF", R.drawable.eve_ic_fluent_syllabus);
+            syllabusCell.setTextColor(btnBg);
+            syllabusCell.setIconColor(btnBg);
+            syllabusCell.setOnClickListener(v -> {
+                sheet.dismiss();
+                onOpenSyllabus.run();
+            });
+            outer.addView(syllabusCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0, 4, 0, 0));
+        }
+
         // Bottom Action: Full-width official Telegram primary blue rounded button
         TextView okButton = new TextView(activity);
         okButton.setText("Got It");
@@ -1801,7 +1837,7 @@ public class EveExamTestsFragment extends BaseFragment {
         okButton.setOnClickListener(v -> sheet.dismiss());
         outer.addView(okButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 20, 12, 20, 16));
 
-        showDialog(sheet);
+        host.showDialog(sheet);
     }
 
     @NonNull

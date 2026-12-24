@@ -384,7 +384,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_ADMIN_REFRESH,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_retry,
+                        R.drawable.eve_ic_fluent_retake,
                         "Retry Dashboard",
                         loadError,
                         lastHttpStatus > 0 ? "HTTP " + lastHttpStatus : "Offline"));
@@ -392,7 +392,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_ADMIN_REFRESH,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_warning,
+                        R.drawable.eve_ic_fluent_flag,
                         "Partial Sync Warning",
                         snapshot.partialWarnings.get(0),
                         "Retry"));
@@ -516,7 +516,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_EXAMS,
                         IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                        R.drawable.msg_folders,
+                        R.drawable.settings_folders,
                         "Exams",
                         activeExamsCount + " active \u2022 " + snapshot.totalTests + " tests \u2022 Topics & Bank",
                         String.valueOf(snapshot.totalExams)));
@@ -525,7 +525,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_TEST_REVIEW_QUEUE,
                         IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                        R.drawable.msg_recent,
+                        R.drawable.eve_ic_fluent_history,
                         "Pending Review",
                         pendingReviewCount + (pendingReviewCount == 1
                                 ? " test awaiting approval"
@@ -536,7 +536,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_BANNERS,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_photos,
+                        R.drawable.msg_filled_data_photos,
                         "Banners & Promotions",
                         "Home, popups, exam slots & festival wishes",
                         null));
@@ -545,16 +545,16 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_ANNOUNCEMENTS_QUIZZES,
                         IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                        R.drawable.msg_channel,
+                        R.drawable.settings_channel,
                         "Announcements",
-                        "Channel DP, name & scheduled posts",
+                        "Channel DP, name & Telegram link",
                         null));
             }
             if (canConfig) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_LEADERBOARD_APPEARANCE,
                         IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                        R.drawable.msg_palette,
+                        R.drawable.filled_card_color,
                         "Leaderboard Appearance",
                         "Global hero & podium icons",
                         null));
@@ -606,7 +606,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_MODERATION_INBOX,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                        R.drawable.msg_discuss,
+                        R.drawable.eve_ic_fluent_flag,
                         "Reported Questions",
                         "Flagged questions & student feedback",
                         hasSnapshot && openReportsCount > 0 ? String.valueOf(openReportsCount) : null));
@@ -615,7 +615,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_INSIGHTS_SYSTEM,
                         IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                        R.drawable.msg_stats,
+                        R.drawable.eve_ic_fluent_overview,
                         "Analytics & Health",
                         hasSnapshot
                                 ? (snapshot.completedAttempts + " attempts \u2022 Avg " + String.format(Locale.US, "%.1f", snapshot.averageScorePct))
@@ -632,7 +632,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                         ID_MOD_MAINTENANCE_CONFIG,
                         maintenanceActive ? IconBackgroundColors.RED.top : IconBackgroundColors.GRAY.top,
                         maintenanceActive ? IconBackgroundColors.RED.bottom : IconBackgroundColors.GRAY.bottom,
-                        R.drawable.msg_settings,
+                        R.drawable.filled_profile_settings,
                         "Maintenance & Config",
                         maintStatusSub,
                         maintenanceActive ? "Active" : null));
@@ -641,7 +641,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_MOD_AUDIT,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                        R.drawable.msg_log,
+                        R.drawable.eve_ic_fluent_history,
                         "Audit Log",
                         "Categorized admin action history",
                         null));
@@ -839,7 +839,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             BASE_SEARCH_EXAM_ID + i,
                             IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                            R.drawable.msg_folders,
+                            R.drawable.settings_folders,
                             EveAnimatedEmojiHelper.decode(ex.examName, null),
                             ex.category + " • " + ex.questionCount + " Qs",
                             ex.publishMode));
@@ -857,7 +857,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             BASE_SEARCH_TEST_ID + i,
                             IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                            R.drawable.msg_list,
+                            R.drawable.eve_ic_fluent_full_mocks,
                             EveAnimatedEmojiHelper.decode(t.title, null),
                             sub,
                             t.status));
@@ -872,7 +872,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             BASE_SEARCH_QUESTION_ID + i,
                             IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
-                            R.drawable.msg_info,
+                            R.drawable.eve_ic_fluent_info,
                             qq.questionText,
                             !TextUtils.isEmpty(qq.topic) ? qq.topic : "Question Bank",
                             null));
@@ -887,7 +887,7 @@ public class EveAdminControlCenterActivity extends BaseFragment {
                     items.add(SettingsActivity.SettingCell.Factory.of(
                             BASE_SEARCH_BROADCAST_ID + i,
                             IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                            R.drawable.msg_send,
+                            R.drawable.settings_channel,
                             !TextUtils.isEmpty(b.title) ? b.title : "Announcement",
                             b.message,
                             b.status));

@@ -404,7 +404,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_RETRY,
                     IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_retry,
+                    R.drawable.eve_ic_fluent_retake,
                     "Retry Loading Telemetry",
                     errorText,
                     "Retry"));
@@ -440,7 +440,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                         BASE_ITEM_ID + i,
                         c.isResolved() ? IconBackgroundColors.GREEN.top : IconBackgroundColors.RED.top,
                         c.isResolved() ? IconBackgroundColors.GREEN.bottom : IconBackgroundColors.RED.bottom,
-                        c.isResolved() ? R.drawable.msg_select : R.drawable.msg_report,
+                        c.isResolved() ? R.drawable.eve_ic_fluent_review : R.drawable.eve_ic_fluent_flag,
                         title,
                         sub,
                         c.occurrenceCount + "x"));
