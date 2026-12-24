@@ -1115,6 +1115,7 @@ public class EveStudentExamExecutionTest {
                 int.class,
                 int.class,
                 org.telegram.ui.ActionBar.Theme.ResourcesProvider.class);
+        createViewM.setAccessible(true);
         View cardView = (View) createViewM.invoke(cardFactory, ctx, null, 0, 0, null);
         assertNotNull(cardView.getLayoutParams());
         assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, cardView.getLayoutParams().width);
