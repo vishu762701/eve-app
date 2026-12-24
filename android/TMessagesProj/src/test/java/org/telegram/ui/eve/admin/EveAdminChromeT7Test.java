@@ -1627,8 +1627,11 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Field chromeF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("chrome");
             chromeF.setAccessible(true);
             EveAdminUiChrome.Chrome testsChrome = (EveAdminUiChrome.Chrome) chromeF.get(testsFrag);
+            java.lang.reflect.Method getListM = org.telegram.ui.eve.exams.EveExamTestsFragment.class
+                    .getDeclaredMethod("getListViewForSimpleGlass");
+            getListM.setAccessible(true);
             assertSame("Student hub getListViewForSimpleGlass must return listView",
-                    testsChrome.listView, testsFrag.getListViewForSimpleGlass());
+                    testsChrome.listView, getListM.invoke(testsFrag));
             assertFalse("Student hub list must disable clipToPadding", testsChrome.listView.getClipToPadding());
             assertTrue("Student hub rootView must use windowBackgroundGray (useSectionCards=true)",
                     testsChrome.rootView.getBackground() instanceof android.graphics.drawable.ColorDrawable
@@ -1702,8 +1705,11 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Field chromeF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("chrome");
             chromeF.setAccessible(true);
             EveAdminUiChrome.Chrome catChrome = (EveAdminUiChrome.Chrome) chromeF.get(fullCatFrag);
+            java.lang.reflect.Method getCatListM = org.telegram.ui.eve.exams.EveExamTestsFragment.class
+                    .getDeclaredMethod("getListViewForSimpleGlass");
+            getCatListM.setAccessible(true);
             assertSame("Category mode getListViewForSimpleGlass must return listView",
-                    catChrome.listView, fullCatFrag.getListViewForSimpleGlass());
+                    catChrome.listView, getCatListM.invoke(fullCatFrag));
             java.lang.reflect.Field searchF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("searchItem");
             searchF.setAccessible(true);
             assertNotNull("Category mode must keep search action", searchF.get(fullCatFrag));
