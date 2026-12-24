@@ -1052,7 +1052,15 @@ public class EveAdminGlassBlurHardLockTest {
                 examCode.contains("LeaderboardPreviewFactory"));
         assertFalse("EveExamTestsFragment must remove ID_LEADERBOARD_PREVIEW",
                 examCode.contains("ID_LEADERBOARD_PREVIEW"));
-        assertTrue("EveExamTestsFragment must place View Syllabus inside Card 3 via ID_HUB_SYLLABUS",
+        assertTrue("EveExamTestsFragment must place Syllabus inside Card 3 via ID_HUB_SYLLABUS",
                 examCode.contains("ID_HUB_SYLLABUS"));
+        assertFalse("EveExamTestsFragment must remove MENU_MORE overflow menu",
+                examCode.contains("MENU_MORE"));
+        assertFalse("EveExamTestsFragment Exam Info must use msg_info instead of settings_faq",
+                examCode.contains("settings_faq"));
+        assertTrue("EveTestResultFragment must restrict initialRefreshGate to MODE_OVERVIEW",
+                code.contains("if (result != null && mode == MODE_OVERVIEW)"));
+        assertTrue("EveTestResultFragment loadRankBanner must restrict fetches to MODE_OVERVIEW",
+                code.contains("mode != MODE_OVERVIEW"));
     }
 }

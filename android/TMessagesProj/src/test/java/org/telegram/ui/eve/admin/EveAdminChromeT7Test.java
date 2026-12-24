@@ -1710,7 +1710,7 @@ public class EveAdminChromeT7Test {
             // shadow gap
             // Card 2 (standalone): 164 (Leaderboard)
             // shadow gap
-            // Card 3 (2-row grouped): 165 (Exam Info), 166 (Result History)
+            // Card 3 (symmetric 3-row): 167 (Syllabus), 165 (Exam Info), 166 (Result History)
             // trailing shadow
             java.util.List<Integer> positiveIds = new java.util.ArrayList<>();
             java.util.List<Integer> shadowIndices = new java.util.ArrayList<>();
@@ -1721,7 +1721,7 @@ public class EveAdminChromeT7Test {
                     shadowIndices.add(i);
                 }
             }
-            assertEquals(java.util.Arrays.asList(161, 162, 163, 164, 165, 166), positiveIds);
+            assertEquals(java.util.Arrays.asList(161, 162, 163, 164, 167, 165, 166), positiveIds);
             assertEquals("Student hub must separate the 3 cards cleanly with 2 inter-card shadows + 1 trailing shadow",
                     3, shadowIndices.size());
             assertEquals(org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW,
@@ -1729,18 +1729,20 @@ public class EveAdminChromeT7Test {
             assertEquals(163, studentHubItems.get(shadowIndices.get(0) - 1).id);
             assertEquals(164, studentHubItems.get(shadowIndices.get(0) + 1).id);
             assertEquals(164, studentHubItems.get(shadowIndices.get(1) - 1).id);
-            assertEquals(165, studentHubItems.get(shadowIndices.get(1) + 1).id);
+            assertEquals(167, studentHubItems.get(shadowIndices.get(1) + 1).id);
             assertEquals(166, studentHubItems.get(shadowIndices.get(2) - 1).id);
             org.telegram.ui.Components.UItem fullRow = studentHubItems.stream().filter(u -> u.id == 161).findFirst().orElse(null);
             org.telegram.ui.Components.UItem topicRow = studentHubItems.stream().filter(u -> u.id == 162).findFirst().orElse(null);
             org.telegram.ui.Components.UItem pyqRow = studentHubItems.stream().filter(u -> u.id == 163).findFirst().orElse(null);
             org.telegram.ui.Components.UItem lbRow = studentHubItems.stream().filter(u -> u.id == 164).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem sylMissingRow = studentHubItems.stream().filter(u -> u.id == 167).findFirst().orElse(null);
             org.telegram.ui.Components.UItem infoRow = studentHubItems.stream().filter(u -> u.id == 165).findFirst().orElse(null);
             org.telegram.ui.Components.UItem histRow = studentHubItems.stream().filter(u -> u.id == 166).findFirst().orElse(null);
             assertNotNull(fullRow);
             assertNotNull(topicRow);
             assertNotNull(pyqRow);
             assertNotNull(lbRow);
+            assertNotNull(sylMissingRow);
             assertNotNull(infoRow);
             assertNotNull(histRow);
             assertEquals("Full Mocks", fullRow.text.toString());
@@ -1753,8 +1755,11 @@ public class EveAdminChromeT7Test {
             assertEquals(org.telegram.messenger.R.drawable.filled_poll_deadline_24, pyqRow.iconResId);
             assertNull("PYQ must not show right-side count", pyqRow.textValue);
             assertEquals(org.telegram.messenger.R.drawable.filled_rating_crown, lbRow.iconResId);
+            assertEquals("Syllabus", sylMissingRow.text.toString());
+            assertEquals("Not uploaded yet", sylMissingRow.subtext.toString());
+            assertEquals(org.telegram.messenger.R.drawable.msg_view_file, sylMissingRow.iconResId);
             assertEquals("Exam Info", infoRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.settings_faq, infoRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.msg_info, infoRow.iconResId);
             assertEquals(org.telegram.messenger.R.drawable.outline_message_time_24, histRow.iconResId);
             for (org.telegram.ui.Components.UItem u : studentHubItems) {
                 if (u.text != null) {
@@ -1768,7 +1773,7 @@ public class EveAdminChromeT7Test {
             testsFrag.onFragmentDestroy();
         }
 
-        // Hub with syllabus PDF: View Syllabus lives inside Card 3 (Exam Info -> View Syllabus -> Result History) and NOT in top-right menu
+        // Hub with syllabus PDF: Syllabus lives inside Card 3 (Syllabus -> Exam Info -> Result History) and NOT in top-right menu
         org.telegram.ui.eve.exams.EveExamModels.ExamSummary syllabusExam =
                 new org.telegram.ui.eve.exams.EveExamModels.ExamSummary(
                         "leaf-syl", "RAS", 180, "State PSC", 150, "Test 1", "1/3",
@@ -1781,7 +1786,7 @@ public class EveAdminChromeT7Test {
             sabField.setAccessible(true);
             sabField.set(sylHub, sylHub.createSimpleActionBar(context));
             assertNotNull(sylHub.createView(context));
-            assertNull("Hub with syllabus must NOT show overflow menu (View Syllabus lives in Card 3)",
+            assertNull("Hub with syllabus must NOT show overflow menu (Syllabus lives in Card 3)",
                     sylHub.getSimpleActionBar().getMenu());
             java.lang.reflect.Method fillStudentItems = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredMethod(
                     "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
@@ -1792,16 +1797,17 @@ public class EveAdminChromeT7Test {
             for (org.telegram.ui.Components.UItem u : sylItems) {
                 if (u.id > 0) sylIds.add(u.id);
             }
-            assertEquals(java.util.Arrays.asList(161, 162, 163, 164, 165, 167, 166), sylIds);
+            assertEquals(java.util.Arrays.asList(161, 162, 163, 164, 167, 165, 166), sylIds);
             org.telegram.ui.Components.UItem sylRow = sylItems.stream().filter(u -> u.id == 167).findFirst().orElse(null);
             assertNotNull(sylRow);
-            assertEquals("View Syllabus", sylRow.text.toString());
+            assertEquals("Syllabus", sylRow.text.toString());
+            assertEquals("Official exam syllabus PDF", sylRow.subtext.toString());
             assertEquals(org.telegram.messenger.R.drawable.msg_view_file, sylRow.iconResId);
         } finally {
             sylHub.onFragmentDestroy();
         }
 
-        // Single-category mode: title = category, subtitle = exam name, duck StickerEmptyView when empty
+        // Single-category mode: edge-to-edge white chat list (useSectionCards=false), Search kept, 3-dot overflow removed
         org.telegram.ui.eve.exams.EveExamTestsFragment fullCatFrag =
                 new org.telegram.ui.eve.exams.EveExamTestsFragment(
                         studentExam, org.telegram.ui.eve.exams.EveExamTestsFragment.TEST_FILTER_FULL);
@@ -1816,6 +1822,13 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Field chromeF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("chrome");
             chromeF.setAccessible(true);
             EveAdminUiChrome.Chrome catChrome = (EveAdminUiChrome.Chrome) chromeF.get(fullCatFrag);
+            assertFalse("Category test list must render edge-to-edge without rounded inset section cards",
+                    catChrome.listView.hasSections());
+            assertTrue("Category test list rootView must use windowBackgroundWhite",
+                    catChrome.rootView.getBackground() instanceof android.graphics.drawable.ColorDrawable
+                            && ((android.graphics.drawable.ColorDrawable) catChrome.rootView.getBackground()).getColor()
+                                    == androidx.core.graphics.ColorUtils.setAlphaComponent(
+                                            Theme.getColor(Theme.key_windowBackgroundWhite), 255));
             java.lang.reflect.Method getCatListM = org.telegram.ui.eve.exams.EveExamTestsFragment.class
                     .getDeclaredMethod("getListViewForSimpleGlass");
             getCatListM.setAccessible(true);
@@ -1824,6 +1837,8 @@ public class EveAdminChromeT7Test {
             java.lang.reflect.Field searchF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("searchItem");
             searchF.setAccessible(true);
             assertNotNull("Category mode must keep search action", searchF.get(fullCatFrag));
+            assertNull("Category mode must NOT show redundant 3-dot overflow menu",
+                    fullCatFrag.getSimpleActionBar().getMenu().getItem(2));
 
             java.lang.reflect.Field loadingF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("loading");
             loadingF.setAccessible(true);

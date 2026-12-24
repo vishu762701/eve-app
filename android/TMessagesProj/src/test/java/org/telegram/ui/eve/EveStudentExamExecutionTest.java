@@ -951,8 +951,8 @@ public class EveStudentExamExecutionTest {
                             u.text == null || u.text.length() == 0);
                 }
             }
-            // Card 1: 171 (Overview), 172 (Review), 173 (Leaderboard) | shadow | Card 2: 174 (View Result PDF) | shadow | Card 3: 175 (Retake Test) | shadow
-            assertEquals(Arrays.asList(171, 172, 173, 174, 175), positiveIds);
+            // Card 1: 172 (Review), 171 (Overview), 173 (Leaderboard) | shadow | Card 2: 174 (View Result PDF) | shadow | Card 3: 175 (Retake Test) | shadow
+            assertEquals(Arrays.asList(172, 171, 173, 174, 175), positiveIds);
             assertEquals("Hub must separate 3 cards with 2 inter-card shadows + 1 trailing shadow", 3, shadowIndices.size());
             assertEquals(173, items.get(shadowIndices.get(0) - 1).id);
             assertEquals(174, items.get(shadowIndices.get(0) + 1).id);
@@ -1061,11 +1061,37 @@ public class EveStudentExamExecutionTest {
             fillItems.invoke(hubCheck, checkItems, null);
             hubLbRow = checkItems.stream().filter(u -> u.id == 173).findFirst().orElse(null);
             assertNotNull("Hub must include Leaderboard row when enabled", hubLbRow);
-            assertEquals("Rankings & percentile", hubLbRow.subtext.toString());
+            assertEquals("Rankings & batch comparison", hubLbRow.subtext.toString());
             assertFalse("Hub Leaderboard subtitle must never flash Loading...",
                     hubLbRow.subtext.toString().contains("Loading"));
         } finally {
             hubCheck.onFragmentDestroy();
+        }
+
+        // Verify Overall overflow menu appears ONLY on scoped test/exam leaderboards (never on "overall" or synthetic preview)
+        assertTrue(EveLeaderboardFragment.shouldShowOverallOverflowMenu("ex-hub__t-1", false));
+        assertFalse(EveLeaderboardFragment.shouldShowOverallOverflowMenu("overall", false));
+        assertFalse(EveLeaderboardFragment.shouldShowOverallOverflowMenu("OVERALL", false));
+        assertFalse(EveLeaderboardFragment.shouldShowOverallOverflowMenu("ex-hub__t-1", true));
+
+        EveLeaderboardFragment scopedLb = new EveLeaderboardFragment("ex-hub__t-1", "SSC Mock", false);
+        sabField.set(scopedLb, scopedLb.createSimpleActionBar(ctx));
+        scopedLb.createView(ctx);
+        try {
+            assertNotNull("Scoped leaderboard must expose 3-dot overflow menu with Overall item",
+                    scopedLb.getSimpleActionBar().getMenu().getItem(11));
+        } finally {
+            scopedLb.onFragmentDestroy();
+        }
+
+        EveLeaderboardFragment overallLb = new EveLeaderboardFragment("overall", "Overall", false);
+        sabField.set(overallLb, overallLb.createSimpleActionBar(ctx));
+        overallLb.createView(ctx);
+        try {
+            org.junit.Assert.assertNull("Overall leaderboard must NOT show 3-dot Overall overflow menu",
+                    overallLb.getSimpleActionBar().getMenu().getItem(11));
+        } finally {
+            overallLb.onFragmentDestroy();
         }
 
         EveExamModels.AttemptResult noLbResult = new EveExamModels.AttemptResult(

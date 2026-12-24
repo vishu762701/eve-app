@@ -79,12 +79,7 @@ import java.util.regex.Pattern;
 public class EveExamTestsFragment extends BaseFragment {
 
     private static final int MENU_SEARCH = 1;
-    private static final int MENU_MORE = 2;
     private static final int MENU_ADMIN_ADD = 3;
-    private static final int SUB_LEADERBOARD = 101;
-    private static final int SUB_HISTORY = 102;
-    private static final int SUB_EXAM_INFO = 104;
-    private static final int SUB_DOWNLOAD_SYLLABUS = 105;
     private static final int SUB_MANAGE_EXAM = 106;
     private static final int SUB_ASSEMBLE_BANK = 108;
     private static final int SUB_CREATE_WITH_GEMINI = 109;
@@ -455,7 +450,7 @@ public class EveExamTestsFragment extends BaseFragment {
                 getResourceProvider(),
                 title,
                 subtitle,
-                true,
+                hubMode,
                 false,
                 this::fillItems,
                 this::onClick,
@@ -465,14 +460,6 @@ public class EveExamTestsFragment extends BaseFragment {
                     public void onItemClick(int id) {
                         if (id == -1) {
                             finishFragment();
-                        } else if (id == SUB_LEADERBOARD) {
-                            openExamLeaderboard();
-                        } else if (id == SUB_HISTORY) {
-                            EveAdminUiChrome.safePresentFragment(EveExamTestsFragment.this, new EveResultHistoryFragment());
-                        } else if (id == SUB_EXAM_INFO) {
-                            showExamInfoDialog();
-                        } else if (id == SUB_DOWNLOAD_SYLLABUS) {
-                            openExamSyllabus();
                         } else if (id == SUB_MANAGE_EXAM) {
                             openExamAdminDetail();
                         } else if (id == SUB_ASSEMBLE_BANK) {
@@ -509,8 +496,6 @@ public class EveExamTestsFragment extends BaseFragment {
         }
 
         boolean examAdmin = isExamAdmin();
-        boolean leaderboardAllowed = exam == null || exam.enableLeaderboard;
-        boolean hasSyllabus = exam != null && exam.hasSyllabus();
         avatarHeader = null;
         searchItem = null;
         adminAddItem = null;
@@ -566,16 +551,6 @@ public class EveExamTestsFragment extends BaseFragment {
                                 }
                             });
                     searchItem.setSearchFieldHint("Search " + getTestKindFilterLabel(categoryFilter).toLowerCase(Locale.US));
-
-                    SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
-                    if (leaderboardAllowed) {
-                        moreItem.addSubItem(SUB_LEADERBOARD, R.drawable.msg_stats, LocaleController.getString(R.string.EveLeaderboard));
-                    }
-                    moreItem.addSubItem(SUB_HISTORY, R.drawable.msg_recent, LocaleController.getString(R.string.EveResultHistory));
-                    moreItem.addSubItem(SUB_EXAM_INFO, R.drawable.msg_info, "Exam Info");
-                    if (hasSyllabus) {
-                        moreItem.addSubItem(SUB_DOWNLOAD_SYLLABUS, R.drawable.msg_view_file, "View Syllabus");
-                    }
                 }
             }
         }
@@ -1123,26 +1098,25 @@ public class EveExamTestsFragment extends BaseFragment {
                     null));
         }
 
-        // Card 3: Grouped info card (Exam Info, optional View Syllabus, Result History)
+        // Card 3: Symmetric 3-row info card (Syllabus -> Exam Info -> Result History)
         if (!categoryRows.isEmpty() || exam.enableLeaderboard) {
             items.add(UItem.asShadow(null));
         }
+        boolean hasSyllabus = exam.hasSyllabus();
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_SYLLABUS,
+                IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                R.drawable.msg_view_file,
+                "Syllabus",
+                hasSyllabus ? "Official exam syllabus PDF" : "Not uploaded yet",
+                null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_EXAM_INFO,
                 IconBackgroundColors.BLUE_LIGHT.top, IconBackgroundColors.BLUE_LIGHT.bottom,
-                R.drawable.settings_faq,
+                R.drawable.msg_info,
                 "Exam Info",
                 "Time limit, marking rules and access",
                 null));
-        if (exam.hasSyllabus()) {
-            items.add(SettingsActivity.SettingCell.Factory.of(
-                    ID_HUB_SYLLABUS,
-                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
-                    R.drawable.msg_view_file,
-                    "View Syllabus",
-                    "Official exam syllabus PDF",
-                    null));
-        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_HISTORY,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
@@ -1284,6 +1258,9 @@ public class EveExamTestsFragment extends BaseFragment {
 
     private void openExamSyllabus() {
         if (exam == null || !exam.hasSyllabus()) {
+            BulletinFactory.of(this)
+                    .createSimpleBulletin(R.raw.info, "Syllabus PDF has not been uploaded yet.")
+                    .show();
             return;
         }
         EvePdfHelper.downloadSyllabusPdf(

@@ -390,7 +390,7 @@ public class EveTestResultFragment extends BaseFragment {
             }
         }
 
-        if (leaderboardStats == null && !TextUtils.isEmpty(attemptKey) && mode != MODE_REVIEW) {
+        if (leaderboardStats == null && !TextUtils.isEmpty(attemptKey) && mode == MODE_OVERVIEW) {
             try {
                 EveExamModels.LeaderboardBundle cachedLb =
                         EveExamRepository.getInstance().getCachedLeaderboard(attemptKey);
@@ -424,7 +424,7 @@ public class EveTestResultFragment extends BaseFragment {
         }
 
         fragmentView = chrome.rootView;
-        if (result != null && mode != MODE_REVIEW) {
+        if (result != null && mode == MODE_OVERVIEW) {
             initialRefreshGate.scheduleAfterCreate(this);
         }
         return chrome.rootView;
@@ -478,10 +478,7 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void loadRankBanner() {
-        if (TextUtils.isEmpty(attemptKey) || result == null || mode == MODE_REVIEW) {
-            return;
-        }
-        if (mode == MODE_HUB && !isLeaderboardEnabled()) {
+        if (TextUtils.isEmpty(attemptKey) || result == null || mode != MODE_OVERVIEW) {
             return;
         }
         EveExamRepository.getInstance().loadLeaderboard(attemptKey, (bundle, err) -> {
@@ -491,26 +488,24 @@ public class EveTestResultFragment extends BaseFragment {
                 updateListImmediate();
             }
         });
-        if (mode == MODE_OVERVIEW) {
-            if (historyList.isEmpty()) {
-                EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
-                    if (destroyed) return;
-                    if (list != null && !list.isEmpty()) {
-                        historyList = list;
-                        updateListImmediate();
-                    }
-                });
-            }
-            String srcExamId = resolveSourceExamId();
-            if (!TextUtils.isEmpty(srcExamId) && examTests.isEmpty()) {
-                EveExamRepository.getInstance().loadTestsForExam(srcExamId, (loaded, err) -> {
-                    if (destroyed) return;
-                    if (loaded != null && !loaded.isEmpty()) {
-                        examTests = loaded;
-                        updateListImmediate();
-                    }
-                });
-            }
+        if (historyList.isEmpty()) {
+            EveExamRepository.getInstance().loadAttemptHistory((list, err) -> {
+                if (destroyed) return;
+                if (list != null && !list.isEmpty()) {
+                    historyList = list;
+                    updateListImmediate();
+                }
+            });
+        }
+        String srcExamId = resolveSourceExamId();
+        if (!TextUtils.isEmpty(srcExamId) && examTests.isEmpty()) {
+            EveExamRepository.getInstance().loadTestsForExam(srcExamId, (loaded, err) -> {
+                if (destroyed) return;
+                if (loaded != null && !loaded.isEmpty()) {
+                    examTests = loaded;
+                    updateListImmediate();
+                }
+            });
         }
     }
 
@@ -843,21 +838,6 @@ public class EveTestResultFragment extends BaseFragment {
         return r.correct + " right \u2022 " + r.wrong + " wrong \u2022 " + r.unattempted + " skipped";
     }
 
-    private static String buildHubLeaderboardSubtitle(@Nullable EveExamModels.LeaderboardStats stats) {
-        if (stats != null && stats.myRank != null && stats.participants > 0) {
-            if (stats.myPercentile != null) {
-                return String.format(Locale.US, "Rank #%d / %d \u2022 %.1f%%ile",
-                        stats.myRank, stats.participants, stats.myPercentile);
-            }
-            return "Rank #" + stats.myRank + " / " + stats.participants
-                    + " \u2022 Topper: " + formatScore(stats.topperScore);
-        }
-        if (stats != null) {
-            return stats.participants + " ranked \u2022 View standings";
-        }
-        return "Rankings & percentile";
-    }
-
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items, simpleActionBar);
 
@@ -877,14 +857,7 @@ public class EveTestResultFragment extends BaseFragment {
     }
 
     private void fillHubItems(ArrayList<UItem> items) {
-        // Card 1: Main 3-row navigation card (Overview, Review, Leaderboard)
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_HUB_OVERVIEW,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_stats,
-                "Overview",
-                buildHubOverviewSubtitle(result),
-                null));
+        // Card 1: Main 3-row navigation card (Review -> Overview -> Leaderboard)
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_HUB_REVIEW,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
@@ -892,13 +865,20 @@ public class EveTestResultFragment extends BaseFragment {
                 "Review",
                 buildHubReviewSubtitle(result),
                 null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_HUB_OVERVIEW,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_stats,
+                "Overview",
+                buildHubOverviewSubtitle(result),
+                null));
         if (isLeaderboardEnabled()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_LEADERBOARD,
                     IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                     R.drawable.filled_rating_crown,
                     LocaleController.getString(R.string.EveLeaderboard),
-                    buildHubLeaderboardSubtitle(leaderboardStats),
+                    "Rankings & batch comparison",
                     null));
         }
 

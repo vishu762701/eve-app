@@ -95,6 +95,8 @@ public class EveLeaderboardFragment extends BaseFragment {
     private static final String PERIOD_MONTHLY = "monthly";
 
     private static final int MENU_FILTER = 10;
+    private static final int MENU_MORE = 11;
+    private static final int SUB_OVERALL = 101;
     private static final int HERO_VISUAL_SIZE_DP = 172;
     private static final int HERO_EMOJI_SIZE_DP = 132;
     private static final int RANK_PILL_MAX_CONTENT_WIDTH_DP = 420;
@@ -214,6 +216,12 @@ public class EveLeaderboardFragment extends BaseFragment {
         return adminInspectionMode && adminAvailable;
     }
 
+    public static boolean shouldShowOverallOverflowMenu(@Nullable String examIdOrOverall, boolean syntheticPreviewMode) {
+        return !syntheticPreviewMode
+                && examIdOrOverall != null
+                && !"overall".equalsIgnoreCase(examIdOrOverall.trim());
+    }
+
     public static boolean areVisualCardsClickable() {
         return false;
     }
@@ -284,6 +292,10 @@ public class EveLeaderboardFragment extends BaseFragment {
                             finishFragment();
                         } else if (id == MENU_FILTER) {
                             showPeriodFilterPopup();
+                        } else if (id == SUB_OVERALL) {
+                            EveAdminUiChrome.safePresentFragment(
+                                    EveLeaderboardFragment.this,
+                                    new EveLeaderboardFragment("overall", "Overall"));
                         }
                     }
                 },
@@ -299,6 +311,10 @@ public class EveLeaderboardFragment extends BaseFragment {
             SimpleActionBarMenu menu = simpleActionBar.createMenu();
             filterMenuItem = menu.addItem(MENU_FILTER, R.drawable.msg_calendar2, getResourceProvider());
             filterMenuItem.setContentDescription("Filter leaderboard period");
+            if (shouldShowOverallOverflowMenu(examIdOrOverall, syntheticPreviewMode)) {
+                SimpleActionBarMenuItem moreItem = menu.addItem(MENU_MORE, R.drawable.ic_ab_other, getResourceProvider());
+                moreItem.addSubItem(SUB_OVERALL, R.drawable.msg_stats, "Overall");
+            }
         }
         updateHeaderSubtitle();
 
