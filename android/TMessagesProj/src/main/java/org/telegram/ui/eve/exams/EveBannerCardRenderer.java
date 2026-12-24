@@ -4,12 +4,8 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Outline;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.ShapeDrawable;
-import android.graphics.drawable.shapes.RoundRectShape;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
@@ -61,9 +57,8 @@ import java.util.concurrent.Executors;
  * - Static images (JPEG/PNG/WebP) with preset aspect ratios & failure placeholder
  * - Animated GIFs (via FileLoader.IMAGE_TYPE_ANIMATION + centerCrop)
  * - Muted videos (>= 50% visibility playback, off-screen/background pause, Data Saver & Reduce Motion poster fallback)
- * - Telegram Sticker / Animated Emoji Festival Wishes (via EveAdminAvatarChrome)
- * - Live Countdown cards (Asia/Kolkata / targetAt UTC against authoritative server clock)
- * - 2 Link Display Modes (hidden full-card tap vs custom_name >= 48dp CTA button)
+ * - Transparent floating Telegram Sticker / Animated Emoji Celebration Wishes (zero box, zero gradient)
+ * - Optional CTA button when a Tap Action and Button Label are configured
  * - Session-batched >= 1s @ >= 50% visibility impression & click tracking
  */
 public final class EveBannerCardRenderer {
@@ -89,7 +84,6 @@ public final class EveBannerCardRenderer {
         private final TextView wishEmojiFallback;
         private final TextView wishTitleView;
         private final TextView wishSubtitleView;
-        private final TextView countdownTimerView;
         private final TextView placeholderView;
         private final TextView ctaButton;
         @Nullable private final Theme.ResourcesProvider rp;
@@ -104,7 +98,6 @@ public final class EveBannerCardRenderer {
         private boolean trackingEnabled = true;
 
         @Nullable private Runnable impressionRunnable;
-        @Nullable private Runnable countdownTickRunnable;
         @Nullable private BaseFragment hostFragment;
 
         CardHandle(@NonNull Context context, @Nullable Theme.ResourcesProvider rp, boolean previewMode) {
@@ -147,30 +140,24 @@ public final class EveBannerCardRenderer {
             stickerFrame.addView(wishEmojiFallback, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
             wishContentBox.addView(stickerFrame, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
 
-            countdownTimerView = new TextView(context);
-            countdownTimerView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22);
-            countdownTimerView.setTypeface(AndroidUtilities.bold());
-            countdownTimerView.setTextColor(Color.WHITE);
-            countdownTimerView.setGravity(Gravity.CENTER);
-            countdownTimerView.setVisibility(View.GONE);
-            wishContentBox.addView(countdownTimerView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 2, 0, 4));
-
             wishTitleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            wishTitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+            wishTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
             wishTitleView.setTypeface(AndroidUtilities.bold());
             wishTitleView.setTextColor(Color.WHITE);
             wishTitleView.setGravity(Gravity.CENTER);
             wishTitleView.setMaxLines(2);
             wishTitleView.setEllipsize(TextUtils.TruncateAt.END);
-            wishContentBox.addView(wishTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 4, 0, 2));
+            wishTitleView.setShadowLayer(dp(8), 0, dp(2), Color.argb(180, 0, 0, 0));
+            wishContentBox.addView(wishTitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 4));
 
             wishSubtitleView = EveAnimatedEmojiHelper.createEmojiTextView(context);
-            wishSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            wishSubtitleView.setTextColor(ColorUtils.setAlphaComponent(Color.WHITE, 225));
+            wishSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            wishSubtitleView.setTextColor(ColorUtils.setAlphaComponent(Color.WHITE, 232));
             wishSubtitleView.setGravity(Gravity.CENTER);
             wishSubtitleView.setMaxLines(2);
             wishSubtitleView.setEllipsize(TextUtils.TruncateAt.END);
-            wishContentBox.addView(wishSubtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 2, 0, 0));
+            wishSubtitleView.setShadowLayer(dp(6), 0, dp(1.5f), Color.argb(165, 0, 0, 0));
+            wishContentBox.addView(wishSubtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 0));
 
             card.addView(wishContentBox, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
@@ -217,15 +204,16 @@ public final class EveBannerCardRenderer {
             cancelTimers();
             releaseVideo();
 
-            String a11yDesc = !TextUtils.isEmpty(banner.contentDescription)
-                    ? banner.contentDescription
-                    : banner.getEffectiveTitle();
+            String a11yDesc = banner.getEffectiveTitle();
             card.setContentDescription(!TextUtils.isEmpty(a11yDesc) ? a11yDesc : "Promotional banner");
 
             if (banner.isStickerWish()) {
                 bindStickerWish(banner);
             } else if (banner.isCountdown()) {
-                bindCountdown(banner);
+                // Legacy countdown rows degrade safely to a clean text placeholder
+                wishContentBox.setVisibility(View.GONE);
+                restoreMediaCardOutline();
+                showStablePlaceholder(!TextUtils.isEmpty(banner.getEffectiveTitle()) ? banner.getEffectiveTitle() : "Promotion");
             } else {
                 bindMedia(banner, localMediaBytes, localMediaUri, localMediaMime, localPosterBytes);
             }
@@ -234,17 +222,30 @@ public final class EveBannerCardRenderer {
             updatePlaybackAndImpressionState();
         }
 
+        private void restoreMediaCardOutline() {
+            card.setClipToOutline(true);
+            card.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(16));
+                }
+            });
+            card.setBackground(null);
+            card.setBackgroundColor(Color.rgb(27, 36, 52));
+        }
+
         private void bindStickerWish(@NonNull EveAdminModels.BannerItem banner) {
             mediaImageView.setVisibility(View.GONE);
             videoTexture.setVisibility(View.GONE);
             placeholderView.setVisibility(View.GONE);
             wishContentBox.setVisibility(View.VISIBLE);
-            countdownTimerView.setVisibility(View.GONE);
-            card.setBackground(createGradientBackground(banner.wishBgColors, Color.rgb(34, 48, 86), Color.rgb(74, 42, 104)));
+            // Zero box / zero gradient: transparent floating sticker wish
+            card.setBackground(null);
+            card.setBackgroundColor(Color.TRANSPARENT);
+            card.setClipToOutline(false);
+            card.setOutlineProvider(null);
 
-            int stickerSizeDp = banner.customHeightDp > 0
-                    ? Math.min(140, Math.max(48, banner.customHeightDp - 44))
-                    : 68;
+            int stickerSizeDp = previewMode ? 128 : 96;
             if (wishStickerView.getParent() instanceof FrameLayout) {
                 wishStickerView.setLayoutParams(LayoutHelper.createFrame(stickerSizeDp, stickerSizeDp, Gravity.CENTER));
             }
@@ -273,70 +274,32 @@ public final class EveBannerCardRenderer {
                 EveAnimatedEmojiHelper.bindText(wishEmojiFallback, fallbackGlyph);
             }
 
-            if (!TextUtils.isEmpty(banner.wishTitle)) {
-                wishTitleView.setVisibility(View.VISIBLE);
-                EveAnimatedEmojiHelper.bindText(wishTitleView, banner.wishTitle);
-            } else {
-                wishTitleView.setVisibility(View.GONE);
-            }
-
-            if (!TextUtils.isEmpty(banner.wishSubtitle)) {
-                wishSubtitleView.setVisibility(View.VISIBLE);
-                EveAnimatedEmojiHelper.bindText(wishSubtitleView, banner.wishSubtitle);
-            } else {
-                wishSubtitleView.setVisibility(View.GONE);
-            }
-
-            int bottomPad = EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(banner.linkDisplayMode)
-                    && !TextUtils.isEmpty(banner.linkLabel) ? dp(58) : dp(12);
-            wishContentBox.setPadding(dp(16), dp(12), dp(16), bottomPad);
-        }
-
-        private void bindCountdown(@NonNull EveAdminModels.BannerItem banner) {
-            mediaImageView.setVisibility(View.GONE);
-            videoTexture.setVisibility(View.GONE);
-            placeholderView.setVisibility(View.GONE);
-            wishStickerView.setVisibility(View.GONE);
-            wishEmojiFallback.setVisibility(View.GONE);
-            wishContentBox.setVisibility(View.VISIBLE);
-            countdownTimerView.setVisibility(View.VISIBLE);
-            card.setBackground(createGradientBackground(banner.wishBgColors, Color.rgb(22, 54, 92), Color.rgb(18, 92, 118)));
-
-            if (!TextUtils.isEmpty(banner.wishTitle)) {
-                wishTitleView.setVisibility(View.VISIBLE);
-                EveAnimatedEmojiHelper.bindText(wishTitleView, banner.wishTitle);
-            } else {
-                wishTitleView.setVisibility(View.GONE);
-            }
-            if (!TextUtils.isEmpty(banner.wishSubtitle)) {
-                wishSubtitleView.setVisibility(View.VISIBLE);
-                EveAnimatedEmojiHelper.bindText(wishSubtitleView, banner.wishSubtitle);
-            } else {
-                wishSubtitleView.setVisibility(View.GONE);
-            }
-            int bottomPad = EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(banner.linkDisplayMode)
-                    && !TextUtils.isEmpty(banner.linkLabel) ? dp(58) : dp(12);
-            wishContentBox.setPadding(dp(16), dp(12), dp(16), bottomPad);
-
-            startCountdownTick(banner);
-        }
-
-        private void startCountdownTick(@NonNull EveAdminModels.BannerItem banner) {
-            Runnable tick = new Runnable() {
-                @Override
-                public void run() {
-                    if (boundBanner == null || !boundBanner.id.equals(banner.id)) return;
-                    long nowMs = EveExamRepository.getInstance().getAuthoritativeNowMs();
-                    String txt = EveBannerActionRouter.formatCountdownText(
-                            banner.targetAt, nowMs, banner.countdownExpiredMode, banner.countdownExpiredText);
-                    countdownTimerView.setText(txt.isEmpty() ? "00:00:00" : txt);
-                    if (banner.targetAt > nowMs) {
-                        countdownTickRunnable = this;
-                        AndroidUtilities.runOnUIThread(this, 1000L);
-                    }
+            String nameHint = previewMode ? "Student" : "";
+            try {
+                org.telegram.ui.eve.auth.EveUserProfile cached = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
+                if (cached != null && !TextUtils.isEmpty(cached.displayName)) {
+                    nameHint = cached.displayName;
                 }
-            };
-            tick.run();
+            } catch (Throwable ignored) {}
+            String titleText = EveBannerSessionTracker.formatPersonalizedWishText(banner.wishTitle, nameHint);
+            String subtitleText = EveBannerSessionTracker.formatPersonalizedWishText(banner.wishSubtitle, nameHint);
+
+            if (!TextUtils.isEmpty(titleText)) {
+                wishTitleView.setVisibility(View.VISIBLE);
+                EveAnimatedEmojiHelper.bindText(wishTitleView, titleText);
+            } else {
+                wishTitleView.setVisibility(View.GONE);
+            }
+
+            if (!TextUtils.isEmpty(subtitleText)) {
+                wishSubtitleView.setVisibility(View.VISIBLE);
+                EveAnimatedEmojiHelper.bindText(wishSubtitleView, subtitleText);
+            } else {
+                wishSubtitleView.setVisibility(View.GONE);
+            }
+
+            int bottomPad = banner.hasAction() && !TextUtils.isEmpty(banner.linkLabel) ? dp(56) : dp(12);
+            wishContentBox.setPadding(dp(16), dp(12), dp(16), bottomPad);
         }
 
         private void bindMedia(
@@ -346,8 +309,7 @@ public final class EveBannerCardRenderer {
                 @Nullable String localMediaMime,
                 @Nullable byte[] localPosterBytes) {
             wishContentBox.setVisibility(View.GONE);
-            card.setBackground(null);
-            card.setBackgroundColor(Color.rgb(27, 36, 52));
+            restoreMediaCardOutline();
 
             String resolvedUrl = EveBackendClient.resolveMediaUrl(banner.imageUrl);
             String resolvedPosterUrl = EveBackendClient.resolveMediaUrl(
@@ -578,9 +540,8 @@ public final class EveBannerCardRenderer {
         }
 
         private void bindActionAndCta(@NonNull EveAdminModels.BannerItem banner) {
-            boolean customMode = EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(banner.linkDisplayMode)
-                    && !TextUtils.isEmpty(banner.linkLabel);
             boolean hasAction = banner.hasAction();
+            boolean customMode = hasAction && !TextUtils.isEmpty(banner.linkLabel);
             View.OnClickListener tapListener = v -> {
                 if (!previewMode && trackingEnabled) {
                     EveBannerSessionTracker.getInstance().recordClickIfEligible(banner.id);
@@ -656,15 +617,14 @@ public final class EveBannerCardRenderer {
                 AndroidUtilities.cancelRunOnUIThread(impressionRunnable);
                 impressionRunnable = null;
             }
-            if (countdownTickRunnable != null) {
-                AndroidUtilities.cancelRunOnUIThread(countdownTickRunnable);
-                countdownTickRunnable = null;
-            }
         }
 
         public void release() {
             cancelTimers();
             releaseVideo();
+            try {
+                EveAdminAvatarChrome.detachAnimatedVisual(wishStickerView);
+            } catch (Throwable ignored) {}
             boundBanner = null;
             boundKey = "";
         }
@@ -686,49 +646,6 @@ public final class EveBannerCardRenderer {
             @Nullable Theme.ResourcesProvider rp,
             boolean previewMode) {
         return new CardHandle(context, rp, previewMode);
-    }
-
-    @NonNull
-    public static Drawable createGradientBackground(@Nullable String rawColors, int defaultStart, int defaultEnd) {
-        int[] parsed = parseHexColors(rawColors);
-        final int start = parsed.length >= 1 ? parsed[0] : defaultStart;
-        final int end = parsed.length >= 2 ? parsed[1] : defaultEnd;
-        float r = dp(16);
-        float[] radii = new float[] { r, r, r, r, r, r, r, r };
-        ShapeDrawable shape = new ShapeDrawable(new RoundRectShape(radii, null, null));
-        shape.setShaderFactory(new ShapeDrawable.ShaderFactory() {
-            @Override
-            public Shader resize(int width, int height) {
-                return new LinearGradient(
-                        0f, 0f, Math.max(1f, width), Math.max(1f, height),
-                        start, end, Shader.TileMode.CLAMP);
-            }
-        });
-        return shape;
-    }
-
-    @NonNull
-    public static int[] parseHexColors(@Nullable String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return new int[0];
-        }
-        String[] parts = raw.split(",");
-        List<Integer> list = new ArrayList<>(2);
-        for (String p : parts) {
-            if (list.size() >= 2) break;
-            String clean = p != null ? p.trim().replace("#", "") : "";
-            if (clean.isEmpty()) continue;
-            try {
-                long v = Long.parseLong(clean, 16);
-                int c = clean.length() <= 6
-                        ? ColorUtils.setAlphaComponent((int) v, 255)
-                        : (int) v;
-                list.add(c);
-            } catch (Throwable ignored) {}
-        }
-        int[] out = new int[list.size()];
-        for (int i = 0; i < list.size(); i++) out[i] = list.get(i);
-        return out;
     }
 
     public static boolean isDataSaverOrReduceMotionEnabled(@Nullable Context context) {

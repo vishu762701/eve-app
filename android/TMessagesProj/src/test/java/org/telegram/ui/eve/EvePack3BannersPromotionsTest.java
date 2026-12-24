@@ -271,4 +271,85 @@ public class EvePack3BannersPromotionsTest {
         notif.putExtra("eve_notification", true);
         assertTrue(EveBannerPopupController.isExternalLaunchIntent(notif));
     }
+
+    @Test
+    public void wishMetaEncoding_birthdayMatching_yearlyGuard_andPersonalization() throws Exception {
+        // Encode & parse compact tokens in wishBgColors
+        String encoded = EveAdminModels.BannerItem.encodeWishMeta("birthday", "fireworks");
+        assertEquals("transparent|trigger=birthday|effect=fireworks", encoded);
+        assertEquals("birthday", EveAdminModels.BannerItem.parseWishTrigger(encoded));
+        assertEquals("fireworks", EveAdminModels.BannerItem.parseWishEffect(encoded));
+        assertEquals("festival", EveAdminModels.BannerItem.parseWishTrigger("#B45309,#F59E0B"));
+        assertEquals("none", EveAdminModels.BannerItem.parseWishEffect("#B45309,#F59E0B"));
+        assertEquals("snow", EveAdminModels.BannerItem.parseWishEffect("transparent|trigger=festival|effect=snow"));
+
+        // DOB parsing across formats
+        int[] iso = EveBannerSessionTracker.parseDobMonthDay("2002-08-15");
+        assertNotNull(iso);
+        assertEquals(8, iso[0]);
+        assertEquals(15, iso[1]);
+        int[] inFmt = EveBannerSessionTracker.parseDobMonthDay("15/08/2002");
+        assertNotNull(inFmt);
+        assertEquals(8, inFmt[0]);
+        assertEquals(15, inFmt[1]);
+        assertNull(EveBannerSessionTracker.parseDobMonthDay("not-a-date"));
+        assertNull(EveBannerSessionTracker.parseDobMonthDay("2002-13-01"));
+
+        // Personalization with {name}
+        assertEquals("Happy Birthday, Rahul!",
+                EveBannerSessionTracker.formatPersonalizedWishText("Happy Birthday, {name}!", "Rahul Sharma"));
+        assertEquals("Happy Birthday!",
+                EveBannerSessionTracker.formatPersonalizedWishText("Happy Birthday, {name}!", ""));
+        assertEquals("Happy Diwali!",
+                EveBannerSessionTracker.formatPersonalizedWishText("{NAME}, Happy Diwali!", "   "));
+
+        // Yearly guard & priority over normal festival/media popup on student birthday
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.set(2026, java.util.Calendar.AUGUST, 15, 10, 0, 0);
+        cal.set(java.util.Calendar.MILLISECOND, 0);
+        long bday2026 = cal.getTimeInMillis();
+        cal.set(2027, java.util.Calendar.AUGUST, 15, 10, 0, 0);
+        long bday2027 = cal.getTimeInMillis();
+        cal.set(2026, java.util.Calendar.AUGUST, 16, 10, 0, 0);
+        long dayAfter = cal.getTimeInMillis();
+
+        File dbFile = tmpFolder.newFile("eve_bday_wish_test.db");
+        EveStorage storage = EveStorage.createIsolatedForTest(0, dbFile);
+        try {
+            EveAdminModels.BannerItem bdayWish = new EveAdminModels.BannerItem(
+                    "bday-1", "", "", "", 99, "", true, "",
+                    "popup", "", "sticker_wish", "popup_portrait_4_5", 220,
+                    "hidden", "none", "", "tg_anim:1:#000000,#111111", "Happy Birthday, {name}!", "",
+                    EveAdminModels.BannerItem.encodeWishMeta("birthday", "fireworks"),
+                    false, 0, 0L, "Asia/Kolkata", "hide", "",
+                    0, "lifetime", 1, 0L, 0L, "active", "", "", "", 0L, 0L, "all", EveAdminModels.BannerStats.EMPTY);
+            EveAdminModels.BannerItem festivalWish = new EveAdminModels.BannerItem(
+                    "fest-1", "", "", "", 1, "", true, "",
+                    "popup", "", "sticker_wish", "popup_portrait_4_5", 220,
+                    "hidden", "none", "", "tg_anim:2:#000000,#111111", "Happy Diwali!", "",
+                    EveAdminModels.BannerItem.encodeWishMeta("festival", "snow"),
+                    false, 0, 0L, "Asia/Kolkata", "hide", "",
+                    0, "lifetime", 1, 0L, 0L, "active", "", "", "", 0L, 0L, "all", EveAdminModels.BannerStats.EMPTY);
+
+            // On birthday, birthday wish beats higher-sortOrder festival wish
+            EveAdminModels.BannerItem winner = EveBannerPopupController.selectHighestPriorityPopup(
+                    Arrays.asList(festivalWish, bdayWish), bday2026, storage, "2002-08-15");
+            assertNotNull(winner);
+            assertEquals("bday-1", winner.id);
+
+            // Once marked shown in 2026, must NOT repeat in 2026
+            EveBannerSessionTracker.markBirthdayWishShown(bdayWish, bday2026, storage);
+            assertFalse(EveBannerSessionTracker.isBirthdayWishEligibleForDevice(bdayWish, "2002-08-15", bday2026 + 3600_000L, storage));
+            assertEquals("fest-1", EveBannerPopupController.selectHighestPriorityPopup(
+                    Arrays.asList(festivalWish, bdayWish), bday2026 + 3600_000L, storage, "2002-08-15").id);
+
+            // Non-birthday date does not trigger birthday wish
+            assertFalse(EveBannerSessionTracker.isBirthdayWishEligibleForDevice(bdayWish, "2002-08-15", dayAfter, storage));
+
+            // Next calendar year (2027) restores eligibility automatically
+            assertTrue(EveBannerSessionTracker.isBirthdayWishEligibleForDevice(bdayWish, "2002-08-15", bday2027, storage));
+        } finally {
+            storage.close();
+        }
+    }
 }

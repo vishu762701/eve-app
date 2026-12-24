@@ -8,6 +8,7 @@ import android.app.TimePickerDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.text.InputType;
@@ -45,7 +46,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
@@ -53,7 +53,7 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * Unified Create / Edit / Duplicate editor for EVE Banners, Promotions, Countdowns & Festival Wishes.
+ * Clean Telegram 13.x editor for Promotion Banners (Media) and transparent floating Celebration Wishes.
  */
 public class EveAdminBannerEditorFragment extends BaseFragment {
 
@@ -71,50 +71,24 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     private static final int ID_PICK_STICKER = 205;
     private static final int ID_WISH_TITLE = 206;
     private static final int ID_WISH_SUBTITLE = 207;
-    private static final int ID_BG_THEME = 208;
-    private static final int ID_SIZE_PRESET = 209;
-    private static final int ID_TARGET_AT = 210;
-    private static final int ID_TIMEZONE = 211;
-    private static final int ID_EXPIRED_MODE = 212;
-    private static final int ID_EXPIRED_TEXT = 213;
     private static final int ID_LINK_LABEL = 214;
     private static final int ID_ACTION_TYPE = 215;
     private static final int ID_ACTION_TARGET = 216;
-    private static final int ID_HIDE_CLOSE = 217;
+    private static final int ID_AUTO_DISMISS = 217;
     private static final int ID_FREQ_CAP = 218;
     private static final int ID_STARTS_AT = 219;
     private static final int ID_ENDS_AT = 220;
-    private static final int ID_CONTENT_DESC = 221;
     private static final int ID_SAVE_ACTIVE = 222;
     private static final int ID_SAVE_DRAFT = 223;
     private static final int ID_SAVE_PAUSED = 224;
 
-    private static final String[] GRADIENT_NAMES = new String[] {
-            "Festive Amber & Gold",
-            "Royal Indigo & Blue",
-            "Emerald Forest",
-            "Sunset Coral & Rose",
-            "Midnight Violet",
-            "Dark Obsidian"
-    };
-    private static final String[] GRADIENT_HEX = new String[] {
-            "#B45309,#F59E0B",
-            "#1E3A8A,#2563EB",
-            "#065F46,#10B981",
-            "#9F1239,#F43F5E",
-            "#4C1D95,#8B5CF6",
-            "#0F172A,#1E293B"
-    };
-
     private static final String[] CAP_LABELS = new String[] {
-            "Unlimited",
-            "1x per device (Lifetime)",
-            "2x per device (Lifetime)",
-            "3x per device (Lifetime)",
-            "1x per day (Per Device)"
+            "1x per device",
+            "1x per day",
+            "Always"
     };
-    private static final int[] CAP_MAX = new int[] { 0, 1, 2, 3, 1 };
-    private static final String[] CAP_WINDOW = new String[] { "lifetime", "lifetime", "lifetime", "lifetime", "daily" };
+    private static final int[] CAP_MAX = new int[] { 1, 1, 0 };
+    private static final String[] CAP_WINDOW = new String[] { "lifetime", "daily", "lifetime" };
 
     @Nullable private final EveAdminModels.BannerItem editingBanner;
     private final boolean duplicateMode;
@@ -127,29 +101,22 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
 
     private String placement;
     private String targetExamId;
-    private String contentKind;
+    private final String contentKind;
     private String mediaType;
-    private String sizePreset;
-    private int customHeightDp;
-    private String linkDisplayMode;
     private String linkLabel;
     private String actionType;
     private String actionTarget;
     private String stickerDescriptor;
     private String wishTitle;
     private String wishSubtitle;
-    private String wishBgColors;
-    private boolean hideCloseButton;
+    private String wishTrigger;
+    private String wishEffect;
+    private boolean autoDismissEnabled;
     private int autoDismissSeconds;
-    private long targetAt;
-    private String timezone;
-    private String countdownExpiredMode;
-    private String countdownExpiredText;
     private int maxImpressionsPerDevice;
     private String frequencyWindow;
     private long startsAt;
     private long endsAt;
-    private String contentDescription;
 
     @Nullable private Uri sourceMediaUri;
     @Nullable private byte[] pendingMediaBytes;
@@ -174,71 +141,91 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         this.duplicateMode = duplicateMode;
         this.onSaved = onSaved;
 
+        boolean wishMode = existing != null
+                ? existing.isStickerWish()
+                : EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(defaultKind);
+        this.contentKind = wishMode
+                ? EveAdminModels.BannerItem.KIND_STICKER_WISH
+                : EveAdminModels.BannerItem.KIND_MEDIA;
+
         if (existing != null) {
-            this.placement = existing.placement;
+            this.placement = wishMode ? EveAdminModels.BannerItem.PLACEMENT_POPUP : existing.placement;
             this.targetExamId = existing.targetExamId;
-            this.contentKind = existing.contentKind;
-            this.mediaType = existing.mediaType;
-            this.sizePreset = existing.sizePreset;
-            this.customHeightDp = existing.customHeightDp > 0
-                    ? existing.customHeightDp
-                    : (existing.isStickerWish() ? 132 : (existing.isGif() ? 136 : 0));
-            this.linkDisplayMode = existing.linkDisplayMode;
+            this.mediaType = wishMode ? "" : (TextUtils.isEmpty(existing.mediaType) ? "image" : existing.mediaType);
             this.linkLabel = existing.linkLabel;
             this.actionType = existing.actionType;
             this.actionTarget = existing.actionTarget;
             this.stickerDescriptor = existing.stickerDescriptor;
             this.wishTitle = existing.wishTitle;
             this.wishSubtitle = existing.wishSubtitle;
-            this.wishBgColors = !TextUtils.isEmpty(existing.wishBgColors) ? existing.wishBgColors : GRADIENT_HEX[0];
-            this.hideCloseButton = existing.hideCloseButton;
-            this.autoDismissSeconds = existing.autoDismissSeconds > 0 ? existing.autoDismissSeconds : 5;
-            this.targetAt = existing.targetAt;
-            this.timezone = !TextUtils.isEmpty(existing.timezone) ? existing.timezone : "Asia/Kolkata";
-            this.countdownExpiredMode = !TextUtils.isEmpty(existing.countdownExpiredMode) ? existing.countdownExpiredMode : "hide";
-            this.countdownExpiredText = existing.countdownExpiredText;
+            this.wishTrigger = existing.getWishTrigger();
+            this.wishEffect = existing.getWishEffect();
+            this.autoDismissEnabled = wishMode && existing.autoDismissSeconds > 0;
+            this.autoDismissSeconds = clampAutoDismiss(existing.autoDismissSeconds > 0 ? existing.autoDismissSeconds : 5);
             this.maxImpressionsPerDevice = existing.maxImpressionsPerDevice;
             this.frequencyWindow = existing.frequencyWindow;
             this.startsAt = existing.startsAt;
             this.endsAt = existing.endsAt;
-            this.contentDescription = existing.contentDescription;
         } else {
-            this.placement = !TextUtils.isEmpty(defaultPlacement)
-                    ? defaultPlacement
-                    : EveAdminModels.BannerItem.PLACEMENT_HOME;
+            this.placement = wishMode
+                    ? EveAdminModels.BannerItem.PLACEMENT_POPUP
+                    : (!TextUtils.isEmpty(defaultPlacement) ? defaultPlacement : EveAdminModels.BannerItem.PLACEMENT_HOME);
             this.targetExamId = "";
-            this.contentKind = !TextUtils.isEmpty(defaultKind)
-                    ? defaultKind
-                    : EveAdminModels.BannerItem.KIND_MEDIA;
-            this.mediaType = "image";
-            this.sizePreset = EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(this.placement)
-                    ? EveAdminModels.BannerItem.PRESET_POPUP_STANDARD_4_3
-                    : EveAdminModels.BannerItem.PRESET_STANDARD_28_1;
-            this.customHeightDp = EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(this.contentKind) ? 132 : 136;
-            this.linkDisplayMode = EveAdminModels.BannerItem.LINK_MODE_HIDDEN;
+            this.mediaType = wishMode ? "" : "image";
             this.linkLabel = "";
             this.actionType = EveAdminModels.BannerItem.ACTION_NONE;
             this.actionTarget = "";
             this.stickerDescriptor = "";
             this.wishTitle = "";
             this.wishSubtitle = "";
-            this.wishBgColors = GRADIENT_HEX[0];
-            this.hideCloseButton = false;
+            this.wishTrigger = EveAdminModels.BannerItem.WISH_TRIGGER_FESTIVAL;
+            this.wishEffect = EveAdminModels.BannerItem.WISH_EFFECT_NONE;
+            this.autoDismissEnabled = false;
             this.autoDismissSeconds = 5;
-            this.targetAt = System.currentTimeMillis() + 7L * 24L * 3600L * 1000L;
-            this.timezone = "Asia/Kolkata";
-            this.countdownExpiredMode = "hide";
-            this.countdownExpiredText = "";
-            this.maxImpressionsPerDevice = 0;
+            // Default wishes to 1x per device to prevent spam
+            this.maxImpressionsPerDevice = wishMode ? 1 : 0;
             this.frequencyWindow = "lifetime";
             this.startsAt = 0L;
             this.endsAt = 0L;
-            this.contentDescription = "";
         }
     }
 
     public static boolean isValidHttpsOrEmpty(@Nullable String raw) {
         return EveBannerActionRouter.isValidHttpsOrEmpty(raw);
+    }
+
+    private boolean isWishMode() {
+        return EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind);
+    }
+
+    private boolean isBirthdayTrigger() {
+        return isWishMode() && EveAdminModels.BannerItem.WISH_TRIGGER_BIRTHDAY.equals(wishTrigger);
+    }
+
+    private String resolveAutoSizePreset() {
+        if (isWishMode()) {
+            return EveAdminModels.BannerItem.PRESET_POPUP_PORTRAIT_4_5;
+        }
+        if ("gif".equalsIgnoreCase(mediaType)) {
+            return EveAdminModels.BannerItem.PRESET_CUSTOM;
+        }
+        return EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)
+                ? EveAdminModels.BannerItem.PRESET_POPUP_PORTRAIT_4_5
+                : EveAdminModels.BannerItem.PRESET_STANDARD_28_1;
+    }
+
+    private int resolveAutoCustomHeightDp() {
+        if (isWishMode()) {
+            return 220;
+        }
+        if ("gif".equalsIgnoreCase(mediaType)) {
+            return 136;
+        }
+        return 0;
+    }
+
+    private static int clampAutoDismiss(int seconds) {
+        return Math.min(8, Math.max(4, seconds));
     }
 
     @Override
@@ -277,7 +264,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             public void onAvatarCaptured(@NonNull byte[] imageBytes, @NonNull String mimeType, @Nullable Bitmap previewBitmap) {
                 if (getParentActivity() != null) {
                     BulletinFactory.of(EveAdminBannerEditorFragment.this)
-                            .createSimpleBulletin(R.raw.info, "Select an animated Telegram emoji or sticker for Wishes")
+                            .createSimpleBulletin(R.raw.info, "Select a Telegram sticker or animated emoji for Wishes")
                             .show();
                 }
             }
@@ -290,9 +277,6 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                     @NonNull String mimeType,
                     @Nullable Bitmap previewBitmap) {
                 stickerDescriptor = EveAnimatedEmojiHelper.encodeAnimatedAvatarDescriptor(documentId, backgroundColors);
-                if (TextUtils.isEmpty(wishBgColors) && backgroundColors.length >= 2) {
-                    wishBgColors = formatColorPair(backgroundColors[0], backgroundColors[1]);
-                }
                 refreshForm();
             }
 
@@ -308,9 +292,6 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                     @Nullable Bitmap previewBitmap) {
                 stickerDescriptor = EveAnimatedEmojiHelper.encodeAnimatedStickerAvatarDescriptor(
                         stickersetId, stickersetAccessHash, stickersetShortName, stickerId, backgroundColors, null);
-                if (TextUtils.isEmpty(wishBgColors) && backgroundColors.length >= 2) {
-                    wishBgColors = formatColorPair(backgroundColors[0], backgroundColors[1]);
-                }
                 refreshForm();
             }
 
@@ -321,9 +302,16 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             }
         });
 
-        String title = editingBanner == null
-                ? "New Promotion"
-                : (duplicateMode ? "Duplicate Promotion" : "Edit Promotion");
+        String title;
+        if (isWishMode()) {
+            title = editingBanner == null
+                    ? "New Celebration Wish"
+                    : (duplicateMode ? "Duplicate Wish" : "Edit Wish");
+        } else {
+            title = editingBanner == null
+                    ? "New Promotion Banner"
+                    : (duplicateMode ? "Duplicate Banner" : "Edit Banner");
+        }
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
                 this,
@@ -350,7 +338,6 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         listView = chrome.listView;
 
         previewHost = new FrameLayout(context);
-        previewHost.setPadding(dp(16), dp(8), dp(16), dp(8));
         previewCard = EveBannerCardRenderer.createCard(context, getResourceProvider(), true);
         previewCard.setTrackingEnabled(false);
         previewHost.addView(previewCard.card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
@@ -416,7 +403,10 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     }
 
     private String buildSubtitle() {
-        return EveAdminModels.BannerItem.getPresetLabel(sizePreset) + " \u2022 Live Preview";
+        if (isWishMode()) {
+            return isBirthdayTrigger() ? "Auto Birthday Wish" : "Floating Sticker Wish";
+        }
+        return "Promotion Banner";
     }
 
     private void refreshForm() {
@@ -431,46 +421,52 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     }
 
     private EveAdminModels.BannerItem buildPreviewBannerItem() {
-        boolean isPopup = EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement);
         String resolvedUrl = pendingMediaBytes == null && editingBanner != null ? editingBanner.imageUrl : "";
         String resolvedPosterUrl = pendingPosterBytes == null && editingBanner != null ? editingBanner.posterUrl : "";
         String resolvedStorage = editingBanner != null ? editingBanner.storagePath : "";
+        boolean hasCta = !EveAdminModels.BannerItem.ACTION_NONE.equals(actionType) && !TextUtils.isEmpty(linkLabel);
+        String resolvedLinkMode = hasCta
+                ? EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME
+                : EveAdminModels.BannerItem.LINK_MODE_HIDDEN;
+        String resolvedWishMeta = isWishMode()
+                ? EveAdminModels.BannerItem.encodeWishMeta(wishTrigger, wishEffect)
+                : "";
         return new EveAdminModels.BannerItem(
                 editingBanner != null ? editingBanner.id : "preview",
                 resolvedUrl,
                 EveAdminModels.BannerItem.ACTION_URL.equals(actionType) ? actionTarget : "",
-                linkLabel,
+                hasCta ? linkLabel : "",
                 editingBanner != null ? editingBanner.sortOrder : 0,
-                EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind) ? mediaType : "",
+                isWishMode() ? "" : mediaType,
                 true,
                 resolvedStorage,
                 placement,
                 targetExamId,
                 contentKind,
-                sizePreset,
-                customHeightDp,
-                linkDisplayMode,
+                resolveAutoSizePreset(),
+                resolveAutoCustomHeightDp(),
+                resolvedLinkMode,
                 actionType,
                 actionTarget,
                 stickerDescriptor,
                 wishTitle,
                 wishSubtitle,
-                wishBgColors,
-                isPopup && EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind) && hideCloseButton,
-                autoDismissSeconds,
-                targetAt,
-                timezone,
-                countdownExpiredMode,
-                countdownExpiredText,
-                maxImpressionsPerDevice,
-                frequencyWindow,
+                resolvedWishMeta,
+                false,
+                autoDismissEnabled ? clampAutoDismiss(autoDismissSeconds) : 0,
+                0L,
+                "Asia/Kolkata",
+                "hide",
+                "",
+                isBirthdayTrigger() ? 0 : maxImpressionsPerDevice,
+                isBirthdayTrigger() ? "lifetime" : frequencyWindow,
                 editingBanner != null ? editingBanner.capVersion : 1,
-                startsAt,
-                endsAt,
+                isBirthdayTrigger() ? 0L : startsAt,
+                isBirthdayTrigger() ? 0L : endsAt,
                 EveAdminModels.BannerItem.STATUS_ACTIVE,
                 resolvedPosterUrl,
                 "",
-                contentDescription,
+                "",
                 0L,
                 System.currentTimeMillis(),
                 "all",
@@ -482,10 +478,23 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         if (previewCard == null || previewHost == null) return;
         EveAdminModels.BannerItem preview = buildPreviewBannerItem();
         int screenWidth = Math.max(dp(260), AndroidUtilities.displaySize.x - dp(32));
-        int cardWidth = EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)
-                ? Math.min(screenWidth, dp(320))
-                : screenWidth;
-        int cardHeight = preview.computeHeightPx(cardWidth, AndroidUtilities.density);
+        int cardWidth;
+        int cardHeight;
+
+        if (isWishMode()) {
+            // Transparent floating preview over refined dim backdrop (zero colored card box)
+            previewHost.setPadding(dp(16), dp(12), dp(16), dp(12));
+            previewHost.setBackground(Theme.createRoundRectDrawable(dp(16), Color.argb(165, 0, 0, 0)));
+            cardWidth = Math.min(screenWidth, dp(320));
+            cardHeight = dp(232);
+        } else {
+            previewHost.setPadding(dp(16), dp(8), dp(16), dp(8));
+            previewHost.setBackground(null);
+            cardWidth = EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)
+                    ? Math.min(screenWidth, dp(320))
+                    : screenWidth;
+            cardHeight = preview.computeHeightPx(cardWidth, AndroidUtilities.density);
+        }
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewCard.card.getLayoutParams();
         if (lp == null) {
@@ -504,28 +513,40 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         EveAdminUiChrome.addTopSpace(items, simpleActionBar);
 
-        items.add(UItem.asHeader("Live Student Preview"));
+        if (isWishMode()) {
+            fillWishItems(items);
+        } else {
+            fillPromotionItems(items);
+        }
+    }
+
+    private void fillPromotionItems(ArrayList<UItem> items) {
+        boolean isGif = "gif".equalsIgnoreCase(mediaType);
+        boolean isVideo = "video".equalsIgnoreCase(mediaType);
+
+        // Section 1: Live Preview
+        items.add(UItem.asHeader("Live Preview"));
         items.add(UItem.asCustom(ID_PREVIEW, previewHost));
 
-        items.add(UItem.asHeader("Content Type"));
-        int kindIndex = EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind) ? 1
-                : (EveAdminModels.BannerItem.KIND_COUNTDOWN.equals(contentKind) ? 2 : 0);
-        items.add(UItem.asSlideView(new String[] { "Media", "Wish", "Countdown" }, kindIndex, idx -> {
-            if (idx == null) return;
-            String nextKind = idx == 1
-                    ? EveAdminModels.BannerItem.KIND_STICKER_WISH
-                    : (idx == 2 ? EveAdminModels.BannerItem.KIND_COUNTDOWN : EveAdminModels.BannerItem.KIND_MEDIA);
-            if (!nextKind.equals(contentKind)) {
-                contentKind = nextKind;
-                if (EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind)) {
-                    if (customHeightDp < 64 || customHeightDp > 200) customHeightDp = 132;
-                } else {
-                    hideCloseButton = false;
-                }
-                refreshForm();
-            }
-        }));
+        // Section 2: Media
+        items.add(UItem.asHeader("Media"));
+        String pickVal = pendingMediaBytes != null
+                ? (isGif ? "Animated GIF (" + (pendingMediaBytes.length / 1024) + " KB)"
+                : (isVideo ? "Video (" + (pendingMediaBytes.length / 1024) + " KB)"
+                : "Image (" + (pendingMediaBytes.length / 1024) + " KB)"))
+                : (editingBanner != null && !TextUtils.isEmpty(editingBanner.imageUrl) ? "Existing Media Kept" : "Choose Photo, GIF or Video");
+        items.add(UItem.asButton(ID_PICK_MEDIA, R.drawable.msg_photos, "Photo / GIF / Video", pickVal));
+        if (sourceMediaUri != null && !isGif && !isVideo) {
+            items.add(UItem.asButton(ID_RECROP_MEDIA, R.drawable.media_crop, "Re-crop Image"));
+        }
+        if (isVideo) {
+            String posterStatus = pendingPosterBytes != null
+                    ? "Ready (" + (pendingPosterBytes.length / 1024) + " KB)"
+                    : (editingBanner != null && !TextUtils.isEmpty(editingBanner.posterUrl) ? "Existing Poster" : "Auto or Pick");
+            items.add(UItem.asButton(ID_PICK_POSTER, R.drawable.msg_gallery, "Video Poster", posterStatus));
+        }
 
+        // Section 3: Placement
         items.add(UItem.asHeader("Placement"));
         int placeIndex = EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement) ? 1
                 : (EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(placement) ? 2 : 0);
@@ -536,160 +557,121 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                     : (idx == 2 ? EveAdminModels.BannerItem.PLACEMENT_EXAM : EveAdminModels.BannerItem.PLACEMENT_HOME);
             if (!nextPlacement.equals(placement)) {
                 placement = nextPlacement;
-                ensureValidSizePresetForPlacement();
-                if (!EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)) {
-                    hideCloseButton = false;
-                }
                 refreshForm();
             }
         }));
-
         if (EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(placement)) {
             items.add(UItem.asButton(
                     ID_TARGET_EXAM,
                     R.drawable.msg_list,
                     "Target Exam",
-                    TextUtils.isEmpty(targetExamId) ? "All Exams" : targetExamId
-            ));
+                    TextUtils.isEmpty(targetExamId) ? "All Exams" : targetExamId));
         }
 
-        boolean isGif = EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind) && "gif".equalsIgnoreCase(mediaType);
-        boolean isVideo = EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind) && "video".equalsIgnoreCase(mediaType);
-        boolean isWish = EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind);
-        boolean isCountdown = EveAdminModels.BannerItem.KIND_COUNTDOWN.equals(contentKind);
-
-        if (EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind)) {
-            items.add(UItem.asHeader("Media File"));
-            String pickVal = pendingMediaBytes != null
-                    ? (isGif ? "Animated GIF (" + (pendingMediaBytes.length / 1024) + " KB)"
-                    : (isVideo ? "Video (" + (pendingMediaBytes.length / 1024) + " KB)"
-                    : "Cropped Image (" + (pendingMediaBytes.length / 1024) + " KB)"))
-                    : (editingBanner != null && !TextUtils.isEmpty(editingBanner.imageUrl) ? "Existing Media Kept" : "Choose Image, GIF, or Video");
-            items.add(UItem.asButton(ID_PICK_MEDIA, R.drawable.msg_photos, "Select Photo / GIF / Video", pickVal));
-            if (sourceMediaUri != null && !isGif && !isVideo) {
-                items.add(UItem.asButton(ID_RECROP_MEDIA, R.drawable.media_crop, "Re-crop Image to Selected Ratio"));
-            }
-            if (isVideo) {
-                String posterStatus = pendingPosterBytes != null
-                        ? "Ready (" + (pendingPosterBytes.length / 1024) + " KB)"
-                        : (editingBanner != null && !TextUtils.isEmpty(editingBanner.posterUrl) ? "Existing Poster" : "Required (Auto or Pick)");
-                items.add(UItem.asButton(ID_PICK_POSTER, R.drawable.msg_gallery, "Video Poster Frame", posterStatus));
-            }
-            items.add(UItem.asShadow(isGif
-                    ? "Animated GIFs bypass the static cropper automatically to preserve motion and original aspect ratio."
-                    : "Photos and Video poster frames use a locked aspect-ratio cropper matching the chosen size preset."));
-        } else if (isWish) {
-            items.add(UItem.asHeader("Telegram Sticker / Animated Emoji"));
-            boolean hasSticker = !TextUtils.isEmpty(stickerDescriptor);
-            items.add(UItem.asButton(
-                    ID_PICK_STICKER,
-                    R.drawable.msg_sticker,
-                    "Sticker / Animated Emoji",
-                    hasSticker ? "Selected" : "Tap to Pick"
-            ));
-            items.add(UItem.asButton(ID_WISH_TITLE, "Wish Headline", TextUtils.isEmpty(wishTitle) ? "Optional (e.g. Happy Diwali!)" : wishTitle));
-            items.add(UItem.asButton(ID_WISH_SUBTITLE, "Wish Message", TextUtils.isEmpty(wishSubtitle) ? "Optional subtitle" : wishSubtitle));
-            items.add(UItem.asButton(ID_BG_THEME, "Card Background Gradient", findGradientName(wishBgColors)));
-        } else if (isCountdown) {
-            items.add(UItem.asHeader("Countdown Configuration"));
-            items.add(UItem.asButton(ID_WISH_TITLE, "Headline Title", TextUtils.isEmpty(wishTitle) ? "e.g. Scholarship Test Starts In" : wishTitle));
-            items.add(UItem.asButton(ID_WISH_SUBTITLE, "Subtitle", TextUtils.isEmpty(wishSubtitle) ? "Optional details" : wishSubtitle));
-            items.add(UItem.asButton(ID_TARGET_AT, R.drawable.msg_calendar2, "Target Date & Time", formatTimestamp(targetAt, timezone)));
-            items.add(UItem.asButton(ID_TIMEZONE, "Timezone", timezone));
-            items.add(UItem.asButton(
-                    ID_EXPIRED_MODE,
-                    "When Countdown Ends",
-                    "show_expired".equalsIgnoreCase(countdownExpiredMode) ? "Show Ended Message" : "Auto-Hide Banner"
-            ));
-            if ("show_expired".equalsIgnoreCase(countdownExpiredMode)) {
-                items.add(UItem.asButton(ID_EXPIRED_TEXT, "Ended Message", TextUtils.isEmpty(countdownExpiredText) ? "Offer Ended" : countdownExpiredText));
-            }
-            items.add(UItem.asButton(ID_BG_THEME, "Card Background Gradient", findGradientName(wishBgColors)));
-        }
-
-        items.add(UItem.asHeader("Size Controls"));
-        if (isGif) {
-            int clamped = Math.min(260, Math.max(72, customHeightDp > 0 ? customHeightDp : 136));
-            items.add(UItem.asIntSlideView(0, 72, clamped, 260, v -> v + "dp", val -> {
-                if (val != null && val != customHeightDp) {
-                    customHeightDp = Math.min(260, Math.max(72, val));
-                    sizePreset = EveAdminModels.BannerItem.PRESET_CUSTOM;
-                    bindLivePreview();
-                }
-            }));
-            items.add(UItem.asShadow("Free custom height for Animated GIFs (72dp to 260dp) — not locked to fixed crop ratios."));
-        } else if (isWish) {
-            int clamped = Math.min(200, Math.max(64, customHeightDp > 0 ? customHeightDp : 132));
-            items.add(UItem.asIntSlideView(0, 64, clamped, 200, v -> v + "dp", val -> {
-                if (val != null && val != customHeightDp) {
-                    customHeightDp = Math.min(200, Math.max(64, val));
-                    sizePreset = EveAdminModels.BannerItem.PRESET_CUSTOM;
-                    bindLivePreview();
-                }
-            }));
-            items.add(UItem.asShadow("Smooth sticker card height scaling (64dp to 200dp) with instant live preview."));
-        } else {
-            items.add(UItem.asButton(ID_SIZE_PRESET, R.drawable.msg_photo_cropfix, "Aspect Ratio Preset", EveAdminModels.BannerItem.getPresetLabel(sizePreset)));
-            items.add(UItem.asShadow(EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)
-                    ? "Popup presets: Compact (16:9), Standard (4:3), Square (1:1), Portrait Card (4:5)."
-                    : "Banner presets: Slim (4:1) through Featured (4:3). Static images re-crop cleanly to the chosen aspect ratio."));
-        }
-
-        if (EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement)) {
-            items.add(UItem.asHeader("Popup Dismiss Behavior"));
-            items.add(UItem.asCheck(ID_HIDE_CLOSE, "Hide Close (\u00D7) Button")
-                    .setChecked(isWish && hideCloseButton));
-            if (isWish && hideCloseButton) {
-                int clampedSec = Math.min(10, Math.max(2, autoDismissSeconds));
-                items.add(UItem.asIntSlideView(0, 2, clampedSec, 10, s -> s + "s auto-dismiss", sec -> {
-                    if (sec != null) {
-                        autoDismissSeconds = Math.min(10, Math.max(2, sec));
-                        bindLivePreview();
-                    }
-                }));
-            }
-            items.add(UItem.asShadow(isWish
-                    ? "Allowed only for Festival Wishes; Back & outside-tap still dismiss."
-                    : "Close (\u00D7) button stays enabled for Media & Countdown popups."));
-        }
-
-        items.add(UItem.asHeader("Link & Click Action"));
-        int linkModeIdx = EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(linkDisplayMode) ? 1 : 0;
-        items.add(UItem.asSlideView(new String[] { "Hidden (Tap Card)", "Custom Name CTA" }, linkModeIdx, idx -> {
-            if (idx == null) return;
-            String nextMode = idx == 1
-                    ? EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME
-                    : EveAdminModels.BannerItem.LINK_MODE_HIDDEN;
-            if (!nextMode.equals(linkDisplayMode)) {
-                linkDisplayMode = nextMode;
-                refreshForm();
-            }
-        }));
-        if (EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(linkDisplayMode)) {
-            items.add(UItem.asButton(ID_LINK_LABEL, "CTA Button Text", TextUtils.isEmpty(linkLabel) ? "e.g. Explore Now" : linkLabel));
-        }
+        // Section 4: Tap Action, Schedule & Publish
+        items.add(UItem.asHeader("Tap Action & Schedule"));
         items.add(UItem.asButton(ID_ACTION_TYPE, R.drawable.msg_link, "Tap Action", describeActionType(actionType)));
         if (EveAdminModels.BannerItem.ACTION_URL.equals(actionType)) {
-            items.add(UItem.asButton(ID_ACTION_TARGET, "HTTPS Destination URL", TextUtils.isEmpty(actionTarget) ? "https://..." : actionTarget));
+            items.add(UItem.asButton(ID_ACTION_TARGET, "Destination URL", TextUtils.isEmpty(actionTarget) ? "https://..." : actionTarget));
         } else if (EveAdminModels.BannerItem.ACTION_EXAM.equals(actionType)) {
             items.add(UItem.asButton(ID_ACTION_TARGET, "Destination Exam", TextUtils.isEmpty(actionTarget) ? "Select Exam" : actionTarget));
         }
-
-        items.add(UItem.asHeader("Per-Device Cap, Schedule & Accessibility"));
-        items.add(UItem.asButton(ID_FREQ_CAP, "Per Device Frequency Cap", describeFrequencyCap()));
-        items.add(UItem.asButton(ID_STARTS_AT, "Starts At", startsAt > 0L ? formatTimestamp(startsAt, timezone) : "Immediately"));
-        items.add(UItem.asButton(ID_ENDS_AT, "Ends At", endsAt > 0L ? formatTimestamp(endsAt, timezone) : "No Expiry"));
-        items.add(UItem.asButton(ID_CONTENT_DESC, "Accessibility Description", TextUtils.isEmpty(contentDescription) ? "Optional screen-reader summary" : contentDescription));
-
-        items.add(UItem.asHeader("Publish"));
-        items.add(UItem.asButton(ID_SAVE_ACTIVE, R.drawable.msg_text_check, saving ? "Saving..." : (editingBanner != null && !duplicateMode ? "Save & Keep Active" : "Publish Active")));
-        items.add(UItem.asButton(ID_SAVE_DRAFT, R.drawable.msg_archive, "Save as Draft (Preview Only)"));
+        if (!EveAdminModels.BannerItem.ACTION_NONE.equals(actionType)) {
+            items.add(UItem.asButton(ID_LINK_LABEL, "Button Label", TextUtils.isEmpty(linkLabel) ? "Optional" : linkLabel));
+        }
+        items.add(UItem.asButton(ID_STARTS_AT, "Starts At", startsAt > 0L ? formatTimestamp(startsAt) : "Immediately"));
+        items.add(UItem.asButton(ID_ENDS_AT, "Ends At", endsAt > 0L ? formatTimestamp(endsAt) : "No Expiry"));
+        items.add(UItem.asButton(ID_FREQ_CAP, "Show Limit", describeShowLimit()));
+        items.add(UItem.asButton(ID_SAVE_ACTIVE, R.drawable.msg_text_check,
+                saving ? "Saving..." : (editingBanner != null && !duplicateMode ? "Save & Keep Active" : "Publish Active")));
+        items.add(UItem.asButton(ID_SAVE_DRAFT, R.drawable.msg_archive, "Save as Draft"));
         if (editingBanner != null && !duplicateMode) {
             items.add(UItem.asButton(ID_SAVE_PAUSED, R.drawable.msg_block, "Save as Paused"));
         }
-        items.add(UItem.asShadow(editingBanner != null && !duplicateMode
-                ? "Editing metadata does not reset student frequency caps. Use 'Reset Frequency Cap' from the list menu when needed."
-                : "Drafts are hidden from students and edge caches, but can be previewed directly from the Promotions list."));
+    }
+
+    private void fillWishItems(ArrayList<UItem> items) {
+        // Section 1: Live Floating Preview
+        items.add(UItem.asHeader("Live Floating Preview"));
+        items.add(UItem.asCustom(ID_PREVIEW, previewHost));
+
+        // Section 2: Sticker & Message
+        items.add(UItem.asHeader("Sticker & Message"));
+        boolean hasSticker = !TextUtils.isEmpty(stickerDescriptor);
+        items.add(UItem.asButton(
+                ID_PICK_STICKER,
+                R.drawable.msg_sticker,
+                "Telegram Sticker / Animated Emoji",
+                hasSticker ? "Selected" : "Tap to Pick"));
+        items.add(UItem.asButton(
+                ID_WISH_TITLE,
+                "Wish Title",
+                TextUtils.isEmpty(wishTitle) ? "e.g. Happy Birthday, {name}!" : wishTitle));
+        items.add(UItem.asButton(
+                ID_WISH_SUBTITLE,
+                "Wish Subtitle",
+                TextUtils.isEmpty(wishSubtitle) ? "Optional" : wishSubtitle));
+
+        // Section 3: Celebration Style
+        items.add(UItem.asHeader("Celebration Style"));
+        int effectIdx = EveAdminModels.BannerItem.WISH_EFFECT_FIREWORKS.equals(wishEffect) ? 1
+                : (EveAdminModels.BannerItem.WISH_EFFECT_SNOW.equals(wishEffect) ? 2 : 0);
+        items.add(UItem.asSlideView(new String[] { "None", "Fireworks", "Snowfall" }, effectIdx, idx -> {
+            if (idx == null) return;
+            String nextEffect = idx == 1
+                    ? EveAdminModels.BannerItem.WISH_EFFECT_FIREWORKS
+                    : (idx == 2 ? EveAdminModels.BannerItem.WISH_EFFECT_SNOW : EveAdminModels.BannerItem.WISH_EFFECT_NONE);
+            if (!nextEffect.equals(wishEffect)) {
+                wishEffect = nextEffect;
+                refreshForm();
+            }
+        }));
+
+        // Section 4: Delivery Trigger
+        items.add(UItem.asHeader("Delivery Trigger"));
+        int triggerIdx = isBirthdayTrigger() ? 1 : 0;
+        items.add(UItem.asSlideView(new String[] { "Festival / Event", "User Birthday" }, triggerIdx, idx -> {
+            if (idx == null) return;
+            String nextTrigger = idx == 1
+                    ? EveAdminModels.BannerItem.WISH_TRIGGER_BIRTHDAY
+                    : EveAdminModels.BannerItem.WISH_TRIGGER_FESTIVAL;
+            if (!nextTrigger.equals(wishTrigger)) {
+                wishTrigger = nextTrigger;
+                if (EveAdminModels.BannerItem.WISH_TRIGGER_FESTIVAL.equals(wishTrigger) && maxImpressionsPerDevice <= 0) {
+                    maxImpressionsPerDevice = 1;
+                    frequencyWindow = "lifetime";
+                }
+                refreshForm();
+            }
+        }));
+        if (isBirthdayTrigger()) {
+            items.add(UItem.asShadow("Automatically shown once per calendar year on each student's saved Date of Birth (day & month)."));
+        } else {
+            items.add(UItem.asButton(ID_STARTS_AT, "Starts At", startsAt > 0L ? formatTimestamp(startsAt) : "Immediately"));
+            items.add(UItem.asButton(ID_ENDS_AT, "Ends At", endsAt > 0L ? formatTimestamp(endsAt) : "No Expiry"));
+            items.add(UItem.asButton(ID_FREQ_CAP, "Show Limit", describeShowLimit()));
+        }
+
+        items.add(UItem.asCheck(ID_AUTO_DISMISS, "Auto-Dismiss")
+                .setChecked(autoDismissEnabled));
+        if (autoDismissEnabled) {
+            int clampedSec = clampAutoDismiss(autoDismissSeconds);
+            items.add(UItem.asIntSlideView(0, 4, clampedSec, 8, s -> s + "s", sec -> {
+                if (sec != null) {
+                    autoDismissSeconds = clampAutoDismiss(sec);
+                }
+            }));
+        }
+        items.add(UItem.asShadow("Tapping outside or pressing Back always dismisses the wish. Auto-dismiss pauses under TalkBack."));
+
+        // Section 5: Publish
+        items.add(UItem.asHeader("Publish"));
+        items.add(UItem.asButton(ID_SAVE_ACTIVE, R.drawable.msg_text_check,
+                saving ? "Saving..." : (editingBanner != null && !duplicateMode ? "Save & Keep Active" : "Publish Active")));
+        items.add(UItem.asButton(ID_SAVE_DRAFT, R.drawable.msg_archive, "Save as Draft"));
+        if (editingBanner != null && !duplicateMode) {
+            items.add(UItem.asButton(ID_SAVE_PAUSED, R.drawable.msg_block, "Save as Paused"));
+        }
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
@@ -702,11 +684,11 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                 }, true);
                 break;
             case ID_PICK_MEDIA:
-                launchMediaPicker(REQ_PICK_BANNER_MEDIA, new String[] { "image/*", "video/*" }, "Select Banner Image, GIF, or Video");
+                launchMediaPicker(REQ_PICK_BANNER_MEDIA, new String[] { "image/*", "video/*" }, "Select Photo, GIF or Video");
                 break;
             case ID_RECROP_MEDIA:
                 if (sourceMediaUri != null) {
-                    launchCropperForImage(sourceMediaUri, null);
+                    launchCropperForImage(sourceMediaUri);
                 }
                 break;
             case ID_PICK_POSTER:
@@ -718,56 +700,26 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                 }
                 break;
             case ID_WISH_TITLE:
-                promptText("Headline Title", wishTitle, false, val -> {
+                promptText("Wish Title", wishTitle, "e.g. Happy Birthday, {name}! or Happy Diwali!", false, val -> {
                     wishTitle = val;
                     refreshForm();
                 });
                 break;
             case ID_WISH_SUBTITLE:
-                promptText("Subtitle Message", wishSubtitle, true, val -> {
+                promptText("Wish Subtitle", wishSubtitle, "Optional message (supports {name})", true, val -> {
                     wishSubtitle = val;
                     refreshForm();
                 });
                 break;
-            case ID_BG_THEME:
-                showGradientPicker();
-                break;
-            case ID_SIZE_PRESET:
-                showSizePresetPicker();
-                break;
-            case ID_TARGET_AT:
-                pickDateTime(targetAt > 0L ? targetAt : System.currentTimeMillis(), ts -> {
-                    targetAt = ts;
-                    refreshForm();
-                }, false);
-                break;
-            case ID_TIMEZONE:
-                showTimezonePicker();
-                break;
-            case ID_EXPIRED_MODE:
-                showExpiredModePicker();
-                break;
-            case ID_EXPIRED_TEXT:
-                promptText("Ended Message", countdownExpiredText, false, val -> {
-                    countdownExpiredText = val;
-                    refreshForm();
-                });
-                break;
-            case ID_HIDE_CLOSE:
-                if (EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind)) {
-                    hideCloseButton = !hideCloseButton;
-                    if (hideCloseButton && (autoDismissSeconds < 2 || autoDismissSeconds > 10)) {
-                        autoDismissSeconds = 5;
-                    }
-                    refreshForm();
-                } else {
-                    BulletinFactory.of(this)
-                            .createSimpleBulletin(R.raw.info, "Close (\u00D7) button can only be hidden for Festival Wishes")
-                            .show();
+            case ID_AUTO_DISMISS:
+                autoDismissEnabled = !autoDismissEnabled;
+                if (autoDismissEnabled) {
+                    autoDismissSeconds = clampAutoDismiss(autoDismissSeconds);
                 }
+                refreshForm();
                 break;
             case ID_LINK_LABEL:
-                promptText("CTA Button Label", linkLabel, false, val -> {
+                promptText("Button Label", linkLabel, "Optional (e.g. Explore Now)", false, val -> {
                     linkLabel = val;
                     refreshForm();
                 });
@@ -782,7 +734,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                         refreshForm();
                     }, false);
                 } else {
-                    promptText("HTTPS Destination URL", actionTarget, false, val -> {
+                    promptText("HTTPS Destination URL", actionTarget, "https://...", false, val -> {
                         actionTarget = val;
                         refreshForm();
                     });
@@ -795,17 +747,11 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                 pickDateTime(startsAt > 0L ? startsAt : System.currentTimeMillis(), ts -> {
                     startsAt = ts;
                     refreshForm();
-                }, true);
+                });
                 break;
             case ID_ENDS_AT:
                 pickDateTime(endsAt > 0L ? endsAt : System.currentTimeMillis() + 86400_000L, ts -> {
                     endsAt = ts;
-                    refreshForm();
-                }, true);
-                break;
-            case ID_CONTENT_DESC:
-                promptText("Accessibility Description", contentDescription, false, val -> {
-                    contentDescription = val;
                     refreshForm();
                 });
                 break;
@@ -820,16 +766,6 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                 break;
             default:
                 break;
-        }
-    }
-
-    private void ensureValidSizePresetForPlacement() {
-        String[] allowed = EveAdminModels.BannerItem.getPresetsForPlacement(placement);
-        for (String p : allowed) {
-            if (p.equals(sizePreset)) return;
-        }
-        if (!EveAdminModels.BannerItem.PRESET_CUSTOM.equals(sizePreset)) {
-            sizePreset = allowed[Math.min(allowed.length - 1, EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement) ? 1 : 2)];
         }
     }
 
@@ -866,16 +802,12 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                 BulletinFactory.of(this).createErrorBulletin("GIF exceeds 5 MB limit").show();
                 return;
             }
-            // Animated GIF bypasses static cropper completely!
+            // Animated GIF bypasses cropper automatically to preserve motion and original aspect ratio
             sourceMediaUri = uri;
             mediaType = "gif";
             pendingMediaBytes = rawBytes;
             pendingMediaMime = "image/gif";
             pendingMediaFileName = "banner.gif";
-            if (customHeightDp < 72 || customHeightDp > 260) {
-                customHeightDp = 136;
-            }
-            sizePreset = EveAdminModels.BannerItem.PRESET_CUSTOM;
             pendingPosterBytes = null;
             pendingPosterMime = null;
             refreshForm();
@@ -886,7 +818,6 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             pendingMediaBytes = rawBytes;
             pendingMediaMime = resolvedMime != null && resolvedMime.startsWith("video/") ? resolvedMime : "video/mp4";
             pendingMediaFileName = pendingMediaMime.contains("webm") ? "banner.webm" : "banner.mp4";
-            ensureValidSizePresetForPlacement();
             extractVideoPosterFrameAsync(ctx, uri);
             refreshForm();
         } else if ("image".equals(detectedKind)) {
@@ -896,10 +827,9 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             }
             sourceMediaUri = uri;
             mediaType = "image";
-            ensureValidSizePresetForPlacement();
-            launchCropperForImage(uri, rawBytes);
+            launchCropperForImage(uri);
         } else {
-            BulletinFactory.of(this).createErrorBulletin("Unsupported media file. Choose JPEG, PNG, WebP, GIF, MP4, or WebM.").show();
+            BulletinFactory.of(this).createErrorBulletin("Unsupported file. Choose JPEG, PNG, WebP, GIF, MP4, or WebM.").show();
         }
     }
 
@@ -916,7 +846,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             BulletinFactory.of(this).createErrorBulletin("Video poster must be a static JPEG, PNG, or WebP image").show();
             return;
         }
-        float ratio = EveAdminModels.BannerItem.getPresetAspectRatio(sizePreset);
+        float ratio = EveAdminModels.BannerItem.getPresetAspectRatio(resolveAutoSizePreset());
         EveBannerCropFragment cropper = new EveBannerCropFragment(uri, ratio, "Crop Video Poster Frame");
         cropper.setDelegate(croppedBitmap -> {
             byte[] jpeg = compressBitmapToJpegBytes(croppedBitmap);
@@ -929,9 +859,8 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         presentFragment(cropper);
     }
 
-    private void launchCropperForImage(@Nullable Uri uri, @Nullable byte[] rawBytes) {
-        ensureValidSizePresetForPlacement();
-        float ratio = EveAdminModels.BannerItem.getPresetAspectRatio(sizePreset);
+    private void launchCropperForImage(@Nullable Uri uri) {
+        float ratio = EveAdminModels.BannerItem.getPresetAspectRatio(resolveAutoSizePreset());
         EveBannerCropFragment cropper = new EveBannerCropFragment(uri, ratio, "Crop Banner Image");
         cropper.setDelegate(croppedBitmap -> {
             byte[] jpeg = compressBitmapToJpegBytes(croppedBitmap);
@@ -994,7 +923,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                     refreshForm();
                 } else {
                     BulletinFactory.of(EveAdminBannerEditorFragment.this)
-                            .createSimpleBulletin(R.raw.info, "Could not auto-extract video frame. Please pick a Video Poster Frame manually.")
+                            .createSimpleBulletin(R.raw.info, "Could not auto-extract video frame. Pick a Video Poster manually.")
                             .show();
                 }
             });
@@ -1004,9 +933,10 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
     private void submitBanner(String targetStatus) {
         if (saving || destroyed) return;
         boolean isNewRecord = editingBanner == null || duplicateMode;
-        boolean isPopup = EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(placement);
+        boolean wishMode = isWishMode();
+        boolean isBirthday = isBirthdayTrigger();
 
-        if (EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind)) {
+        if (!wishMode) {
             if (isNewRecord && (pendingMediaBytes == null || pendingMediaBytes.length == 0)
                     && (editingBanner == null || TextUtils.isEmpty(editingBanner.imageUrl))) {
                 BulletinFactory.of(this).createErrorBulletin("Select a Photo, GIF, or Video first").show();
@@ -1017,73 +947,65 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
                 BulletinFactory.of(this).createErrorBulletin("Videos require a static poster frame").show();
                 return;
             }
-        } else if (EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind)) {
+            if (!EveBannerActionRouter.isValidAction(actionType, actionTarget)) {
+                BulletinFactory.of(this).createErrorBulletin("Enter a valid target for the selected Tap Action").show();
+                return;
+            }
+        } else {
             if (TextUtils.isEmpty(stickerDescriptor)) {
-                BulletinFactory.of(this).createErrorBulletin("Pick a Telegram sticker or animated emoji for the wish").show();
-                return;
-            }
-        } else if (EveAdminModels.BannerItem.KIND_COUNTDOWN.equals(contentKind)) {
-            if (TextUtils.isEmpty(wishTitle)) {
-                BulletinFactory.of(this).createErrorBulletin("Enter a Countdown headline title").show();
-                return;
-            }
-            if (targetAt <= 0L) {
-                BulletinFactory.of(this).createErrorBulletin("Select a Countdown target date & time").show();
+                BulletinFactory.of(this).createErrorBulletin("Pick a Telegram sticker or animated emoji").show();
                 return;
             }
         }
 
-        if (EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(linkDisplayMode) && TextUtils.isEmpty(linkLabel)) {
-            BulletinFactory.of(this).createErrorBulletin("Enter a CTA button label or switch Link Mode to Hidden").show();
-            return;
-        }
-        if (!EveBannerActionRouter.isValidAction(actionType, actionTarget)) {
-            BulletinFactory.of(this).createErrorBulletin("Please enter a valid target for the selected Tap Action").show();
-            return;
-        }
-        if (startsAt > 0L && endsAt > 0L && endsAt <= startsAt) {
+        if (!isBirthday && startsAt > 0L && endsAt > 0L && endsAt <= startsAt) {
             BulletinFactory.of(this).createErrorBulletin("Ends At must be after Starts At").show();
             return;
         }
 
+        String finalPlacement = wishMode ? EveAdminModels.BannerItem.PLACEMENT_POPUP : placement;
+        String finalPreset = resolveAutoSizePreset();
+        int finalCustomHeightDp = resolveAutoCustomHeightDp();
+        boolean hasCta = !wishMode && !EveAdminModels.BannerItem.ACTION_NONE.equals(actionType) && !TextUtils.isEmpty(linkLabel);
+        String finalLinkMode = hasCta
+                ? EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME
+                : EveAdminModels.BannerItem.LINK_MODE_HIDDEN;
+
         JSONObject meta = new JSONObject();
         try {
-            meta.put("placement", placement);
-            meta.put("targetExamId", EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(placement) ? targetExamId : "");
+            meta.put("placement", finalPlacement);
+            meta.put("targetExamId", EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(finalPlacement) ? targetExamId : "");
             meta.put("contentKind", contentKind);
-            boolean useCustomSize = EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind)
-                    || ("gif".equalsIgnoreCase(mediaType) && EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind))
-                    || EveAdminModels.BannerItem.PRESET_CUSTOM.equals(sizePreset);
-            meta.put("sizePreset", useCustomSize ? EveAdminModels.BannerItem.PRESET_CUSTOM : sizePreset);
-            meta.put("customHeightDp", useCustomSize ? customHeightDp : 0);
-            meta.put("linkDisplayMode", linkDisplayMode);
-            meta.put("linkLabel", EveAdminModels.BannerItem.LINK_MODE_CUSTOM_NAME.equals(linkDisplayMode) ? linkLabel : "");
-            meta.put("actionType", actionType);
-            meta.put("actionTarget", actionTarget != null ? actionTarget : "");
-            meta.put("linkUrl", EveAdminModels.BannerItem.ACTION_URL.equals(actionType) ? (actionTarget != null ? actionTarget : "") : "");
-            meta.put("stickerDescriptor", EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind) ? stickerDescriptor : "");
-            meta.put("wishTitle", wishTitle != null ? wishTitle : "");
-            meta.put("wishSubtitle", wishSubtitle != null ? wishSubtitle : "");
-            meta.put("wishBgColors", wishBgColors != null ? wishBgColors : "");
-            boolean finalHideClose = isPopup && EveAdminModels.BannerItem.KIND_STICKER_WISH.equals(contentKind) && hideCloseButton;
-            meta.put("hideCloseButton", finalHideClose);
-            meta.put("autoDismissSeconds", finalHideClose ? Math.min(10, Math.max(2, autoDismissSeconds)) : 0);
-            meta.put("targetAt", EveAdminModels.BannerItem.KIND_COUNTDOWN.equals(contentKind) ? targetAt : 0L);
-            meta.put("timezone", timezone);
-            meta.put("countdownExpiredMode", countdownExpiredMode);
-            meta.put("countdownExpiredText", countdownExpiredText != null ? countdownExpiredText : "");
-            meta.put("maxImpressionsPerDevice", maxImpressionsPerDevice);
-            meta.put("frequencyWindow", frequencyWindow);
-            meta.put("startsAt", startsAt);
-            meta.put("endsAt", endsAt);
+            meta.put("sizePreset", finalPreset);
+            meta.put("customHeightDp", finalCustomHeightDp);
+            meta.put("linkDisplayMode", finalLinkMode);
+            meta.put("linkLabel", hasCta ? linkLabel : "");
+            meta.put("actionType", wishMode ? EveAdminModels.BannerItem.ACTION_NONE : actionType);
+            meta.put("actionTarget", wishMode ? "" : (actionTarget != null ? actionTarget : ""));
+            meta.put("linkUrl", !wishMode && EveAdminModels.BannerItem.ACTION_URL.equals(actionType)
+                    ? (actionTarget != null ? actionTarget : "") : "");
+            meta.put("stickerDescriptor", wishMode ? stickerDescriptor : "");
+            meta.put("wishTitle", wishMode && wishTitle != null ? wishTitle : "");
+            meta.put("wishSubtitle", wishMode && wishSubtitle != null ? wishSubtitle : "");
+            meta.put("wishBgColors", wishMode ? EveAdminModels.BannerItem.encodeWishMeta(wishTrigger, wishEffect) : "");
+            meta.put("hideCloseButton", false);
+            meta.put("autoDismissSeconds", wishMode && autoDismissEnabled ? clampAutoDismiss(autoDismissSeconds) : 0);
+            meta.put("targetAt", 0L);
+            meta.put("timezone", "Asia/Kolkata");
+            meta.put("countdownExpiredMode", "hide");
+            meta.put("countdownExpiredText", "");
+            meta.put("maxImpressionsPerDevice", isBirthday ? 0 : maxImpressionsPerDevice);
+            meta.put("frequencyWindow", isBirthday ? "lifetime" : frequencyWindow);
+            meta.put("startsAt", isBirthday ? 0L : startsAt);
+            meta.put("endsAt", isBirthday ? 0L : endsAt);
             meta.put("status", targetStatus);
             meta.put("active", EveAdminModels.BannerItem.STATUS_ACTIVE.equals(targetStatus));
-            meta.put("contentDescription", contentDescription != null ? contentDescription : "");
-            if (isNewRecord && editingBanner != null && duplicateMode && EveAdminModels.BannerItem.KIND_MEDIA.equals(contentKind) && pendingMediaBytes == null) {
+            meta.put("contentDescription", "");
+            if (isNewRecord && editingBanner != null && duplicateMode && !wishMode && pendingMediaBytes == null) {
                 meta.put("sourceBannerId", editingBanner.id);
             }
         } catch (Throwable e) {
-            BulletinFactory.of(this).createErrorBulletin("Failed to prepare banner payload").show();
+            BulletinFactory.of(this).createErrorBulletin("Failed to prepare payload").show();
             return;
         }
 
@@ -1124,101 +1046,23 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         });
     }
 
-    private void showSizePresetPicker() {
-        Context ctx = getParentActivity();
-        if (ctx == null) return;
-        String[] presets = EveAdminModels.BannerItem.getPresetsForPlacement(placement);
-        String[] labels = new String[presets.length];
-        for (int i = 0; i < presets.length; i++) {
-            labels[i] = EveAdminModels.BannerItem.getPresetLabel(presets[i]);
-        }
-        AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
-        b.setTitle("Select Aspect Ratio Preset");
-        b.setItems(labels, (d, which) -> {
-            if (which >= 0 && which < presets.length) {
-                String nextPreset = presets[which];
-                boolean changed = !nextPreset.equals(sizePreset);
-                sizePreset = nextPreset;
-                refreshForm();
-                if (changed && sourceMediaUri != null && "image".equalsIgnoreCase(mediaType)) {
-                    launchCropperForImage(sourceMediaUri, null);
-                }
-            }
-        });
-        showDialog(b.create());
-    }
-
-    private void showGradientPicker() {
-        Context ctx = getParentActivity();
-        if (ctx == null) return;
-        AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
-        b.setTitle("Select Card Gradient");
-        b.setItems(GRADIENT_NAMES, (d, which) -> {
-            if (which >= 0 && which < GRADIENT_HEX.length) {
-                wishBgColors = GRADIENT_HEX[which];
-                refreshForm();
-            }
-        });
-        showDialog(b.create());
-    }
-
-    private void showTimezonePicker() {
-        Context ctx = getParentActivity();
-        if (ctx == null) return;
-        String deviceTz = TimeZone.getDefault().getID();
-        List<String> zones = new ArrayList<>(Arrays.asList("Asia/Kolkata", "UTC"));
-        if (!zones.contains(deviceTz)) {
-            zones.add(deviceTz);
-        }
-        String[] arr = zones.toArray(new String[0]);
-        AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
-        b.setTitle("Select Countdown Timezone");
-        b.setItems(arr, (d, which) -> {
-            if (which >= 0 && which < arr.length) {
-                timezone = arr[which];
-                refreshForm();
-            }
-        });
-        showDialog(b.create());
-    }
-
-    private void showExpiredModePicker() {
-        Context ctx = getParentActivity();
-        if (ctx == null) return;
-        AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
-        b.setTitle("When Countdown Ends");
-        b.setItems(new String[] { "Auto-Hide Banner", "Show Ended Message" }, (d, which) -> {
-            countdownExpiredMode = which == 1 ? "show_expired" : "hide";
-            refreshForm();
-        });
-        showDialog(b.create());
-    }
-
     private void showActionTypePicker() {
         Context ctx = getParentActivity();
         if (ctx == null) return;
-        String[] labels = new String[] {
-                "None (Not Clickable)",
-                "Open External HTTPS URL",
-                "Open Exam",
-                "Open Premium Plans",
-                "Open Announcements"
-        };
+        String[] labels = new String[] { "None", "Open Exam", "Open Link" };
         String[] types = new String[] {
                 EveAdminModels.BannerItem.ACTION_NONE,
-                EveAdminModels.BannerItem.ACTION_URL,
                 EveAdminModels.BannerItem.ACTION_EXAM,
-                EveAdminModels.BannerItem.ACTION_PREMIUM,
-                EveAdminModels.BannerItem.ACTION_ANNOUNCEMENTS
+                EveAdminModels.BannerItem.ACTION_URL
         };
         AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
         b.setTitle("Tap Action");
         b.setItems(labels, (d, which) -> {
             if (which >= 0 && which < types.length) {
                 actionType = types[which];
-                if (!EveAdminModels.BannerItem.ACTION_URL.equals(actionType)
-                        && !EveAdminModels.BannerItem.ACTION_EXAM.equals(actionType)) {
+                if (EveAdminModels.BannerItem.ACTION_NONE.equals(actionType)) {
                     actionTarget = "";
+                    linkLabel = "";
                 }
                 refreshForm();
             }
@@ -1230,7 +1074,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         Context ctx = getParentActivity();
         if (ctx == null) return;
         AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
-        b.setTitle("Frequency Cap (Per Device)");
+        b.setTitle("Show Limit");
         b.setItems(CAP_LABELS, (d, which) -> {
             if (which >= 0 && which < CAP_MAX.length) {
                 maxImpressionsPerDevice = CAP_MAX[which];
@@ -1262,7 +1106,7 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             }
         }
         if (ids.isEmpty()) {
-            promptText("Exam ID", actionTarget, false, onSelected);
+            promptText("Exam ID", actionTarget, "e.g. ssc-cgl", false, onSelected);
             return;
         }
         AlertDialog.Builder b = new AlertDialog.Builder(ctx, getResourceProvider());
@@ -1273,12 +1117,12 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             }
         });
         if (!includeAllExams) {
-            b.setNeutralButton("Enter Exam ID", (d, w) -> promptText("Exam ID", actionTarget, false, onSelected));
+            b.setNeutralButton("Enter Exam ID", (d, w) -> promptText("Exam ID", actionTarget, "e.g. ssc-cgl", false, onSelected));
         }
         showDialog(b.create());
     }
 
-    private void promptText(String title, String initial, boolean multiline, Utilities.Callback<String> onDone) {
+    private void promptText(String title, String initial, @Nullable String hint, boolean multiline, Utilities.Callback<String> onDone) {
         Context ctx = getParentActivity();
         if (ctx == null) return;
         EditTextBoldCursor edit = new EditTextBoldCursor(ctx);
@@ -1287,9 +1131,11 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         edit.setLineColors(
                 Theme.getColor(Theme.key_windowBackgroundWhiteInputField, getResourceProvider()),
                 Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, getResourceProvider()),
-                Theme.getColor(Theme.key_text_RedRegular, getResourceProvider())
-        );
+                Theme.getColor(Theme.key_text_RedRegular, getResourceProvider()));
         edit.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        if (!TextUtils.isEmpty(hint)) {
+            edit.setHint(hint);
+        }
         edit.setText(initial != null ? initial : "");
         edit.setSelection(edit.length());
         edit.setSingleLine(!multiline);
@@ -1311,10 +1157,10 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
         showDialog(b.create());
     }
 
-    private void pickDateTime(long initialMs, Utilities.Callback<Long> onPicked, boolean allowClear) {
+    private void pickDateTime(long initialMs, Utilities.Callback<Long> onPicked) {
         Context ctx = getParentActivity();
         if (ctx == null) return;
-        TimeZone tz = TimeZone.getTimeZone(!TextUtils.isEmpty(timezone) ? timezone : "Asia/Kolkata");
+        TimeZone tz = TimeZone.getTimeZone("Asia/Kolkata");
         Calendar cal = Calendar.getInstance(tz, Locale.US);
         cal.setTimeInMillis(initialMs > 0L ? initialMs : System.currentTimeMillis());
 
@@ -1329,45 +1175,30 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
             }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false);
             timeDlg.show();
         }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH));
-        if (allowClear) {
-            dateDlg.setButton(DatePickerDialog.BUTTON_NEUTRAL, "Clear", (d, w) -> onPicked.run(0L));
-        }
+        dateDlg.setButton(DatePickerDialog.BUTTON_NEUTRAL, "Clear", (d, w) -> onPicked.run(0L));
         dateDlg.show();
     }
 
     private String describeActionType(String type) {
-        if (EveAdminModels.BannerItem.ACTION_URL.equals(type)) return "External HTTPS URL";
+        if (EveAdminModels.BannerItem.ACTION_URL.equals(type)) return "Open Link";
         if (EveAdminModels.BannerItem.ACTION_EXAM.equals(type)) return "Open Exam";
         if (EveAdminModels.BannerItem.ACTION_PREMIUM.equals(type)) return "Open Premium";
         if (EveAdminModels.BannerItem.ACTION_ANNOUNCEMENTS.equals(type)) return "Open Announcements";
         return "None";
     }
 
-    private String describeFrequencyCap() {
-        if (maxImpressionsPerDevice <= 0) return "Unlimited";
-        if ("daily".equals(frequencyWindow)) return maxImpressionsPerDevice + "x per day (Per Device)";
-        return maxImpressionsPerDevice + "x per device (Lifetime)";
-    }
-
-    private static String findGradientName(@Nullable String raw) {
-        if (!TextUtils.isEmpty(raw)) {
-            for (int i = 0; i < GRADIENT_HEX.length; i++) {
-                if (GRADIENT_HEX[i].equalsIgnoreCase(raw.trim())) {
-                    return GRADIENT_NAMES[i];
-                }
-            }
+    private String describeShowLimit() {
+        if (maxImpressionsPerDevice <= 0) return "Always";
+        if ("daily".equals(frequencyWindow)) {
+            return maxImpressionsPerDevice == 1 ? "1x per day" : (maxImpressionsPerDevice + "x per day");
         }
-        return GRADIENT_NAMES[0];
+        return maxImpressionsPerDevice == 1 ? "1x per device" : (maxImpressionsPerDevice + "x per device");
     }
 
-    private static String formatColorPair(int c1, int c2) {
-        return String.format(Locale.US, "#%06X,#%06X", (0xFFFFFF & c1), (0xFFFFFF & c2));
-    }
-
-    private static String formatTimestamp(long ms, String tzId) {
+    private static String formatTimestamp(long ms) {
         if (ms <= 0L) return "Not set";
         SimpleDateFormat fmt = new SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US);
-        fmt.setTimeZone(TimeZone.getTimeZone(!TextUtils.isEmpty(tzId) ? tzId : "Asia/Kolkata"));
+        fmt.setTimeZone(TimeZone.getTimeZone("Asia/Kolkata"));
         return fmt.format(new Date(ms));
     }
 

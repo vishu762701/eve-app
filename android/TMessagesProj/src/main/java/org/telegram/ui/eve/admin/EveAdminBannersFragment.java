@@ -3,6 +3,7 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
+import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -19,6 +20,7 @@ import org.telegram.messenger.R;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
@@ -242,20 +244,57 @@ public class EveAdminBannersFragment extends BaseFragment {
     }
 
     private void openCreateBanner() {
-        String defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_HOME;
-        String defaultKind = EveAdminModels.BannerItem.KIND_MEDIA;
-        if (categoryFilter == TAB_POPUPS) {
-            defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_POPUP;
-        } else if (categoryFilter == TAB_EXAMS) {
-            defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_EXAM;
-        } else if (categoryFilter == TAB_WISHES) {
-            defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_POPUP;
-            defaultKind = EveAdminModels.BannerItem.KIND_STICKER_WISH;
+        Context ctx = getParentActivity();
+        if (ctx == null) {
+            return;
         }
-        EveAdminUiChrome.safePresentFragment(
-                this,
-                new EveAdminBannerEditorFragment(null, false, defaultPlacement, defaultKind, this::reloadAndNotify)
-        );
+        String promoPlacement = EveAdminModels.BannerItem.PLACEMENT_HOME;
+        if (categoryFilter == TAB_POPUPS) {
+            promoPlacement = EveAdminModels.BannerItem.PLACEMENT_POPUP;
+        } else if (categoryFilter == TAB_EXAMS) {
+            promoPlacement = EveAdminModels.BannerItem.PLACEMENT_EXAM;
+        }
+        final String finalPromoPlacement = promoPlacement;
+        Theme.ResourcesProvider rp = getResourceProvider();
+
+        LinearLayout container = new LinearLayout(ctx);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(0, dp(12), 0, dp(8));
+
+        TextView title = new TextView(ctx);
+        title.setText("Create");
+        title.setTextSize(17);
+        title.setTypeface(AndroidUtilities.bold());
+        title.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+        title.setPadding(dp(20), dp(4), dp(20), dp(8));
+        container.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        BottomSheet sheet = new BottomSheet.Builder(ctx, false, rp)
+                .setApplyTopPadding(false)
+                .setCustomView(container)
+                .create();
+
+        BottomSheet.BottomSheetCell promoCell = new BottomSheet.BottomSheetCell(ctx, 0, rp);
+        promoCell.setTextAndIcon("Promotion Banner", R.drawable.msg_photos);
+        promoCell.setOnClickListener(v -> {
+            sheet.dismiss();
+            EveAdminUiChrome.safePresentFragment(
+                    this,
+                    new EveAdminBannerEditorFragment(null, false, finalPromoPlacement, EveAdminModels.BannerItem.KIND_MEDIA, this::reloadAndNotify));
+        });
+        container.addView(promoCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
+
+        BottomSheet.BottomSheetCell wishCell = new BottomSheet.BottomSheetCell(ctx, 0, rp);
+        wishCell.setTextAndIcon("Celebration Wish", R.drawable.msg_sticker);
+        wishCell.setOnClickListener(v -> {
+            sheet.dismiss();
+            EveAdminUiChrome.safePresentFragment(
+                    this,
+                    new EveAdminBannerEditorFragment(null, false, EveAdminModels.BannerItem.PLACEMENT_POPUP, EveAdminModels.BannerItem.KIND_STICKER_WISH, this::reloadAndNotify));
+        });
+        container.addView(wishCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
+
+        showDialog(sheet);
     }
 
     private void reloadAndNotify() {
@@ -559,12 +598,6 @@ public class EveAdminBannersFragment extends BaseFragment {
                 title = "#" + (i + 1) + " \u2022 " + title;
             }
 
-            String sizeText = (b.isGif() || b.isStickerWish()) && b.customHeightDp > 0
-                    ? b.customHeightDp + "dp"
-                    : EveAdminModels.BannerItem.getPresetLabel(b.sizePreset);
-            String targetSuffix = EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(b.placement) && !TextUtils.isEmpty(b.targetExamId)
-                    ? " (" + b.targetExamId + ")"
-                    : "";
             EveAdminModels.BannerStats st = b.stats != null ? b.stats : EveAdminModels.BannerStats.EMPTY;
             String metrics = String.format(
                     Locale.US,
@@ -573,8 +606,25 @@ public class EveAdminBannersFragment extends BaseFragment {
                     st.last7Views, st.last7Clicks,
                     st.totalViews, st.totalClicks, st.ctrPercent
             );
-            String subtitle = b.getMediaTypeBadge() + " \u2022 " + b.getPlacementBadge() + targetSuffix + " \u2022 " + sizeText
-                    + "\n" + metrics;
+            String subtitle;
+            if (b.isBirthdayWish()) {
+                String effect = b.getWishEffect();
+                String effectSuffix = !EveAdminModels.BannerItem.WISH_EFFECT_NONE.equals(effect)
+                        ? (" \u2022 " + EveAdminModels.BannerItem.formatWishEffectLabel(effect))
+                        : "";
+                subtitle = "Auto Birthday" + effectSuffix + "\n" + metrics;
+            } else if (b.isStickerWish()) {
+                String effect = b.getWishEffect();
+                String effectSuffix = !EveAdminModels.BannerItem.WISH_EFFECT_NONE.equals(effect)
+                        ? (" \u2022 " + EveAdminModels.BannerItem.formatWishEffectLabel(effect))
+                        : "";
+                subtitle = "Festival Wish" + effectSuffix + " \u2022 " + b.getPlacementBadge() + "\n" + metrics;
+            } else {
+                String targetSuffix = EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(b.placement) && !TextUtils.isEmpty(b.targetExamId)
+                        ? " (" + b.targetExamId + ")"
+                        : "";
+                subtitle = b.getMediaTypeBadge() + " \u2022 " + b.getPlacementBadge() + targetSuffix + "\n" + metrics;
+            }
 
             String statusLabel = b.getEffectiveStatusLabel(now);
             int badgeStyle = resolveBadgeStyle(statusLabel);
@@ -855,23 +905,29 @@ public class EveAdminBannersFragment extends BaseFragment {
 
         EveBannerCardRenderer.CardHandle cardHandle = EveBannerCardRenderer.createCard(ctx, getResourceProvider(), true);
         int cardWidth = Math.max(dp(220), dialogWidthPx - dp(24));
-        int cardHeight = banner.computeHeightPx(cardWidth, AndroidUtilities.density);
+        int cardHeight = banner.isStickerWish()
+                ? dp(228)
+                : banner.computeHeightPx(cardWidth, AndroidUtilities.density);
         cardHandle.setTrackingEnabled(false);
         cardHandle.bind(banner, this, null, null, null, null);
         cardHandle.setVisibleRatio(1.0f);
         cardHandle.resume();
 
         FrameLayout previewBox = new FrameLayout(ctx);
-        previewBox.addView(cardHandle.card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        if (banner.isStickerWish()) {
+            previewBox.setBackground(Theme.createRoundRectDrawable(dp(16), Color.argb(165, 0, 0, 0)));
+            previewBox.setPadding(dp(8), dp(8), dp(8), dp(8));
+        }
+        previewBox.addView(cardHandle.card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(cardWidth, cardHeight);
         cardLp.gravity = Gravity.CENTER_HORIZONTAL;
         wrapper.addView(previewBox, cardLp);
 
-        if (EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(banner.placement) && banner.hideCloseButton) {
+        if (banner.isStickerWish() && banner.autoDismissSeconds > 0) {
             TextView note = new TextView(ctx);
             note.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, getResourceProvider()));
             note.setTextSize(12);
-            note.setText("Popup auto-dismisses after " + Math.max(2, Math.min(10, banner.autoDismissSeconds)) + "s (disabled under TalkBack).");
+            note.setText("Wish auto-dismisses after " + Math.max(2, Math.min(10, banner.autoDismissSeconds)) + "s (disabled under TalkBack).");
             wrapper.addView(note, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
         }
 

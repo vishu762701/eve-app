@@ -4861,6 +4861,13 @@ public final class EveAdminModels {
         public static final String STATUS_ACTIVE = "active";
         public static final String STATUS_PAUSED = "paused";
 
+        public static final String WISH_TRIGGER_FESTIVAL = "festival";
+        public static final String WISH_TRIGGER_BIRTHDAY = "birthday";
+
+        public static final String WISH_EFFECT_NONE = "none";
+        public static final String WISH_EFFECT_FIREWORKS = "fireworks";
+        public static final String WISH_EFFECT_SNOW = "snow";
+
         public static final String PRESET_SLIM_4_1 = "slim_4_1";
         public static final String PRESET_COMPACT_32_1 = "compact_32_1";
         public static final String PRESET_STANDARD_28_1 = "standard_28_1";
@@ -5071,6 +5078,73 @@ public final class EveAdminModels {
             return KIND_COUNTDOWN.equals(contentKind);
         }
 
+        public static String encodeWishMeta(@Nullable String trigger, @Nullable String effect) {
+            String safeTrigger = WISH_TRIGGER_BIRTHDAY.equalsIgnoreCase(trigger)
+                    ? WISH_TRIGGER_BIRTHDAY
+                    : WISH_TRIGGER_FESTIVAL;
+            String safeEffect;
+            if (WISH_EFFECT_FIREWORKS.equalsIgnoreCase(effect)) {
+                safeEffect = WISH_EFFECT_FIREWORKS;
+            } else if (WISH_EFFECT_SNOW.equalsIgnoreCase(effect)) {
+                safeEffect = WISH_EFFECT_SNOW;
+            } else {
+                safeEffect = WISH_EFFECT_NONE;
+            }
+            return "transparent|trigger=" + safeTrigger + "|effect=" + safeEffect;
+        }
+
+        public static String parseWishTrigger(@Nullable String rawWishBgColors) {
+            if (rawWishBgColors == null || rawWishBgColors.trim().isEmpty()) {
+                return WISH_TRIGGER_FESTIVAL;
+            }
+            String[] tokens = rawWishBgColors.split("\\|");
+            for (String token : tokens) {
+                if (token == null) continue;
+                String t = token.trim().toLowerCase(Locale.US);
+                if (t.startsWith("trigger=")) {
+                    String val = t.substring("trigger=".length()).trim();
+                    return WISH_TRIGGER_BIRTHDAY.equals(val) ? WISH_TRIGGER_BIRTHDAY : WISH_TRIGGER_FESTIVAL;
+                }
+            }
+            return WISH_TRIGGER_FESTIVAL;
+        }
+
+        public static String parseWishEffect(@Nullable String rawWishBgColors) {
+            if (rawWishBgColors == null || rawWishBgColors.trim().isEmpty()) {
+                return WISH_EFFECT_NONE;
+            }
+            String[] tokens = rawWishBgColors.split("\\|");
+            for (String token : tokens) {
+                if (token == null) continue;
+                String t = token.trim().toLowerCase(Locale.US);
+                if (t.startsWith("effect=")) {
+                    String val = t.substring("effect=".length()).trim();
+                    if (WISH_EFFECT_FIREWORKS.equals(val)) return WISH_EFFECT_FIREWORKS;
+                    if (WISH_EFFECT_SNOW.equals(val)) return WISH_EFFECT_SNOW;
+                    return WISH_EFFECT_NONE;
+                }
+            }
+            return WISH_EFFECT_NONE;
+        }
+
+        public static String formatWishEffectLabel(@Nullable String effect) {
+            if (WISH_EFFECT_FIREWORKS.equalsIgnoreCase(effect)) return "Fireworks";
+            if (WISH_EFFECT_SNOW.equalsIgnoreCase(effect)) return "Snowfall";
+            return "None";
+        }
+
+        public String getWishTrigger() {
+            return parseWishTrigger(wishBgColors);
+        }
+
+        public String getWishEffect() {
+            return parseWishEffect(wishBgColors);
+        }
+
+        public boolean isBirthdayWish() {
+            return isStickerWish() && WISH_TRIGGER_BIRTHDAY.equals(getWishTrigger());
+        }
+
         public boolean isDraft() {
             return STATUS_DRAFT.equals(status);
         }
@@ -5085,6 +5159,7 @@ public final class EveAdminModels {
 
         public boolean isEligibleNow(long nowMs) {
             if (!active || deletedAt > 0L || !STATUS_ACTIVE.equals(status)) return false;
+            if (isBirthdayWish()) return true;
             if (isScheduledForFuture(nowMs) || isExpired(nowMs)) return false;
             if (isCountdown() && targetAt > 0L && nowMs >= targetAt && "hide".equalsIgnoreCase(countdownExpiredMode)) {
                 return false;

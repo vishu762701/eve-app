@@ -12,6 +12,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.storage.EveStorage;
 
+import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -27,6 +28,7 @@ public final class EveBannerSessionTracker {
 
     public static final long IMPRESSION_DWELL_MS = 1000L;
     public static final float MIN_VISIBLE_RATIO = 0.50f;
+    public static final String BDAY_GUARD_KEY_PREFIX = "bday_wish_";
 
     private static volatile EveBannerSessionTracker instance;
 
@@ -196,6 +198,10 @@ public final class EveBannerSessionTracker {
             @Nullable EveStorage storage) {
         if (banner == null) return;
         EveStorage target = storage != null ? storage : EveStorage.getInstance(UserConfig.selectedAccount);
+        if (banner.isBirthdayWish()) {
+            markBirthdayWishShown(banner, authoritativeNowMs, target);
+            return;
+        }
         target.getOrCreateBannerInstallationId();
         if (banner.maxImpressionsPerDevice > 0) {
             target.recordBannerImpressionLocal(
@@ -204,5 +210,149 @@ public final class EveBannerSessionTracker {
                     banner.frequencyWindow,
                     authoritativeNowMs);
         }
+    }
+
+    /**
+     * Parses a stored Date of Birth string into {@code { month (1..12), day (1..31) }}.
+     * Supports {@code YYYY-MM-DD}, {@code YYYY/MM/DD}, {@code DD-MM-YYYY}, {@code DD/MM/YYYY},
+     * {@code MM-DD}, {@code MM/DD}, and ISO date-time prefixes.
+     */
+    @Nullable
+    public static int[] parseDobMonthDay(@Nullable String dobRaw) {
+        if (dobRaw == null) return null;
+        String clean = dobRaw.trim();
+        if (clean.isEmpty()) return null;
+        int tIdx = clean.indexOf('T');
+        if (tIdx > 0) {
+            clean = clean.substring(0, tIdx).trim();
+        }
+        int spIdx = clean.indexOf(' ');
+        if (spIdx > 0) {
+            clean = clean.substring(0, spIdx).trim();
+        }
+        String[] parts = clean.split("[-/\\.]");
+        try {
+            int month;
+            int day;
+            if (parts.length == 3) {
+                int p0 = Integer.parseInt(parts[0].trim());
+                int p1 = Integer.parseInt(parts[1].trim());
+                int p2 = Integer.parseInt(parts[2].trim());
+                if (parts[0].trim().length() == 4) {
+                    // YYYY-MM-DD
+                    month = p1;
+                    day = p2;
+                } else if (parts[2].trim().length() == 4) {
+                    // DD-MM-YYYY (India standard)
+                    day = p0;
+                    month = p1;
+                } else {
+                    return null;
+                }
+            } else if (parts.length == 2) {
+                month = Integer.parseInt(parts[0].trim());
+                day = Integer.parseInt(parts[1].trim());
+            } else {
+                return null;
+            }
+            if (month < 1 || month > 12 || day < 1 || day > 31) {
+                return null;
+            }
+            return new int[] { month, day };
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    public static int getLocalYear(long nowMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMs);
+        return cal.get(Calendar.YEAR);
+    }
+
+    private static boolean isLeapYear(int year) {
+        return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    }
+
+    public static boolean isDobBirthdayOn(@Nullable String dobRaw, long nowMs) {
+        int[] md = parseDobMonthDay(dobRaw);
+        if (md == null) return false;
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMs);
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH) + 1;
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        if (md[0] == month && md[1] == day) {
+            return true;
+        }
+        // Celebrate Feb 29 birthdays on Feb 28 in non-leap years.
+        return md[0] == 2 && md[1] == 29 && !isLeapYear(year) && month == 2 && day == 28;
+    }
+
+    @NonNull
+    public static String buildBirthdayGuardKey(@Nullable String bannerId, int year) {
+        String cleanId = bannerId != null ? bannerId.trim() : "";
+        return BDAY_GUARD_KEY_PREFIX + cleanId + "_" + year;
+    }
+
+    public static boolean isBirthdayWishEligibleForDevice(
+            @Nullable EveAdminModels.BannerItem banner,
+            @Nullable String dobRaw,
+            long nowMs,
+            @Nullable EveStorage storage) {
+        if (banner == null || !banner.isBirthdayWish() || !banner.isEligibleNow(nowMs)) {
+            return false;
+        }
+        if (!isDobBirthdayOn(dobRaw, nowMs)) {
+            return false;
+        }
+        if (storage != null) {
+            String key = buildBirthdayGuardKey(banner.id, getLocalYear(nowMs));
+            if (!TextUtils.isEmpty(storage.loadKvCache(key))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static void markBirthdayWishShown(
+            @Nullable EveAdminModels.BannerItem banner,
+            long nowMs,
+            @Nullable EveStorage storage) {
+        if (banner == null) return;
+        EveStorage target = storage != null ? storage : EveStorage.getInstance(UserConfig.selectedAccount);
+        String key = buildBirthdayGuardKey(banner.id, getLocalYear(nowMs));
+        target.saveKvCache(key, "1", true);
+    }
+
+    @NonNull
+    public static String formatPersonalizedWishText(@Nullable String template, @Nullable String displayName) {
+        if (TextUtils.isEmpty(template)) {
+            return "";
+        }
+        String firstName = "";
+        if (!TextUtils.isEmpty(displayName)) {
+            String trimmed = displayName.trim();
+            if (!trimmed.isEmpty()) {
+                int sp = trimmed.indexOf(' ');
+                firstName = sp > 0 ? trimmed.substring(0, sp).trim() : trimmed;
+            }
+        }
+        if (!firstName.isEmpty()) {
+            return template.replaceAll("(?i)\\{name\\}", java.util.regex.Matcher.quoteReplacement(firstName)).trim();
+        }
+        // Gracefully collapse awkward punctuation/spaces when student name is empty
+        String out = template
+                .replaceAll("(?i),\\s*\\{name\\}", "")
+                .replaceAll("(?i)\\{name\\}\\s*,\\s*", "")
+                .replaceAll("(?i)\\s+\\{name\\}", "")
+                .replaceAll("(?i)\\{name\\}\\s+", "")
+                .replaceAll("(?i)\\{name\\}", "")
+                .replaceAll("\\s{2,}", " ")
+                .trim();
+        if (out.endsWith(",")) {
+            out = out.substring(0, out.length() - 1).trim();
+        }
+        return out;
     }
 }
