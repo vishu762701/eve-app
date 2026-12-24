@@ -932,10 +932,15 @@ public class EveAdminChromeT7Test {
             fillDetail.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> hubItems = new java.util.ArrayList<>();
             fillDetail.invoke(detailHubFrag, hubItems, null);
-            assertTrue("Hub keeps Exam Header (96)", hubItems.stream().anyMatch(u -> u.id == 96));
-            assertTrue("Hub keeps Status row (117)", hubItems.stream().anyMatch(u -> u.id == 117));
-            assertTrue("Hub keeps compact Setup Checklist (120) when incomplete",
-                    hubItems.stream().anyMatch(u -> u.id == 120));
+            assertFalse("Hub removes Exam Header (96)", hubItems.stream().anyMatch(u -> u.id == 96));
+            assertFalse("Hub removes Status row (117)", hubItems.stream().anyMatch(u -> u.id == 117));
+            assertFalse("Hub removes compact Setup Checklist (120)", hubItems.stream().anyMatch(u -> u.id == 120));
+            assertFalse("Hub removes grey footer fluff",
+                    hubItems.stream().anyMatch(u -> u.text != null && u.text.toString().contains("Tap a section")));
+            assertEquals("Hub renders exactly 3 SettingCell rows",
+                    3, hubItems.stream().filter(u -> u.id > 0).count());
+            assertFalse("Hub must not emit shadow footer fluff",
+                    hubItems.stream().anyMatch(u -> u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW));
             org.telegram.ui.Components.UItem testsRow = hubItems.stream().filter(u -> u.id == 131).findFirst().orElse(null);
             org.telegram.ui.Components.UItem syllabusRow = hubItems.stream().filter(u -> u.id == 132).findFirst().orElse(null);
             org.telegram.ui.Components.UItem settingsRow = hubItems.stream().filter(u -> u.id == 133).findFirst().orElse(null);
@@ -943,13 +948,13 @@ public class EveAdminChromeT7Test {
             assertNotNull("Hub renders Syllabus row (132)", syllabusRow);
             assertNotNull("Hub renders Settings row (133)", settingsRow);
             assertEquals("Tests", testsRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_list, testsRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.dialog_media_checklist_20, testsRow.iconResId);
             assertEquals("0", testsRow.textValue.toString());
             assertEquals("Syllabus", syllabusRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_folders, syllabusRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.settings_folders, syllabusRow.iconResId);
             assertEquals("PDF", syllabusRow.textValue.toString());
             assertEquals("Settings", settingsRow.text.toString());
-            assertEquals(org.telegram.messenger.R.drawable.msg_settings, settingsRow.iconResId);
+            assertEquals(org.telegram.messenger.R.drawable.filled_profile_settings, settingsRow.iconResId);
             assertEquals("Live", settingsRow.textValue.toString());
 
             // Hub mode must not fire secondary section lazy loads
@@ -1032,6 +1037,7 @@ public class EveAdminChromeT7Test {
             fillDetail.invoke(leafFrag, tab2Items, null);
             assertTrue("Settings tab keeps Exam Header (96)", tab2Items.stream().anyMatch(u -> u.id == 96));
             assertTrue("Settings tab keeps Status row (117)", tab2Items.stream().anyMatch(u -> u.id == 117));
+            assertTrue("Settings tab keeps Setup Checklist (120) when incomplete", tab2Items.stream().anyMatch(u -> u.id == 120));
             assertTrue("Settings tab shows Exam Settings (201)", tab2Items.stream().anyMatch(u -> u.id == 201));
             assertTrue("Settings tab shows AI Generation (202)", tab2Items.stream().anyMatch(u -> u.id == 202));
             assertTrue("Settings tab shows Exam Insights (214)", tab2Items.stream().anyMatch(u -> u.id == 214));
@@ -1564,12 +1570,13 @@ public class EveAdminChromeT7Test {
             EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
             EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
             EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-            EveAdminLeaderboardThemeTest.ShadowLocationController.class
+            EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+            EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
+            EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
     })
     public void r1TabMargins_examDetailAndExamTestsClearTabsBarOnFrame0AndRelayout() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         ensureTestApplicationLoader(context);
-        int tabsBarHeightPx = org.telegram.messenger.AndroidUtilities.dp(EveAdminUiChrome.TABS_BAR_HEIGHT_DP);
 
         EveAdminModels.AdminExamItem leafExam = new EveAdminModels.AdminExamItem(
                 "leaf-r1", "RAS", "State PSC", 180, 150, "Test 1", "1/3", "live", "");
@@ -1605,40 +1612,127 @@ public class EveAdminChromeT7Test {
                 new org.telegram.ui.eve.exams.EveExamTestsFragment(studentExam);
         try {
             testsFrag.createSimpleActionBar(context);
+            assertTrue(testsFrag.isHubMode());
             assertNotNull(testsFrag.createView(context));
-            java.lang.reflect.Field stackContF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("tabsStackContainer");
-            stackContF.setAccessible(true);
-            android.widget.LinearLayout stackCont = (android.widget.LinearLayout) stackContF.get(testsFrag);
-            java.lang.reflect.Field tabsContF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("tabsContainer");
-            tabsContF.setAccessible(true);
-            View tabsCont = (View) tabsContF.get(testsFrag);
-            java.lang.reflect.Field pagerF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("viewPager");
-            pagerF.setAccessible(true);
-            View pager = (View) pagerF.get(testsFrag);
+            for (String removedField : new String[]{"tabsStackContainer", "tabsContainer", "tabsView", "viewPager", "tabListViews", "errorEmptyView"}) {
+                boolean exists = false;
+                try {
+                    org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField(removedField);
+                    exists = true;
+                } catch (NoSuchFieldException expected) {
+                    exists = false;
+                }
+                assertFalse("Legacy tab field must be removed from EveExamTestsFragment: " + removedField, exists);
+            }
             java.lang.reflect.Field chromeF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("chrome");
             chromeF.setAccessible(true);
             EveAdminUiChrome.Chrome testsChrome = (EveAdminUiChrome.Chrome) chromeF.get(testsFrag);
-            int expectedBottom = EveAdminUiChrome.resolveTabbedActionBarBottomPx(testsFrag.getSimpleActionBar(), 0);
-            android.widget.FrameLayout.LayoutParams stackLp = (android.widget.FrameLayout.LayoutParams) stackCont.getLayoutParams();
-            android.widget.LinearLayout.LayoutParams tabsLp = (android.widget.LinearLayout.LayoutParams) tabsCont.getLayoutParams();
-            android.widget.LinearLayout.LayoutParams pagerLp = (android.widget.LinearLayout.LayoutParams) pager.getLayoutParams();
-            assertEquals(android.widget.LinearLayout.VERTICAL, stackCont.getOrientation());
-            assertSame(stackCont, tabsCont.getParent());
-            assertSame(stackCont, pager.getParent());
-            assertEquals(expectedBottom, stackLp.topMargin);
-            assertEquals(tabsBarHeightPx, tabsLp.height);
-            assertEquals(0, pagerLp.height);
-            assertEquals(1f, pagerLp.weight, 0.001f);
-            assertTrue(tabsCont.getBackground() instanceof android.graphics.drawable.ColorDrawable
-                    && ((android.graphics.drawable.ColorDrawable) tabsCont.getBackground()).getColor()
-                            == android.graphics.Color.TRANSPARENT);
+            assertSame("Student hub getListViewForSimpleGlass must return listView",
+                    testsChrome.listView, testsFrag.getListViewForSimpleGlass());
+            assertFalse("Student hub list must disable clipToPadding", testsChrome.listView.getClipToPadding());
+            assertTrue("Student hub rootView must use windowBackgroundGray (useSectionCards=true)",
+                    testsChrome.rootView.getBackground() instanceof android.graphics.drawable.ColorDrawable
+                            && ((android.graphics.drawable.ColorDrawable) testsChrome.rootView.getBackground()).getColor()
+                                    == androidx.core.graphics.ColorUtils.setAlphaComponent(
+                                            Theme.getColor(Theme.key_windowBackgroundGray), 255));
+            for (int i = 0; i < testsChrome.rootView.getChildCount(); i++) {
+                assertFalse("Student hub must not host ViewPagerFixed",
+                        testsChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+            }
             assertFalse("actionBarFadeView must use soft top fade instead of solid ColorDrawable",
                     testsChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
             testsChrome.syncHeaderBackdropAppearance();
             assertFalse("syncHeaderBackdropAppearance must keep soft top fade drawable",
                     testsChrome.actionBarFadeView.getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            java.lang.reflect.Field lbMenuF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("leaderboardMenuItem");
+            lbMenuF.setAccessible(true);
+            assertNotNull("Student hub must keep Leaderboard action accessible", lbMenuF.get(testsFrag));
+            java.lang.reflect.Field hubSearchF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("searchItem");
+            hubSearchF.setAccessible(true);
+            assertNull("Student hub must hide search action", hubSearchF.get(testsFrag));
+
+            java.lang.reflect.Method fillStudentItems = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillStudentItems.setAccessible(true);
+            java.util.ArrayList<org.telegram.ui.Components.UItem> studentHubItems = new java.util.ArrayList<>();
+            fillStudentItems.invoke(testsFrag, studentHubItems, null);
+            assertEquals("Student hub must emit exactly 3 category rows",
+                    3, studentHubItems.stream().filter(u -> u.id > 0).count());
+            assertFalse("Student hub must not emit shadow footer fluff",
+                    studentHubItems.stream().anyMatch(u -> u.viewType == org.telegram.ui.Components.UniversalAdapter.VIEW_TYPE_SHADOW));
+            org.telegram.ui.Components.UItem fullRow = studentHubItems.stream().filter(u -> u.id == 161).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem topicRow = studentHubItems.stream().filter(u -> u.id == 162).findFirst().orElse(null);
+            org.telegram.ui.Components.UItem pyqRow = studentHubItems.stream().filter(u -> u.id == 163).findFirst().orElse(null);
+            assertNotNull(fullRow);
+            assertNotNull(topicRow);
+            assertNotNull(pyqRow);
+            assertEquals("Full Mocks", fullRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.filled_poll_correct_24, fullRow.iconResId);
+            assertNull("Full Mocks must not show right-side count", fullRow.textValue);
+            assertEquals("Topic-Wise", topicRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.filled_poll_multiple_24, topicRow.iconResId);
+            assertNull("Topic-Wise must not show right-side count", topicRow.textValue);
+            assertEquals("PYQ", pyqRow.text.toString());
+            assertEquals(org.telegram.messenger.R.drawable.filled_poll_deadline_24, pyqRow.iconResId);
+            assertNull("PYQ must not show right-side count", pyqRow.textValue);
+            for (org.telegram.ui.Components.UItem u : studentHubItems) {
+                if (u.text != null) {
+                    assertFalse("No bracket count in title: " + u.text, u.text.toString().contains("(0)"));
+                }
+                if (u.subtext != null) {
+                    assertFalse("No '0 tests' in subtitle: " + u.subtext, u.subtext.toString().contains("0 tests"));
+                }
+            }
         } finally {
             testsFrag.onFragmentDestroy();
+        }
+
+        // Single-category mode: title = category, subtitle = exam name, duck StickerEmptyView when empty
+        org.telegram.ui.eve.exams.EveExamTestsFragment fullCatFrag =
+                new org.telegram.ui.eve.exams.EveExamTestsFragment(
+                        studentExam, org.telegram.ui.eve.exams.EveExamTestsFragment.TEST_FILTER_FULL);
+        try {
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(fullCatFrag, fullCatFrag.createSimpleActionBar(context));
+            assertFalse(fullCatFrag.isHubMode());
+            assertNotNull(fullCatFrag.createView(context));
+            assertEquals("Full Mocks", fullCatFrag.getSimpleActionBar().getTitle());
+            assertEquals("RAS", fullCatFrag.getSimpleActionBar().getSubtitle());
+            java.lang.reflect.Field chromeF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("chrome");
+            chromeF.setAccessible(true);
+            EveAdminUiChrome.Chrome catChrome = (EveAdminUiChrome.Chrome) chromeF.get(fullCatFrag);
+            assertSame("Category mode getListViewForSimpleGlass must return listView",
+                    catChrome.listView, fullCatFrag.getListViewForSimpleGlass());
+            java.lang.reflect.Field searchF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("searchItem");
+            searchF.setAccessible(true);
+            assertNotNull("Category mode must keep search action", searchF.get(fullCatFrag));
+
+            java.lang.reflect.Field loadingF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("loading");
+            loadingF.setAccessible(true);
+            java.lang.reflect.Field errorF = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredField("errorMessage");
+            errorF.setAccessible(true);
+            java.lang.reflect.Method updateListM = org.telegram.ui.eve.exams.EveExamTestsFragment.class.getDeclaredMethod("updateList");
+            updateListM.setAccessible(true);
+
+            loadingF.setBoolean(fullCatFrag, true);
+            errorF.set(fullCatFrag, "");
+            updateListM.invoke(fullCatFrag);
+            assertFalse("Empty state must stay hidden while loading", catChrome.isEmptyStateVisible());
+
+            loadingF.setBoolean(fullCatFrag, false);
+            errorF.set(fullCatFrag, "");
+            updateListM.invoke(fullCatFrag);
+            assertTrue("Empty category must show native duck StickerEmptyView", catChrome.isEmptyStateVisible());
+            assertEquals("listView must hide when empty state is visible", View.GONE, catChrome.listView.getVisibility());
+            java.lang.reflect.Field emptyViewF = EveAdminUiChrome.Chrome.class.getDeclaredField("emptyView");
+            emptyViewF.setAccessible(true);
+            org.telegram.ui.Components.StickerEmptyView emptyView =
+                    (org.telegram.ui.Components.StickerEmptyView) emptyViewF.get(catChrome);
+            assertNotNull("Native StickerEmptyView must be created", emptyView);
+            assertEquals("No Full Mocks Yet", emptyView.title.getText().toString());
+        } finally {
+            fullCatFrag.onFragmentDestroy();
         }
     }
 }

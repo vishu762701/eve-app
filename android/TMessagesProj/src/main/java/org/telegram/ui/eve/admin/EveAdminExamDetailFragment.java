@@ -1116,7 +1116,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        EveAdminUiChrome.addTopSpace(items);
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
         if (exam == null) {
             return;
         }
@@ -1256,9 +1256,23 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
+        if (isHubMode()) {
+            fillLeafHubSectionCard(items, testSummary);
+            return;
+        }
+
         addTopHeaderAndStatus(items);
 
-        if (isHubMode()) {
+        if (activeTab == TAB_TESTS) {
+            EveAdminExamDetailTestsTabHelper.fill(
+                    items, exam, allTests, testSummary, loadingCatalog,
+                    hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight(), hasQuestionBankRight());
+        } else if (activeTab == TAB_SYLLABUS) {
+            EveAdminExamDetailSyllabusTabHelper.fill(
+                    items, exam, allTests, examTopics, buildSyllabusSummary(),
+                    topicsLoading, ingestPdfBusy,
+                    hasManageExamsRight(), hasSyllabusPdfRight(), hasIngestSyllabusRight(), hasTopicsRight());
+        } else {
             ReadinessStatus readiness = computeReadinessStatus(exam, testSummary.directTests);
             if (!readiness.isAllReady()) {
                 String setupSub = buildCompactSetupSubtitle(
@@ -1274,17 +1288,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     items.add(UItem.asShadow(null));
                 }
             }
-            fillLeafHubSectionCard(items, testSummary);
-        } else if (activeTab == TAB_TESTS) {
-            EveAdminExamDetailTestsTabHelper.fill(
-                    items, exam, allTests, testSummary, loadingCatalog,
-                    hasManageExamsRight(), hasSyllabusPdfRight(), hasGeneratedTestsRight(), hasQuestionBankRight());
-        } else if (activeTab == TAB_SYLLABUS) {
-            EveAdminExamDetailSyllabusTabHelper.fill(
-                    items, exam, allTests, examTopics, buildSyllabusSummary(),
-                    topicsLoading, ingestPdfBusy,
-                    hasManageExamsRight(), hasSyllabusPdfRight(), hasIngestSyllabusRight(), hasTopicsRight());
-        } else {
             EveAdminExamDetailSettingsTabHelper.fill(
                     items, exam, allTests, healthSummary, freshnessSummary,
                     hasManageExamsRight(), hasExamInsightsRight(), hasExamHealthRight(), hasFreshnessRight());
@@ -1309,7 +1312,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             sectionRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_TESTS,
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_list,
+                    R.drawable.dialog_media_checklist_20,
                     "Tests",
                     testsSub,
                     testsValue));
@@ -1319,7 +1322,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             sectionRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_SYLLABUS,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                    R.drawable.msg_folders,
+                    R.drawable.settings_folders,
                     "Syllabus",
                     buildHubSyllabusSubtitle(exam, topicCount),
                     buildHubSyllabusBadge(exam, topicCount)));
@@ -1328,7 +1331,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             sectionRows.add(SettingsActivity.SettingCell.Factory.of(
                     ID_HUB_SETTINGS,
                     IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                    R.drawable.msg_settings,
+                    R.drawable.filled_profile_settings,
                     "Settings",
                     buildExamSettingsSummary(exam),
                     EveAdminDialogUi.formatPublishModeLabel(exam.publishMode)));
@@ -1336,7 +1339,6 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         if (!sectionRows.isEmpty()) {
             items.add(UItem.asHeader("Manage Exam"));
             items.addAll(sectionRows);
-            items.add(UItem.asShadow("Tap a section to manage tests, syllabus, or exam settings."));
         }
     }
 

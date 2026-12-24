@@ -991,4 +991,17 @@ public class EveAdminGlassBlurHardLockTest {
             uc.clearConfig();
         }
     }
+
+    @Test
+    public void studentExamTestsHub_usesSingleListGlassAndNoLegacyTabs() throws Exception {
+        File examTestsSource = new File(resolveRepoRoot(),
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java");
+        String code = new String(Files.readAllBytes(examTestsSource.toPath()), StandardCharsets.UTF_8);
+        assertFalse("EveExamTestsFragment must remove tabsStackContainer", code.contains("tabsStackContainer"));
+        assertFalse("EveExamTestsFragment must remove ViewPagerFixed", code.contains("ViewPagerFixed"));
+        assertFalse("EveExamTestsFragment must remove setClipListBelowHeader(true)", code.contains("setClipListBelowHeader(true)"));
+        assertFalse("EveExamTestsFragment must remove applyFloatingTabbedBackdrop", code.contains("applyFloatingTabbedBackdrop"));
+        assertFalse("EveExamTestsFragment must not set opaque listView background", code.contains("listView.setBackgroundColor("));
+        assertFalse("EveExamTestsFragment must not set opaque pageList background", code.contains("pageList.setBackgroundColor("));
+    }
 }
