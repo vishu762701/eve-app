@@ -53,6 +53,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Simplified Telegram Settings-style Admin Announcements Hub:
@@ -669,17 +670,27 @@ public class EveAdminBroadcastsFragment extends BaseFragment {
         EveAnimatedEmojiHelper.AnimatedAvatarSpec animSpec =
                 EveAnimatedEmojiHelper.parseAnimatedAvatarDescriptor(currentEmoji);
 
-        ItemOptions options = ItemOptions.makeOptions(this, anchor != null ? anchor : listView);
+        View target = anchor != null ? anchor : listView;
+        ItemOptions options = EveAdminUiChrome.applyRoundedPopupScrim(
+                ItemOptions.makeOptions(this, target), listView, target, getResourceProvider());
         options.add(R.drawable.msg_edit, "Edit Channel Name", this::showEditChannelNameDialog);
-        options.add(R.drawable.msg_photos, hasAvatar ? "Change Channel DP" : "Upload Channel DP",
-                () -> channelAvatarPicker.showChooser(hasAvatar));
+        options.add(R.drawable.msg_photos, hasAvatar ? "Change Channel DP / Sticker" : "Upload Channel DP / Sticker",
+                () -> channelAvatarPicker.open(hasAvatar));
         if (animSpec != null) {
-            options.add(R.drawable.msg_sticker, "DP Animation & Playback", () ->
-                    EveAdminDialogUi.showAnimatedAvatarPlaybackDialog(
-                            this,
-                            "Channel DP Animation",
-                            currentEmoji,
-                            this::saveChannelAvatarPlayback));
+            options.add(R.drawable.msg_emoji_activities,
+                    animSpec.isAnimationEnabled() ? "Turn OFF Animated DP" : "Turn ON Animated DP",
+                    () -> {
+                        boolean nextEnabled = !animSpec.isAnimationEnabled();
+                        String nextPlayback = nextEnabled
+                                ? EveAnimatedEmojiHelper.PLAYBACK_LOOP
+                                : EveAnimatedEmojiHelper.PLAYBACK_OFF;
+                        saveChannelAvatarPlayback(EveAnimatedEmojiHelper.withAvatarPlaybackMode(currentEmoji, nextPlayback));
+                    });
+            if (animSpec.isAnimationEnabled()) {
+                options.add(R.drawable.msg_recent,
+                        "Playback Mode: " + EveAnimatedEmojiHelper.getPlaybackModeLabel(animSpec.playbackMode),
+                        () -> EveAdminDialogUi.showAvatarPlaybackPickerDialog(this, currentEmoji, this::saveChannelAvatarPlayback));
+            }
         }
         if (hasAvatar) {
             options.add(R.drawable.msg_delete, "Remove Channel DP", true, () -> showDialog(

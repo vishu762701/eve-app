@@ -1020,7 +1020,7 @@ public class EveLeaderboardFragment extends BaseFragment {
             }
             TextView tv = (TextView) view;
             tv.setBackground(null);
-            tv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, null));
+            tv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
             tv.setText(item.text != null ? item.text : "");
         }
 
