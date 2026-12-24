@@ -4,7 +4,9 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -1707,19 +1709,18 @@ public class EveExamTestsFragment extends BaseFragment {
             return;
         }
         Theme.ResourcesProvider rp = host.getResourceProvider();
-        int dialogBg = Theme.getColor(Theme.key_dialogBackground, rp);
-        int textBlack = Theme.getColor(Theme.key_dialogTextBlack, rp);
-        int textGray = Theme.getColor(Theme.key_dialogTextGray3, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int cardBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int textBlack = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int textGray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int dividerColor = Theme.getColor(Theme.key_divider, rp);
-        int btnBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        int btnBgPressed = Theme.getColor(Theme.key_featuredStickers_addButtonPressed, rp);
-        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int accentColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
 
         LinearLayout outer = new LinearLayout(activity);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setBackgroundColor(dialogBg);
+        outer.setBackground(Theme.createRoundRectDrawable(dp(20), dp(20), 0, 0, grayBg));
 
-        // Drag handle pill (matches official Telegram BottomSheets)
+        // Subtle drag handle pill (matches official Telegram 13.x BottomSheets)
         View handle = new View(activity);
         handle.setBackground(Theme.createRoundRectDrawable(dp(2), ColorUtils.setAlphaComponent(textGray, 90)));
         outer.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 10, 0, 8));
@@ -1730,12 +1731,13 @@ public class EveExamTestsFragment extends BaseFragment {
 
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, 0, 0, dp(16));
 
         // Header: Centered avatar/emoji + bold exam title + concise Category • Access subtitle
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setGravity(Gravity.CENTER_HORIZONTAL);
-        header.setPadding(dp(24), dp(8), dp(24), dp(14));
+        header.setPadding(dp(24), dp(8), dp(24), dp(16));
 
         AvatarDrawable avatarDrawable = new AvatarDrawable();
         BackupImageView avatarView = new BackupImageView(activity);
@@ -1772,17 +1774,18 @@ public class EveExamTestsFragment extends BaseFragment {
 
         body.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        View topDivider = new View(activity);
-        topDivider.setBackgroundColor(dividerColor);
-        body.addView(topDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 20, 0, 20, 0));
+        // Grouped white card with 16dp rounded corners (matches Telegram 13.x Profile info card)
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
 
-        // Structured TextDetail-style key-value rows with subtle hairline dividers
         List<ExamInfoRow> rows = buildExamInfoRows(targetExam, liveTestList, subExamCountOverride);
+        int hairlinePx = Math.max(1, dp(0.5f));
         for (int i = 0; i < rows.size(); i++) {
             ExamInfoRow row = rows.get(i);
             LinearLayout rowLayout = new LinearLayout(activity);
             rowLayout.setOrientation(LinearLayout.VERTICAL);
-            rowLayout.setPadding(dp(20), dp(11), dp(20), dp(11));
+            rowLayout.setPadding(dp(16), dp(11), dp(16), dp(11));
 
             TextView valueTv = new TextView(activity);
             valueTv.setText(row.value);
@@ -1796,46 +1799,48 @@ public class EveExamTestsFragment extends BaseFragment {
             labelTv.setTextColor(textGray);
             rowLayout.addView(labelTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
-            body.addView(rowLayout, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            card.addView(rowLayout, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
             if (i < rows.size() - 1) {
                 View rowDivider = new View(activity);
                 rowDivider.setBackgroundColor(dividerColor);
-                body.addView(rowDivider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 20, 0, 20, 0));
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, hairlinePx);
+                divLp.setMargins(dp(16), 0, dp(16), 0);
+                card.addView(rowDivider, divLp);
             }
         }
 
+        body.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 0));
+
         scrollView.addView(body, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-        outer.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+        outer.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 1f));
 
-        BottomSheet sheet = new BottomSheet.Builder(activity, false, rp)
-                .setApplyTopPadding(false)
-                .setCustomView(outer)
-                .create();
+        BottomSheet sheet = new BottomSheet(activity, false, rp) {
+            {
+                shadowDrawable = new ColorDrawable(Color.TRANSPARENT);
+            }
+        };
+        sheet.setCustomView(outer);
+        sheet.setApplyTopPadding(false);
+        sheet.setApplyBottomPadding(false);
+        sheet.useBackgroundTopPadding = false;
+        sheet.setBackgroundColorKey(Theme.key_windowBackgroundGray);
+        sheet.fixNavigationBarKey(Theme.key_windowBackgroundGray);
 
         if (onOpenSyllabus != null && targetExam.hasSyllabus()) {
             BottomSheet.BottomSheetCell syllabusCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
             syllabusCell.setTextAndIcon("View Syllabus PDF", R.drawable.eve_ic_fluent_syllabus);
-            syllabusCell.setTextColor(btnBg);
-            syllabusCell.setIconColor(btnBg);
+            syllabusCell.setTextColor(accentColor);
+            syllabusCell.setIconColor(accentColor);
+            syllabusCell.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                    dp(16), cardBg, Theme.getColor(Theme.key_listSelector, rp)));
             syllabusCell.setOnClickListener(v -> {
                 sheet.dismiss();
                 onOpenSyllabus.run();
             });
-            outer.addView(syllabusCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0, 4, 0, 0));
+            body.addView(syllabusCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 16, 10, 16, 0));
         }
-
-        // Bottom Action: Full-width official Telegram primary blue rounded button
-        TextView okButton = new TextView(activity);
-        okButton.setText("Got It");
-        okButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
-        okButton.setTypeface(AndroidUtilities.bold());
-        okButton.setTextColor(btnText);
-        okButton.setGravity(Gravity.CENTER);
-        okButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(10), btnBg, btnBgPressed));
-        okButton.setOnClickListener(v -> sheet.dismiss());
-        outer.addView(okButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 20, 12, 20, 16));
 
         host.showDialog(sheet);
     }

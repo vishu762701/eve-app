@@ -316,21 +316,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             return;
         }
         if (isHubMode()) {
-            if (!loadedOnce && loading) {
-                simpleActionBar.setSubtitle("Home, Popups, Exams & Festival Wishes");
-                return;
-            }
-            int total = filterForCategory(TAB_ALL).size();
-            long now = effectiveNowMs();
-            int liveCount = 0;
-            for (EveAdminModels.BannerItem b : banners) {
-                if (b != null && b.deletedAt <= 0L && b.isEligibleNow(now)) {
-                    liveCount++;
-                }
-            }
-            StringBuilder sb = new StringBuilder();
-            sb.append(total).append(total == 1 ? " item" : " items");
-            sb.append(" \u2022 ").append(liveCount).append(" live");
+            StringBuilder sb = new StringBuilder("Home, Popups, Exams & Festival Wishes");
             if (killSwitches.bannersDisabled) {
                 sb.append(" \u2022 Banners OFF");
             } else if (killSwitches.popupsDisabled) {
@@ -424,42 +410,41 @@ public class EveAdminBannersFragment extends BaseFragment {
             items.add(UItem.asShadow(null));
         }
 
-        boolean showCounts = loadedOnce || (!loading && errorText.isEmpty() && !banners.isEmpty());
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_ALL,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.settings_folders,
                 "All",
                 null,
-                showCounts ? String.valueOf(filterForCategory(TAB_ALL).size()) : null));
+                null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_HOME,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
                 R.drawable.eve_ic_fluent_home,
                 "Home",
                 null,
-                showCounts ? String.valueOf(filterForCategory(TAB_HOME).size()) : null));
+                null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_POPUPS,
                 IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
                 R.drawable.eve_ic_fluent_popup,
                 "Popups",
                 null,
-                showCounts ? String.valueOf(filterForCategory(TAB_POPUPS).size()) : null));
+                null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_EXAMS,
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.eve_ic_fluent_full_mocks,
                 "Exams",
                 null,
-                showCounts ? String.valueOf(filterForCategory(TAB_EXAMS).size()) : null));
+                null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_WISHES,
                 IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
                 R.drawable.settings_gift,
                 "Wishes",
                 null,
-                showCounts ? String.valueOf(filterForCategory(TAB_WISHES).size()) : null));
+                null));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asButton(ID_NEW_BANNER, R.drawable.msg_add, "Create Banner, Promo or Wish"));

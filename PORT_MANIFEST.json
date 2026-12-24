@@ -18244,7 +18244,7 @@
       "upstream_sha256": "605057744a428cc6922c8c7555f333a2996b08ca424f6704bbed22339327fb58",
       "mode": "SHIM",
       "reason": "Upstream Telegram source extended with EVE integration hooks",
-      "eve_sha256": "f6323bc6d4ec4723d5ef57cff28cc1b82d9861c390966bee0a54a9ee6ac761c1",
+      "eve_sha256": "306716128f56be71977cc2410ca1f15c13bad0fefe27b3d6c2e30081433c8653",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -18263,9 +18263,14 @@
           "sha256": "2f5ee95e4313f963662892e2dad628754db9dc9b5a7b97dbe2b04f2c69b0ab76"
         },
         {
-          "upstream_lines": "565-696",
-          "target_lines": "591-722",
-          "sha256": "82456b8c58b312d081730ffeb7ebce8db4efe21b5c7b7553aed9e8fc795955fc"
+          "upstream_lines": "565-582",
+          "target_lines": "591-608",
+          "sha256": "8d0f511009d944199e29ad6c3ec462c7334b19e2a05ab27b770d6909ae5e4f1b"
+        },
+        {
+          "upstream_lines": "583-696",
+          "target_lines": "611-724",
+          "sha256": "100cc522a1ff3852f6c38ad03a56558f47f052c71cae31df64009594e1f5ae06"
         }
       ]
     },
@@ -20937,7 +20942,7 @@
       "upstream_sha256": "30a58be31909bf84a888e294d655830d2d03008ecb0abe8fc0c4983e7a3c005a",
       "mode": "SHIM",
       "reason": "Upstream Telegram source extended with EVE integration hooks",
-      "eve_sha256": "cc4e3f47de54c9a0d1e0362980f226bd6c5f99c7d2142a19262d4e7253b65290",
+      "eve_sha256": "75590385eb95740ac0fa6e65f826020963bc1e24db19f2adaf7a7e5e27234dea",
       "provenance_status": "verified",
       "source_blocks": [
         {
@@ -24729,7 +24734,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "d8fbba4f7dcf47094e70288f500c56c2379c4fd137229102b047dda040538315"
+      "eve_sha256": "181cdbab2dc619d12aa6a2c1fd8e00517e20ca4a993494d3b90eb97f85424193"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBroadcastsFragment.java",
@@ -25425,7 +25430,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "d15dc92affcd87e0edbfc874245b326a704ea77352c2a36e5f343d07bbe27da4"
+      "eve_sha256": "37ac2031c91536d812581eae02f0b6351696da80e99843b744c84689e7864ded"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java",
@@ -26820,6 +26825,14 @@
       "upstream_sha256": "465032f34e318b37a94071fd667ce47be29a299b9d00e5335dd6797606a60361",
       "mode": "VERBATIM",
       "eve_sha256": "465032f34e318b37a94071fd667ce47be29a299b9d00e5335dd6797606a60361"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/res/drawable/eve_ic_tab_exams_outline.xml",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "Owner-selected outline graduation cap icon for bottom glass pill Exams tab",
+      "eve_sha256": "5b98cca6b67b56f2db584df1f7e31222a2747063e3d1148edbf0c47e5797b640"
     },
     {
       "path": "android/TMessagesProj_App/src/main/java/org/telegram/messenger/ApplicationLoaderImpl.java",

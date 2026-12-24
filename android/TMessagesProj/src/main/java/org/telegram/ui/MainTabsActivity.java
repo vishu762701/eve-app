@@ -350,7 +350,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         tabs = new GlassTabView[TABS_COUNT];
         // EVE-PATCH: Host dedicated EVE Exams tab alongside native Telegram Chats tab.
-        tabs[INDEX_EXAMS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHECKLIST, R.string.MainTabsExams);
+        tabs[INDEX_EXAMS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.EXAMS, R.string.MainTabsExams);
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
         tabs[INDEX_SETTINGS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.SETTINGS, R.string.Settings);
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
