@@ -1463,7 +1463,9 @@ public class EveAdminChromeT7Test {
 
         EveAdminBannersFragment bannersFrag = new EveAdminBannersFragment();
         try {
-            bannersFrag.createSimpleActionBar(context);
+            java.lang.reflect.Field sabField = BaseFragment.class.getDeclaredField("simpleActionBar");
+            sabField.setAccessible(true);
+            sabField.set(bannersFrag, bannersFrag.createSimpleActionBar(context));
             assertTrue(bannersFrag.isHubMode());
             assertNotNull(bannersFrag.createView(context));
             assertEquals("Banners & Promotions", bannersFrag.getSimpleActionBar().getTitle());
