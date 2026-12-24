@@ -1464,12 +1464,29 @@ public class EveAdminChromeT7Test {
         EveAdminBannersFragment bannersFrag = new EveAdminBannersFragment();
         try {
             bannersFrag.createSimpleActionBar(context);
+            assertTrue(bannersFrag.isHubMode());
             assertNotNull(bannersFrag.createView(context));
-            java.lang.reflect.Method fillTab = EveAdminBannersFragment.class.getDeclaredMethod(
-                    "fillTabItems", int.class, java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
-            fillTab.setAccessible(true);
+            assertEquals("Banners & Promotions", bannersFrag.getSimpleActionBar().getTitle());
+            java.lang.reflect.Field chromeF = EveAdminBannersFragment.class.getDeclaredField("chrome");
+            chromeF.setAccessible(true);
+            EveAdminUiChrome.Chrome bChrome = (EveAdminUiChrome.Chrome) chromeF.get(bannersFrag);
+            assertNotNull(bChrome);
+            assertSame(bChrome.listView, bannersFrag.getListViewForSimpleGlass());
+            for (int i = 0; i < bChrome.rootView.getChildCount(); i++) {
+                assertFalse("Banners hub must not contain ViewPagerFixed top tabs",
+                        bChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+            }
+            java.lang.reflect.Method fillItems = EveAdminBannersFragment.class.getDeclaredMethod(
+                    "fillItems", java.util.ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+            fillItems.setAccessible(true);
             java.util.ArrayList<org.telegram.ui.Components.UItem> items = new java.util.ArrayList<>();
-            fillTab.invoke(bannersFrag, 0, items, null);
+            fillItems.invoke(bannersFrag, items, null);
+            assertNotNull(items.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_ALL).findFirst().orElse(null));
+            assertNotNull(items.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_HOME).findFirst().orElse(null));
+            assertNotNull(items.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_POPUPS).findFirst().orElse(null));
+            assertNotNull(items.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_EXAMS).findFirst().orElse(null));
+            assertNotNull(items.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_WISHES).findFirst().orElse(null));
+            assertNotNull(items.stream().filter(u -> u.id == EveAdminBannersFragment.ID_NEW_BANNER).findFirst().orElse(null));
             org.telegram.ui.Components.UItem killBanners = items.stream().filter(u -> u.id == 101).findFirst().orElse(null);
             org.telegram.ui.Components.UItem killPopups = items.stream().filter(u -> u.id == 102).findFirst().orElse(null);
             assertNotNull(killBanners);

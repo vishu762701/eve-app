@@ -209,9 +209,7 @@ public class EveAdminMission5FragmentsSmokeTest {
         Method getList = findMethod(fragment.getClass(), "getListViewForSimpleGlass");
         getList.setAccessible(true);
         RecyclerListView list = (RecyclerListView) getList.invoke(fragment);
-        boolean isPagerTabsFragment = fragment instanceof EveAdminStudentsFragment
-                || fragment instanceof EveAdminGeneratedTestsReviewFragment
-                || fragment instanceof EveAdminBannersFragment;
+        boolean isPagerTabsFragment = fragment instanceof EveAdminStudentsFragment;
         if (isPagerTabsFragment) {
             assertNull(name + " must return null from getListViewForSimpleGlass so performCreateViewImpl keeps ViewPagerFixed capture", list);
         } else {

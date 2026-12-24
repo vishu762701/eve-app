@@ -805,7 +805,20 @@ public class EveAdminGlassBlurHardLockTest {
             String body = m.group(1).replaceAll("//.*", "").replaceAll("/\\*.*?\\*/", "").replaceAll("\\s+", " ").trim();
             assertEquals("getListViewForSimpleGlass() must return null in " + f.getName(), "return null;", body);
         }
-        assertEquals("Expected all 8 attachViewPagerTabs callers", 8, callerCount);
+        assertEquals("Expected all 6 attachViewPagerTabs callers", 6, callerCount);
+
+        String[] hubConverted = new String[] {
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminGeneratedTestsReviewFragment.java",
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminBannersFragment.java"
+        };
+        for (String rel : hubConverted) {
+            String src = new String(Files.readAllBytes(new File(repoRoot, rel).toPath()), StandardCharsets.UTF_8);
+            assertFalse(rel + " must not call attachViewPagerTabs()", src.contains("EveAdminUiChrome.attachViewPagerTabs("));
+            Matcher m = methodPat.matcher(src);
+            assertTrue("Missing getListViewForSimpleGlass() override in " + rel, m.find());
+            String body = m.group(1).replaceAll("//.*", "").replaceAll("/\\*.*?\\*/", "").replaceAll("\\s+", " ").trim();
+            assertEquals("getListViewForSimpleGlass() must return listView in " + rel, "return listView;", body);
+        }
     }
 
     @Test

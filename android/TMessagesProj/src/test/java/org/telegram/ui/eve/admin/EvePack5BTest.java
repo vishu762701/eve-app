@@ -347,34 +347,167 @@ public class EvePack5BTest {
                         EveAdminGeneratedTestsReviewFragment.TAB_APPROVED, approvedWithNeedsReviewMeta));
 
         Context context = ApplicationProvider.getApplicationContext();
-        EveAdminGeneratedTestsReviewFragment reviewFrag = new EveAdminGeneratedTestsReviewFragment();
-        bindSimpleActionBar(reviewFrag, context);
-        assertNotNull(reviewFrag.createView(context));
 
-        CharSequence sub = reviewFrag.getSimpleActionBar() != null ? reviewFrag.getSimpleActionBar().getSubtitle() : "";
-        assertFalse(sub != null && sub.toString().toLowerCase().contains("gen errors"));
+        EveAdminModels.AdminExamItem exam1 = new EveAdminModels.AdminExamItem(
+                "ex-1", "RAS Prelims", "PSC", 180, 150, "Test 1", "1/3", "live", "");
+        EveAdminModels.AdminExamItem exam2 = new EveAdminModels.AdminExamItem(
+                "ex-2", "SSC CGL", "SSC", 60, 100, "Test 1", "0.25", "live", "");
+        EveAdminModels.AdminGeneratedTestItem pendingClean2 = new EveAdminModels.AdminGeneratedTestItem(
+                "r-1b", "ex-1", "RAS", "2", "Test 2", "draft", 100, 2000L,
+                "", "", "", -1, "", "", "", "", "", "", "full", "", "pending", "", 120,
+                "medium", "medium", false, "parent", "clean", "{}");
+        EveAdminModels.AdminGeneratedTestItem pendingOtherExam = new EveAdminModels.AdminGeneratedTestItem(
+                "r-4", "ex-2", "SSC CGL", "1", "SSC Test 1", "draft", 100, 3000L,
+                "", "", "", -1, "", "", "", "", "", "", "full", "", "pending", "", 60,
+                "easy", "easy", false, "exam", "clean", "{}");
+        EveAdminRepository.ExamsCatalogData catalog = new EveAdminRepository.ExamsCatalogData(
+                Arrays.asList(exam1, exam2),
+                Arrays.asList(pendingClean, pendingClean2, pendingOtherExam, approvedLive, rejectedTest));
 
-        @SuppressWarnings("unchecked")
-        List<EveAdminModels.AdminGeneratedTestItem> pendingList =
-                (List<EveAdminModels.AdminGeneratedTestItem>) getField(reviewFrag, "pendingTests");
-        pendingList.add(pendingClean);
-
+        Method ingestMethod = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod(
+                "ingestData", EveAdminRepository.ExamsCatalogData.class, List.class);
+        ingestMethod.setAccessible(true);
         Field loadingField = EveAdminGeneratedTestsReviewFragment.class.getDeclaredField("loading");
         loadingField.setAccessible(true);
-        loadingField.setBoolean(reviewFrag, false);
-
         Method applyFilter = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod("applyFilter");
         applyFilter.setAccessible(true);
-        applyFilter.invoke(reviewFrag);
-
-        ArrayList<UItem> pendingItems = new ArrayList<>();
-        Method fillItems = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod("fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+        Method fillItems = EveAdminGeneratedTestsReviewFragment.class.getDeclaredMethod(
+                "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
         fillItems.setAccessible(true);
-        fillItems.invoke(reviewFrag, pendingItems, null);
 
-        assertTrue(pendingItems.stream().anyMatch(u ->
+        // Level 1: 3-row Status Hub (Pending, Approved, Rejected) with NO top pill tabs & glass listView wired
+        EveAdminGeneratedTestsReviewFragment hubFrag = new EveAdminGeneratedTestsReviewFragment();
+        bindSimpleActionBar(hubFrag, context);
+        assertEquals(EveAdminGeneratedTestsReviewFragment.MODE_STATUS_HUB, hubFrag.getViewMode());
+        assertTrue(hubFrag.isHubMode());
+        assertNotNull(hubFrag.createView(context));
+        EveAdminUiChrome.Chrome hubChrome = (EveAdminUiChrome.Chrome) getField(hubFrag, "chrome");
+        assertNotNull(hubChrome);
+        assertEquals(hubChrome.listView, hubFrag.getListViewForSimpleGlass());
+        for (int i = 0; i < hubChrome.rootView.getChildCount(); i++) {
+            assertFalse("Review hub must not contain ViewPagerFixed top tabs",
+                    hubChrome.rootView.getChildAt(i) instanceof org.telegram.ui.Components.ViewPagerFixed);
+        }
+        ingestMethod.invoke(hubFrag, catalog, Collections.emptyList());
+        loadingField.setBoolean(hubFrag, false);
+        applyFilter.invoke(hubFrag);
+        ArrayList<UItem> hubItems = new ArrayList<>();
+        fillItems.invoke(hubFrag, hubItems, null);
+        UItem pendingRow = hubItems.stream().filter(u -> u.id == EveAdminGeneratedTestsReviewFragment.ID_CAT_PENDING).findFirst().orElse(null);
+        UItem approvedRow = hubItems.stream().filter(u -> u.id == EveAdminGeneratedTestsReviewFragment.ID_CAT_APPROVED).findFirst().orElse(null);
+        UItem rejectedRow = hubItems.stream().filter(u -> u.id == EveAdminGeneratedTestsReviewFragment.ID_CAT_REJECTED).findFirst().orElse(null);
+        assertNotNull(pendingRow);
+        assertNotNull(approvedRow);
+        assertNotNull(rejectedRow);
+        assertEquals(3L, hubItems.stream().filter(u -> u.id > 0).count());
+        assertEquals("Pending", pendingRow.text.toString());
+        assertEquals("Approved", approvedRow.text.toString());
+        assertEquals("Rejected", rejectedRow.text.toString());
+        assertEquals("3", pendingRow.textValue.toString());
+        assertEquals("1", approvedRow.textValue.toString());
+        assertEquals("1", rejectedRow.textValue.toString());
+        assertEquals(org.telegram.messenger.R.drawable.outline_message_time_24, pendingRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.filled_bot_approve_24, approvedRow.iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.filled_bot_decline_24, rejectedRow.iconResId);
+        CharSequence sub = hubFrag.getSimpleActionBar() != null ? hubFrag.getSimpleActionBar().getSubtitle() : "";
+        assertFalse(sub != null && sub.toString().toLowerCase().contains("gen errors"));
+        hubFrag.onFragmentDestroy();
+
+        // Level 2: Status -> Exam-grouped list (NOT flat individual tests)
+        EveAdminGeneratedTestsReviewFragment examGroupsFrag =
+                new EveAdminGeneratedTestsReviewFragment(EveAdminGeneratedTestsReviewFragment.TAB_PENDING);
+        bindSimpleActionBar(examGroupsFrag, context);
+        assertEquals(EveAdminGeneratedTestsReviewFragment.MODE_EXAM_GROUPS, examGroupsFrag.getViewMode());
+        assertNotNull(examGroupsFrag.createView(context));
+        assertEquals("Pending Tests", examGroupsFrag.getSimpleActionBar().getTitle());
+        ingestMethod.invoke(examGroupsFrag, catalog, Collections.emptyList());
+        loadingField.setBoolean(examGroupsFrag, false);
+        applyFilter.invoke(examGroupsFrag);
+        ArrayList<UItem> groupItems = new ArrayList<>();
+        fillItems.invoke(examGroupsFrag, groupItems, null);
+        long examRowCount = groupItems.stream().filter(u ->
+                u.id >= EveAdminGeneratedTestsReviewFragment.BASE_EXAM_ID
+                        && u.id < EveAdminGeneratedTestsReviewFragment.BASE_TEST_ID).count();
+        assertEquals(2L, examRowCount);
+        assertEquals(0L, groupItems.stream().filter(u ->
+                u.id >= EveAdminGeneratedTestsReviewFragment.BASE_TEST_ID).count());
+        UItem firstGroup = groupItems.stream().filter(u ->
+                u.id == EveAdminGeneratedTestsReviewFragment.BASE_EXAM_ID).findFirst().orElse(null);
+        assertNotNull(firstGroup);
+        EveAdminGeneratedTestsReviewFragment.ExamGroup g0 =
+                (EveAdminGeneratedTestsReviewFragment.ExamGroup) firstGroup.object;
+        assertEquals("ex-1", g0.examId);
+        assertEquals(2, g0.testCount);
+        examGroupsFrag.onFragmentDestroy();
+
+        // Level 3: Exam + Status -> Individual tests inside selected exam
+        EveAdminGeneratedTestsReviewFragment examTestsFrag =
+                new EveAdminGeneratedTestsReviewFragment(
+                        EveAdminGeneratedTestsReviewFragment.TAB_PENDING, "ex-1", "RAS Prelims");
+        bindSimpleActionBar(examTestsFrag, context);
+        assertEquals(EveAdminGeneratedTestsReviewFragment.MODE_EXAM_TESTS, examTestsFrag.getViewMode());
+        assertNotNull(examTestsFrag.createView(context));
+        EveAdminUiChrome.Chrome level3Chrome = (EveAdminUiChrome.Chrome) getField(examTestsFrag, "chrome");
+        assertEquals(level3Chrome.listView, examTestsFrag.getListViewForSimpleGlass());
+        ingestMethod.invoke(examTestsFrag, catalog, Collections.emptyList());
+        loadingField.setBoolean(examTestsFrag, false);
+        applyFilter.invoke(examTestsFrag);
+        assertEquals("RAS Prelims", examTestsFrag.getSimpleActionBar().getTitle());
+        assertEquals("2 Pending", examTestsFrag.getSimpleActionBar().getSubtitle());
+        ArrayList<UItem> level3Items = new ArrayList<>();
+        fillItems.invoke(examTestsFrag, level3Items, null);
+        assertTrue(level3Items.stream().anyMatch(u ->
                 u.id == EveAdminGeneratedTestsReviewFragment.ID_APPROVE_ALL_CLEAN));
-        reviewFrag.onFragmentDestroy();
+        assertEquals(2L, level3Items.stream().filter(u ->
+                u.id >= EveAdminGeneratedTestsReviewFragment.BASE_TEST_ID).count());
+        examTestsFrag.onFragmentDestroy();
+
+        // Banners & Promotions Hub + Category List verification (5 icons, no pills, glass listView wired)
+        EveAdminBannersFragment bannersHub = new EveAdminBannersFragment();
+        bindSimpleActionBar(bannersHub, context);
+        assertTrue(bannersHub.isHubMode());
+        assertNotNull(bannersHub.createView(context));
+        EveAdminUiChrome.Chrome bannersChrome = (EveAdminUiChrome.Chrome) getField(bannersHub, "chrome");
+        assertEquals(bannersChrome.listView, bannersHub.getListViewForSimpleGlass());
+        Field bLoadedF = EveAdminBannersFragment.class.getDeclaredField("loadedOnce");
+        bLoadedF.setAccessible(true);
+        bLoadedF.setBoolean(bannersHub, true);
+        Field bLoadingF = EveAdminBannersFragment.class.getDeclaredField("loading");
+        bLoadingF.setAccessible(true);
+        bLoadingF.setBoolean(bannersHub, false);
+        ArrayList<UItem> bannerHubItems = new ArrayList<>();
+        Method fillBanners = EveAdminBannersFragment.class.getDeclaredMethod(
+                "fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
+        fillBanners.setAccessible(true);
+        fillBanners.invoke(bannersHub, bannerHubItems, null);
+        assertEquals(org.telegram.messenger.R.drawable.settings_folders,
+                bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_ALL).findFirst().get().iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.menu_sidebar_top,
+                bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_HOME).findFirst().get().iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.menu_stream_pip,
+                bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_POPUPS).findFirst().get().iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.dialog_media_checklist_20,
+                bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_EXAMS).findFirst().get().iconResId);
+        assertEquals(org.telegram.messenger.R.drawable.settings_gift,
+                bannerHubItems.stream().filter(u -> u.id == EveAdminBannersFragment.ID_CAT_WISHES).findFirst().get().iconResId);
+        assertTrue(bannerHubItems.stream().anyMatch(u -> u.id == EveAdminBannersFragment.ID_NEW_BANNER));
+        assertTrue(bannerHubItems.stream().anyMatch(u -> u.id == EveAdminBannersFragment.ID_KILL_BANNERS));
+        assertTrue(bannerHubItems.stream().anyMatch(u -> u.id == EveAdminBannersFragment.ID_KILL_POPUPS));
+        bannersHub.onFragmentDestroy();
+
+        EveAdminBannersFragment wishesList = new EveAdminBannersFragment(EveAdminBannersFragment.TAB_WISHES);
+        bindSimpleActionBar(wishesList, context);
+        assertFalse(wishesList.isHubMode());
+        assertEquals(EveAdminBannersFragment.TAB_WISHES, wishesList.getCategoryFilter());
+        assertNotNull(wishesList.createView(context));
+        assertEquals("Wishes", wishesList.getSimpleActionBar().getTitle());
+        EveAdminUiChrome.Chrome wishesChrome = (EveAdminUiChrome.Chrome) getField(wishesList, "chrome");
+        assertEquals(wishesChrome.listView, wishesList.getListViewForSimpleGlass());
+        assertEquals("All", EveAdminBannersFragment.getCategoryTitle(EveAdminBannersFragment.TAB_ALL));
+        assertEquals("Home", EveAdminBannersFragment.getCategoryTitle(EveAdminBannersFragment.TAB_HOME));
+        assertEquals("Popups", EveAdminBannersFragment.getCategoryTitle(EveAdminBannersFragment.TAB_POPUPS));
+        assertEquals("Exams", EveAdminBannersFragment.getCategoryTitle(EveAdminBannersFragment.TAB_EXAMS));
+        wishesList.onFragmentDestroy();
 
         // R2 D2-D3: Reported Questions uses native PagerTabs (Pending | Fixed | Dismissed) & preserves Student Feedback row
         EveAdminFlaggedReportsFragment reportsFrag = new EveAdminFlaggedReportsFragment();

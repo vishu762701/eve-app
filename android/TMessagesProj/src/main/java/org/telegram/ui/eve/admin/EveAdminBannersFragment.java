@@ -10,6 +10,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -21,12 +22,16 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.FlickerLoadingView;
+import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
+import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.exams.EveBannerCardRenderer;
 
 import java.util.ArrayList;
@@ -36,34 +41,96 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Telegram-native Admin Banners, Promotions & Festival Wishes manager.
+ * Telegram Settings-style Admin Banners, Promotions & Festival Wishes hub
+ * and dedicated per-category list screens (All, Home, Popups, Exams, Wishes).
  */
 public class EveAdminBannersFragment extends BaseFragment {
 
+    public static final int CATEGORY_HUB = -1;
+    public static final int TAB_ALL = 0;
+    public static final int TAB_HOME = 1;
+    public static final int TAB_POPUPS = 2;
+    public static final int TAB_EXAMS = 3;
+    public static final int TAB_WISHES = 4;
+
     private static final int MENU_ADD = 1;
-    private static final int ID_NEW_BANNER = 100;
-    private static final int ID_KILL_BANNERS = 101;
-    private static final int ID_KILL_POPUPS = 102;
+    static final int ID_NEW_BANNER = 100;
+    static final int ID_KILL_BANNERS = 101;
+    static final int ID_KILL_POPUPS = 102;
+    static final int ID_RETRY = 103;
+    static final int ID_CAT_ALL = 200;
+    static final int ID_CAT_HOME = 201;
+    static final int ID_CAT_POPUPS = 202;
+    static final int ID_CAT_EXAMS = 203;
+    static final int ID_CAT_WISHES = 204;
     private static final int BASE_BANNER_ID = 1000;
 
-    private static final int TAB_ALL = 0;
-    private static final int TAB_HOME = 1;
-    private static final int TAB_POPUPS = 2;
-    private static final int TAB_EXAMS = 3;
-    private static final int TAB_WISHES = 4;
-
+    private final int categoryFilter;
+    @Nullable private final Runnable onBannersChanged;
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
-    private EveAdminUiChrome.PagerTabs pagerTabs;
     private final EveAdminUiChrome.TransitionRefreshGate refreshGate = new EveAdminUiChrome.TransitionRefreshGate(this::reload);
 
     private List<EveAdminModels.BannerItem> banners = new ArrayList<>();
     private EveAdminModels.BannerKillSwitches killSwitches = new EveAdminModels.BannerKillSwitches(false, false);
     private long serverNowMs = 0L;
-    private int activeTab = TAB_ALL;
     private boolean loading = true;
+    private boolean loadedOnce = false;
     private boolean updatingKillSwitches = false;
     private boolean destroyed = false;
+    private String errorText = "";
+
+    public EveAdminBannersFragment() {
+        this(CATEGORY_HUB, null, null, null, 0L, false);
+    }
+
+    public EveAdminBannersFragment(int categoryFilter) {
+        this(categoryFilter, null, null, null, 0L, false);
+    }
+
+    private EveAdminBannersFragment(
+            int categoryFilter,
+            @Nullable Runnable onBannersChanged,
+            @Nullable List<EveAdminModels.BannerItem> initialBanners,
+            @Nullable EveAdminModels.BannerKillSwitches initialKillSwitches,
+            long initialServerNowMs,
+            boolean initialLoadedOnce) {
+        if (categoryFilter >= TAB_ALL && categoryFilter <= TAB_WISHES) {
+            this.categoryFilter = categoryFilter;
+        } else {
+            this.categoryFilter = CATEGORY_HUB;
+        }
+        this.onBannersChanged = onBannersChanged;
+        if (initialBanners != null) {
+            this.banners = new ArrayList<>(initialBanners);
+        }
+        if (initialKillSwitches != null) {
+            this.killSwitches = initialKillSwitches;
+        }
+        this.serverNowMs = initialServerNowMs;
+        this.loadedOnce = initialLoadedOnce;
+        this.loading = !initialLoadedOnce;
+    }
+
+    public boolean isHubMode() {
+        return categoryFilter == CATEGORY_HUB;
+    }
+
+    public int getCategoryFilter() {
+        return categoryFilter;
+    }
+
+    @NonNull
+    public static String getCategoryTitle(int categoryFilter) {
+        switch (categoryFilter) {
+            case TAB_ALL: return "All";
+            case TAB_HOME: return "Home";
+            case TAB_POPUPS: return "Popups";
+            case TAB_EXAMS: return "Exams";
+            case TAB_WISHES: return "Wishes";
+            default: return "Banners & Promotions";
+        }
+    }
 
     @Override
     protected boolean useSimpleActionBar() {
@@ -78,7 +145,7 @@ public class EveAdminBannersFragment extends BaseFragment {
     @Nullable
     @Override
     protected RecyclerListView getListViewForSimpleGlass() {
-        return null;
+        return listView;
     }
 
     @Override
@@ -96,6 +163,7 @@ public class EveAdminBannersFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
+        final boolean hubMode = isHubMode();
         chrome = EveAdminUiChrome.setup(
                 this,
                 context,
@@ -103,13 +171,13 @@ public class EveAdminBannersFragment extends BaseFragment {
                 getBaseSimpleGlass(),
                 glassEngine,
                 getResourceProvider(),
-                "Banners & Promotions",
-                "Home, Popups, Exams & Festival Wishes",
-                false,
+                getCategoryTitle(categoryFilter),
+                hubMode ? "Home, Popups, Exams & Festival Wishes" : (loading ? "Loading..." : null),
                 true,
+                false,
                 this::fillItems,
                 this::onClick,
-                this::onLongClick,
+                hubMode ? null : this::onLongClick,
                 new ActionBar.ActionBarMenuOnItemClick() {
                     @Override
                     public void onItemClick(int id) {
@@ -120,49 +188,11 @@ public class EveAdminBannersFragment extends BaseFragment {
                         }
                     }
                 },
-                () -> {
-                    if (pagerTabs != null) {
-                        pagerTabs.updateColors();
-                    }
-                }
+                null
         );
-        pagerTabs = EveAdminUiChrome.attachViewPagerTabs(
-                this,
-                context,
-                chrome,
-                simpleActionBar,
-                getResourceProvider(),
-                false,
-                Theme.key_windowBackgroundWhite,
-                new String[] { "All", "Home", "Popups", "Exams", "Wishes" },
-                activeTab,
-                this::fillTabItems,
-                (tabIdx, item, view, pos, x, y) -> {
-                    activeTab = tabIdx;
-                    listView = pagerTabs.getActiveListView();
-                    onClick(item, view, pos, x, y);
-                },
-                (tabIdx, item, view, pos, x, y) -> {
-                    activeTab = tabIdx;
-                    listView = pagerTabs.getActiveListView();
-                    return onLongClick(item, view, pos, x, y);
-                },
-                tabIndex -> {
-                    if (tabIndex != null && tabIndex >= TAB_ALL && tabIndex <= TAB_WISHES) {
-                        activeTab = tabIndex;
-                        listView = pagerTabs.getActiveListView();
-                        updateSubtitle();
-                        applyFilter();
-                    }
-                }
-        );
-        listView = pagerTabs.getActiveListView();
-        for (int i = 0; i < pagerTabs.listViews.length; i++) {
-            UniversalRecyclerView lv = pagerTabs.listViews[i];
-            if (lv != null) {
-                lv.setReorderLongPressEnabled(i != TAB_WISHES);
-                lv.listenReorder(this::handleBannerReorder);
-            }
+        listView = chrome.listView;
+        if (!hubMode && categoryFilter != TAB_WISHES) {
+            listView.listenReorder(this::handleBannerReorder);
         }
 
         if (simpleActionBar != null) {
@@ -170,6 +200,10 @@ public class EveAdminBannersFragment extends BaseFragment {
             menu.addItem(MENU_ADD, R.drawable.msg_add);
         }
 
+        if (loadedOnce) {
+            updateSubtitle();
+        }
+        syncReorderState();
         fragmentView = chrome.rootView;
         refreshGate.scheduleAfterCreate(this);
         return fragmentView;
@@ -185,30 +219,55 @@ public class EveAdminBannersFragment extends BaseFragment {
     public void onFragmentDestroy() {
         destroyed = true;
         refreshGate.cancel();
+        EveAdminUiChrome.destroyEmojiFields(fragmentView);
         super.onFragmentDestroy();
+    }
+
+    private void notifyBannersChanged() {
+        if (onBannersChanged != null) {
+            onBannersChanged.run();
+        }
+    }
+
+    private void openCategory(int targetCategory) {
+        EveAdminUiChrome.safePresentFragment(
+                this,
+                new EveAdminBannersFragment(
+                        targetCategory,
+                        this::reload,
+                        banners,
+                        killSwitches,
+                        serverNowMs,
+                        loadedOnce));
     }
 
     private void openCreateBanner() {
         String defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_HOME;
         String defaultKind = EveAdminModels.BannerItem.KIND_MEDIA;
-        if (activeTab == TAB_POPUPS) {
+        if (categoryFilter == TAB_POPUPS) {
             defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_POPUP;
-        } else if (activeTab == TAB_EXAMS) {
+        } else if (categoryFilter == TAB_EXAMS) {
             defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_EXAM;
-        } else if (activeTab == TAB_WISHES) {
+        } else if (categoryFilter == TAB_WISHES) {
             defaultPlacement = EveAdminModels.BannerItem.PLACEMENT_POPUP;
             defaultKind = EveAdminModels.BannerItem.KIND_STICKER_WISH;
         }
         EveAdminUiChrome.safePresentFragment(
                 this,
-                new EveAdminBannerEditorFragment(null, false, defaultPlacement, defaultKind, this::reload)
+                new EveAdminBannerEditorFragment(null, false, defaultPlacement, defaultKind, this::reloadAndNotify)
         );
+    }
+
+    private void reloadAndNotify() {
+        reload();
+        notifyBannersChanged();
     }
 
     public void reload() {
         if (destroyed) return;
-        loading = banners.isEmpty();
-        applyFilter();
+        loading = !loadedOnce && banners.isEmpty();
+        errorText = "";
+        updateList();
         EveAdminRepository repo = EveAdminRepository.getInstance();
         EveAdminRepository.ResultCallback<EveAdminModels.BannersManageResult> callback =
                 new EveAdminRepository.ResultCallback<EveAdminModels.BannersManageResult>() {
@@ -216,23 +275,26 @@ public class EveAdminBannersFragment extends BaseFragment {
                     public void onSuccess(EveAdminModels.BannersManageResult data) {
                         if (destroyed) return;
                         loading = false;
+                        loadedOnce = true;
+                        errorText = "";
                         banners = data != null ? new ArrayList<>(data.banners) : new ArrayList<>();
                         killSwitches = data != null && data.killSwitches != null
                                 ? data.killSwitches
                                 : new EveAdminModels.BannerKillSwitches(false, false);
                         serverNowMs = data != null && data.serverNowMs > 0L ? data.serverNowMs : System.currentTimeMillis();
                         updateSubtitle();
-                        applyFilter();
+                        updateList();
                     }
 
                     @Override
                     public void onError(String message, int httpStatus) {
                         if (destroyed) return;
                         loading = false;
-                        applyFilter();
-                        String errorText = message != null ? message : "Failed to load banners";
+                        errorText = message != null ? message : "Failed to load banners";
                         EveErrorReporter.reportAsyncFailure("EveAdminBannersFragment", "loadBanners", errorText, httpStatus);
-                        if (getParentActivity() != null) {
+                        updateSubtitle();
+                        updateList();
+                        if (getParentActivity() != null && (loadedOnce || !banners.isEmpty())) {
                             BulletinFactory.of(EveAdminBannersFragment.this).createErrorBulletin(errorText).show();
                         }
                     }
@@ -249,96 +311,214 @@ public class EveAdminBannersFragment extends BaseFragment {
 
     private void updateSubtitle() {
         if (simpleActionBar == null) return;
-        int total = banners.size();
+        if (!errorText.isEmpty() && !loadedOnce && banners.isEmpty()) {
+            simpleActionBar.setSubtitle("Unable to load");
+            return;
+        }
+        if (isHubMode()) {
+            if (!loadedOnce && loading) {
+                simpleActionBar.setSubtitle("Home, Popups, Exams & Festival Wishes");
+                return;
+            }
+            int total = filterForCategory(TAB_ALL).size();
+            long now = effectiveNowMs();
+            int liveCount = 0;
+            for (EveAdminModels.BannerItem b : banners) {
+                if (b != null && b.deletedAt <= 0L && b.isEligibleNow(now)) {
+                    liveCount++;
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(total).append(total == 1 ? " item" : " items");
+            sb.append(" \u2022 ").append(liveCount).append(" live");
+            if (killSwitches.bannersDisabled) {
+                sb.append(" \u2022 Banners OFF");
+            } else if (killSwitches.popupsDisabled) {
+                sb.append(" \u2022 Popups OFF");
+            }
+            simpleActionBar.setSubtitle(sb.toString());
+            return;
+        }
+        List<EveAdminModels.BannerItem> visible = filterForCategory(categoryFilter);
         long now = effectiveNowMs();
         int liveCount = 0;
-        for (EveAdminModels.BannerItem b : banners) {
+        for (EveAdminModels.BannerItem b : visible) {
             if (b != null && b.isEligibleNow(now)) {
                 liveCount++;
             }
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(total).append(total == 1 ? " item" : " items");
-        sb.append(" \u2022 ").append(liveCount).append(" live");
-        if (killSwitches.bannersDisabled) {
-            sb.append(" \u2022 Banners OFF");
-        } else if (killSwitches.popupsDisabled) {
-            sb.append(" \u2022 Popups OFF");
-        }
-        simpleActionBar.setSubtitle(sb.toString());
+        simpleActionBar.setSubtitle(visible.size() + (visible.size() == 1 ? " item" : " items") + " \u2022 " + liveCount + " live");
     }
 
-    private void applyFilter() {
-        if (pagerTabs == null) return;
-        listView = pagerTabs.getActiveListView();
-        pagerTabs.updateAll(true);
-        for (int i = 0; i < pagerTabs.listViews.length; i++) {
-            UniversalRecyclerView lv = pagerTabs.listViews[i];
-            if (lv != null) {
-                boolean allowReorder = i != TAB_WISHES && !loading && !banners.isEmpty();
-                lv.allowReorder(allowReorder);
-                lv.setReorderLongPressEnabled(allowReorder);
-            }
+    private void syncReorderState() {
+        if (listView == null) return;
+        boolean allowReorder = !isHubMode()
+                && categoryFilter != TAB_WISHES
+                && !loading
+                && !filterForCategory(categoryFilter).isEmpty();
+        listView.allowReorder(allowReorder);
+        listView.setReorderLongPressEnabled(allowReorder);
+    }
+
+    private void updateList() {
+        syncReorderState();
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(EveAdminUiChrome.shouldAnimateListUpdates(this));
+        }
+        if (chrome == null) return;
+        if (isHubMode()) {
+            chrome.hideEmptyState();
+            return;
+        }
+        if (!loading && banners.isEmpty() && !errorText.isEmpty()) {
+            chrome.showEmptyState(
+                    "Couldn't Load Banners",
+                    errorText,
+                    StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    "Retry",
+                    this::reload);
+            return;
+        }
+        if (loading && banners.isEmpty()) {
+            chrome.hideEmptyState();
+            return;
+        }
+        List<EveAdminModels.BannerItem> visible = filterForCategory(categoryFilter);
+        if (visible.isEmpty()) {
+            String title = categoryFilter == TAB_WISHES
+                    ? "No Festival Wishes"
+                    : ("No " + getCategoryTitle(categoryFilter) + " Banners");
+            String sub = categoryFilter == TAB_WISHES
+                    ? "Tap + to create a Telegram sticker or emoji wish."
+                    : "Tap + to create a banner or promotion.";
+            chrome.showEmptyState(
+                    title,
+                    sub,
+                    StickerEmptyView.STICKER_TYPE_NO_CONTACTS,
+                    "Create",
+                    this::openCreateBanner);
+        } else {
+            chrome.hideEmptyState();
         }
     }
 
     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        fillTabItems(activeTab, items, adapter);
+        if (isHubMode()) {
+            fillHubItems(items);
+        } else {
+            fillCategoryListItems(items, adapter);
+        }
     }
 
-    private void fillTabItems(int tabIndex, ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(UItem.asSpace(dp(4)));
+    private void fillHubItems(ArrayList<UItem> items) {
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
+
+        if (!errorText.isEmpty()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.outline_revert_24,
+                    "Retry Loading Banners",
+                    errorText,
+                    "Retry"));
+            items.add(UItem.asShadow(null));
+        }
+
+        boolean showCounts = loadedOnce || (!loading && errorText.isEmpty() && !banners.isEmpty());
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_ALL,
+                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
+                R.drawable.settings_folders,
+                "All",
+                null,
+                showCounts ? String.valueOf(filterForCategory(TAB_ALL).size()) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_HOME,
+                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
+                R.drawable.menu_sidebar_top,
+                "Home",
+                null,
+                showCounts ? String.valueOf(filterForCategory(TAB_HOME).size()) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_POPUPS,
+                IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom,
+                R.drawable.menu_stream_pip,
+                "Popups",
+                null,
+                showCounts ? String.valueOf(filterForCategory(TAB_POPUPS).size()) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_EXAMS,
+                IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
+                R.drawable.dialog_media_checklist_20,
+                "Exams",
+                null,
+                showCounts ? String.valueOf(filterForCategory(TAB_EXAMS).size()) : null));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_WISHES,
+                IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                R.drawable.settings_gift,
+                "Wishes",
+                null,
+                showCounts ? String.valueOf(filterForCategory(TAB_WISHES).size()) : null));
+        items.add(UItem.asShadow(null));
 
         items.add(UItem.asButton(ID_NEW_BANNER, R.drawable.msg_add, "Create Banner, Promo or Wish"));
-        items.add(UItem.asShadow("Supports Home Carousel, Startup Popups & Wishes, Inside Exams, GIFs, Videos & Countdowns."));
+        items.add(UItem.asShadow(null));
 
-        items.add(UItem.asHeader("Emergency Kill Switches (No-Store)"));
+        items.add(UItem.asHeader("Emergency Kill Switches"));
         items.add(UItem.asCheck(ID_KILL_BANNERS, "Disable All Banners")
                 .setChecked(killSwitches.bannersDisabled));
         items.add(UItem.asCheck(ID_KILL_POPUPS, "Disable All Popups")
                 .setChecked(killSwitches.popupsDisabled));
-        items.add(UItem.asShadow("Hide all Home & Exam banners or Startup Popups & Festival Wishes immediately (Cache-Control: no-store)."));
+    }
+
+    private void fillCategoryListItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        EveAdminUiChrome.addTopSpace(items, simpleActionBar);
+
+        if (!errorText.isEmpty() && !banners.isEmpty()) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_RETRY,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.outline_revert_24,
+                    "Retry Loading Banners",
+                    errorText,
+                    "Retry"));
+            items.add(UItem.asShadow(null));
+        }
 
         if (loading && banners.isEmpty()) {
-            items.add(UItem.asHeader("Promotions"));
-            items.add(UItem.asShadow("Loading banners & analytics..."));
+            for (int i = 0; i < 6; i++) {
+                items.add(UItem.asFlicker(FlickerLoadingView.DIALOG_CELL_TYPE));
+            }
             return;
         }
 
-        List<EveAdminModels.BannerItem> visible = filterForTab(tabIndex);
+        List<EveAdminModels.BannerItem> visible = filterForCategory(categoryFilter);
         if (visible.isEmpty()) {
-            items.add(UItem.asHeader("Promotions"));
-            String emptyHint = tabIndex == TAB_WISHES
-                    ? "No Festival Wishes yet. Tap + above to create a Telegram sticker or emoji wish."
-                    : "No banners in this tab yet. Tap Create above to launch one.";
-            items.add(UItem.asShadow(emptyHint));
             return;
         }
 
-        if (tabIndex == TAB_WISHES) {
+        if (categoryFilter == TAB_WISHES) {
             items.add(UItem.asHeader("Festival Wishes (" + visible.size() + ")"));
             addBannerRows(items, visible, false);
-            items.add(UItem.asShadow("Switch to Home, Popups, or Exams tab to drag-reorder priority within that placement."));
             return;
         }
 
-        if (tabIndex == TAB_ALL) {
+        if (categoryFilter == TAB_ALL) {
             addPlacementBucket(items, adapter, "Home Carousel", filterByPlacement(visible, EveAdminModels.BannerItem.PLACEMENT_HOME));
             addPlacementBucket(items, adapter, "Startup Popups & Wishes", filterByPlacement(visible, EveAdminModels.BannerItem.PLACEMENT_POPUP));
             addExamGroupedBuckets(items, adapter, filterByPlacement(visible, EveAdminModels.BannerItem.PLACEMENT_EXAM));
-            items.add(UItem.asShadow("Long-press and drag within the same section to reorder priority. Tap any item for Edit, Preview, Cap Reset, Duplicate, or Delete."));
             return;
         }
 
-        if (tabIndex == TAB_EXAMS) {
+        if (categoryFilter == TAB_EXAMS) {
             addExamGroupedBuckets(items, adapter, visible);
         } else {
-            String headerTitle = tabIndex == TAB_POPUPS
+            String headerTitle = categoryFilter == TAB_POPUPS
                     ? "Startup Popups & Wishes (" + visible.size() + ")"
                     : "Home Carousel (" + visible.size() + ")";
             addPlacementBucket(items, adapter, headerTitle, visible);
         }
-        items.add(UItem.asShadow("Long-press and drag within the same placement group to change display priority. Tap any item for Edit, Preview as Student, Pause/Activate, Reset Cap, Duplicate, or Delete."));
     }
 
     private void addPlacementBucket(
@@ -421,17 +601,10 @@ public class EveAdminBannersFragment extends BaseFragment {
                 if (!TextUtils.isEmpty(b.stickerDescriptor)) {
                     emoji = b.stickerDescriptor;
                     transparentVisual = true;
-                } else {
-                    emoji = "\uD83C\uDF89";
                 }
-            } else if (b.isCountdown()) {
-                emoji = "\u23F3";
             } else if (b.isVideo()) {
                 photoUrl = !TextUtils.isEmpty(b.posterUrl) ? b.posterUrl : b.fallbackMediaUrl;
-                if (TextUtils.isEmpty(photoUrl)) {
-                    emoji = "\uD83C\uDFAC";
-                }
-            } else {
+            } else if (!b.isCountdown()) {
                 photoUrl = b.imageUrl;
             }
 
@@ -462,14 +635,14 @@ public class EveAdminBannersFragment extends BaseFragment {
         return EveAdminUiChrome.AvatarRowCell.BADGE_NEUTRAL;
     }
 
-    private List<EveAdminModels.BannerItem> filterForTab(int tab) {
+    private List<EveAdminModels.BannerItem> filterForCategory(int category) {
         List<EveAdminModels.BannerItem> out = new ArrayList<>();
         for (EveAdminModels.BannerItem b : banners) {
             if (b == null || b.deletedAt > 0L) continue;
-            if (tab == TAB_HOME && !EveAdminModels.BannerItem.PLACEMENT_HOME.equals(b.placement)) continue;
-            if (tab == TAB_POPUPS && !EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(b.placement)) continue;
-            if (tab == TAB_EXAMS && !EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(b.placement)) continue;
-            if (tab == TAB_WISHES && !b.isStickerWish()) continue;
+            if (category == TAB_HOME && !EveAdminModels.BannerItem.PLACEMENT_HOME.equals(b.placement)) continue;
+            if (category == TAB_POPUPS && !EveAdminModels.BannerItem.PLACEMENT_POPUP.equals(b.placement)) continue;
+            if (category == TAB_EXAMS && !EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(b.placement)) continue;
+            if (category == TAB_WISHES && !b.isStickerWish()) continue;
             out.add(b);
         }
         return out;
@@ -488,6 +661,10 @@ public class EveAdminBannersFragment extends BaseFragment {
 
     private void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) return;
+        if (item.id == ID_RETRY) {
+            reload();
+            return;
+        }
         if (item.id == ID_NEW_BANNER) {
             openCreateBanner();
             return;
@@ -500,13 +677,21 @@ public class EveAdminBannersFragment extends BaseFragment {
             toggleKillSwitch(killSwitches.bannersDisabled, !killSwitches.popupsDisabled);
             return;
         }
+        if (isHubMode()) {
+            if (item.id == ID_CAT_ALL) openCategory(TAB_ALL);
+            else if (item.id == ID_CAT_HOME) openCategory(TAB_HOME);
+            else if (item.id == ID_CAT_POPUPS) openCategory(TAB_POPUPS);
+            else if (item.id == ID_CAT_EXAMS) openCategory(TAB_EXAMS);
+            else if (item.id == ID_CAT_WISHES) openCategory(TAB_WISHES);
+            return;
+        }
         if (item.object instanceof EveAdminModels.BannerItem) {
             openBannerOptions((EveAdminModels.BannerItem) item.object, view);
         }
     }
 
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item != null && item.object instanceof EveAdminModels.BannerItem) {
+        if (!isHubMode() && item != null && item.object instanceof EveAdminModels.BannerItem) {
             openBannerOptions((EveAdminModels.BannerItem) item.object, view);
             return true;
         }
@@ -519,7 +704,7 @@ public class EveAdminBannersFragment extends BaseFragment {
         killSwitches = new EveAdminModels.BannerKillSwitches(nextBannersDisabled, nextPopupsDisabled);
         updatingKillSwitches = true;
         updateSubtitle();
-        applyFilter();
+        updateList();
 
         EveAdminRepository repo = EveAdminRepository.getInstance();
         EveAdminRepository.ResultCallback<EveAdminModels.BannerKillSwitches> cb =
@@ -532,7 +717,7 @@ public class EveAdminBannersFragment extends BaseFragment {
                             killSwitches = data;
                         }
                         updateSubtitle();
-                        applyFilter();
+                        updateList();
                         String msg = killSwitches.bannersDisabled || killSwitches.popupsDisabled
                                 ? "Emergency kill switch updated (no-store)"
                                 : "All banner & popup placements enabled";
@@ -545,7 +730,7 @@ public class EveAdminBannersFragment extends BaseFragment {
                         if (destroyed) return;
                         killSwitches = prev;
                         updateSubtitle();
-                        applyFilter();
+                        updateList();
                         BulletinFactory.of(EveAdminBannersFragment.this)
                                 .createErrorBulletin(message != null ? message : "Failed to update kill switch")
                                 .show();
@@ -559,7 +744,7 @@ public class EveAdminBannersFragment extends BaseFragment {
     }
 
     private void handleBannerReorder(int sectionId, ArrayList<UItem> reorderedItems) {
-        if (destroyed || reorderedItems == null || reorderedItems.size() < 2) return;
+        if (destroyed || isHubMode() || reorderedItems == null || reorderedItems.size() < 2) return;
         final List<EveAdminModels.BannerItem> prev = new ArrayList<>(banners);
         List<EveAdminModels.BannerItem> nextGroup = new ArrayList<>(reorderedItems.size());
         List<String> orderedIds = new ArrayList<>(reorderedItems.size());
@@ -573,7 +758,7 @@ public class EveAdminBannersFragment extends BaseFragment {
                     scopedPlacement = b.placement;
                     scopedExamId = EveAdminModels.BannerItem.PLACEMENT_EXAM.equals(b.placement) ? b.targetExamId : null;
                 } else if (!TextUtils.equals(scopedPlacement, b.placement)) {
-                    applyFilter();
+                    updateList();
                     return;
                 }
                 nextGroup.add(b);
@@ -582,7 +767,6 @@ public class EveAdminBannersFragment extends BaseFragment {
         }
         if (orderedIds.size() < 2 || scopedPlacement == null) return;
 
-        // Replace positions of those IDs within the full list deterministically
         List<Integer> slots = new ArrayList<>(nextGroup.size());
         for (int i = 0; i < banners.size(); i++) {
             EveAdminModels.BannerItem candidate = banners.get(i);
@@ -597,7 +781,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             }
             banners = merged;
         }
-        applyFilter();
+        updateList();
 
         final String finalPlacement = scopedPlacement;
         final String finalExamId = scopedExamId;
@@ -606,6 +790,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             @Override
             public void onSuccess(Void data) {
                 if (!destroyed) {
+                    notifyBannersChanged();
                     BulletinFactory.of(EveAdminBannersFragment.this)
                             .createSimpleBulletin(R.raw.contact_check, "Priority order saved")
                             .show();
@@ -616,7 +801,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             public void onError(String message, int httpStatus) {
                 if (destroyed) return;
                 banners = prev;
-                applyFilter();
+                updateList();
                 BulletinFactory.of(EveAdminBannersFragment.this)
                         .createErrorBulletin(message != null ? message : "Reorder failed.")
                         .show();
@@ -654,7 +839,7 @@ public class EveAdminBannersFragment extends BaseFragment {
     private void openEditBanner(EveAdminModels.BannerItem banner, boolean duplicateMode) {
         EveAdminUiChrome.safePresentFragment(
                 this,
-                new EveAdminBannerEditorFragment(banner, duplicateMode, banner.placement, banner.contentKind, this::reload)
+                new EveAdminBannerEditorFragment(banner, duplicateMode, banner.placement, banner.contentKind, this::reloadAndNotify)
         );
     }
 
@@ -693,7 +878,7 @@ public class EveAdminBannersFragment extends BaseFragment {
 
         FrameLayout previewBox = new FrameLayout(ctx);
         previewBox.addView(cardHandle.card, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        LinearLayout.LayoutParams cardLp = (LinearLayout.LayoutParams) new LinearLayout.LayoutParams(cardWidth, cardHeight);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(cardWidth, cardHeight);
         cardLp.gravity = Gravity.CENTER_HORIZONTAL;
         wrapper.addView(previewBox, cardLp);
 
@@ -722,7 +907,7 @@ public class EveAdminBannersFragment extends BaseFragment {
             @Override
             public void onSuccess(Void data) {
                 if (destroyed) return;
-                reload();
+                reloadAndNotify();
                 BulletinFactory.of(EveAdminBannersFragment.this)
                         .createSimpleBulletin(
                                 R.raw.contact_check,
@@ -758,7 +943,7 @@ public class EveAdminBannersFragment extends BaseFragment {
                 @Override
                 public void onSuccess(Integer newVersion) {
                     if (destroyed) return;
-                    reload();
+                    reloadAndNotify();
                     BulletinFactory.of(EveAdminBannersFragment.this)
                             .createSimpleBulletin(R.raw.contact_check, "Cap reset to v" + (newVersion != null ? newVersion : banner.capVersion + 1))
                             .show();
@@ -800,20 +985,20 @@ public class EveAdminBannersFragment extends BaseFragment {
                     () -> {
                         banners = remaining;
                         updateSubtitle();
-                        applyFilter();
+                        updateList();
                     },
                     () -> {
                         if (destroyed) return;
                         banners = prev;
                         updateSubtitle();
-                        applyFilter();
+                        updateList();
                     },
                     () -> {
                         EveAdminRepository repo = EveAdminRepository.getInstance();
                         EveAdminRepository.ResultCallback<Void> cb = new EveAdminRepository.ResultCallback<Void>() {
                             @Override
                             public void onSuccess(Void data) {
-                                if (!destroyed) reload();
+                                if (!destroyed) reloadAndNotify();
                             }
 
                             @Override
@@ -821,7 +1006,7 @@ public class EveAdminBannersFragment extends BaseFragment {
                                 if (destroyed) return;
                                 banners = prev;
                                 updateSubtitle();
-                                applyFilter();
+                                updateList();
                                 BulletinFactory.of(EveAdminBannersFragment.this)
                                         .createErrorBulletin(message != null ? message : "Delete failed.")
                                         .show();
