@@ -75,7 +75,7 @@ jobs:
 
   build:
     name: Build New Android App (android/)
-    needs: [telegram-port-integrity]
+    needs: [telegram-port-integrity, backend]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -488,8 +488,8 @@ jobs:
 
   publish-apk:
     name: Publish verified debug APK
-    needs: [build, backend]
-    if: ${{ success() && github.event_name == 'workflow_dispatch' && inputs.publish_verified_apk == true }}
+    needs: [telegram-port-integrity, build, backend]
+    if: ${{ success() && needs.telegram-port-integrity.result == 'success' && needs.build.result == 'success' && needs.backend.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish_verified_apk == true }}
     runs-on: ubuntu-latest
     steps:
       - name: Restore exact candidate APK without recompilation
@@ -514,3 +514,4 @@ jobs:
           name: Eve-debug-apk
           path: android/TMessagesProj_App/build/outputs/apk/afat/debug/app.apk
           if-no-files-found: error
+          retention-days: 14

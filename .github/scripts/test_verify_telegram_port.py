@@ -635,6 +635,130 @@ class TestTelegramPortVerifier(unittest.TestCase):
             bad["files"][1]["upstream_path"] = self.up_file_rel
             self.assertTrue(any("separate from upstream-derived provenance" in e for e in validate_manifest_structure(bad)))
 
+    def test_missing_malformed_and_bool_ui_purity_baseline_fail_safely(self):
+        # Missing ui_purity_baseline fails both structure validation and UI purity check
+        no_base = json.loads(json.dumps(self.valid_manifest))
+        del no_base["ui_purity_baseline"]
+        self.assertTrue(any("ui_purity_baseline" in e for e in validate_manifest_structure(no_base)))
+        self.assertTrue(any("ui_purity_baseline" in e for e in verify_admin_ui_purity(self.repo_root, no_base)))
+
+        # Boolean and negative aggregate values fail
+        for bad_val in (True, False, -1):
+            bad_agg = json.loads(json.dumps(self.valid_manifest))
+            bad_agg["ui_purity_baseline"]["hardcoded_hex_color_count"] = bad_val
+            self.assertTrue(any("hardcoded_hex_color_count" in e for e in validate_manifest_structure(bad_agg)))
+            self.assertTrue(any("hardcoded_hex_color_count" in e for e in verify_admin_ui_purity(self.repo_root, bad_agg)))
+
+        # Boolean and negative per_package values fail
+        for bad_val in (True, -1):
+            bad_pkg = json.loads(json.dumps(self.valid_manifest))
+            bad_pkg["ui_purity_baseline"]["per_package"]["exams"]["custom_view_subclass"] = bad_val
+            self.assertTrue(any("per_package" in e for e in validate_manifest_structure(bad_pkg)))
+            self.assertTrue(any("per_package" in e for e in verify_admin_ui_purity(self.repo_root, bad_pkg)))
+
+        # Missing EVE UI source root fails explicitly
+        shutil.rmtree(os.path.join(self.repo_root, EVE_UI_ROOT_REL))
+        self.assertTrue(verify_admin_ui_purity(self.repo_root, self.valid_manifest))
+
+    def test_per_package_regression_cannot_be_concealed_by_aggregate_ceiling(self):
+        manifest = json.loads(json.dumps(self.valid_manifest))
+        manifest["ui_purity_baseline"]["custom_view_subclass_count"] = 1
+        manifest["ui_purity_baseline"]["per_package"]["exams"]["custom_view_subclass"] = 1
+        manifest["ui_purity_baseline"]["per_package"]["admin"]["custom_view_subclass"] = 0
+
+        # Placement inside budgeted package passes
+        exams_view = self._write_eve_ui_file(
+            "exams",
+            "AllowedCustomView.java",
+            "package org.telegram.ui.eve.exams;\npublic class AllowedCustomView extends View {}\n",
+        )
+        self.assertEqual(verify_admin_ui_purity(self.repo_root, manifest), [])
+
+        # Moving the same custom view to unbudgeted admin package keeps aggregate == 1 but MUST fail per-package
+        os.remove(exams_view)
+        self._write_eve_ui_file(
+            "admin",
+            "MovedCustomView.java",
+            "package org.telegram.ui.eve.admin;\npublic class MovedCustomView extends View {}\n",
+        )
+        errs = verify_admin_ui_purity(self.repo_root, manifest)
+        self.assertTrue(
+            any("admin" in e and "custom_view_subclass" in e for e in errs),
+            f"Expected per-package regression error for admin, got: {errs}",
+        )
+
+    def test_url_literal_does_not_hide_hex_color_or_gradient_violation(self):
+        self._write_eve_ui_file(
+            "exams",
+            "UrlAndDebt.java",
+            "package org.telegram.ui.eve.exams;\n"
+            "public class UrlAndDebt extends BaseFragment {\n"
+            '  String u = "https://example.test"; int c = 0xFF123456;\n'
+            "}\n",
+        )
+        errs = verify_admin_ui_purity(self.repo_root, self.valid_manifest)
+        self.assertTrue(any("hardcoded_hex_color_count" in e for e in errs), f"Got: {errs}")
+
+    def test_narrow_exceptions_android_r_layout_and_superclass_allowlist(self):
+        ok_path = self._write_eve_ui_file(
+            "media",
+            "SpinnerOk.java",
+            "package org.telegram.ui.eve.media;\n"
+            "public class SpinnerOk extends BaseFragment {\n"
+            "  int id = android.R.layout.simple_spinner_dropdown_item;\n"
+            "}\n",
+        )
+        self.assertEqual(verify_admin_ui_purity(self.repo_root, self.valid_manifest), [])
+        os.remove(ok_path)
+
+        self._write_eve_ui_file(
+            "media",
+            "BadLayoutAndBase.java",
+            "package org.telegram.ui.eve.media;\n"
+            "public class BadLayoutAndBase extends CustomBaseActivity {\n"
+            "  int id = R.layout.activity_main;\n"
+            "}\n",
+        )
+        errs = verify_admin_ui_purity(self.repo_root, self.valid_manifest)
+        self.assertTrue(any("Disallowed base class 'CustomBaseActivity'" in e for e in errs))
+        self.assertTrue(any("XML R.layout reference" in e for e in errs))
+
+    def test_block_comment_does_not_hide_custom_view_or_hex_in_measurement_and_enforcement(self):
+        # Block comments separating tokens must NOT join them into classX / return0xFF123456
+        self._write_eve_ui_file(
+            "exams",
+            "CommentBoundary.java",
+            "package org.telegram.ui.eve.exams;\n"
+            "public class/**/X extends View {\n"
+            "  int f() { return/**/0xFF123456; }\n"
+            "  // fake 0xFFAAAAAA\n"
+            "  /* multi\n"
+            "     class Fake extends View {} 0xFFBBBBBB */\n"
+            '  String u = "https://example.test";\n'
+            '  String q = "a\\"/*keep*/";\n'
+            "}\n",
+        )
+        debt, _ = measure_eve_ui_debt(self.repo_root)
+        self.assertEqual(debt["custom_view_subclass_count"], 1, debt)
+        self.assertEqual(debt["hardcoded_hex_color_count"], 1, debt)
+
+        errs = verify_admin_ui_purity(self.repo_root, self.valid_manifest)
+        joined = "\n".join(errs)
+        self.assertIn("custom_view_subclass_count", joined)
+        self.assertIn("hardcoded_hex_color_count", joined)
+
+        # In Java, single-line // without a newline comments out the rest of the line (real count = 0)
+        comment_only = os.path.join(self.repo_root, EVE_UI_ROOT_REL, "exams", "CommentBoundary.java")
+        with open(comment_only, "w", encoding="utf-8") as f:
+            f.write(
+                "package org.telegram.ui.eve.exams;\n"
+                "class//X extends View {}\n"
+                "return//0xFF123456;\n"
+            )
+        debt_line_comment, _ = measure_eve_ui_debt(self.repo_root)
+        self.assertEqual(debt_line_comment["custom_view_subclass_count"], 0, debt_line_comment)
+        self.assertEqual(debt_line_comment["hardcoded_hex_color_count"], 0, debt_line_comment)
+
 
 if __name__ == "__main__":
     unittest.main()

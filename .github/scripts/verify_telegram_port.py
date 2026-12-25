@@ -13,11 +13,24 @@ import re
 import subprocess
 import sys
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from eve_ui_checks import (
+    CUSTOM_VIEW_SUBCLASS_PATTERN,
+    EVE_UI_PACKAGES,
+    EVE_UI_ROOT_REL,
+    PROGRESS_BAR_PATTERN,
+    SHARED_DEBT_PATTERNS,
+    SHARED_UI_BAN_PATTERNS,
+    is_non_negative_int,
+    strip_java_comments as _strip_comments,
+)
+
 PINNED_UPSTREAM_REVISION = "21f7d109da6ab3506c9e9577f98c6a38771ab335"
 VALID_MODES = {"VERBATIM", "CUT", "SHIM", "COMPOSED", "TRANSPLANT", "NEW", "REFERENCE"}
 
-EVE_UI_ROOT_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
-EVE_UI_PACKAGES = ("admin", "auth", "exams", "media", "notifications", "polls", "premium", "rooms", "storage")
 TELEGRAM_SOURCE_ROOTS = (
     "android/TMessagesProj/src/main/java/org/telegram",
     "android/TMessagesProj_App/src/main/java/org/telegram",
@@ -49,22 +62,17 @@ ALLOWED_ADMIN_SUPERCLASSES = {
 }
 ALLOWED_EVE_SUPERCLASSES = ALLOWED_ADMIN_SUPERCLASSES
 
-FORBIDDEN_ADMIN_UI_PATTERNS = [
-    (r"\bsetContentView\s*\(", "XML setContentView"),
-    (r"(?<!android\.)\bR\.layout\.", "XML R.layout reference"),
-    (r"\bLayoutInflater\b", "XML LayoutInflater"),
-    (r"\bDataBindingUtil\b|\bViewBinding\b", "XML DataBinding/ViewBinding"),
-    (r"@Composable\b|\bComposeView\b|androidx\.compose\.", "Jetpack Compose"),
-    (r"com\.google\.android\.material\.", "Material Components"),
-    (r"android\.widget\.CheckBox\b", "android.widget.CheckBox"),
-    (r"androidx\.appcompat\.|androidx\.constraintlayout\.", "AppCompat/ConstraintLayout"),
-]
-PROGRESS_BAR_PATTERN = (r"android\.widget\.ProgressBar\b", "android.widget.ProgressBar")
+FORBIDDEN_ADMIN_UI_PATTERNS = list(SHARED_UI_BAN_PATTERNS.values())
 
 DEBT_RATCHET_METRICS = (
-    ("gradient_drawable_count", r"\bGradientDrawable\b"),
-    ("hardcoded_hex_color_count", r"\b0x[Ff][Ff][0-9A-Fa-f]{6}\b"),
-    ("custom_view_subclass_count", r"\bclass\s+\w+(?:<[^>]+>)?\s+extends\s+(?:View|LinearLayout|FrameLayout|SizeNotifierFrameLayout)\b"),
+    (SHARED_DEBT_PATTERNS["gradient_drawable"][1], SHARED_DEBT_PATTERNS["gradient_drawable"][0]),
+    (SHARED_DEBT_PATTERNS["hardcoded_hex_color"][1], SHARED_DEBT_PATTERNS["hardcoded_hex_color"][0]),
+    ("custom_view_subclass_count", CUSTOM_VIEW_SUBCLASS_PATTERN),
+)
+PER_PACKAGE_METRIC_KEYS = (
+    ("gradient_drawable", "gradient_drawable_count"),
+    ("hardcoded_hex_color", "hardcoded_hex_color_count"),
+    ("custom_view_subclass", "custom_view_subclass_count"),
 )
 
 
@@ -238,25 +246,34 @@ def validate_manifest_structure(manifest):
                 )
 
     baseline = manifest.get("ui_purity_baseline")
-    if baseline is not None:
-        if not isinstance(baseline, dict):
-            errors.append("'ui_purity_baseline' field must be an object")
-        else:
-            for metric, _ in DEBT_RATCHET_METRICS:
-                val = baseline.get(metric)
-                if not isinstance(val, int) or isinstance(val, bool) or val < 0:
-                    errors.append(f"ui_purity_baseline.{metric} must be a non-negative integer")
-            pb_files = baseline.get("legacy_progress_bar_files", [])
-            if not isinstance(pb_files, list) or any(not isinstance(p, str) or not p for p in pb_files):
-                errors.append("ui_purity_baseline.legacy_progress_bar_files must be a list of file paths")
-            per_package = baseline.get("per_package")
-            if per_package is not None:
-                if not isinstance(per_package, dict):
-                    errors.append("ui_purity_baseline.per_package must be an object")
-                else:
-                    for pkg in EVE_UI_PACKAGES:
-                        if pkg not in per_package:
-                            errors.append(f"ui_purity_baseline.per_package missing package '{pkg}'")
+    if baseline is None or not isinstance(baseline, dict):
+        errors.append("Missing or invalid 'ui_purity_baseline' object")
+    else:
+        for metric, _ in DEBT_RATCHET_METRICS:
+            val = baseline.get(metric)
+            if not is_non_negative_int(val):
+                errors.append(f"ui_purity_baseline.{metric} must be a non-negative integer")
+        pb_files = baseline.get("legacy_progress_bar_files", [])
+        if not isinstance(pb_files, list) or any(not isinstance(p, str) or not p for p in pb_files):
+            errors.append("ui_purity_baseline.legacy_progress_bar_files must be a list of file paths")
+        per_package = baseline.get("per_package")
+        if per_package is not None:
+            if not isinstance(per_package, dict):
+                errors.append("ui_purity_baseline.per_package must be an object")
+            else:
+                for pkg in EVE_UI_PACKAGES:
+                    if pkg not in per_package:
+                        errors.append(f"ui_purity_baseline.per_package missing package '{pkg}'")
+                        continue
+                    pkg_limits = per_package[pkg]
+                    if not isinstance(pkg_limits, dict):
+                        errors.append(f"ui_purity_baseline.per_package.{pkg} must be an object")
+                        continue
+                    for short_key, _ in PER_PACKAGE_METRIC_KEYS:
+                        if short_key not in pkg_limits or not is_non_negative_int(pkg_limits[short_key]):
+                            errors.append(
+                                f"ui_purity_baseline.per_package.{pkg}.{short_key} must be a non-negative integer"
+                            )
 
     return errors
 
@@ -613,11 +630,6 @@ def verify_repo_coverage(repo_root, manifest):
     return errors
 
 
-def _strip_comments(raw):
-    stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    return re.sub(r"//.*", "", stripped)
-
-
 def measure_eve_ui_debt(repo_root):
     totals = {metric: 0 for metric, _ in DEBT_RATCHET_METRICS}
     progress_bar_files = []
@@ -648,32 +660,76 @@ def measure_eve_ui_debt(repo_root):
 
 def _load_ui_baseline(repo_root, manifest):
     if isinstance(manifest, dict):
-        return manifest.get("ui_purity_baseline")
+        baseline = manifest.get("ui_purity_baseline")
+        if not isinstance(baseline, dict):
+            return None, "Missing or invalid 'ui_purity_baseline' object in manifest"
+        return baseline, None
     manifest_path = os.path.join(repo_root, "PORT_MANIFEST.json")
-    if os.path.isfile(manifest_path):
-        try:
-            with open(manifest_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                return loaded.get("ui_purity_baseline")
-        except Exception:
-            return None
-    return None
+    if not os.path.isfile(manifest_path):
+        return None, f"Missing PORT_MANIFEST.json at '{manifest_path}'"
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+    except Exception as exc:
+        return None, f"Failed to parse PORT_MANIFEST.json: {exc}"
+    if not isinstance(loaded, dict):
+        return None, "PORT_MANIFEST.json root must be a JSON object"
+    baseline = loaded.get("ui_purity_baseline")
+    if not isinstance(baseline, dict):
+        return None, "Missing or invalid 'ui_purity_baseline' object in PORT_MANIFEST.json"
+    return baseline, None
 
 
 def verify_admin_ui_purity(repo_root, manifest=None):
     errors = []
     eve_root = os.path.join(repo_root, EVE_UI_ROOT_REL)
     if not os.path.isdir(eve_root):
+        return [f"Missing required EVE UI source directory: '{EVE_UI_ROOT_REL}'"]
+
+    baseline, base_err = _load_ui_baseline(repo_root, manifest)
+    if base_err:
+        return [base_err]
+
+    for metric, _ in DEBT_RATCHET_METRICS:
+        if metric not in baseline or not is_non_negative_int(baseline[metric]):
+            errors.append(
+                f"Missing or invalid ui_purity_baseline.{metric} (must be a non-negative integer)"
+            )
+    pb_raw = baseline.get("legacy_progress_bar_files", [])
+    if not isinstance(pb_raw, list) or any(not isinstance(p, str) or not p for p in pb_raw):
+        errors.append("ui_purity_baseline.legacy_progress_bar_files must be a list of file paths")
+        allowed_pb_files = set()
+    else:
+        allowed_pb_files = {p.replace("\\", "/") for p in pb_raw}
+
+    per_package = baseline.get("per_package")
+    if per_package is not None:
+        if not isinstance(per_package, dict):
+            errors.append("ui_purity_baseline.per_package must be an object")
+        else:
+            for pkg in EVE_UI_PACKAGES:
+                if pkg not in per_package:
+                    errors.append(f"ui_purity_baseline.per_package missing package '{pkg}'")
+                    continue
+                pkg_limits = per_package[pkg]
+                if not isinstance(pkg_limits, dict):
+                    errors.append(f"ui_purity_baseline.per_package.{pkg} must be an object")
+                    continue
+                for short_key, _ in PER_PACKAGE_METRIC_KEYS:
+                    if short_key not in pkg_limits or not is_non_negative_int(pkg_limits[short_key]):
+                        errors.append(
+                            f"ui_purity_baseline.per_package.{pkg}.{short_key} must be a non-negative integer"
+                        )
+    if errors:
         return errors
 
-    baseline = _load_ui_baseline(repo_root, manifest)
-    allowed_pb_files = set()
-    if isinstance(baseline, dict) and isinstance(baseline.get("legacy_progress_bar_files"), list):
-        allowed_pb_files = {p.replace("\\", "/") for p in baseline.get("legacy_progress_bar_files", [])}
-
     actual_debt = {metric: 0 for metric, _ in DEBT_RATCHET_METRICS}
+    actual_per_package = {
+        pkg: {short_key: 0 for short_key, _ in PER_PACKAGE_METRIC_KEYS}
+        for pkg in EVE_UI_PACKAGES
+    }
     actual_pb_files = []
+    agg_to_short = {agg: short for short, agg in PER_PACKAGE_METRIC_KEYS}
 
     for pkg in EVE_UI_PACKAGES:
         pkg_dir = os.path.join(eve_root, pkg)
@@ -721,21 +777,32 @@ def verify_admin_ui_purity(repo_root, manifest=None):
                         )
 
                 for metric, pat in DEBT_RATCHET_METRICS:
-                    actual_debt[metric] += len(re.findall(pat, stripped))
+                    hit_count = len(re.findall(pat, stripped))
+                    actual_debt[metric] += hit_count
+                    actual_per_package[pkg][agg_to_short[metric]] += hit_count
 
-    if isinstance(baseline, dict):
-        for metric, _ in DEBT_RATCHET_METRICS:
-            if metric in baseline and isinstance(baseline[metric], int):
-                limit = baseline[metric]
-                if actual_debt[metric] > limit:
-                    errors.append(
-                        f"UI debt regression for '{metric}': actual={actual_debt[metric]} > baseline={limit} "
-                        f"(use Telegram components / Theme.key_* instead)"
-                    )
-        if "legacy_progress_bar_files" in baseline and len(actual_pb_files) > len(allowed_pb_files):
+    for metric, _ in DEBT_RATCHET_METRICS:
+        limit = baseline[metric]
+        if actual_debt[metric] > limit:
             errors.append(
-                f"UI debt regression for 'legacy_progress_bar_files': actual={len(actual_pb_files)} > baseline={len(allowed_pb_files)}"
+                f"UI debt regression for '{metric}': actual={actual_debt[metric]} > baseline={limit} "
+                f"(use Telegram components / Theme.key_* instead)"
             )
+    if isinstance(per_package, dict):
+        for pkg in EVE_UI_PACKAGES:
+            pkg_limits = per_package[pkg]
+            for short_key, _ in PER_PACKAGE_METRIC_KEYS:
+                actual_val = actual_per_package[pkg][short_key]
+                limit_val = pkg_limits[short_key]
+                if actual_val > limit_val:
+                    errors.append(
+                        f"Per-package UI debt regression in '{pkg}' for '{short_key}': "
+                        f"actual={actual_val} > baseline={limit_val}"
+                    )
+    if "legacy_progress_bar_files" in baseline and len(actual_pb_files) > len(allowed_pb_files):
+        errors.append(
+            f"UI debt regression for 'legacy_progress_bar_files': actual={len(actual_pb_files)} > baseline={len(allowed_pb_files)}"
+        )
 
     return errors
 

@@ -175,6 +175,169 @@ class VerifyRulesTest(unittest.TestCase):
         errs = vr.check_telegram_ui_parity(self.tmp)
         self.assertTrue(any("setClipChildren(true) ratchet exceeded" in e and "EveInAppPdfViewerFragment.java" in e for e in errs))
 
+    def test_missing_or_malformed_baseline_and_source_root_fail_safely(self):
+        # Missing baseline file
+        os.remove(os.path.join(self.tmp, vr.BASELINE_REL))
+        self.assertEqual(vr.run_verification(self.tmp), 1)
+
+        # Malformed JSON baseline
+        with open(os.path.join(self.tmp, vr.BASELINE_REL), "w", encoding="utf-8") as f:
+            f.write("{invalid json")
+        self.assertEqual(vr.run_verification(self.tmp), 1)
+
+        # Boolean, negative, and missing required metric in ui_bans
+        bad_bool = json.loads(json.dumps(self.baseline))
+        bad_bool["ui_bans"]["hardcoded_hex_color"] = True
+        self.assertTrue(vr.check_ui_bans(self.tmp, bad_bool))
+
+        bad_neg = json.loads(json.dumps(self.baseline))
+        bad_neg["ui_bans"]["gradient_drawable"] = -1
+        self.assertTrue(vr.check_ui_bans(self.tmp, bad_neg))
+
+        missing_key = json.loads(json.dumps(self.baseline))
+        del missing_key["ui_bans"]["hardcoded_hex_color"]
+        self.assertTrue(vr.check_ui_bans(self.tmp, missing_key))
+
+        # Boolean / negative secret allowlist count
+        bad_sec_bool = json.loads(json.dumps(self.baseline))
+        bad_sec_bool["secrets"]["allowlisted_counts"] = {"a.txt": {"google_api_key": True}}
+        self.assertTrue(vr.check_secrets(self.tmp, bad_sec_bool))
+
+        bad_sec_neg = json.loads(json.dumps(self.baseline))
+        bad_sec_neg["secrets"]["allowlisted_counts"] = {"a.txt": {"google_api_key": -2}}
+        self.assertTrue(vr.check_secrets(self.tmp, bad_sec_neg))
+
+        # Missing EVE UI source root fails explicitly
+        shutil.rmtree(os.path.join(self.tmp, vr.EVE_UI_REL))
+        self.assertTrue(vr.check_ui_bans(self.tmp, self.baseline))
+
+    def test_zero_ceiling_enforcement_and_buildsrc_kotlin_allowed(self):
+        buildsrc_kt = os.path.join(self.tmp, "android", "buildSrc", "src", "main", "kotlin", "Helper.kt")
+        os.makedirs(os.path.dirname(buildsrc_kt), exist_ok=True)
+        with open(buildsrc_kt, "w", encoding="utf-8") as f:
+            f.write("object Helper\n")
+        clean_java = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "CleanFragment.java")
+        with open(clean_java, "w", encoding="utf-8") as f:
+            f.write("class CleanFragment { int c = Theme.getColor(Theme.key_windowBackgroundWhite); }\n")
+        self.assertEqual(vr.check_ui_bans(self.tmp, self.baseline), [])
+
+        with open(clean_java, "w", encoding="utf-8") as f:
+            f.write("class CleanFragment { int c = 0xFF123456; Object d = new GradientDrawable(); }\n")
+        errs = vr.check_ui_bans(self.tmp, self.baseline)
+        self.assertTrue(any("hardcoded_hex_color" in e for e in errs))
+        self.assertTrue(any("gradient_drawable" in e for e in errs))
+
+    def test_shared_ui_checks_match_between_verifiers(self):
+        import verify_telegram_port as vtp
+
+        manifest = {
+            "ui_purity_baseline": {
+                "gradient_drawable_count": 0,
+                "hardcoded_hex_color_count": 0,
+                "custom_view_subclass_count": 0,
+                "legacy_progress_bar_files": [],
+                "per_package": {
+                    pkg: {
+                        "gradient_drawable": 0,
+                        "hardcoded_hex_color": 0,
+                        "custom_view_subclass": 0,
+                    }
+                    for pkg in vtp.EVE_UI_PACKAGES
+                },
+            }
+        }
+        for pkg in vtp.EVE_UI_PACKAGES:
+            os.makedirs(os.path.join(self.tmp, vr.EVE_UI_REL, pkg), exist_ok=True)
+
+        sample = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "Sample.java")
+        snippets = [
+            ('void x() { setContentView(1); }', True),
+            ('int x = R.layout.main;', True),
+            ('LayoutInflater l = null;', True),
+            ('ViewBinding b = null;', True),
+            ('@Composable void x() {}', True),
+            ('com.google.android.material.button.MaterialButton b;', True),
+            ('android.widget.CheckBox cb;', True),
+            ('androidx.constraintlayout.widget.ConstraintLayout cl;', True),
+            ('android.widget.ProgressBar pb;', True),
+            ('String u = "https://x.test"; Object g = new GradientDrawable();', True),
+            ('String u = "https://x.test"; int c = 0xFF123456;', True),
+            ('int id = android.R.layout.simple_spinner_dropdown_item;', False),
+            ('String u = "https://x.test"; // GradientDrawable 0xFF123456', False),
+        ]
+        for body, should_fail in snippets:
+            with open(sample, "w", encoding="utf-8") as f:
+                f.write(f"class Sample extends BaseFragment {{ {body} }}\n")
+            vr_errs = vr.check_ui_bans(self.tmp, self.baseline)
+            vtp_errs = vtp.verify_admin_ui_purity(self.tmp, manifest)
+            self.assertEqual(bool(vr_errs), should_fail, f"verify_rules mismatch for: {body} -> {vr_errs}")
+            self.assertEqual(bool(vtp_errs), should_fail, f"verify_telegram_port mismatch for: {body} -> {vtp_errs}")
+
+    def test_real_repo_thresholds_reconciled_between_rules_and_manifest(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        with open(os.path.join(repo_root, vr.BASELINE_REL), "r", encoding="utf-8") as f:
+            rules_baseline = json.load(f)
+        with open(os.path.join(repo_root, "PORT_MANIFEST.json"), "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+
+        ui_bans = rules_baseline["ui_bans"]
+        purity = manifest["ui_purity_baseline"]
+        self.assertEqual(ui_bans["hardcoded_hex_color"], 0)
+        self.assertEqual(purity["hardcoded_hex_color_count"], 0)
+        self.assertEqual(ui_bans["gradient_drawable"], 0)
+        self.assertEqual(purity["gradient_drawable_count"], 0)
+        for pkg, limits in purity["per_package"].items():
+            self.assertEqual(limits["hardcoded_hex_color"], 0, f"{pkg} hardcoded_hex_color")
+            self.assertEqual(limits["gradient_drawable"], 0, f"{pkg} gradient_drawable")
+
+    def test_comment_replacement_preserves_tokens_positions_and_urls(self):
+        # Block comments between tokens must become spaces (not join tokens), while preserving CR/LF offsets
+        raw = (
+            "class/**/X extends View {}\n"
+            "int f() { return/*c*/0xFF123456; }\n"
+            'String u = "https://example.test"; int g = 0xFF654321;\n'
+            'String q = "a\\"/*keep*/"; /* multi\nline */ int z = 0;\n'
+            "// fake 0xFFAAAAAA GradientDrawable\n"
+            "class//X extends View {}\n"
+            "return//0xFF123456;\n"
+        )
+        stripped = vr._strip_comments(raw)
+        self.assertEqual(len(stripped), len(raw))
+        self.assertEqual(stripped.splitlines(), [
+            "class    X extends View {}",
+            "int f() { return     0xFF123456; }",
+            'String u = "https://example.test"; int g = 0xFF654321;',
+            'String q = "a\\"/*keep*/";         ',
+            "        int z = 0;",
+            "                                   ",
+            "class                   ",
+            "return             ",
+        ])
+        # Verify exact enforcement path catches return/*c*/0xFF123456; AND URL-followed hex color
+        java_file = os.path.join(self.tmp, vr.EVE_UI_REL, "exams", "TokenBoundary.java")
+        with open(java_file, "w", encoding="utf-8") as f:
+            f.write("class TokenBoundary { int f() { return/**/0xFF123456; } }\n")
+        errs = vr.check_ui_bans(self.tmp, self.baseline)
+        self.assertTrue(any("hardcoded_hex_color" in e for e in errs), errs)
+
+        # Escaped quote with fake comment-like marker inside string preserved; multiline & line fakes ignored
+        with open(java_file, "w", encoding="utf-8") as f:
+            f.write(
+                'class TokenBoundary {\n'
+                '  String q = "a\\"/*keep*/"; /* multi\n'
+                '  0xFFBBBBBB GradientDrawable */\n'
+                '  // 0xFFCCCCCC GradientDrawable\n'
+                '  String u = "https://example.test";\n'
+                '}\n'
+            )
+        self.assertEqual(vr.check_ui_bans(self.tmp, self.baseline), [])
+
+        # Confirm exact line breaks & char length preserved
+        sample_crlf = "a/*x\r\ny*/b//z\r\nc"
+        out_crlf = vr._strip_comments(sample_crlf)
+        self.assertEqual(out_crlf, "a   \r\n   b   \r\nc")
+        self.assertEqual(len(out_crlf), len(sample_crlf))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,6 +1,6 @@
 # Eve Android (`android/`)
 
-Eve Android client (`com.eve.app`), built on `android/TMessagesProj` and `android/TMessagesProj_App` using pinned DrKLO/Telegram UI components (`21f7d109da6ab3506c9e9577f98c6a38771ab335`), Java 8 only (no `.kt` app sources), and Firebase Auth/FCM.
+Eve Android client (`com.eve.app`), built on `android/TMessagesProj` and `android/TMessagesProj_App` using pinned DrKLO/Telegram UI components (`21f7d109da6ab3506c9e9577f98c6a38771ab335`), Java 8 application sources (no `.kt` app sources; existing `buildSrc` Kotlin is build infrastructure), and Firebase Auth/FCM.
 
 ## Toolchain Pins
 - AGP `8.13.2`, Gradle `8.13`
@@ -22,5 +22,5 @@ Run from `android/`:
   - Requires `EVE_TELEGRAM_APP_ID` and `EVE_TELEGRAM_APP_HASH` (env vars, Gradle properties, or `android/local.properties`), plus `TMessagesProj/google-services.json` and `TMessagesProj_App/google-services.json`.
 
 ## Rules & Attribution
-- Read [`../AGENTS.md`](../AGENTS.md) and [`../BUILD_FAILURE_RULES.md`](../BUILD_FAILURE_RULES.md) first.
+- Read [`../AGENTS.md`](../AGENTS.md) — the canonical engineering rulebook for EVE.
 - Preserve upstream GPLv2/copyright headers on Telegram files; never include Telegram names, logos, or branding in Eve app UI.

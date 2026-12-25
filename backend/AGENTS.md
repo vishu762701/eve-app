@@ -1,1 +1,1 @@
-Read [../AGENTS.md](../AGENTS.md) — the only rulebook for Eve.
+Read [../AGENTS.md](../AGENTS.md) — the canonical engineering rulebook for EVE.

@@ -13,31 +13,44 @@ import sys
 
 SKIP_WALK_DIRS = {".git", "node_modules", ".gradle", "build", ".cxx", "__pycache__"}
 
-EVE_UI_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from eve_ui_checks import (
+    EVE_UI_ROOT_REL,
+    PROGRESS_BAR_PATTERN,
+    SHARED_DEBT_PATTERNS,
+    SHARED_UI_BAN_PATTERNS,
+    is_non_negative_int,
+    strip_java_comments as _strip_comments,
+)
+
+EVE_UI_REL = EVE_UI_ROOT_REL
 CHROME_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminUiChrome.java"
 BASELINE_REL = ".github/rules_baseline.json"
 
 UI_BAN_PATTERNS = {
-    "xml_setContentView": r"\bsetContentView\s*\(",
-    "xml_r_layout": r"(?<!android\.)\bR\.layout\.",
-    "xml_layout_inflater": r"\bLayoutInflater\b",
-    "xml_binding": r"\bDataBindingUtil\b|\bViewBinding\b",
-    "compose": r"@Composable\b|\bComposeView\b|androidx\.compose\.",
-    "material": r"com\.google\.android\.material\.",
-    "appcompat_constraint": r"androidx\.appcompat\.|androidx\.constraintlayout\.",
-    "widget_checkbox": r"\bandroid\.widget\.CheckBox\b",
+    "xml_setContentView": SHARED_UI_BAN_PATTERNS["xml_setContentView"][0],
+    "xml_r_layout": SHARED_UI_BAN_PATTERNS["xml_r_layout"][0],
+    "xml_layout_inflater": SHARED_UI_BAN_PATTERNS["xml_layout_inflater"][0],
+    "xml_binding": SHARED_UI_BAN_PATTERNS["xml_binding"][0],
+    "compose": SHARED_UI_BAN_PATTERNS["compose"][0],
+    "material": SHARED_UI_BAN_PATTERNS["material"][0],
+    "appcompat_constraint": SHARED_UI_BAN_PATTERNS["appcompat_constraint"][0],
+    "widget_checkbox": SHARED_UI_BAN_PATTERNS["widget_checkbox"][0],
     "widget_switch": r"\bandroid\.widget\.Switch\b",
     "widget_radiobutton": r"\bandroid\.widget\.RadioButton\b",
     "widget_button": r"\bandroid\.widget\.Button\b",
     "widget_spinner": r"\bandroid\.widget\.Spinner\b",
     "widget_seekbar": r"\bandroid\.widget\.SeekBar\b",
-    "widget_progressbar": r"\bandroid\.widget\.ProgressBar\b",
+    "widget_progressbar": PROGRESS_BAR_PATTERN[0],
     "widget_listview": r"\bandroid\.widget\.ListView\b",
     "widget_toast": r"\bandroid\.widget\.Toast\b|\bToast\.makeText\b",
     "menu_refresh": r"\bMENU_REFRESH\b",
     "color_parse_color": r"\bColor\.parseColor\s*\(",
-    "hardcoded_hex_color": r"\b0x[Ff][Ff][0-9A-Fa-f]{6}\b",
-    "gradient_drawable": r"\bGradientDrawable\b",
+    "hardcoded_hex_color": SHARED_DEBT_PATTERNS["hardcoded_hex_color"][0],
+    "gradient_drawable": SHARED_DEBT_PATTERNS["gradient_drawable"][0],
 }
 
 SECRET_PATTERNS = {
@@ -64,16 +77,6 @@ CLIP_CHILDREN_TRUE_ALLOWLIST = {
 }
 _RAW_VIEW_PAGER_RE = re.compile(r"\b(?:new|extends)\s+ViewPagerFixed\b(?!\.)")
 _CLIP_CHILDREN_TRUE_RE = re.compile(r"\bsetClipChildren\s*\(\s*true\s*\)")
-_JAVA_TOKEN_RE = re.compile(
-    r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/)'
-)
-
-
-def _strip_comments(raw):
-    return _JAVA_TOKEN_RE.sub(
-        lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0),
-        raw,
-    )
 
 
 def _load_baseline(repo_root):
@@ -120,16 +123,32 @@ def check_ui_bans(repo_root, baseline=None, **_kwargs):
         baseline, base_errs = _load_baseline(repo_root)
         if base_errs:
             return base_errs
+    if not isinstance(baseline, dict):
+        return [f"Baseline '{BASELINE_REL}' must be a JSON object"]
+
+    limits = baseline.get("ui_bans")
+    if not isinstance(limits, dict):
+        return [f"Missing or invalid 'ui_bans' object in '{BASELINE_REL}'"]
+
+    required_metrics = ("kotlin_files",) + tuple(UI_BAN_PATTERNS.keys())
+    invalid_limit = False
+    for metric in required_metrics:
+        if metric not in limits:
+            errors.append(f"Missing required baseline metric 'ui_bans.{metric}'")
+            invalid_limit = True
+        elif not is_non_negative_int(limits[metric]):
+            errors.append(
+                f"Invalid baseline ui_bans.{metric} value (must be a non-negative integer)"
+            )
+            invalid_limit = True
+    if invalid_limit:
+        return errors
 
     eve_dir = os.path.join(repo_root, EVE_UI_REL)
     if not os.path.isdir(eve_dir):
-        return []
+        return [f"Missing required EVE UI source directory: '{EVE_UI_REL}'"]
 
-    limits = baseline.get("ui_bans", {}) if isinstance(baseline, dict) else {}
-    counts = {"kotlin_files": 0}
-    for key in UI_BAN_PATTERNS:
-        counts[key] = 0
-
+    counts = {metric: 0 for metric in required_metrics}
     for root, _, files in os.walk(eve_dir):
         for fn in sorted(files):
             full = os.path.join(root, fn)
@@ -144,10 +163,7 @@ def check_ui_bans(repo_root, baseline=None, **_kwargs):
                 counts[key] += len(re.findall(pat, stripped))
 
     for metric, actual in sorted(counts.items()):
-        limit = limits.get(metric, 0)
-        if not isinstance(limit, int) or isinstance(limit, bool):
-            errors.append(f"Invalid baseline ui_bans.{metric} value")
-            continue
+        limit = limits[metric]
         if actual > limit:
             errors.append(
                 f"UI ban regression for '{metric}': actual={actual} > baseline={limit}"
@@ -161,12 +177,29 @@ def check_secrets(repo_root, baseline=None, **_kwargs):
         baseline, base_errs = _load_baseline(repo_root)
         if base_errs:
             return base_errs
+    if not isinstance(baseline, dict):
+        return [f"Baseline '{BASELINE_REL}' must be a JSON object"]
 
-    allowlisted = {}
-    if isinstance(baseline, dict):
-        sec = baseline.get("secrets", {})
-        if isinstance(sec, dict) and isinstance(sec.get("allowlisted_counts"), dict):
-            allowlisted = sec["allowlisted_counts"]
+    sec = baseline.get("secrets")
+    if not isinstance(sec, dict):
+        return [f"Missing or invalid 'secrets' object in '{BASELINE_REL}'"]
+    allowlisted = sec.get("allowlisted_counts")
+    if not isinstance(allowlisted, dict):
+        return [f"Missing or invalid 'secrets.allowlisted_counts' object in '{BASELINE_REL}'"]
+
+    for rel_key, file_limits in allowlisted.items():
+        if not isinstance(file_limits, dict):
+            errors.append(
+                f"Invalid secret allowlist entry for '{rel_key}': must be an object"
+            )
+            continue
+        for pat_name, lim in file_limits.items():
+            if not is_non_negative_int(lim):
+                errors.append(
+                    f"Invalid secret allowlist count for '{rel_key}.{pat_name}': must be a non-negative integer"
+                )
+    if errors:
+        return errors
 
     for rel in _iter_repo_files(repo_root):
         full = os.path.join(repo_root, rel)
@@ -178,10 +211,10 @@ def check_secrets(repo_root, baseline=None, **_kwargs):
         if b"\x00" in raw[:4096]:
             continue
         text = raw.decode("utf-8", errors="ignore")
-        file_limits = allowlisted.get(rel, {}) if isinstance(allowlisted, dict) else {}
+        file_limits = allowlisted.get(rel, {})
         for name, pat in SECRET_PATTERNS.items():
             actual = len(pat.findall(text))
-            limit = file_limits.get(name, 0) if isinstance(file_limits, dict) else 0
+            limit = file_limits.get(name, 0)
             if actual > limit:
                 errors.append(
                     f"Secret pattern '{name}' in '{rel}': actual={actual} > allowlisted={limit}"
