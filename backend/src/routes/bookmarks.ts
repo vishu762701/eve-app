@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { Hono } from "hono";
+import { loadExplanationEntitlementChecker } from "../services/attemptAuthorization";
 import { AuthUser, Env } from "../types";
 import { getReadDb } from "../util/d1Session";
 
@@ -10,6 +11,7 @@ export const bookmarkRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthU
 
 // GET /api/bookmarks/ids - Get all bookmarked question IDs
 bookmarkRoutes.get("/ids", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = c.env.DB;
 
@@ -22,61 +24,108 @@ bookmarkRoutes.get("/ids", async (c) => {
   return c.json({ success: true, data: list });
 });
 
-export async function fetchBookmarksPayload(db: D1Database, userId: string) {
+export async function fetchBookmarksPayload(
+  db: D1Database,
+  userId: string,
+  options?: { isAdmin?: boolean }
+) {
   const { results } = await db
     .prepare(
-      `SELECT b.*,
-              aa.correct as submitted_correct,
-              aa.explanation as submitted_explanation,
-              aa.explanation_hi as submitted_explanation_hi
-       FROM bookmarks b
-       LEFT JOIN (
-         SELECT aa.question_id, aa.correct, aa.explanation, aa.explanation_hi
+      `WITH ranked_submitted AS (
+         SELECT
+           aa.question_id,
+           a.exam_id,
+           aa.correct,
+           aa.explanation,
+           aa.explanation_hi,
+           ROW_NUMBER() OVER (
+             PARTITION BY aa.question_id, a.exam_id
+             ORDER BY a.timestamp DESC, aa.id DESC
+           ) AS rn
          FROM attempt_answers aa
          JOIN attempts a ON aa.attempt_id = a.id
          WHERE a.user_id = ?
-         GROUP BY aa.question_id
-       ) aa ON aa.question_id = b.question_id
+       )
+       SELECT b.*,
+              rs.correct AS submitted_correct,
+              rs.explanation AS submitted_explanation,
+              rs.explanation_hi AS submitted_explanation_hi
+       FROM bookmarks b
+       LEFT JOIN ranked_submitted rs
+         ON rs.rn = 1
+        AND rs.question_id = b.question_id
+        AND (
+          b.exam_id = ''
+          OR rs.exam_id = b.exam_id
+          OR substr(rs.exam_id, 1, length(b.exam_id) + 2) = b.exam_id || '__'
+        )
        WHERE b.user_id = ?
        ORDER BY b.bookmarked_at DESC`
     )
     .bind(userId, userId)
     .all<any>();
 
-  return (results || []).map((r) => ({
-    questionId: r.question_id || r.id,
-    examId: r.exam_id,
-    examName: r.exam_name,
-    questionNumber: r.question_number,
-    questionText: r.question_text,
-    questionTextHi: r.question_text_hi || "",
-    optionA: r.option_a,
-    optionB: r.option_b,
-    optionC: r.option_c,
-    optionD: r.option_d,
-    optionAHi: r.option_a_hi || "",
-    optionBHi: r.option_b_hi || "",
-    optionCHi: r.option_c_hi || "",
-    optionDHi: r.option_d_hi || "",
-    correctAnswer: r.submitted_correct || "",
-    explanation: r.submitted_explanation || "",
-    explanationHi: r.submitted_explanation_hi || "",
-    topic: r.topic || "",
-    isPyq: Boolean(r.is_pyq),
-    pyqYear: r.pyq_year || 0,
-    pyqPaper: r.pyq_paper || "",
-    bookmarkedAt: r.bookmarked_at,
-    personalNote: String(r.personal_note || ""),
-    noteUpdatedAt: Number(r.note_updated_at || 0),
-  }));
+  const rows = results || [];
+  const dedupedRows: any[] = [];
+  const seenBookmarkIds = new Set<string>();
+  for (const r of rows) {
+    const key = String(r.id || r.question_id || "");
+    if (key && seenBookmarkIds.has(key)) continue;
+    if (key) seenBookmarkIds.add(key);
+    dedupedRows.push(r);
+  }
+
+  const examIds = Array.from(
+    new Set(dedupedRows.map((r) => String(r.exam_id || "").trim()).filter(Boolean))
+  );
+  const entChecker = await loadExplanationEntitlementChecker(db, userId, {
+    isAdmin: options?.isAdmin,
+    examIds,
+  });
+
+  return dedupedRows.map((r) => {
+    const hasSubmitted = Boolean(r.submitted_correct);
+    const examId = String(r.exam_id || "").trim();
+    const explanationsLocked =
+      hasSubmitted && entChecker.lockEnabled && entChecker.isLockedForExam(examId);
+    return {
+      questionId: r.question_id || r.id,
+      examId: r.exam_id,
+      examName: r.exam_name,
+      questionNumber: r.question_number,
+      questionText: r.question_text,
+      questionTextHi: r.question_text_hi || "",
+      optionA: r.option_a,
+      optionB: r.option_b,
+      optionC: r.option_c,
+      optionD: r.option_d,
+      optionAHi: r.option_a_hi || "",
+      optionBHi: r.option_b_hi || "",
+      optionCHi: r.option_c_hi || "",
+      optionDHi: r.option_d_hi || "",
+      correctAnswer: hasSubmitted ? String(r.submitted_correct || "") : "",
+      explanation: !hasSubmitted || explanationsLocked ? "" : String(r.submitted_explanation || ""),
+      explanationHi: !hasSubmitted || explanationsLocked ? "" : String(r.submitted_explanation_hi || ""),
+      ...(explanationsLocked ? { explanationsLocked: true } : {}),
+      topic: r.topic || "",
+      isPyq: Boolean(r.is_pyq),
+      pyqYear: r.pyq_year || 0,
+      pyqPaper: r.pyq_paper || "",
+      bookmarkedAt: r.bookmarked_at,
+      personalNote: String(r.personal_note || ""),
+      noteUpdatedAt: Number(r.note_updated_at || 0),
+    };
+  });
 }
 
 // GET /api/bookmarks - Get full bookmarked question details
-// Only return correct answers and explanations for questions the user has already submitted
+// Only return correct answers for questions the user has already submitted under the same exam,
+// and strictly enforce premium explanation gating.
 bookmarkRoutes.get("/", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
-  const list = await fetchBookmarksPayload(db, user.uid);
+  const list = await fetchBookmarksPayload(db, user.uid, { isAdmin: user.isAdmin });
   return c.json({ success: true, data: list });
 });
 

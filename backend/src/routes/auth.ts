@@ -4,6 +4,7 @@
 
 import { Hono } from "hono";
 import { hasStudentJwtSecret, isOwnerEmail, signStudentSessionToken } from "../auth";
+import { verifyAndConsumeTelegramStudentProof } from "../services/telegramStudentProof";
 import { AssetStorage } from "../storage";
 import { AuthUser, Env, UserRow } from "../types";
 import {
@@ -127,15 +128,15 @@ function parseOptionalTelegramUserId(
   if (typeof raw !== "string" && typeof raw !== "number") {
     return { provided: true, valid: false, value: "", error: "telegramUserId must be a string or number" };
   }
-  if (typeof raw === "number" && (!Number.isFinite(raw) || raw < 0)) {
-    return { provided: true, valid: false, value: "", error: "telegramUserId must be a valid non-negative ID" };
+  if (typeof raw === "number" && (!Number.isSafeInteger(raw) || raw <= 0)) {
+    return { provided: true, valid: false, value: "", error: "telegramUserId must be a valid positive numeric ID" };
   }
   const trimmed = String(raw).trim();
   if (!trimmed) {
     return { provided: true, valid: true, value: "" };
   }
-  if (trimmed.length > 32 || !/^[a-zA-Z0-9_-]{1,32}$/.test(trimmed)) {
-    return { provided: true, valid: false, value: "", error: "telegramUserId must be 1-32 valid ID characters" };
+  if (!/^[1-9]\d{0,15}$/.test(trimmed)) {
+    return { provided: true, valid: false, value: "", error: "telegramUserId must be a canonical positive numeric ID" };
   }
   return { provided: true, valid: true, value: trimmed };
 }
@@ -167,8 +168,12 @@ function parseOptionalTelegramUsername(
   return { provided: true, valid: true, value: cleaned };
 }
 
-// POST /api/auth/telegram-student-session - Issue a self-contained HS256 student JWT for Telegram users
+const AMBIGUOUS_AUTH_FIELDS = ["uid", "userId", "expectedUid", "role", "isAdmin", "isOwner", "emailVerified", "disabled"];
+
+// POST /api/auth/telegram-student-session - Issue a v2 HS256 student JWT strictly after verifying Telegram WebApp initData proof
 authRoutes.post("/telegram-student-session", async (c) => {
+  c.header("Cache-Control", "no-store");
+
   if (!hasStudentJwtSecret(c.env)) {
     return c.json(
       {
@@ -182,21 +187,108 @@ authRoutes.post("/telegram-student-session", async (c) => {
 
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return c.json({ success: false, error: "A JSON body with telegramUserId is required" }, 400);
+    return c.json({ success: false, code: "INVALID_REQUEST", error: "A JSON body with telegramInitData is required." }, 400);
   }
 
-  const tgIdParsed = parseOptionalTelegramUserId(body.telegramUserId);
-  if (!tgIdParsed.valid || !tgIdParsed.value) {
+  // Reject ambiguous or privilege-bearing fields in session exchange requests.
+  for (const field of AMBIGUOUS_AUTH_FIELDS) {
+    if (Object.hasOwn(body, field)) {
+      return c.json(
+        {
+          success: false,
+          code: "INVALID_AUTH_FIELDS",
+          error: `Field '${field}' is not accepted during Telegram session exchange.`,
+        },
+        400
+      );
+    }
+  }
+  if (Object.hasOwn(body, "telegramUserId") && Object.hasOwn(body, "telegram_user_id")) {
     return c.json(
       {
         success: false,
-        error: tgIdParsed.error || "telegramUserId is required",
+        code: "AMBIGUOUS_IDENTITY",
+        error: "Conflicting Telegram identity fields supplied.",
+      },
+      400
+    );
+  }
+  if (Object.hasOwn(body, "telegramInitData") && Object.hasOwn(body, "initData")) {
+    return c.json(
+      {
+        success: false,
+        code: "AMBIGUOUS_PROOF",
+        error: "Provide only one Telegram identity proof field.",
+      },
+      400
+    );
+  }
+  if (Object.hasOwn(body, "username") && Object.hasOwn(body, "telegramUsername")) {
+    return c.json(
+      {
+        success: false,
+        code: "AMBIGUOUS_PROFILE_FIELDS",
+        error: "Provide only one username field.",
       },
       400
     );
   }
 
-  let displayName = "Student";
+  const headerInitData = c.req.header("X-Telegram-Init-Data") || c.req.header("x-telegram-init-data");
+  const bodyInitData = body.telegramInitData !== undefined ? body.telegramInitData : body.initData;
+  if (headerInitData !== undefined && bodyInitData !== undefined) {
+    return c.json(
+      {
+        success: false,
+        code: "AMBIGUOUS_PROOF",
+        error: "Provide Telegram proof in either the request body or header, not both.",
+      },
+      400
+    );
+  }
+  const rawInitData = bodyInitData !== undefined ? bodyInitData : headerInitData;
+  if (typeof rawInitData !== "string" || !rawInitData.trim()) {
+    return c.json(
+      {
+        success: false,
+        code: "TELEGRAM_PROOF_REQUIRED",
+        error: "Verified Telegram identity proof is required to start a student session.",
+      },
+      401
+    );
+  }
+
+  const db = c.env.DB;
+  const verifiedProof = await verifyAndConsumeTelegramStudentProof(db, rawInitData, c.env);
+  if (!verifiedProof.valid) {
+    return c.json(
+      {
+        success: false,
+        code: verifiedProof.code === "PROOF_REQUIRED" ? "TELEGRAM_PROOF_REQUIRED" : verifiedProof.code,
+        error: verifiedProof.reason,
+      },
+      verifiedProof.status
+    );
+  }
+
+  // Optional claimed telegramUserId is never trusted; if sent, it MUST match verified proof exactly.
+  const claimedRaw = body.telegramUserId !== undefined ? body.telegramUserId : body.telegram_user_id;
+  const tgIdParsed = parseOptionalTelegramUserId(claimedRaw);
+  if (!tgIdParsed.valid) {
+    return c.json({ success: false, code: "INVALID_TELEGRAM_ID", error: tgIdParsed.error }, 400);
+  }
+  if (tgIdParsed.provided && tgIdParsed.value && tgIdParsed.value !== verifiedProof.telegramUserIdStr) {
+    return c.json(
+      {
+        success: false,
+        code: "IDENTITY_MISMATCH",
+        error: "Claimed Telegram identity does not match the verified proof.",
+      },
+      403
+    );
+  }
+
+  let displayName = verifiedProof.displayName || "Student";
   if (body.displayName !== undefined && body.displayName !== null) {
     if (typeof body.displayName !== "string") {
       return c.json({ success: false, error: "displayName must be a string" }, 400);
@@ -205,12 +297,15 @@ authRoutes.post("/telegram-student-session", async (c) => {
     if (trimmed.length > 100) {
       return c.json({ success: false, error: "displayName must be at most 100 characters" }, 400);
     }
-    if (trimmed) {
+    if (trimmed && !verifiedProof.displayName) {
       displayName = trimmed;
     }
   }
 
-  const tgUsernameParsed = parseOptionalTelegramUsername(body.username !== undefined ? body.username : body.telegramUsername);
+  const rawUsernameInput = body.username !== undefined ? body.username : body.telegramUsername;
+  const tgUsernameParsed = parseOptionalTelegramUsername(
+    verifiedProof.username || rawUsernameInput
+  );
   if (!tgUsernameParsed.valid) {
     return c.json({ success: false, error: tgUsernameParsed.error }, 400);
   }
@@ -247,8 +342,11 @@ authRoutes.post("/telegram-student-session", async (c) => {
     appVersionToPersist = body.appVersion.trim();
   }
 
-  const uid = `tg:${tgIdParsed.value}`;
-  const db = c.env.DB;
+  // Authoritative server-verified identity ONLY.
+  const verifiedTgId = verifiedProof.telegramUserIdStr;
+  const uid = `tg:${verifiedTgId}`;
+
+  // Fail closed on any database error while verifying account status.
   try {
     let disabledRow: { disabled?: number; suspension_reason?: string } | null = null;
     try {
@@ -256,7 +354,10 @@ authRoutes.post("/telegram-student-session", async (c) => {
         .prepare("SELECT disabled, COALESCE(suspension_reason, '') AS suspension_reason FROM users WHERE id = ?")
         .bind(uid)
         .first<{ disabled?: number; suspension_reason?: string }>();
-    } catch {
+    } catch (colErr: any) {
+      if (!/no such column/i.test(String(colErr?.message || colErr || ""))) {
+        throw colErr;
+      }
       disabledRow = await db
         .prepare("SELECT disabled FROM users WHERE id = ?")
         .bind(uid)
@@ -277,10 +378,17 @@ authRoutes.post("/telegram-student-session", async (c) => {
       );
     }
   } catch {
-    // Allow session issuance if minimal test schemas omit disabled column; authMiddleware still enforces it.
+    return c.json(
+      {
+        success: false,
+        code: "AUTH_UNAVAILABLE",
+        error: "Unable to verify account status. Please retry.",
+      },
+      503
+    );
   }
 
-  // Upsert student user row on login so presence sessions and directory lookups never miss phone-login students.
+  // Upsert student user row strictly for the verified tg:<id> subject.
   const now = Date.now();
   try {
     await db
@@ -299,7 +407,7 @@ authRoutes.post("/telegram-student-session", async (c) => {
     const bindValues: any[] = [];
     if (cols.hasTelegramUserId) {
       setClauses.push("telegram_user_id = ?");
-      bindValues.push(tgIdParsed.value);
+      bindValues.push(verifiedTgId);
     }
     if (cols.hasTelegramUsername && tgUsernameParsed.provided && tgUsernameParsed.value) {
       setClauses.push("telegram_username = ?");
@@ -346,11 +454,22 @@ authRoutes.post("/telegram-student-session", async (c) => {
     }
     await getOrAssignEveId(db, uid, "", displayName).catch(() => {});
   } catch {
-    // Non-fatal in stripped unit-test schemas lacking optional tables/columns
+    return c.json(
+      {
+        success: false,
+        code: "AUTH_UNAVAILABLE",
+        error: "Unable to initialize student account. Please retry.",
+      },
+      503
+    );
   }
 
   const signed = await signStudentSessionToken(
-    { telegramUserId: tgIdParsed.value, displayName },
+    {
+      telegramUserId: verifiedTgId,
+      displayName,
+      proofAuthDate: verifiedProof.authDate,
+    },
     c.env
   );
 
@@ -359,7 +478,7 @@ authRoutes.post("/telegram-student-session", async (c) => {
     data: {
       token: signed.token,
       uid: signed.uid,
-      telegramUserId: tgIdParsed.value,
+      telegramUserId: verifiedTgId,
       displayName,
       expiresAt: signed.expiresAt,
       expiresInSeconds: signed.expiresInSeconds,
@@ -370,7 +489,10 @@ authRoutes.post("/telegram-student-session", async (c) => {
 // GET /api/auth/me - Current user auth info
 authRoutes.get("/me", async (c) => {
   const user = c.get("user");
-  const canBeAdmin = user?.tokenType !== "worker_student" && user?.emailVerified === true && Boolean(user?.email);
+  const canBeAdmin =
+    user?.tokenType !== "worker_student" &&
+    user?.emailVerified === true &&
+    Boolean(user?.email);
   return c.json({
     success: true,
     data: {
@@ -537,6 +659,99 @@ authRoutes.post("/sync", async (c) => {
   if (!tgIdParsed.valid) {
     return c.json({ success: false, error: tgIdParsed.error }, 400);
   }
+  for (const privField of ["uid", "userId", "expectedUid", "role", "isAdmin", "isOwner", "disabled", "premium", "isPremium", "emailVerified"]) {
+    if (Object.hasOwn(body, privField)) {
+      return c.json(
+        {
+          success: false,
+          code: "FORBIDDEN_PROFILE_FIELD",
+          error: `Field '${privField}' cannot be modified by profile sync.`,
+        },
+        403
+      );
+    }
+  }
+  // R3: Authoritative identity binding for telegram_user_id:
+  // - worker_student: strictly pinned to JWT telegramUserId (cannot change or clear).
+  // - firebase: cannot bind/reassign a new telegram_user_id without verified Telegram initData proof.
+  let verifiedLinkTgId: string | null = null;
+  if (user.tokenType === "worker_student") {
+    const tokenTgId = String(user.telegramUserId || "").trim();
+    if (!tokenTgId) {
+      return c.json({ success: false, code: "AUTH_REQUIRED", error: "Missing verified Telegram identity." }, 401);
+    }
+    if (tgIdParsed.provided && tgIdParsed.value !== tokenTgId) {
+      return c.json(
+        {
+          success: false,
+          code: "IDENTITY_MISMATCH",
+          error: "Cannot reassign Telegram identity on a student session.",
+        },
+        403
+      );
+    }
+    verifiedLinkTgId = tokenTgId;
+  } else if (tgIdParsed.provided && tgIdParsed.value) {
+    const syncProofRaw = typeof body.telegramInitData === "string" ? body.telegramInitData.trim() : "";
+    if (syncProofRaw) {
+      const linkProof = await verifyAndConsumeTelegramStudentProof(c.env.DB, syncProofRaw, c.env);
+      if (!linkProof.valid) {
+        return c.json(
+          { success: false, code: linkProof.code, error: linkProof.reason },
+          linkProof.status
+        );
+      }
+      if (linkProof.telegramUserIdStr !== tgIdParsed.value) {
+        return c.json(
+          {
+            success: false,
+            code: "IDENTITY_MISMATCH",
+            error: "Claimed Telegram ID does not match verified proof.",
+          },
+          403
+        );
+      }
+      const colsCheck = await getUsersProfileColumns(c.env.DB);
+      if (colsCheck.hasTelegramUserId) {
+        const conflict = await c.env.DB
+          .prepare("SELECT id FROM users WHERE telegram_user_id = ? AND id != ? LIMIT 1")
+          .bind(linkProof.telegramUserIdStr, user.uid)
+          .first<{ id: string }>();
+        if (conflict) {
+          return c.json(
+            {
+              success: false,
+              code: "TELEGRAM_ALREADY_LINKED",
+              error: "This Telegram account is already linked to another user.",
+            },
+            409
+          );
+        }
+      }
+      verifiedLinkTgId = linkProof.telegramUserIdStr;
+    } else {
+      const colsCheck = await getUsersProfileColumns(c.env.DB);
+      if (colsCheck.hasTelegramUserId) {
+        const currentRow = await c.env.DB
+          .prepare("SELECT telegram_user_id FROM users WHERE id = ? LIMIT 1")
+          .bind(user.uid)
+          .first<{ telegram_user_id?: string | null }>()
+          .catch(() => null);
+        const existingTgId = String(currentRow?.telegram_user_id || "").trim();
+        if (existingTgId !== tgIdParsed.value) {
+          return c.json(
+            {
+              success: false,
+              code: "TELEGRAM_PROOF_REQUIRED",
+              error: "Verified Telegram identity proof is required to link or change a Telegram account.",
+            },
+            403
+          );
+        }
+        verifiedLinkTgId = existingTgId;
+      }
+    }
+  }
   const rawSyncUsername = body.username !== undefined ? body.username : body.telegramUsername;
   const tgUsernameParsed = parseOptionalTelegramUsername(rawSyncUsername);
   if (!tgUsernameParsed.valid) {
@@ -615,9 +830,9 @@ authRoutes.post("/sync", async (c) => {
   ) {
     const setClauses: string[] = [];
     const bindValues: any[] = [];
-    if (cols.hasTelegramUserId && tgIdParsed.provided) {
+    if (cols.hasTelegramUserId && verifiedLinkTgId) {
       setClauses.push("telegram_user_id = ?");
-      bindValues.push(tgIdParsed.value || null);
+      bindValues.push(verifiedLinkTgId);
     }
     if (cols.hasTelegramUsername && tgUsernameParsed.provided) {
       setClauses.push("telegram_username = ?");
@@ -947,6 +1162,34 @@ authRoutes.put("/profile", async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return c.json({ success: false, error: "A profile object is required" }, 400);
+  }
+  for (const privField of [
+    "id",
+    "uid",
+    "userId",
+    "eveId",
+    "eve_id",
+    "email",
+    "role",
+    "isAdmin",
+    "isOwner",
+    "disabled",
+    "premium",
+    "isPremium",
+    "emailVerified",
+    "telegramUserId",
+    "telegram_user_id",
+  ]) {
+    if (Object.hasOwn(body, privField)) {
+      return c.json(
+        {
+          success: false,
+          code: "FORBIDDEN_PROFILE_FIELD",
+          error: `Field '${privField}' cannot be modified via profile update.`,
+        },
+        403
+      );
+    }
   }
 
   const cols = await getUsersProfileColumns(dbOrThrow(c.env.DB));

@@ -2312,12 +2312,23 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void triggerTutorCheck(@NonNull String questionId, @NonNull String selectedLetter) {
         if (test == null || tutorInFlight.contains(questionId)) return;
+        final String capturedAttemptId = clientAttemptId;
+        final int accountSlot = capturedAccountSlot;
+        final String ownerUid = capturedOwnerUid;
+        final long accountGen = capturedAccountGeneration;
         tutorInFlight.add(questionId);
         refreshVisiblePageInPlace(questionId, false);
         EveExamRepository.getInstance().checkTutorAnswer(
-                attemptKey, test.id, questionId, selectedLetter, (res, err) -> {
+                accountSlot, ownerUid, accountGen,
+                attemptKey, test.id, capturedAttemptId, questionId, selectedLetter, (res, err) -> {
                     tutorInFlight.remove(questionId);
-                    if (destroyed) return;
+                    if (destroyed
+                            || !TextUtils.equals(capturedAttemptId, clientAttemptId)
+                            || accountSlot != capturedAccountSlot
+                            || !TextUtils.equals(ownerUid, capturedOwnerUid)
+                            || accountGen != capturedAccountGeneration) {
+                        return;
+                    }
                     if (res != null) {
                         tutorResults.put(questionId, res);
                     } else if (!TextUtils.isEmpty(err) && BulletinFactory.canShowBulletin(EveTestPlayerFragment.this)) {
@@ -3035,7 +3046,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 // R5: Offline attempts have no live server session — never pause a live session!
                 if (!offlineAttemptMode) {
                     EveExamRepository.getInstance().pauseAttemptForIdentity(
-                            capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey);
+                            capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey, clientAttemptId);
                 }
                 finishedAttempt = true;
                 if (activePlayerInstance == this) {
@@ -3098,7 +3109,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             saveDraftAnswers();
             if (!attemptFinalized && !offlineAttemptMode) {
                 EveExamRepository.getInstance().pauseAttemptForIdentity(
-                        capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey);
+                        capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey, clientAttemptId);
             }
         }
         super.onFragmentDestroy();

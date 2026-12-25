@@ -228,9 +228,10 @@ test("Pack22_R2_all4SyllabusPathsRejectUnverifiedOrNonOfficialPdfs", async (t) =
         "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET,
       },
       body: JSON.stringify({
+        update_id: 220001,
         message: {
           from: { id: TG_OWNER_ID, first_name: "Owner" },
-          chat: { id: TG_OWNER_ID },
+          chat: { id: TG_OWNER_ID, type: "private" },
           caption: "/syllabus Destination Exam",
           document: { file_id: "tg_bad_doc", file_name: "notice.pdf" },
         },

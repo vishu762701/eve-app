@@ -25,6 +25,7 @@ import { fetchBookmarksPayload } from "./bookmarks";
 import { fetchBroadcastsPayload } from "./broadcasts";
 import { getActiveEmojiPlacements } from "./emoji";
 import { canViewExamPrompts, loadExamGroupedCounts, mapExamRow } from "./exams";
+import { loadExplanationEntitlementChecker } from "../services/attemptAuthorization";
 import { filterVisibleExamsForStudents } from "../util/publishMode";
 import { resolveTestAvatar } from "../util/avatarInheritance";
 import { fetchPollsPayload } from "./polls";
@@ -445,7 +446,7 @@ syncRoutes.get("/", async (c) => {
       const tier: "free" | "premium" = ent?.ok === 1 ? "premium" : "free";
       return fetchActiveBannersPayload(db, { placement: "all", tier });
     })().catch(() => []),
-    fetchBookmarksPayload(db, user.uid).catch(() => []),
+    fetchBookmarksPayload(db, user.uid, { isAdmin: isStaff }).catch(() => []),
     db
       .prepare(
         `SELECT id, title, message, type, batch_id, is_read, read_at, created_at
@@ -562,6 +563,18 @@ syncRoutes.get("/", async (c) => {
 
   const pinnedExamIds = (pinsResult.results || []).map((r) => r.exam_id);
 
+  const attemptExamIds = Array.from(
+    new Set((attemptsResult.results || []).map((a) => String(a.exam_id || "").trim()).filter(Boolean))
+  );
+  const expChecker = await loadExplanationEntitlementChecker(db, user.uid, {
+    isAdmin: isStaff,
+    examIds: attemptExamIds,
+  });
+  const attemptLockedMap = new Map<string, boolean>();
+  for (const a of attemptsResult.results || []) {
+    attemptLockedMap.set(a.id, expChecker.lockEnabled && expChecker.isLockedForExam(String(a.exam_id || "")));
+  }
+
   const answersByAttempt = new Map<string, any[]>();
   for (const ans of answersResult.results || []) {
     let list = answersByAttempt.get(ans.attempt_id);
@@ -569,6 +582,7 @@ syncRoutes.get("/", async (c) => {
       list = [];
       answersByAttempt.set(ans.attempt_id, list);
     }
+    const hideExp = attemptLockedMap.get(ans.attempt_id) === true;
     list.push({
       questionId: ans.question_id || "",
       number: ans.question_number || 0,
@@ -577,13 +591,13 @@ syncRoutes.get("/", async (c) => {
       selectedText: ans.selected_text || "",
       correct: ans.correct || "",
       correctText: ans.correct_text || "",
-      explanation: ans.explanation || "",
+      explanation: hideExp ? "" : ans.explanation || "",
       isBookmarked: Boolean(ans.is_bookmarked),
       topic: ans.topic || "",
       questionTextHi: ans.question_text_hi || "",
       selectedTextHi: ans.selected_text_hi || "",
       correctTextHi: ans.correct_text_hi || "",
-      explanationHi: ans.explanation_hi || "",
+      explanationHi: hideExp ? "" : ans.explanation_hi || "",
       timeTakenSeconds: ans.time_taken_seconds || 0,
       optionA: "",
       optionB: "",
@@ -606,6 +620,7 @@ syncRoutes.get("/", async (c) => {
         }
       } catch {}
     }
+    const explanationsLocked = attemptLockedMap.get(a.id) === true;
     return {
       id: a.id,
       userId: a.user_id,
@@ -625,6 +640,7 @@ syncRoutes.get("/", async (c) => {
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
       counted: a.counted !== undefined ? a.counted : 1,
+      explanationsLocked,
       answers: answersByAttempt.get(a.id) || [],
     };
   });

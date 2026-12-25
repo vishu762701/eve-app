@@ -17,9 +17,25 @@ import {
   sanitizeStudentPhotoUrl,
 } from "../src/util/studentProfile.ts";
 
+import crypto from "node:crypto";
+
 const OWNER_EMAIL = "owner@eve.test";
 const MOD_EMAIL = "mod@eve.test";
-const JWT_SECRET = "pack4-test-student-jwt-secret";
+const JWT_SECRET = "pack4-test-student-jwt-secret-0123456789";
+const TEST_BOT_TOKEN = "123456789:PACK4_TEST_BOT_TOKEN_FOR_CI_ONLY";
+
+function buildPack4InitData(userId, firstName = "Student", username = "") {
+  const params = new URLSearchParams();
+  params.set("auth_date", String(Math.floor(Date.now() / 1000)));
+  params.set("user", JSON.stringify({ id: Number(userId), first_name: firstName, ...(username ? { username } : {}) }));
+  const sorted = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  const key = crypto.createHmac("sha256", "WebAppData").update(TEST_BOT_TOKEN).digest();
+  params.set("hash", crypto.createHmac("sha256", key).update(sorted).digest("hex"));
+  return params.toString();
+}
 
 function createTestR2() {
   const store = new Map();
@@ -53,6 +69,7 @@ function buildPack4App(d1, userRef, extraEnv = {}) {
       DB: d1,
       OWNER_EMAILS: OWNER_EMAIL,
       STUDENT_JWT_SECRET: JWT_SECRET,
+      TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
       ...extraEnv,
     };
     const path = c.req.path;
@@ -241,6 +258,7 @@ test("Masked phone, audit reveal, adminNote privacy, telegram DP upload & ACCOUN
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      telegramInitData: buildPack4InitData(778899, "Meera Gurjar"),
       telegramUserId: "778899",
       displayName: "Meera Gurjar",
       photoUrl: "https://api.telegram.org/file/bot12345:SECRET/pic.jpg",
@@ -252,6 +270,7 @@ test("Masked phone, audit reveal, adminNote privacy, telegram DP upload & ACCOUN
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      telegramInitData: buildPack4InitData(778899, "Meera Gurjar", "meera_g"),
       telegramUserId: "778899",
       displayName: "Meera Gurjar",
       username: "meera_g",
@@ -500,8 +519,6 @@ test("Bulk engine: Owner-only premium, dry-run/execute/push-chunk <=40 & ledger 
   assert.equal(attExec.data.summary.applied, 1);
 
   // Student b3 now starts and submits 4th attempt (consumes 1 of 2 bonus attempts)
-  const b3Token = (await signStudentSessionToken({ telegramUserId: "b3" }, { STUDENT_JWT_SECRET: JWT_SECRET })).token;
-  void b3Token;
   userRef.current = { uid: "b3", email: "b3@example.com", isAdmin: false };
   const start4 = await app.request("http://localhost/api/attempts/start", {
     method: "POST",
@@ -509,10 +526,17 @@ test("Bulk engine: Owner-only premium, dry-run/execute/push-chunk <=40 & ledger 
     body: JSON.stringify({ examId: "ex-b" }),
   });
   assert.equal(start4.status, 200);
+  const start4Data = (await start4.json()).data;
   const sub4 = await app.request("http://localhost/api/attempts/submit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex-b", answers: [{ questionId: "q-b1", selected: "B" }], timeTakenSeconds: 10 }),
+    body: JSON.stringify({
+      examId: "ex-b",
+      clientAttemptId: start4Data.clientAttemptId,
+      sessionInstanceId: start4Data.clientAttemptId,
+      answers: [{ questionId: "q-b1", selected: "B" }],
+      timeTakenSeconds: 10,
+    }),
   });
   assert.equal(sub4.status, 200);
 

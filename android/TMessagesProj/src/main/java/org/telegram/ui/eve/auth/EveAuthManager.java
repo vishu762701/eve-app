@@ -55,19 +55,24 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.BasePermissionsActivity;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.net.URLDecoder;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Central EVE Authentication & Session Manager powered exclusively by Firebase Authentication,
@@ -85,10 +90,20 @@ public final class EveAuthManager {
     private static final String PREFS_NAME = "eve_auth_session";
     private static final String KEY_CACHED_PROFILE = "cached_profile_json";
     private static final String KEY_ACCOUNT_PROFILE_PREFIX = "account_profile_json_";
-    private static final String KEY_STUDENT_JWT_PREFIX = "student_jwt_v1_";
-    private static final String KEY_STUDENT_JWT_EXP_PREFIX = "student_jwt_exp_v1_";
-    private static final String KEY_STUDENT_JWT_UID_PREFIX = "student_jwt_uid_v1_";
+    private static final String KEY_STUDENT_JWT_PREFIX = "student_jwt_v2_";
+    private static final String KEY_STUDENT_JWT_EXP_PREFIX = "student_jwt_exp_v2_";
+    private static final String KEY_STUDENT_JWT_UID_PREFIX = "student_jwt_uid_v2_";
+    private static final String LEGACY_KEY_STUDENT_JWT_PREFIX = "student_jwt_v1_";
+    private static final String LEGACY_KEY_STUDENT_JWT_EXP_PREFIX = "student_jwt_exp_v1_";
+    private static final String LEGACY_KEY_STUDENT_JWT_UID_PREFIX = "student_jwt_uid_v1_";
     private static final long STUDENT_JWT_REFRESH_MARGIN_MS = 120_000L;
+    private static final long STUDENT_AUTH_COOLDOWN_MS = 30_000L;
+    private static final long MTPROTO_PROOF_TIMEOUT_SECONDS = 8L;
+
+    public interface TelegramProofProvider {
+        @NonNull
+        String requestInitData(int account, @NonNull String expectedTgUserId) throws EveBackendClient.BackendException;
+    }
 
     private static volatile EveAuthManager instance;
 
@@ -118,9 +133,200 @@ public final class EveAuthManager {
     private final ConcurrentHashMap<String, StudentTokenRecord> studentTokenCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, EveUserProfile> accountProfileCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> studentSessionLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> studentAuthRetryAfterMs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, java.util.concurrent.atomic.AtomicLong> accountGenerations = new ConcurrentHashMap<>();
     private final AtomicBoolean syncInFlight = new AtomicBoolean(false);
     private volatile EveBackendClient backendClient;
+    private volatile TelegramProofProvider telegramProofProvider;
+
+    public void setTelegramProofProviderForTest(@Nullable TelegramProofProvider provider) {
+        this.telegramProofProvider = provider;
+    }
+
+    public void resetAuthCooldownForTest(@NonNull String scope) {
+        studentAuthRetryAfterMs.remove(scope);
+    }
+
+    public static String extractTgWebAppDataFromUrl(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) {
+            return "";
+        }
+        int hashIdx = rawUrl.indexOf('#');
+        String fragment = hashIdx >= 0 ? rawUrl.substring(hashIdx + 1) : "";
+        if (fragment.isEmpty()) {
+            int qIdx = rawUrl.indexOf('?');
+            if (qIdx >= 0) {
+                fragment = rawUrl.substring(qIdx + 1);
+            }
+        }
+        if (fragment.isEmpty()) {
+            return "";
+        }
+        String[] pairs = fragment.split("&");
+        for (String pair : pairs) {
+            int eqIdx = pair.indexOf('=');
+            if (eqIdx <= 0) {
+                continue;
+            }
+            String key = pair.substring(0, eqIdx).trim();
+            if ("tgWebAppData".equals(key)) {
+                String encoded = pair.substring(eqIdx + 1);
+                try {
+                    return URLDecoder.decode(encoded, "UTF-8").trim();
+                } catch (Throwable ignored) {
+                    return "";
+                }
+            }
+        }
+        return "";
+    }
+
+    @NonNull
+    private String acquireTelegramInitDataProof(int account, @NonNull String expectedTgUserId)
+            throws EveBackendClient.BackendException {
+        TelegramProofProvider override = this.telegramProofProvider;
+        if (override != null) {
+            String proof = override.requestInitData(account, expectedTgUserId);
+            if (proof == null || proof.trim().isEmpty()) {
+                throw new EveBackendClient.BackendException(
+                        401, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_REQUIRED",
+                        EveBackendClient.ErrorKind.UNAUTHORIZED, "Verified Telegram proof is unavailable.");
+            }
+            return proof.trim();
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new EveBackendClient.BackendException(
+                    500, "/api/auth/telegram-student-session", "PROOF_MAIN_THREAD_FORBIDDEN",
+                    EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Authentication proof cannot run on the UI thread.");
+        }
+        EveBackendClient.AppConfigResult cfg = null;
+        try {
+            cfg = org.telegram.ui.eve.exams.EveExamRepository.getInstance().getCachedAppConfig();
+        } catch (Throwable ignored) {
+        }
+        String botUsername = cfg != null ? safeTrim(cfg.telegramAuthBotUsername).replaceFirst("^@+", "") : "";
+        String webAppUrl = cfg != null ? safeTrim(cfg.telegramAuthWebAppUrl) : "";
+        if (botUsername.isEmpty() || !webAppUrl.startsWith("https://")) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_AUTH_NOT_CONFIGURED",
+                    EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR,
+                    "Telegram verification bot is not configured yet. Please try again later or update the app.");
+        }
+        final AtomicReference<TLRPC.User> resolvedBot = new AtomicReference<>();
+        final AtomicReference<String> resolveErr = new AtomicReference<>();
+        final CountDownLatch resolveLatch = new CountDownLatch(1);
+        TLRPC.TL_contacts_resolveUsername resolveReq = new TLRPC.TL_contacts_resolveUsername();
+        resolveReq.username = botUsername;
+        ConnectionsManager.getInstance(account).sendRequest(resolveReq, (response, error) -> {
+            if (error != null || !(response instanceof TLRPC.TL_contacts_resolvedPeer)) {
+                resolveErr.set("Could not resolve verification bot.");
+            } else {
+                TLRPC.TL_contacts_resolvedPeer peer = (TLRPC.TL_contacts_resolvedPeer) response;
+                if (peer.users != null) {
+                    for (int i = 0; i < peer.users.size(); i++) {
+                        TLRPC.User u = peer.users.get(i);
+                        if (u != null && u.bot) {
+                            resolvedBot.set(u);
+                            break;
+                        }
+                    }
+                }
+                if (resolvedBot.get() == null) {
+                    resolveErr.set("Verification bot account is unavailable.");
+                }
+            }
+            resolveLatch.countDown();
+        });
+        boolean resolvedOk;
+        try {
+            resolvedOk = resolveLatch.await(MTPROTO_PROOF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            resolvedOk = false;
+        }
+        TLRPC.User botUser = resolvedBot.get();
+        if (!resolvedOk || botUser == null) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
+                    EveBackendClient.ErrorKind.NETWORK_TIMEOUT,
+                    resolveErr.get() != null ? resolveErr.get() : "Telegram verification timed out.");
+        }
+        MessagesController.getInstance(account).putUser(botUser, false);
+        TLRPC.InputUser inputBot = MessagesController.getInstance(account).getInputUser(botUser);
+        if (inputBot == null || inputBot instanceof TLRPC.TL_inputUserEmpty) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
+                    EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Verification bot handle is unavailable.");
+        }
+        final AtomicReference<String> webViewUrlRef = new AtomicReference<>();
+        final CountDownLatch webLatch = new CountDownLatch(1);
+        TLRPC.TL_messages_requestSimpleWebView webReq = new TLRPC.TL_messages_requestSimpleWebView();
+        webReq.bot = inputBot;
+        webReq.url = webAppUrl;
+        webReq.flags |= 8; // FLAG_3: include url
+        webReq.platform = "android";
+        ConnectionsManager.getInstance(account).sendRequest(webReq, (response, error) -> {
+            if (error == null && response instanceof TLRPC.TL_webViewResultUrl) {
+                TLRPC.TL_webViewResultUrl urlRes = (TLRPC.TL_webViewResultUrl) response;
+                if (urlRes.url != null && !urlRes.url.isEmpty()) {
+                    webViewUrlRef.set(urlRes.url);
+                }
+            }
+            webLatch.countDown();
+        });
+        boolean webOk;
+        try {
+            webOk = webLatch.await(MTPROTO_PROOF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            webOk = false;
+        }
+        String initData = webOk ? extractTgWebAppDataFromUrl(webViewUrlRef.get()) : "";
+        if (initData.isEmpty()) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
+                    EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Could not obtain signed Telegram verification proof.");
+        }
+        return initData;
+    }
+
+    private EveBackendClient.StudentSessionResponse fetchVerifiedStudentSession(
+            int account,
+            @NonNull String capturedScope,
+            @NonNull String capturedTgUserId,
+            @Nullable String displayName,
+            @Nullable String username,
+            @Nullable String phone,
+            @Nullable String photoUrl,
+            @Nullable String category,
+            @Nullable Boolean pwd,
+            @Nullable String appVersion,
+            boolean bypassCooldown) throws EveBackendClient.BackendException {
+        long now = System.currentTimeMillis();
+        Long retryAfter = studentAuthRetryAfterMs.get(capturedScope);
+        if (!bypassCooldown && retryAfter != null && now < retryAfter.longValue()) {
+            throw new EveBackendClient.BackendException(
+                    429, "/api/auth/telegram-student-session", "AUTH_RETRY_COOLDOWN",
+                    EveBackendClient.ErrorKind.RATE_LIMITED,
+                    "Verification temporarily paused. Please wait a moment and try again.");
+        }
+        try {
+            String initDataProof = acquireTelegramInitDataProof(account, capturedTgUserId);
+            EveBackendClient.StudentSessionResponse resp = backendClient.fetchTelegramStudentSession(
+                    initDataProof, capturedTgUserId, displayName, username,
+                    phone, photoUrl, category, pwd, appVersion);
+            studentAuthRetryAfterMs.remove(capturedScope);
+            return resp;
+        } catch (EveBackendClient.BackendException be) {
+            if (be.kind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED
+                    || be.kind == EveBackendClient.ErrorKind.UPGRADE_REQUIRED
+                    || be.kind == EveBackendClient.ErrorKind.UNAUTHORIZED
+                    || "TELEGRAM_AUTH_NOT_CONFIGURED".equalsIgnoreCase(be.serverCode)) {
+                studentAuthRetryAfterMs.put(capturedScope, System.currentTimeMillis() + STUDENT_AUTH_COOLDOWN_MS);
+            }
+            throw be;
+        }
+    }
 
     public long getAccountGeneration(int account) {
         java.util.concurrent.atomic.AtomicLong gen = accountGenerations.get(account);
@@ -522,6 +728,15 @@ public final class EveAuthManager {
             Context appContext = ApplicationLoader.applicationContext;
             if (appContext != null) {
                 SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                if (prefs.contains(LEGACY_KEY_STUDENT_JWT_PREFIX + expectedScope)
+                        || prefs.contains(LEGACY_KEY_STUDENT_JWT_EXP_PREFIX + expectedScope)
+                        || prefs.contains(LEGACY_KEY_STUDENT_JWT_UID_PREFIX + expectedScope)) {
+                    prefs.edit()
+                            .remove(LEGACY_KEY_STUDENT_JWT_PREFIX + expectedScope)
+                            .remove(LEGACY_KEY_STUDENT_JWT_EXP_PREFIX + expectedScope)
+                            .remove(LEGACY_KEY_STUDENT_JWT_UID_PREFIX + expectedScope)
+                            .apply();
+                }
                 String token = prefs.getString(KEY_STUDENT_JWT_PREFIX + expectedScope, null);
                 long exp = prefs.getLong(KEY_STUDENT_JWT_EXP_PREFIX + expectedScope, 0L);
                 String storedUid = prefs.getString(KEY_STUDENT_JWT_UID_PREFIX + expectedScope, null);
@@ -611,6 +826,7 @@ public final class EveAuthManager {
         bumpAccountGeneration(account);
         String scope = resolveAccountScopeKey(account);
         studentTokenCache.remove(scope);
+        studentAuthRetryAfterMs.remove(scope);
         accountProfileCache.remove(scope);
         if (account == UserConfig.selectedAccount) {
             cachedProfile = null;
@@ -623,6 +839,9 @@ public final class EveAuthManager {
                         .remove(KEY_STUDENT_JWT_PREFIX + scope)
                         .remove(KEY_STUDENT_JWT_EXP_PREFIX + scope)
                         .remove(KEY_STUDENT_JWT_UID_PREFIX + scope)
+                        .remove(LEGACY_KEY_STUDENT_JWT_PREFIX + scope)
+                        .remove(LEGACY_KEY_STUDENT_JWT_EXP_PREFIX + scope)
+                        .remove(LEGACY_KEY_STUDENT_JWT_UID_PREFIX + scope)
                         .remove(KEY_ACCOUNT_PROFILE_PREFIX + scope)
                         .apply();
             }
@@ -1112,9 +1331,10 @@ public final class EveAuthManager {
                     String clientVer = getClientAppVersion();
                     if (tokenRec == null) {
                         EveBackendClient.StudentSessionResponse sessionResp =
-                                backendClient.fetchTelegramStudentSession(
-                                        capturedTgUserId, tgDisplayName, tgUsername,
-                                        tgPhone, existingPhoto, existingCat, existingPwd, clientVer);
+                                fetchVerifiedStudentSession(
+                                        account, capturedScope, capturedTgUserId,
+                                        tgDisplayName, tgUsername,
+                                        tgPhone, existingPhoto, existingCat, existingPwd, clientVer, false);
                         String respUid = sessionResp.uid != null ? sessionResp.uid.trim() : "";
                         if (!expectedUid.equals(respUid)
                                 || !saveStudentTokenRecordForIdentity(
@@ -1171,9 +1391,10 @@ public final class EveAuthManager {
                             return;
                         }
                         EveBackendClient.StudentSessionResponse refreshed =
-                                backendClient.fetchTelegramStudentSession(
-                                        capturedTgUserId, tgDisplayName, tgUsername,
-                                        tgPhone, existingPhoto, existingCat, existingPwd, clientVer);
+                                fetchVerifiedStudentSession(
+                                        account, capturedScope, capturedTgUserId,
+                                        tgDisplayName, tgUsername,
+                                        tgPhone, existingPhoto, existingCat, existingPwd, clientVer, true);
                         String refreshedUid = refreshed.uid != null ? refreshed.uid.trim() : "";
                         if (!expectedUid.equals(refreshedUid)
                                 || !saveStudentTokenRecordForIdentity(
@@ -1358,10 +1579,12 @@ public final class EveAuthManager {
                     }
                 }
                 try {
-                    EveBackendClient.StudentSessionResponse resp = backendClient.fetchTelegramStudentSession(
-                            capturedTgUserId,
+                    EveBackendClient.StudentSessionResponse resp = fetchVerifiedStudentSession(
+                            account, capturedScope, capturedTgUserId,
                             tg.getLinkedTelegramDisplayName(account),
-                            tg.getLinkedTelegramUsername(account));
+                            tg.getLinkedTelegramUsername(account),
+                            tg.getLinkedTelegramPhone(account),
+                            null, null, null, getClientAppVersion(), forceRefresh);
                     String respUid = resp.uid != null ? resp.uid.trim() : "";
                     if (!expectedUid.equals(respUid)) {
                         mainHandler.post(() -> callback.onToken(null, "Authentication identity mismatch."));
@@ -1794,14 +2017,11 @@ public final class EveAuthManager {
                             return;
                         }
                         EveTelegramSessionManager tgSession = EveTelegramSessionManager.getInstance();
-                        String tgUserId = tgSession.getLinkedTelegramUserId(syncAccount);
-                        String tgUsername = tgSession.getLinkedTelegramUsername(syncAccount);
-                        String tgPhone = tgSession.getLinkedTelegramPhone(syncAccount);
                         String tgDisplayName = tgSession.getLinkedTelegramDisplayName(syncAccount);
                         String tgBio = tgSession.getLinkedTelegramBio(syncAccount);
                         EveAuthCoordinator.SyncOutcome outcome = EveAuthCoordinator.executeCloudSync(
                                 backendClient, workingProfile, idToken,
-                                tgUserId, tgUsername, tgPhone, tgDisplayName, tgBio);
+                                null, null, null, tgDisplayName, tgBio);
                         if (outcome.state == EveAuthCoordinator.SyncState.AUTH_EXPIRED && allowRetryOn401) {
                             // One retry with another forced refresh in case of clock skew / key rotation.
                             runFreshTokenSync(user, overrideDisplayName, false, callback);
@@ -2184,33 +2404,46 @@ public final class EveAuthManager {
         }
         final String capturedTgUserId = tgUserId.trim();
         final String expectedUid = "tg:" + capturedTgUserId;
-        if (!forceRefresh) {
-            StudentTokenRecord rec = getValidStudentTokenRecordForIdentity(
-                    account, capturedScope, capturedTgUserId, STUDENT_JWT_REFRESH_MARGIN_MS);
-            if (rec != null && !TextUtils.isEmpty(rec.token)) {
-                return rec.token;
-            }
-        }
-        try {
-            EveBackendClient.StudentSessionResponse resp = backendClient.fetchTelegramStudentSession(
-                    capturedTgUserId,
-                    tg.getLinkedTelegramDisplayName(account),
-                    tg.getLinkedTelegramUsername(account),
-                    tg.getLinkedTelegramPhone(account),
-                    null,
-                    null,
-                    null,
-                    getClientAppVersion());
-            String respUid = resp.uid != null ? resp.uid.trim() : "";
-            if (!expectedUid.equals(respUid)) {
+        Object lock = studentSessionLocks.computeIfAbsent(capturedScope, k -> new Object());
+        synchronized (lock) {
+            if (capturedGeneration != getAccountGeneration(account)
+                    || !capturedScope.equals(resolveAccountScopeKey(account))
+                    || !capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(account)))) {
                 return null;
             }
-            if (!saveStudentTokenRecordForIdentity(account, capturedScope, capturedTgUserId, capturedGeneration, resp)) {
+            if (!forceRefresh) {
+                StudentTokenRecord rec = getValidStudentTokenRecordForIdentity(
+                        account, capturedScope, capturedTgUserId, STUDENT_JWT_REFRESH_MARGIN_MS);
+                if (rec != null && !TextUtils.isEmpty(rec.token)) {
+                    return rec.token;
+                }
+            }
+            try {
+                EveBackendClient.StudentSessionResponse resp = fetchVerifiedStudentSession(
+                        account, capturedScope, capturedTgUserId,
+                        tg.getLinkedTelegramDisplayName(account),
+                        tg.getLinkedTelegramUsername(account),
+                        tg.getLinkedTelegramPhone(account),
+                        null, null, null, getClientAppVersion(), forceRefresh);
+                String respUid = resp.uid != null ? resp.uid.trim() : "";
+                if (!expectedUid.equals(respUid)) {
+                    return null;
+                }
+                if (!saveStudentTokenRecordForIdentity(account, capturedScope, capturedTgUserId, capturedGeneration, resp)) {
+                    return null;
+                }
+                return resp.token;
+            } catch (EveBackendClient.BackendException be) {
+                if ((be.kind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED || be.httpStatus == 403)
+                        && capturedGeneration == getAccountGeneration(account)
+                        && capturedScope.equals(resolveAccountScopeKey(account))
+                        && capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(account)))) {
+                    clearStudentSessionForAccount(account);
+                }
+                return null;
+            } catch (Throwable ignored) {
                 return null;
             }
-            return resp.token;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 

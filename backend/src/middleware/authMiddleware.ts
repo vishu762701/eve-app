@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Context, Next } from "hono";
-import { AdminRight, getAdminPermissions, isUserAdmin, peekJwtAlgorithm, verifyFirebaseIdToken, verifyStudentSessionToken } from "../auth";
+import { AdminRight, getAdminPermissions, hasStudentJwtSecret, isUserAdmin, peekJwtAlgorithm, verifyFirebaseIdToken, verifyStudentSessionToken } from "../auth";
 import { AuthUser, Env } from "../types";
 import { isMaintenanceWindowActive, readAppConfig } from "../util/appConfig";
 
@@ -311,19 +311,32 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
   }
 
   const token = authHeader.substring(7).trim();
-  if (!token) {
+  if (!token || /\s/.test(token)) {
     await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "empty_bearer");
-    return c.json({ success: false, code: "AUTH_REQUIRED", error: "Empty Bearer token" }, 401);
+    return c.json({ success: false, code: "AUTH_REQUIRED", error: "Empty or malformed Bearer token" }, 401);
   }
 
   let user: AuthUser;
   const alg = peekJwtAlgorithm(token);
   try {
     if (alg === "HS256") {
+      if (!hasStudentJwtSecret(c.env)) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_SIGNING_UNAVAILABLE",
+            error: "Student session verification is temporarily unavailable.",
+          },
+          503
+        );
+      }
       user = await verifyStudentSessionToken(token, c.env);
-    } else {
+    } else if (alg === "RS256") {
       user = await verifyFirebaseIdToken(token, c.env.FIREBASE_PROJECT_ID);
       user.tokenType = "firebase";
+    } else {
+      await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "unsupported_alg");
+      return c.json({ success: false, code: "AUTH_REQUIRED", error: "Invalid or expired authentication. Please sign in again." }, 401);
     }
   } catch {
     await recordSecurityEvent(c.env.DB, "admin_auth_probe", "AUTHENTICATION", 401, path, "invalid_token");
@@ -332,7 +345,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
   try {
     // Double check dynamic admin list from D1 (strictly restricted to verified Google Firebase tokens)
     const isAdmin =
-      user.tokenType !== "worker_student" &&
+      user.tokenType === "firebase" &&
       user.emailVerified === true &&
       Boolean(user.email && user.email.trim()) &&
       await isUserAdmin(c.env.DB, user.email, c.env);
@@ -344,7 +357,10 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
         .prepare("SELECT disabled, COALESCE(suspension_reason, '') AS suspension_reason FROM users WHERE id = ?")
         .bind(user.uid)
         .first<{ disabled?: number; suspension_reason?: string }>();
-    } catch {
+    } catch (disabledErr: any) {
+      if (!/no such column/i.test(String(disabledErr?.message || disabledErr || ""))) {
+        throw disabledErr;
+      }
       disabledRow = await c.env.DB
         .prepare("SELECT disabled FROM users WHERE id = ?")
         .bind(user.uid)
@@ -352,6 +368,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     }
     if (disabledRow?.disabled === 1) {
       const reason = String(disabledRow.suspension_reason || "").trim();
+      c.header("Cache-Control", "no-store");
       return c.json(
         {
           success: false,
@@ -368,6 +385,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
 
     if ((path === "/api/admin" || path.startsWith("/api/admin/")) && !user.isAdmin) {
       await recordSecurityEvent(c.env.DB, "admin_access_denied", "AUTHORIZATION", 403, path, user.tokenType === "worker_student" ? "student_jwt" : "not_admin");
+      c.header("Cache-Control", "no-store");
       return c.json({ success: false, code: "ADMIN_REQUIRED", error: "Admin privileges required" }, 403);
     }
 
@@ -375,6 +393,19 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
     const maintenanceBlocked = await enforceStudentMaintenanceMode(c, user, path);
     if (maintenanceBlocked) {
       return maintenanceBlocked;
+    }
+
+    // Prevent shared/edge caches from storing private authenticated responses.
+    if (
+      path.startsWith("/api/auth/") ||
+      path.startsWith("/api/users/") ||
+      path.startsWith("/api/attempts") ||
+      path.startsWith("/api/bookmarks") ||
+      path.startsWith("/api/sync") ||
+      path.startsWith("/api/questions") ||
+      path.startsWith("/api/admin")
+    ) {
+      c.header("Cache-Control", "no-store");
     }
 
     // Keep 'Online Now' truthful by updating last_active on authenticated activity (throttled to at most once per 2 minutes)
@@ -390,7 +421,7 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
 
     return next();
   } catch (err: any) {
-    console.error("[authMiddleware] auth lookup error:", err);
+    console.error("[authMiddleware] auth lookup error:", err?.name || "error");
     return c.json({ success: false, code: "AUTH_UNAVAILABLE", error: "Authentication services are temporarily unavailable. Please retry." }, 503);
   }
 }

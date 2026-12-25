@@ -128,7 +128,12 @@ for (const [field, column, value] of [
 test("partial first profile save uses authenticated identity and preserves server-owned fields", async () => {
   const { sqlite, d1 } = isolatedD1();
   const app = createTestApp(d1, profileUser);
-  const response = await app.request("/api/users/profile", profileRequest({ phone: "+91 1234567890", email: "forged@example.test", disabled: 1, id: "someone-else" }));
+  const forged = await app.request("/api/users/profile", profileRequest({ phone: "+91 1234567890", email: "forged@example.test", disabled: 1, id: "someone-else" }));
+  assert.equal(forged.status, 403);
+  assert.equal((await forged.json()).code, "FORBIDDEN_PROFILE_FIELD");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM users").get().n, 0);
+
+  const response = await app.request("/api/users/profile", profileRequest({ phone: "+91 1234567890" }));
   assert.equal(response.status, 200);
   const row = sqlite.prepare("SELECT * FROM users WHERE id = ?").get(profileUser.uid);
   assert.equal(row.email, profileUser.email);
@@ -403,7 +408,12 @@ test("only authenticated profile owner can write or read their private bio", asy
   const other = { uid: "other-user", email: "other@example.test", displayName: "Other" };
   const own = createTestApp(d1, profileUser);
   const second = createTestApp(d1, other);
-  const saved = await own.request("/api/users/profile", profileRequest({ bio: "private profile", id: other.uid, email: other.email }));
+  const forged = await own.request("/api/users/profile", profileRequest({ bio: "private profile", id: other.uid, email: other.email }));
+  assert.equal(forged.status, 403);
+  assert.equal((await forged.json()).code, "FORBIDDEN_PROFILE_FIELD");
+  assert.equal(sqlite.prepare("SELECT bio FROM users WHERE id = ?").get(profileUser.uid).bio, "");
+
+  const saved = await own.request("/api/users/profile", profileRequest({ bio: "private profile" }));
   assert.equal(saved.status, 200);
   assert.equal(sqlite.prepare("SELECT bio FROM users WHERE id = ?").get(profileUser.uid).bio, "private profile");
   const otherResponse = await (await second.request("/api/users/profile")).json();

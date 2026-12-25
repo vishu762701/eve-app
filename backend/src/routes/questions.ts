@@ -9,6 +9,8 @@ import { AuthUser, Env, GeneratedTestRow, QuestionRow } from "../types";
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
 import { prepareAdminAuditLog } from "../util/auditLog";
+import { isExamRowVisibleToStudents } from "../util/publishMode";
+import { stripPreSubmitQuestionAnswers } from "../services/attemptAuthorization";
 import { parseGeneratedQuestionId } from "./attempts";
 
 export const questionRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
@@ -101,6 +103,7 @@ questionRoutes.get("/stats", async (c) => {
 
 // GET /api/exams/:examId/questions - Query questions with optional filters
 questionRoutes.get("/exam/:examId", async (c) => {
+  c.header("Cache-Control", "no-store");
   const examId = c.req.param("examId");
   const isPyqParam = c.req.query("isPyq");
   const topic = c.req.query("topic");
@@ -108,6 +111,31 @@ questionRoutes.get("/exam/:examId", async (c) => {
   const pyqPaper = c.req.query("pyqPaper");
 
   const db = c.env.DB;
+  // The Worker must enforce manage_questions even for authenticated admins.
+  // Admin membership by itself does not grant access to answer keys.
+  const user = c.get("user");
+  const canReadAnswers = user?.isAdmin === true &&
+    (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_questions") === true;
+
+  if (!canReadAnswers) {
+    try {
+      const examRow = await db
+        .prepare("SELECT id, publish_mode, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at FROM exams WHERE id = ? LIMIT 1")
+        .bind(examId)
+        .first<any>();
+      if (!examRow || Number(examRow.deleted_at || 0) > 0) {
+        return c.json({ success: false, error: "Exam not found" }, 404);
+      }
+      if (!(await isExamRowVisibleToStudents(db, examRow))) {
+        return c.json({ success: false, error: "Exam is not available" }, 403);
+      }
+    } catch (visErr: any) {
+      if (!/no such column/i.test(String(visErr?.message || visErr || ""))) {
+        return c.json({ success: false, error: "Unable to verify exam availability" }, 503);
+      }
+    }
+  }
+
   let query = "SELECT * FROM questions WHERE exam_id = ?";
   const params: any[] = [examId];
 
@@ -133,11 +161,6 @@ questionRoutes.get("/exam/:examId", async (c) => {
   }
 
   const { results } = await db.prepare(query).bind(...params).all<QuestionRow>();
-  // The Worker must enforce manage_questions even for authenticated admins.
-  // Admin membership by itself does not grant access to answer keys.
-  const user = c.get("user");
-  const canReadAnswers = user?.isAdmin === true &&
-    (await getAdminPermissions(db, user.email, c.env))?.rights.includes("manage_questions") === true;
   const shouldHide = !canReadAnswers || hideAnswers(c);
   const flagCounts = new Map<string, number>();
   if (canReadAnswers) {
@@ -158,9 +181,7 @@ questionRoutes.get("/exam/:examId", async (c) => {
     const flags = flagCounts.get(row.id) || 0;
     const enriched = canReadAnswers ? { ...q, isFlagged: flags > 0, flagCount: flags } : q;
     if (shouldHide) {
-      enriched.correctAnswer = "";
-      enriched.explanation = "";
-      enriched.explanationHi = "";
+      return stripPreSubmitQuestionAnswers(enriched);
     }
     return enriched;
   });
@@ -169,6 +190,7 @@ questionRoutes.get("/exam/:examId", async (c) => {
 
 // GET /api/questions/:id - Single question lookup (bank question OR generated test question '<testId>_<index>')
 questionRoutes.get("/:id", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = c.env.DB;
   const perms = user?.isAdmin ? await getAdminPermissions(db, user.email, c.env) : null;

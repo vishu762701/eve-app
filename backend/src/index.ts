@@ -46,6 +46,8 @@ import { mcpOAuthRoutes, timingSafeEqualStrings } from "./mcp/mcpOAuth";
 import { runPremiumExpiryReminders } from "./services/premiumExpiryCron";
 import { promoteDueScheduledRoomMessages } from "./services/roomScheduler";
 import { runDailySyllabusFreshnessCheck } from "./services/syllabusFreshnessMonitor";
+import { pruneExpiredTelegramProofReplays } from "./services/telegramStudentProof";
+import { pruneExpiredWebhookUpdates } from "./services/webhookReplay";
 
 type AppContext = Context<{ Bindings: Env; Variables: { user: AuthUser } }>;
 
@@ -66,6 +68,8 @@ app.use(
       "x-file-name",
       "X-Eve-Client",
       "x-eve-client",
+      "X-Eve-Session-Instance",
+      "x-eve-session-instance",
       "X-Eve-Avatar-Emoji",
       "x-eve-avatar-emoji",
       "X-Diagnostic-Key",
@@ -102,7 +106,16 @@ app.get("/api/app-config", async (c) => {
   try {
     const config = await readAppConfig(c.env.DB);
     const publicConfig = toPublicAppConfig(config);
-    return c.json({ success: true, data: publicConfig });
+    const authBotUsername = String(c.env.TELEGRAM_AUTH_BOT_USERNAME || "").trim().replace(/^@+/, "");
+    const authWebAppUrl = String(c.env.TELEGRAM_AUTH_WEBAPP_URL || "").trim();
+    return c.json({
+      success: true,
+      data: {
+        ...publicConfig,
+        ...(authBotUsername ? { telegramAuthBotUsername: authBotUsername } : {}),
+        ...(authWebAppUrl.startsWith("https://") ? { telegramAuthWebAppUrl: authWebAppUrl } : {}),
+      },
+    });
   } catch {
     return c.json({ success: false, error: "App configuration unavailable" }, 503);
   }
@@ -390,6 +403,12 @@ export default {
       }),
       pruneExpiredRateLimits(env.DB, now).catch((err) => {
         console.warn("Expired rate_limits cleanup failed", { name: err?.name || "error" });
+      }),
+      pruneExpiredTelegramProofReplays(env.DB, now).catch((err) => {
+        console.warn("Expired telegram_proof_replays cleanup failed", { name: err?.name || "error" });
+      }),
+      pruneExpiredWebhookUpdates(env.DB, now).catch((err) => {
+        console.warn("Expired telegram_webhook_updates cleanup failed", { name: err?.name || "error" });
       }),
     ];
     if (isDailyCron) {

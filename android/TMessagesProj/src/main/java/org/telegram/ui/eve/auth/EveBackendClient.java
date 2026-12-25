@@ -34,7 +34,8 @@ public final class EveBackendClient {
 
     public static final String DEFAULT_WORKER_BASE_URL = "https://eve-backend.anyqueairdrop.workers.dev";
     public static final String HEADER_EVE_CLIENT = "X-Eve-Client";
-    public static final String EVE_CLIENT_VERSION = "2";
+    public static final String HEADER_EVE_SESSION_INSTANCE = "X-Eve-Session-Instance";
+    public static final String EVE_CLIENT_VERSION = "3";
 
     public static String resolveMediaUrl(String rawUrl) {
         if (rawUrl == null) {
@@ -66,6 +67,8 @@ public final class EveBackendClient {
     public enum ErrorKind {
         UNAUTHORIZED,
         ACCOUNT_DISABLED,
+        UPGRADE_REQUIRED,
+        SESSION_CONFLICT,
         MAINTENANCE_MODE,
         NETWORK_OFFLINE,
         NETWORK_TIMEOUT,
@@ -178,6 +181,8 @@ public final class EveBackendClient {
         public final boolean showLeaderboardRankDelta;
         public final boolean bannersDisabled;
         public final boolean popupsDisabled;
+        public final String telegramAuthBotUsername;
+        public final String telegramAuthWebAppUrl;
 
         public AppConfigResult(
                 boolean maintenanceMode,
@@ -499,6 +504,49 @@ public final class EveBackendClient {
                 boolean showLeaderboardRankDelta,
                 boolean bannersDisabled,
                 boolean popupsDisabled) {
+            this(maintenanceMode, maintenanceMessage, maintenanceEta, maintenanceStartAt, maintenanceEndAt,
+                    maintenanceBannerType, maintenanceAdminBypass, minSupportedVersionCode, latestVersionCode,
+                    updateUrl, updateMessage, defaultPublishMode, announcementChannelName, announcementChannelAvatarUrl,
+                    announcementChannelAvatarEmoji, officialTelegramChannelUsername, officialTelegramSupportUsername,
+                    aiProvider, aiModel, leaderboardTheme, maintenanceAvatarUrl, maintenanceAvatarEmoji,
+                    maintenanceAvatarPool, serverTime, clockOffsetMs, hasClockOffset, fetchedElapsedMs,
+                    maintenanceTimerStyle, showLeaderboardRankDelta, bannersDisabled, popupsDisabled, "", "");
+        }
+
+        public AppConfigResult(
+                boolean maintenanceMode,
+                String maintenanceMessage,
+                String maintenanceEta,
+                long maintenanceStartAt,
+                long maintenanceEndAt,
+                String maintenanceBannerType,
+                boolean maintenanceAdminBypass,
+                int minSupportedVersionCode,
+                int latestVersionCode,
+                String updateUrl,
+                String updateMessage,
+                String defaultPublishMode,
+                String announcementChannelName,
+                String announcementChannelAvatarUrl,
+                String announcementChannelAvatarEmoji,
+                String officialTelegramChannelUsername,
+                String officialTelegramSupportUsername,
+                String aiProvider,
+                String aiModel,
+                org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme leaderboardTheme,
+                String maintenanceAvatarUrl,
+                String maintenanceAvatarEmoji,
+                java.util.List<String> maintenanceAvatarPool,
+                long serverTime,
+                long clockOffsetMs,
+                boolean hasClockOffset,
+                long fetchedElapsedMs,
+                String maintenanceTimerStyle,
+                boolean showLeaderboardRankDelta,
+                boolean bannersDisabled,
+                boolean popupsDisabled,
+                String telegramAuthBotUsername,
+                String telegramAuthWebAppUrl) {
             this.maintenanceMode = maintenanceMode;
             this.maintenanceMessage = maintenanceMessage != null ? maintenanceMessage : "";
             this.maintenanceEta = maintenanceEta != null ? etaTrimStatic(maintenanceEta) : "";
@@ -536,6 +584,10 @@ public final class EveBackendClient {
             this.showLeaderboardRankDelta = showLeaderboardRankDelta;
             this.bannersDisabled = bannersDisabled;
             this.popupsDisabled = popupsDisabled;
+            String cleanBot = telegramAuthBotUsername != null ? telegramAuthBotUsername.trim().replaceFirst("^@+", "") : "";
+            this.telegramAuthBotUsername = cleanBot;
+            String cleanWebApp = telegramAuthWebAppUrl != null ? telegramAuthWebAppUrl.trim() : "";
+            this.telegramAuthWebAppUrl = cleanWebApp.startsWith("https://") ? cleanWebApp : "";
         }
 
         public JSONObject toJson() {
@@ -576,6 +628,8 @@ public final class EveBackendClient {
                 obj.put("showLeaderboardRankDelta", showLeaderboardRankDelta);
                 obj.put("bannersDisabled", bannersDisabled);
                 obj.put("popupsDisabled", popupsDisabled);
+                obj.put("telegramAuthBotUsername", telegramAuthBotUsername);
+                obj.put("telegramAuthWebAppUrl", telegramAuthWebAppUrl);
             } catch (JSONException ignored) {
             }
             return obj;
@@ -634,7 +688,9 @@ public final class EveBackendClient {
                     signal.maintenanceTimerStyle,
                     base.showLeaderboardRankDelta,
                     base.bannersDisabled,
-                    base.popupsDisabled);
+                    base.popupsDisabled,
+                    base.telegramAuthBotUsername,
+                    base.telegramAuthWebAppUrl);
         }
 
         private static String etaTrimStatic(String s) {
@@ -783,16 +839,29 @@ public final class EveBackendClient {
             boolean popupsDisabled = data.has("popupsDisabled")
                     ? data.optBoolean("popupsDisabled", false)
                     : (data.has("popups_disabled") && (data.optBoolean("popups_disabled", false) || data.optInt("popups_disabled", 0) == 1));
+            String tgAuthBotUsername = optCleanString(data, "telegramAuthBotUsername",
+                    optCleanString(data, "telegram_auth_bot_username", ""));
+            String tgAuthWebAppUrl = optCleanString(data, "telegramAuthWebAppUrl",
+                    optCleanString(data, "telegram_auth_webapp_url", ""));
             return new AppConfigResult(maint, msg, eta, startAt, endAt, bannerType, adminBypass,
                     minVer, latestVer, updUrl, updMsg, pub, chName, chAvatar, chAvatarEmoji,
                     tgChannel, tgSupport, aiProvider, aiModel, lbTheme, maintAvatarUrl, maintAvatarEmoji,
                     maintPool, effectiveServerTime, clockOffsetMs, hasClockOffset, currentElapsedMs, maintTimerStyle,
-                    showRankDelta, bannersDisabled, popupsDisabled);
+                    showRankDelta, bannersDisabled, popupsDisabled, tgAuthBotUsername, tgAuthWebAppUrl);
         }
     }
 
     public interface HttpTransport {
         HttpResponse execute(String method, String url, String bearerToken, String jsonBody) throws IOException;
+
+        default HttpResponse execute(
+                String method,
+                String url,
+                String bearerToken,
+                String jsonBody,
+                String sessionInstanceId) throws IOException {
+            return execute(method, url, bearerToken, jsonBody);
+        }
     }
 
     public static byte[] executeBinaryGet(String urlString, String bearerToken) throws IOException {
@@ -1166,13 +1235,7 @@ public final class EveBackendClient {
     }
 
     public StudentSessionResponse fetchTelegramStudentSession(
-            String telegramUserId,
-            String displayName,
-            String username) throws BackendException {
-        return fetchTelegramStudentSession(telegramUserId, displayName, username, null, null, null, null, null);
-    }
-
-    public StudentSessionResponse fetchTelegramStudentSession(
+            String telegramInitData,
             String telegramUserId,
             String displayName,
             String username,
@@ -1181,13 +1244,22 @@ public final class EveBackendClient {
             String category,
             Boolean pwd,
             String appVersion) throws BackendException {
-        if (telegramUserId == null || telegramUserId.trim().isEmpty()) {
+        String cleanProof = telegramInitData != null ? telegramInitData.trim() : "";
+        if (cleanProof.isEmpty()) {
+            throw new BackendException(401, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_REQUIRED",
+                    ErrorKind.UNAUTHORIZED, "Verified Telegram proof is required to sign in.");
+        }
+        String cleanTgId = telegramUserId != null ? telegramUserId.trim() : "";
+        if (!cleanTgId.isEmpty() && !cleanTgId.matches("^[1-9]\\d{0,15}$")) {
             throw new BackendException(400, "/api/auth/telegram-student-session", "INVALID_TELEGRAM_ID",
-                    ErrorKind.CLIENT_BAD_REQUEST, "Telegram user ID is required.");
+                    ErrorKind.CLIENT_BAD_REQUEST, "Invalid Telegram user ID.");
         }
         JSONObject payload = new JSONObject();
         try {
-            payload.put("telegramUserId", telegramUserId.trim());
+            payload.put("telegramInitData", cleanProof);
+            if (!cleanTgId.isEmpty()) {
+                payload.put("telegramUserId", cleanTgId);
+            }
             if (displayName != null && !displayName.trim().isEmpty()) {
                 String cleanName = displayName.trim();
                 payload.put("displayName", cleanName.length() > 100 ? cleanName.substring(0, 100) : cleanName);
@@ -1216,14 +1288,20 @@ public final class EveBackendClient {
         }
         JSONObject data = executeJsonRequest("POST", "/api/auth/telegram-student-session", null, payload.toString());
         String token = optCleanString(data, "token", "");
-        if (token.isEmpty()) {
+        String resolvedUid = optCleanString(data, "uid", "");
+        String resolvedTgId = optCleanString(data, "telegramUserId", "");
+        if (token.isEmpty() || resolvedUid.isEmpty() || resolvedTgId.isEmpty()) {
             throw new BackendException(502, "/api/auth/telegram-student-session", "EMPTY_STUDENT_TOKEN",
-                    ErrorKind.INVALID_RESPONSE, "Server returned an empty student session token.");
+                    ErrorKind.INVALID_RESPONSE, "Server returned an incomplete student session response.");
+        }
+        if (!cleanTgId.isEmpty() && !cleanTgId.equals(resolvedTgId)) {
+            throw new BackendException(403, "/api/auth/telegram-student-session", "IDENTITY_MISMATCH",
+                    ErrorKind.UNAUTHORIZED, "Server returned a session for a different Telegram account.");
         }
         return new StudentSessionResponse(
                 token,
-                optCleanString(data, "uid", "tg:" + telegramUserId.trim()),
-                optCleanString(data, "telegramUserId", telegramUserId.trim()),
+                resolvedUid,
+                resolvedTgId,
                 optCleanString(data, "displayName", "Student"),
                 data.optLong("expiresAt", 0L),
                 data.optLong("expiresInSeconds", 0L)
@@ -1477,7 +1555,23 @@ public final class EveBackendClient {
 
     public JSONObject postJsonRoot(String path, String firebaseIdToken, JSONObject body) throws BackendException {
         requireToken(firebaseIdToken, path);
-        return executeRootJsonRequest("POST", path, firebaseIdToken, body != null ? body.toString() : "{}");
+        return executeRootJsonRequest("POST", path, firebaseIdToken, body != null ? body.toString() : "{}", null);
+    }
+
+    public JSONObject postJsonRootWithSessionInstance(
+            String path,
+            String token,
+            String sessionInstanceId,
+            JSONObject body) throws BackendException {
+        requireToken(token, path);
+        String cleanInst = sessionInstanceId != null ? sessionInstanceId.trim() : "";
+        return executeRootJsonRequest(
+                "POST",
+                path,
+                token,
+                body != null ? body.toString() : "{}",
+                cleanInst.isEmpty() ? null : cleanInst
+        );
     }
 
     /**
@@ -1893,9 +1987,20 @@ public final class EveBackendClient {
     }
 
     private JSONObject executeRootJsonRequest(String method, String path, String token, String jsonBody) throws BackendException {
+        return executeRootJsonRequest(method, path, token, jsonBody, null);
+    }
+
+    private JSONObject executeRootJsonRequest(
+            String method,
+            String path,
+            String token,
+            String jsonBody,
+            String sessionInstanceId) throws BackendException {
         HttpResponse response;
         try {
-            response = transport.execute(method, baseUrl + path, token, jsonBody);
+            response = (sessionInstanceId != null && !sessionInstanceId.isEmpty())
+                    ? transport.execute(method, baseUrl + path, token, jsonBody, sessionInstanceId)
+                    : transport.execute(method, baseUrl + path, token, jsonBody);
         } catch (SocketTimeoutException e) {
             throw new BackendException(0, path, "SOCKET_TIMEOUT", ErrorKind.NETWORK_TIMEOUT,
                     "Connection to EVE Cloud timed out. Will retry when network stabilizes.");
@@ -1943,6 +2048,19 @@ public final class EveBackendClient {
             throw new BackendException(403, path, serverCode.isEmpty() ? "FORBIDDEN" : serverCode,
                     disabled ? ErrorKind.ACCOUNT_DISABLED : ErrorKind.UNAUTHORIZED, err, null, response.body);
         }
+        if (response.statusCode == 426 || "UPGRADE_REQUIRED".equalsIgnoreCase(serverCode)) {
+            String err = parsed != null
+                    ? optCleanString(parsed, "error", "Please update EVE to continue.")
+                    : "Please update EVE to continue.";
+            throw new BackendException(response.statusCode, path, serverCode.isEmpty() ? "UPGRADE_REQUIRED" : serverCode,
+                    ErrorKind.UPGRADE_REQUIRED, err, null, response.body, response.retryAfterMs);
+        }
+        if (response.statusCode == 409 && isSessionConflictCode(serverCode)) {
+            String err = parsed != null
+                    ? optCleanString(parsed, "error", "This test session changed or expired. Your saved answers were preserved.")
+                    : "This test session changed or expired. Your saved answers were preserved.";
+            throw new BackendException(409, path, serverCode, ErrorKind.SESSION_CONFLICT, err, null, response.body, response.retryAfterMs);
+        }
         if (response.statusCode == 429) {
             String err = parsed != null
                     ? optCleanString(parsed, "error", "Too many requests. Please wait before retrying.")
@@ -1976,6 +2094,12 @@ public final class EveBackendClient {
                     ErrorKind.INVALID_RESPONSE, err);
         }
         return parsed;
+    }
+
+    public static boolean isSessionConflictCode(String serverCode) {
+        return "SESSION_INSTANCE_MISMATCH".equalsIgnoreCase(serverCode)
+                || "SESSION_INSTANCE_REQUIRED".equalsIgnoreCase(serverCode)
+                || "SESSION_INVALID".equalsIgnoreCase(serverCode);
     }
 
     public static boolean isMaintenance503Code(String serverCode) {
@@ -2022,6 +2146,16 @@ public final class EveBackendClient {
     public static final class UrlConnectionTransport implements HttpTransport {
         @Override
         public HttpResponse execute(String method, String urlString, String bearerToken, String jsonBody) throws IOException {
+            return execute(method, urlString, bearerToken, jsonBody, null);
+        }
+
+        @Override
+        public HttpResponse execute(
+                String method,
+                String urlString,
+                String bearerToken,
+                String jsonBody,
+                String sessionInstanceId) throws IOException {
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(urlString);
@@ -2034,6 +2168,9 @@ public final class EveBackendClient {
                 conn.setRequestProperty("Accept-Encoding", "gzip");
                 conn.setRequestProperty("Connection", "keep-alive");
                 conn.setRequestProperty(HEADER_EVE_CLIENT, EVE_CLIENT_VERSION);
+                if (sessionInstanceId != null && !sessionInstanceId.trim().isEmpty()) {
+                    conn.setRequestProperty(HEADER_EVE_SESSION_INSTANCE, sessionInstanceId.trim());
+                }
                 if (bearerToken != null && !bearerToken.trim().isEmpty()) {
                     conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
                 }

@@ -88,35 +88,71 @@ function base64UrlEncodeJson(obj: unknown): string {
   return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(obj)));
 }
 
+export const MIN_STUDENT_JWT_SECRET_LENGTH = 32;
+export const STUDENT_JWT_VERSION = 2;
+export const STUDENT_JWT_ISSUER = "eve-worker-student-v2";
+export const STUDENT_JWT_AUDIENCE = "eve-student-app";
+export const STUDENT_JWT_PURPOSE = "student_session";
+export const STUDENT_JWT_PROOF_METHOD = "telegram_webapp_init_data";
+export const STUDENT_JWT_MAX_TTL_SECONDS = 7 * 24 * 60 * 60;
+const STUDENT_JWT_CLOCK_SKEW_SECONDS = 60;
+const CANONICAL_TG_ID_PATTERN = /^[1-9]\d{0,15}$/;
+
+const WEAK_SECRET_SUBSTRINGS = [
+  "changeme",
+  "change-me",
+  "placeholder",
+  "your-secret",
+  "default-secret",
+  "replace-me",
+];
+
+function isWeakStudentJwtSecret(secret: string): boolean {
+  if (secret.length < MIN_STUDENT_JWT_SECRET_LENGTH) return true;
+  if (/^(.)\1+$/.test(secret)) return true;
+  const lower = secret.toLowerCase();
+  return WEAK_SECRET_SUBSTRINGS.some((needle) => lower.includes(needle));
+}
+
 export function resolveStudentJwtSecret(env?: Partial<Env> | null): string {
-  const candidates = [
-    env?.STUDENT_JWT_SECRET,
+  const raw = env?.STUDENT_JWT_SECRET;
+  const secret = typeof raw === "string" ? raw.trim() : "";
+  if (!secret) {
+    throw new Error("Student session signing secret is not configured");
+  }
+  if (isWeakStudentJwtSecret(secret)) {
+    throw new Error("Student session signing secret does not meet minimum strength requirements");
+  }
+  // Defense-in-depth: forbid reusing unrelated service/webhook credentials as STUDENT_JWT_SECRET.
+  const forbiddenShared = [
     env?.TELEGRAM_WEBHOOK_SECRET,
     env?.TELEGRAM_BOT_TOKEN,
     env?.DIAGNOSTIC_KEY,
     env?.PREMIUM_WEBHOOK_SECRET,
+    env?.EVE_MCP_SECRET,
   ];
-  for (const raw of candidates) {
-    if (typeof raw === "string" && raw.trim().length > 0) {
-      return raw.trim();
+  for (const other of forbiddenShared) {
+    if (typeof other === "string" && other.trim().length > 0 && other.trim() === secret) {
+      throw new Error("Student session signing secret must be dedicated and distinct from other secrets");
     }
   }
-  throw new Error("Student session signing secret is not configured");
+  return secret;
 }
 
 export function hasStudentJwtSecret(env?: Partial<Env> | null): boolean {
   try {
-    return resolveStudentJwtSecret(env).length > 0;
+    return resolveStudentJwtSecret(env).length >= MIN_STUDENT_JWT_SECRET_LENGTH;
   } catch {
     return false;
   }
 }
 
 async function importStudentHmacKey(secret: string, usages: ("sign" | "verify")[]): Promise<CryptoKey> {
-  // Domain-separate derived key bytes via SHA-256 so raw Worker secrets are never used directly as HMAC keys.
+  // Domain-separate v2 key bytes via SHA-256 so raw secrets are never used directly
+  // and legacy v1 unverified student JWTs fail signature verification immediately.
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(`eve-student-jwt-v1:${secret}`)
+    new TextEncoder().encode(`eve-student-jwt-v2:${secret}`)
   );
   return crypto.subtle.importKey(
     "raw",
@@ -128,25 +164,34 @@ async function importStudentHmacKey(secret: string, usages: ("sign" | "verify")[
 }
 
 export async function signStudentSessionToken(
-  params: { telegramUserId: string; displayName?: string },
+  params: { telegramUserId: string; displayName?: string; proofAuthDate?: number; proofMethod?: string },
   env?: Partial<Env> | null,
-  ttlSeconds: number = 7 * 24 * 60 * 60
+  ttlSeconds: number = STUDENT_JWT_MAX_TTL_SECONDS
 ): Promise<{ token: string; uid: string; expiresAt: number; expiresInSeconds: number }> {
   const cleanTgId = String(params.telegramUserId || "").trim();
-  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(cleanTgId)) {
-    throw new Error("Valid telegramUserId is required");
+  if (!CANONICAL_TG_ID_PATTERN.test(cleanTgId)) {
+    throw new Error("Valid canonical numeric telegramUserId is required");
   }
   const secret = resolveStudentJwtSecret(env);
   const nowSec = Math.floor(Date.now() / 1000);
-  const safeTtl = Math.max(60, Math.min(Math.floor(ttlSeconds || 604800), 30 * 24 * 60 * 60));
+  const safeTtl = Math.max(60, Math.min(Math.floor(ttlSeconds || STUDENT_JWT_MAX_TTL_SECONDS), STUDENT_JWT_MAX_TTL_SECONDS));
   const expSec = nowSec + safeTtl;
   const uid = `tg:${cleanTgId}`;
   const cleanDisplayName = String(params.displayName || "").trim().slice(0, 100) || "Student";
+  const proofAuthDate =
+    typeof params.proofAuthDate === "number" && Number.isSafeInteger(params.proofAuthDate) && params.proofAuthDate > 0
+      ? params.proofAuthDate
+      : nowSec;
+  const proofMethod = STUDENT_JWT_PROOF_METHOD;
 
-  const headerB64 = base64UrlEncodeJson({ alg: "HS256", typ: "JWT", ver: 1 });
+  const headerB64 = base64UrlEncodeJson({ alg: "HS256", typ: "JWT", ver: STUDENT_JWT_VERSION });
   const payloadB64 = base64UrlEncodeJson({
-    iss: "eve-worker-student",
-    aud: "eve-student",
+    iss: STUDENT_JWT_ISSUER,
+    aud: STUDENT_JWT_AUDIENCE,
+    purpose: STUDENT_JWT_PURPOSE,
+    proofMethod,
+    proofAuthDate,
+    jti: crypto.randomUUID(),
     sub: uid,
     uid,
     tgId: cleanTgId,
@@ -170,14 +215,20 @@ export async function verifyStudentSessionToken(
   token: string,
   env?: Partial<Env> | null
 ): Promise<AuthUser> {
-  const parts = String(token || "").split(".");
-  if (parts.length !== 3) {
+  if (typeof token !== "string") {
+    throw new Error("Invalid student token format");
+  }
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
     throw new Error("Invalid student token format");
   }
   const [headerB64, payloadB64, signatureB64] = parts;
-  const header = base64UrlDecodeJson<{ alg?: string; typ?: string }>(headerB64);
-  if (header?.alg !== "HS256") {
-    throw new Error(`Unsupported student token algorithm: ${header?.alg || "unknown"}`);
+  const header = base64UrlDecodeJson<{ alg?: unknown; typ?: unknown; ver?: unknown }>(headerB64);
+  if (!header || typeof header !== "object" || Array.isArray(header)) {
+    throw new Error("Invalid student token header");
+  }
+  if (header.alg !== "HS256" || header.typ !== "JWT" || header.ver !== STUDENT_JWT_VERSION) {
+    throw new Error("Unsupported or deprecated student token version");
   }
   const secret = resolveStudentJwtSecret(env);
   const key = await importStudentHmacKey(secret, ["verify"]);
@@ -189,29 +240,48 @@ export async function verifyStudentSessionToken(
   }
 
   const payload = base64UrlDecodeJson<{
-    iss?: string;
-    aud?: string;
-    sub?: string;
-    uid?: string;
-    tgId?: string;
-    displayName?: string;
-    iat?: number;
-    exp?: number;
+    iss?: unknown;
+    aud?: unknown;
+    purpose?: unknown;
+    proofMethod?: unknown;
+    proofAuthDate?: unknown;
+    jti?: unknown;
+    sub?: unknown;
+    uid?: unknown;
+    tgId?: unknown;
+    displayName?: unknown;
+    iat?: unknown;
+    exp?: unknown;
   }>(payloadB64);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Invalid student token payload");
+  }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (payload?.iss !== "eve-worker-student" || payload?.aud !== "eve-student") {
+  if (payload.iss !== STUDENT_JWT_ISSUER || payload.aud !== STUDENT_JWT_AUDIENCE) {
     throw new Error("Invalid student token issuer or audience");
   }
-  if (!payload.tgId || !/^[a-zA-Z0-9_-]{1,32}$/.test(String(payload.tgId))) {
-    throw new Error("Student token missing valid tgId");
+  if (payload.purpose !== STUDENT_JWT_PURPOSE || payload.proofMethod !== STUDENT_JWT_PROOF_METHOD) {
+    throw new Error("Invalid student token purpose or proof method");
+  }
+  if (typeof payload.proofAuthDate !== "number" || !Number.isSafeInteger(payload.proofAuthDate) || payload.proofAuthDate <= 0) {
+    throw new Error("Student token missing verified proofAuthDate");
+  }
+  if (typeof payload.tgId !== "string" || !CANONICAL_TG_ID_PATTERN.test(payload.tgId)) {
+    throw new Error("Student token missing canonical numeric tgId");
   }
   const expectedUid = `tg:${payload.tgId}`;
   if (payload.sub !== expectedUid || payload.uid !== expectedUid) {
     throw new Error("Student token uid mismatch");
   }
+  if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat) || payload.iat <= 0 || payload.iat > nowSec + STUDENT_JWT_CLOCK_SKEW_SECONDS) {
+    throw new Error("Invalid student token iat claim");
+  }
   if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
     throw new Error("Student token expired");
+  }
+  if (payload.exp <= payload.iat || payload.exp - payload.iat > STUDENT_JWT_MAX_TTL_SECONDS + STUDENT_JWT_CLOCK_SKEW_SECONDS) {
+    throw new Error("Student token lifetime exceeds policy");
   }
 
   return {
@@ -221,7 +291,7 @@ export async function verifyStudentSessionToken(
     isAdmin: false,
     emailVerified: false,
     tokenType: "worker_student",
-    telegramUserId: String(payload.tgId),
+    telegramUserId: payload.tgId,
   };
 }
 

@@ -18,6 +18,7 @@ import { AuthUser, Env, ExamRow, GeneratedTestRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { AssetStorage } from "../storage";
 import { loadUserGrantRows, toGrantSummary } from "../services/premiumAccess";
+import { stripPreSubmitQuestionAnswers } from "../services/attemptAuthorization";
 import { getPremiumGates } from "../services/premiumGates";
 import { matchPublicJsonCache, purgeEdgeCache, storePublicJsonCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
@@ -559,6 +560,7 @@ generatedTestRoutes.get("/:id", async (c) => {
   const examAvatarMap = await loadExamAvatarMap(db, [row.exam_id]);
   const resolvedAvatar = resolveTestAvatar(row, examAvatarMap);
 
+  c.header("Cache-Control", "no-store");
   return c.json({
     success: true,
     serverNow,
@@ -597,7 +599,7 @@ generatedTestRoutes.get("/:id", async (c) => {
         aiProvider: String(row.ai_provider || ""),
         aiModel: String(row.ai_model || ""),
       } : {}),
-      questions: (!canManage || hideAnswers(c)) ? questions.map((q) => ({ ...q, correctAnswer: "", correct_answer: "", answer: "", explanation: "", explanationHi: "", explanation_hi: "" })) : questions,
+      questions: (!canManage || hideAnswers(c)) ? questions.map((q) => stripPreSubmitQuestionAnswers(q)) : questions,
     },
   });
 });

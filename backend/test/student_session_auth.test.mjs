@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { Hono } from "hono";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 import { authMiddleware } from "../src/middleware/authMiddleware.ts";
@@ -7,6 +8,35 @@ import { authRoutes } from "../src/routes/auth.ts";
 import { adminRoutes } from "../src/routes/admin.ts";
 import { examRoutes } from "../src/routes/exams.ts";
 import { signStudentSessionToken, verifyStudentSessionToken } from "../src/auth.ts";
+
+const TEST_STUDENT_SECRET = "eve-phase1-test-student-jwt-secret-0123456789";
+const TEST_OTHER_SECRET = "eve-phase1-other-student-jwt-secret-9876543210";
+const TEST_BOT_TOKEN = "123456789:TEST_BOT_TOKEN_FOR_CI_HMAC_ONLY_999";
+
+function buildSignedInitData({
+  userId,
+  firstName = "Student",
+  username = "",
+  botToken = TEST_BOT_TOKEN,
+  authDate = Math.floor(Date.now() / 1000),
+}) {
+  const userJson = JSON.stringify({
+    id: Number(userId),
+    first_name: firstName,
+    ...(username ? { username } : {}),
+  });
+  const params = new URLSearchParams();
+  params.set("auth_date", String(authDate));
+  params.set("user", userJson);
+  const sorted = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  const secretKey = crypto.createHmac("sha256", "WebAppData").update(botToken).digest();
+  const hash = crypto.createHmac("sha256", secretKey).update(sorted).digest("hex");
+  params.set("hash", hash);
+  return params.toString();
+}
 
 function createTestWorkerApp(d1, envOverrides = {}) {
   const app = new Hono();
@@ -27,15 +57,18 @@ function createTestWorkerApp(d1, envOverrides = {}) {
   return app;
 }
 
-test("POST /api/auth/telegram-student-session fails closed (503) when no signing secret is configured", async () => {
+test("POST /api/auth/telegram-student-session fails closed (503) when no dedicated signing secret is configured", async () => {
   const { d1 } = isolatedD1();
-  const app = createTestWorkerApp(d1, {});
+  const app = createTestWorkerApp(d1, {
+    TELEGRAM_WEBHOOK_SECRET: "wh-secret-must-never-sign-student-jwt-123456",
+    TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+  });
 
   const res = await app.request("http://localhost/api/auth/telegram-student-session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      telegramUserId: "70012345",
+      telegramInitData: buildSignedInitData({ userId: 70012345, firstName: "Aarav" }),
       displayName: "Aarav",
     }),
   });
@@ -45,20 +78,36 @@ test("POST /api/auth/telegram-student-session fails closed (503) when no signing
   assert.equal(body.code, "SESSION_SIGNING_UNAVAILABLE");
 
   await assert.rejects(
-    () => signStudentSessionToken({ telegramUserId: "70012345", displayName: "Aarav" }, {}),
-    /not configured/i
+    () =>
+      signStudentSessionToken(
+        { telegramUserId: "70012345", displayName: "Aarav" },
+        { TELEGRAM_WEBHOOK_SECRET: "wh-secret-must-never-sign-student-jwt-123456" }
+      ),
+    /not configured|STUDENT_JWT_SECRET/i
   );
 });
 
-test("POST /api/auth/telegram-student-session issues HS256 JWT and authorizes student endpoints end-to-end", async () => {
+test("POST /api/auth/telegram-student-session rejects ID-only requests and issues v2 HS256 JWT with verified initData", async () => {
   const { d1 } = isolatedD1();
-  const env = { STUDENT_JWT_SECRET: "test-secret-key-for-ci-only" };
+  const env = { STUDENT_JWT_SECRET: TEST_STUDENT_SECRET, TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN };
   const app = createTestWorkerApp(d1, env);
+
+  // Unsigned ID-only request must be rejected.
+  const idOnlyRes = await app.request("http://localhost/api/auth/telegram-student-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ telegramUserId: "99887766", displayName: "Spoof" }),
+  });
+  assert.equal(idOnlyRes.status, 401);
+  assert.equal((await idOnlyRes.json()).code, "TELEGRAM_PROOF_REQUIRED");
 
   const badRes = await app.request("http://localhost/api/auth/telegram-student-session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ telegramUserId: "bad id!" }),
+    body: JSON.stringify({
+      telegramInitData: buildSignedInitData({ userId: 99887766, firstName: "Priya" }),
+      telegramUserId: "bad id!",
+    }),
   });
   assert.equal(badRes.status, 400);
 
@@ -66,6 +115,7 @@ test("POST /api/auth/telegram-student-session issues HS256 JWT and authorizes st
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      telegramInitData: buildSignedInitData({ userId: 99887766, firstName: "Priya Verma", username: "priya_v" }),
       telegramUserId: "99887766",
       displayName: "Priya Verma",
       username: "priya_v",
@@ -144,10 +194,9 @@ test("POST /api/auth/telegram-student-session issues HS256 JWT and authorizes st
 test("Worker-signed student JWT is strictly rejected (403) on /api/admin/* endpoints", async () => {
   const { d1 } = isolatedD1();
   const env = {
-    TELEGRAM_WEBHOOK_SECRET: "wh-secret-derived-jwt-test",
+    STUDENT_JWT_SECRET: TEST_STUDENT_SECRET,
     OWNER_EMAILS: "owner@example.com",
   };
-  // Even if admins table somehow had an empty-email row, student JWT MUST still fail closed with 403.
   await d1.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").bind("", Date.now()).run();
 
   const app = createTestWorkerApp(d1, env);
@@ -167,9 +216,9 @@ test("Worker-signed student JWT is strictly rejected (403) on /api/admin/* endpo
   }
 });
 
-test("Tampered, wrong-secret, alg=none, and expired student JWTs are rejected with 401", async () => {
+test("Tampered, wrong-secret, alg=none, legacy v1, and expired student JWTs are rejected with 401", async () => {
   const { d1 } = isolatedD1();
-  const env = { STUDENT_JWT_SECRET: "secret-one" };
+  const env = { STUDENT_JWT_SECRET: TEST_STUDENT_SECRET };
   const app = createTestWorkerApp(d1, env);
 
   const { token } = await signStudentSessionToken({ telegramUserId: "555111" }, env);
@@ -183,7 +232,7 @@ test("Tampered, wrong-secret, alg=none, and expired student JWTs are rejected wi
 
   const wrongSecretSigned = await signStudentSessionToken(
     { telegramUserId: "555111" },
-    { STUDENT_JWT_SECRET: "different-secret" }
+    { STUDENT_JWT_SECRET: TEST_OTHER_SECRET }
   );
   const wrongSecretRes = await app.request("http://localhost/api/auth/me", {
     headers: { Authorization: `Bearer ${wrongSecretSigned.token}` },
@@ -197,15 +246,39 @@ test("Tampered, wrong-secret, alg=none, and expired student JWTs are rejected wi
   });
   assert.equal(algNoneRes.status, 401);
 
-  // Build an already-expired signed payload using verifyStudentSessionToken guard check
-  const expiredSec = Math.floor(Date.now() / 1000) - 60;
+  // Legacy v1 token signed with old derivation key prefix must fail verification.
+  const v1Header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const v1Payload = Buffer.from(
+    JSON.stringify({
+      iss: "eve-worker-student",
+      aud: "eve-student",
+      sub: "tg:555111",
+      uid: "tg:555111",
+      tgId: "555111",
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })
+  ).toString("base64url");
+  const v1Sig = crypto
+    .createHmac("sha256", `eve-student-jwt-v1:${TEST_STUDENT_SECRET}`)
+    .update(`${v1Header}.${v1Payload}`)
+    .digest("base64url");
+  const v1Token = `${v1Header}.${v1Payload}.${v1Sig}`;
+  const v1Res = await app.request("http://localhost/api/auth/me", {
+    headers: { Authorization: `Bearer ${v1Token}` },
+  });
+  assert.equal(v1Res.status, 401);
+
+  const expiredSec = nowSec - 60;
   await assert.rejects(
     () =>
       verifyStudentSessionToken(
         `${parts[0]}.${Buffer.from(
           JSON.stringify({
-            iss: "eve-worker-student",
-            aud: "eve-student",
+            iss: "eve-worker-student-v2",
+            aud: "eve-student-app",
+            purpose: "student_session",
             sub: "tg:555111",
             uid: "tg:555111",
             tgId: "555111",
@@ -220,7 +293,7 @@ test("Tampered, wrong-secret, alg=none, and expired student JWTs are rejected wi
 
 test("Disabled student user cannot mint new student session token (403 ACCOUNT_DISABLED)", async () => {
   const { d1 } = isolatedD1();
-  const env = { STUDENT_JWT_SECRET: "secret-disable-check" };
+  const env = { STUDENT_JWT_SECRET: TEST_STUDENT_SECRET, TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN };
   await d1
     .prepare("INSERT INTO users (id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, 1)")
     .bind("tg:444333", "", "Blocked Student", Date.now(), Date.now())
@@ -230,7 +303,10 @@ test("Disabled student user cannot mint new student session token (403 ACCOUNT_D
   const res = await app.request("http://localhost/api/auth/telegram-student-session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ telegramUserId: "444333" }),
+    body: JSON.stringify({
+      telegramInitData: buildSignedInitData({ userId: 444333, firstName: "Blocked Student" }),
+      telegramUserId: "444333",
+    }),
   });
   assert.equal(res.status, 403);
   const body = await res.json();

@@ -24,6 +24,8 @@ const env = {
   },
 };
 
+const MOCK_RS256_TOKEN = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1aWQiOiJ0ZXN0LWFkbWluIn0.mock-sig';
+
 test('retired presentation routes return 404 without touching stored configuration', async () => {
   for (const [path, method] of [
     ['/api/ui-studio/published', 'GET'], ['/api/admin/ui-studio/draft', 'GET'],
@@ -32,7 +34,7 @@ test('retired presentation routes return 404 without touching stored configurati
     ['/api/admin/ui-studio/reset', 'POST'], ['/api/admin/ui-studio/audit-log', 'GET'],
   ]) {
     const response = await worker.fetch(new Request(`https://example.com${path}`, {
-      method, headers: { Authorization: 'Bearer test-token' },
+      method, headers: { Authorization: `Bearer ${MOCK_RS256_TOKEN}` },
     }), env, {});
     assert.equal(response.status, 404, `${method} ${path}`);
   }
@@ -59,7 +61,7 @@ test('removed legacy server-side AI endpoints return 404 Not Found', async () =>
     const response = await worker.fetch(new Request(`https://example.com${path}`, {
       method: 'POST',
       headers: {
-        Authorization: 'Bearer test-token',
+        Authorization: `Bearer ${MOCK_RS256_TOKEN}`,
         'Content-Type': 'application/json',
       },
       body: '{}',

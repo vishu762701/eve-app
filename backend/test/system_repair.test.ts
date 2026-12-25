@@ -104,9 +104,10 @@ test('students cannot use admin monitors; unauthenticated submit rejected', asyn
 test('manual and timer expiry use server scores that match history', async () => {
   for (const expired of [false, true]) {
     const db = new LocalD1(); seed(db); db.sqlite.exec("UPDATE exams SET negative_marking_value = 0.25 WHERE id = 'exam'"); const request = harness(db);
-    assert.equal((await request('/api/attempts/start', { examId: 'exam__test' })).status, 200);
+    const startRes = await request('/api/attempts/start', { examId: 'exam__test' }); assert.equal(startRes.status, 200);
+    const sessId = (await startRes.json()).data.clientAttemptId;
     if (expired) db.sqlite.exec('UPDATE attempt_sessions SET last_resumed_at = last_resumed_at - 601000');
-    const response = await request('/api/attempts/submit', { ...picks(), score: 99999 }); assert.equal(response.status, 200);
+    const response = await request('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId, score: 99999 }); assert.equal(response.status, 200);
     const result = (await response.json()).data;
     assert.equal(result.score, 0.75); assert.equal(result.correct, 1); assert.equal(result.wrong, 1); assert.equal(result.unattempted, 1); assert.equal(result.counted, 1);
     const history = (await (await request('/api/attempts')).json()).data;
@@ -114,24 +115,28 @@ test('manual and timer expiry use server scores that match history', async () =>
   }
 });
 test('racing retries and lost responses award exactly one result', async () => {
-  const db = new LocalD1(); seed(db); const request = harness(db); await request('/api/attempts/start', { examId: 'exam__test' });
-  const results = await Promise.all([request('/api/attempts/submit', picks()), request('/api/attempts/submit', picks())]); const data = await Promise.all(results.map((r) => r.json()));
+  const db = new LocalD1(); seed(db); const request = harness(db);
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
+  const payload = { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId };
+  const results = await Promise.all([request('/api/attempts/submit', payload), request('/api/attempts/submit', payload)]); const data = await Promise.all(results.map((r) => r.json()));
   assert.ok(data.every((r) => r.success)); assert.equal(data[0].data.attemptId, data[1].data.attemptId);
-  assert.equal((await request('/api/attempts/submit', picks())).status, 200);
+  assert.equal((await request('/api/attempts/submit', payload)).status, 200);
   assert.equal(db.count('attempts'), 1); assert.equal(db.count('attempt_answers'), 3); assert.equal(db.sqlite.prepare('SELECT tests_taken FROM overall_leaderboard').get()!.tests_taken, 1);
 });
 test('database failure on a 60-question test rolls back all results and permits retry', async () => {
-  const db = new LocalD1(); seed(db, 60); const request = harness(db); await request('/api/attempts/start', { examId: 'exam__test' }); db.failPattern = 'INSERT INTO overall_leaderboard';
-  assert.equal((await request('/api/attempts/submit', picks(60))).status, 500);
+  const db = new LocalD1(); seed(db, 60); const request = harness(db);
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
+  db.failPattern = 'INSERT INTO overall_leaderboard';
+  assert.equal((await request('/api/attempts/submit', { ...picks(60), clientAttemptId: sessId, sessionInstanceId: sessId })).status, 500);
   for (const table of ['attempts', 'attempt_answers', 'leaderboard']) assert.equal(db.count(table), 0);
   assert.equal(db.count('attempt_sessions'), 1); db.failPattern = '';
-  assert.equal((await request('/api/attempts/submit', picks(60))).status, 200); assert.equal(db.count('attempt_answers'), 60);
+  assert.equal((await request('/api/attempts/submit', { ...picks(60), clientAttemptId: sessId, sessionInstanceId: sessId })).status, 200); assert.equal(db.count('attempt_answers'), 60);
 });
 test('invalid/duplicate/foreign answers and attempt IDs from another exam rejected', async () => {
   const db = new LocalD1(); seed(db); const request = harness(db);
   for (const answers of [[{ questionId: 'other', selected: 'A' }], [{ questionId: 'test_0', selected: 'X' }], [{ questionId: 'test_0', selected: 'A' }, { questionId: 'test_0', selected: 'B' }]]) assert.equal((await request('/api/attempts/submit', { ...picks(), answers })).status, 400);
-  await request('/api/attempts/start', { examId: 'exam__test' });
-  await request('/api/attempts/submit', picks()); assert.equal((await request('/api/attempts/submit', { ...picks(), examId: 'exam' })).status, 409);
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
+  await request('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId }); assert.equal((await request('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, examId: 'exam' })).status, 409);
 });
 test('student details hide answer keys; invalid stored questions cannot publish', async () => {
   const db = new LocalD1(); seed(db); const student = harness(db); const admin = harness(db, true);
@@ -142,8 +147,8 @@ test('student details hide answer keys; invalid stored questions cannot publish'
 });
 test('dashboard returns real aggregates, submission activity, safe failures and bounded pages', async () => {
   const db = new LocalD1(); seed(db); const student = harness(db); const admin = harness(db, true);
-  await student('/api/attempts/start', { examId: 'exam__test' });
-  await student('/api/attempts/submit', picks()); await student('/api/attempts/submit', { ...picks(), clientAttemptId: 'bad', answers: [{ questionId: 'wrong', selected: 'A', token: 'private-token' }] });
+  const sessId = (await (await student('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
+  await student('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId }); await student('/api/attempts/submit', { ...picks(), clientAttemptId: 'bad', answers: [{ questionId: 'wrong', selected: 'A', token: 'private-token' }] });
   const overview = (await (await admin('/api/admin/system/overview')).json()).data;
   assert.equal(overview.totals.attempts, 1); assert.equal(overview.totals.questions, 3); assert.equal(overview.activity.length, 1);
   const result = await (await admin('/api/admin/system/operations')).json(); assert.equal(result.data.submissions.length, 1); assert.equal(result.data.failures[0].category, 'VALIDATION');
@@ -197,8 +202,8 @@ test('real Firebase signature verification rejects expired/forged JWTs and unver
 
 test('200-question submission stays below free-tier D1 query limit and updates analytics', async () => {
   const db = new LocalD1(); seed(db, 200); const request = harness(db);
-  await request('/api/attempts/start', { examId: 'exam__test' }); db.queries = 0;
-  assert.equal((await request('/api/attempts/submit', picks(200))).status, 200);
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId; db.queries = 0;
+  assert.equal((await request('/api/attempts/submit', { ...picks(200), clientAttemptId: sessId, sessionInstanceId: sessId })).status, 200);
   assert.ok(db.queries < 30, `Submission issued ${db.queries} prepared queries`);
   assert.equal(db.count('attempt_answers'), 200); assert.equal(db.count('admin_analytics_questions'), 200);
   const analytics = (await (await harness(db, true)('/api/admin/analytics/exams')).json()).data;
@@ -214,18 +219,18 @@ test('history remains readable past 100 attempts without exceeding D1 bind limit
 
 test('server session snapshot preserves grading and total through question edits and unpublishing', async () => {
   const db = new LocalD1(); seed(db); const request = harness(db);
-  await request('/api/attempts/start', { examId: 'exam__test' });
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
   db.sqlite.prepare("UPDATE generated_tests SET questions_json = ?, question_count = 1, status = 'paused' WHERE id = 'test'").run(JSON.stringify([{ ...q(), correctAnswer: 'A' }]));
-  const response = await request('/api/attempts/submit', picks());
+  const response = await request('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId });
   assert.equal(response.status, 200); const data = (await response.json()).data;
   assert.equal(data.total, 3); assert.equal(data.correct, 1); assert.equal(data.answers[0].correct, 'B');
 });
 
 test('negative marking remains the policy from the start of the attempt', async () => {
   const db = new LocalD1(); seed(db); db.sqlite.exec("UPDATE exams SET negative_marking_value = 0.25 WHERE id = 'exam'"); const request = harness(db);
-  await request('/api/attempts/start', { examId: 'exam__test' });
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
   db.sqlite.exec("UPDATE exams SET negative_marking_value = 1 WHERE id = 'exam'");
-  const result = (await (await request('/api/attempts/submit', picks())).json()).data;
+  const result = (await (await request('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId })).json()).data;
   assert.equal(result.score, 0.75);
 });
 
@@ -234,28 +239,56 @@ test('two devices reuse the server session identity and cannot award two attempt
   const first = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data;
   const resumed = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data;
   assert.ok(first.clientAttemptId); assert.equal(first.clientAttemptId, resumed.clientAttemptId);
-  const responses = await Promise.all(['device-one', 'device-two'].map((clientAttemptId) => request('/api/attempts/submit', { ...picks(), clientAttemptId })));
+  // Omitting sessionInstanceId with a mismatched clientAttemptId must fail closed.
+  const omitted = await request('/api/attempts/submit', { ...picks(), clientAttemptId: 'device-unscoped' });
+  assert.equal(omitted.status, 409);
+  assert.equal((await omitted.json()).code, 'SESSION_INSTANCE_REQUIRED');
+  // Both devices presenting the authoritative sessionInstanceId converge on the single attempt.
+  const responses = await Promise.all(['device-one', 'device-two'].map((clientAttemptId) =>
+    request('/api/attempts/submit', { ...picks(), clientAttemptId, sessionInstanceId: first.clientAttemptId })
+  ));
   const results = await Promise.all(responses.map((r) => r.json()));
   assert.ok(results.every((r) => r.success)); assert.equal(results[0].data.attemptId, results[1].data.attemptId);
   assert.equal(db.count('attempts'), 1); assert.equal(db.sqlite.prepare('SELECT tests_taken FROM overall_leaderboard').get()!.tests_taken, 1);
-  assert.equal((await request('/api/attempts/submit', { ...picks(), clientAttemptId: first.clientAttemptId })).status, 200);
+  assert.equal((await request('/api/attempts/submit', { ...picks(), clientAttemptId: first.clientAttemptId, sessionInstanceId: first.clientAttemptId })).status, 200);
 });
 
-test('standard submission needs a started session while bookmark practice remains supported', async () => {
+test('standard submission needs a started session while bookmark practice requires prior authorized revision', async () => {
   const db = new LocalD1(); seed(db); const request = harness(db);
   assert.equal((await request('/api/attempts/submit', picks())).status, 409);
+  // Un-authorized practice flag on a full mock must NOT disclose answers or score.
+  const denied = await request('/api/attempts/submit', { ...picks(), practice: true });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, 'PRACTICE_UNAUTHORIZED');
+  assert.equal(db.count('attempts'), 0);
+
+  // Seed legitimate prior submission + student bookmark for the exact question IDs.
+  const started = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data;
+  const submitted = await request('/api/attempts/submit', { ...picks(), clientAttemptId: started.clientAttemptId, sessionInstanceId: started.clientAttemptId });
+  assert.equal(submitted.status, 200);
+  const now = Date.now();
+  db.sqlite.prepare(
+    `INSERT OR IGNORE INTO users (id, email, display_name, created_at, last_active) VALUES ('u', 'student@example.com', 'Student', ?, ?)`
+  ).run(now, now);
+  picks().answers.forEach((ans, idx) => {
+    db.sqlite.prepare(
+      `INSERT OR REPLACE INTO bookmarks (id, user_id, question_id, exam_id, exam_name, question_number, question_text, option_a, option_b, option_c, option_d, correct_answer, bookmarked_at)
+       VALUES (?, ?, ?, ?, 'Exam', ?, 'Q', 'A', 'B', 'C', 'D', 'B', ?)`
+    ).run(`bm_${ans.questionId}`, 'u', ans.questionId, 'exam__test', idx + 1, now);
+  });
   const response = await request('/api/attempts/submit', { ...picks(), practice: true });
-  assert.equal(response.status, 200); assert.equal((await response.json()).data.counted, 0);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.counted, 0);
 });
 
 test('active snapshot resumes even when current test JSON is malformed', async () => {
   const db = new LocalD1(); seed(db); const request = harness(db);
-  assert.equal((await request('/api/attempts/start', { examId: 'exam__test' })).status, 200);
+  const sessId = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data.clientAttemptId;
   db.sqlite.exec("UPDATE generated_tests SET questions_json = 'broken', status = 'unpublished'");
   const response = await request('/api/attempts/start', { examId: 'exam__test' });
   assert.equal(response.status, 200); const data = (await response.json()).data;
   assert.equal(data.questions.length, 3); assert.equal(data.questions[0].questionText, 'Question 0'); assert.equal(data.questions[0].correctAnswer, '');
-  assert.equal((await request('/api/attempts/submit', picks())).status, 200);
+  assert.equal((await request('/api/attempts/submit', { ...picks(), clientAttemptId: sessId, sessionInstanceId: sessId })).status, 200);
 });
 test('parser rejects structured objects used as question text', () => assert.throws(() => parseAndValidateQuestions(JSON.stringify([{ ...q(), questionText: { invalid: true } }]))));
 
@@ -329,13 +362,15 @@ test('reopening a saved session after a lost successful response does not start 
 
 test('racing submissions cannot observe uncommitted success when the database fails', async () => {
   const db = new LocalD1(); seed(db); const request = harness(db);
-  await request('/api/attempts/start', { examId: 'exam__test' });
+  const started = (await (await request('/api/attempts/start', { examId: 'exam__test' })).json()).data;
   db.failPattern = 'INSERT INTO overall_leaderboard';
-  const failed = await Promise.all(['one', 'two'].map((clientAttemptId) => request('/api/attempts/submit', { ...picks(), clientAttemptId })));
+  const failed = await Promise.all(['one', 'two'].map((clientAttemptId) =>
+    request('/api/attempts/submit', { ...picks(), clientAttemptId, sessionInstanceId: started.clientAttemptId })
+  ));
   assert.ok(failed.every((response) => response.status === 500));
   assert.equal(db.count('attempts'), 0); assert.equal(db.count('attempt_answers'), 0); assert.equal(db.count('attempt_sessions'), 1);
   db.failPattern = '';
-  assert.equal((await request('/api/attempts/submit', { ...picks(), clientAttemptId: 'one' })).status, 200);
+  assert.equal((await request('/api/attempts/submit', { ...picks(), clientAttemptId: 'one', sessionInstanceId: started.clientAttemptId })).status, 200);
   assert.equal(db.count('attempts'), 1);
 });
 

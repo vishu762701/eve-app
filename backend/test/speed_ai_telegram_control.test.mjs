@@ -341,7 +341,7 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       const badSecret = await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wrong" },
-        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/status" } }),
+        body: JSON.stringify({ update_id: 1001, message: { from: { id: 9001 }, chat: { id: 9001, type: "private" }, text: "/status" } }),
       });
       assert.equal(badSecret.status, 401);
 
@@ -349,7 +349,7 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       const nonOwner = await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
-        body: JSON.stringify({ message: { from: { id: 1111 }, chat: { id: 1111 }, text: "/maintenance on" } }),
+        body: JSON.stringify({ update_id: 1002, message: { from: { id: 1111 }, chat: { id: 1111, type: "private" }, text: "/maintenance on" } }),
       });
       assert.equal(nonOwner.status, 200);
       assert.equal(tgCalls.length, 0);
@@ -359,12 +359,12 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
-        body: JSON.stringify({ message: { from: { id: 9001, username: "vishu" }, chat: { id: 9001 }, text: "/maintenance on Bot test" } }),
+        body: JSON.stringify({ update_id: 1003, message: { from: { id: 9001, username: "vishu" }, chat: { id: 9001, type: "private" }, text: "/maintenance on Bot test" } }),
       });
       await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
-        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/model gemini-3.8-flash high" } }),
+        body: JSON.stringify({ update_id: 1004, message: { from: { id: 9001 }, chat: { id: 9001, type: "private" }, text: "/model gemini-3.8-flash high" } }),
       });
       const cfg = await readAppConfig(db);
       assert.equal(cfg.maintenanceMode, true);
@@ -378,7 +378,7 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       const genBotRes = await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
-        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/generate Railway NTPC" } }),
+        body: JSON.stringify({ update_id: 1005, message: { from: { id: 9001 }, chat: { id: 9001, type: "private" }, text: "/generate Railway NTPC" } }),
       });
       assert.equal(genBotRes.status, 200);
       assert.ok(tgCalls.slice(tgCallsBeforeGen).some((c) => String(c.body?.text || "").includes("EVE Remote MCP")));
@@ -386,7 +386,7 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
       await app.request("/api/telegram/webhook", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
-        body: JSON.stringify({ message: { from: { id: 9001 }, chat: { id: 9001 }, text: "/assemble Railway NTPC" } }),
+        body: JSON.stringify({ update_id: 1006, message: { from: { id: 9001 }, chat: { id: 9001, type: "private" }, text: "/assemble Railway NTPC" } }),
       });
       const draftTest = await db.prepare("SELECT id, status FROM generated_tests WHERE exam_id = 'ex-tg'").first();
       assert.equal(draftTest.status, "draft");
@@ -395,10 +395,11 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
         body: JSON.stringify({
+          update_id: 1007,
           callback_query: {
             id: "cq-pub",
             from: { id: 9001 },
-            message: { chat: { id: 9001 }, message_id: 77 },
+            message: { chat: { id: 9001, type: "private" }, message_id: 77 },
             data: `cb:publish:${draftTest.id}`,
           },
         }),
@@ -411,9 +412,10 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
         body: JSON.stringify({
+          update_id: 1008,
           message: {
             from: { id: 9001 },
-            chat: { id: 9001 },
+            chat: { id: 9001, type: "private" },
             caption: "/banner https://eve-mock-test.app/offer",
             photo: [{ file_id: "small" }, { file_id: "large_file_id" }],
           },
@@ -428,10 +430,11 @@ test("telegramWebhook verifies secret & owner ID, runs commands, uploads banner 
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "secret-abc-999" },
         body: JSON.stringify({
+          update_id: 1009,
           callback_query: {
             id: "cq-upi",
             from: { id: 9002 },
-            message: { chat: { id: 9002 }, message_id: 88 },
+            message: { chat: { id: 9002, type: "private" }, message_id: 88 },
             data: "cb:approve_order:ORD_TG_1",
           },
         }),

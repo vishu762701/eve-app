@@ -130,7 +130,7 @@ public class EveIntegrationRegressionTest {
         // Authoritative EVE Worker backend defaults cleanly and refuses blank Bearer tokens.
         EveBackendClient client = new EveBackendClient();
         assertEquals("https://eve-backend.anyqueairdrop.workers.dev", client.getBaseUrl());
-        assertEquals("2", EveBackendClient.EVE_CLIENT_VERSION);
+        assertEquals("3", EveBackendClient.EVE_CLIENT_VERSION);
         try {
             client.getJsonRoot("/api/admin/me", "");
         } catch (EveBackendClient.BackendException expected) {

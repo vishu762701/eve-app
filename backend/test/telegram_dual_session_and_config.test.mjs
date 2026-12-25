@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { Hono } from "hono";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
@@ -9,10 +10,30 @@ import { appContentRoutes } from "../src/routes/appContent.ts";
 import { premiumRoutes } from "../src/routes/premium.ts";
 import { isMaintenanceWindowActive, readAppConfig, toPublicAppConfig } from "../src/util/appConfig.ts";
 
+const TEST_BOT_TOKEN = "123456789:DUAL_SESSION_TEST_BOT_TOKEN_ONLY";
+
+function buildSignedInitData(userId, firstName = "Aarav", username = "aarav_test") {
+  const params = new URLSearchParams();
+  params.set("auth_date", String(Math.floor(Date.now() / 1000)));
+  params.set("user", JSON.stringify({ id: Number(userId), first_name: firstName, ...(username ? { username } : {}) }));
+  const sorted = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  const key = crypto.createHmac("sha256", "WebAppData").update(TEST_BOT_TOKEN).digest();
+  params.set("hash", crypto.createHmac("sha256", key).update(sorted).digest("hex"));
+  return params.toString();
+}
+
 function buildApp(d1, user) {
   const app = new Hono();
   app.use("*", async (c, next) => {
-    c.env = { DB: d1, FIREBASE_PROJECT_ID: "test-project", OWNER_EMAILS: "pronlike9@gmail.com" };
+    c.env = {
+      DB: d1,
+      FIREBASE_PROJECT_ID: "test-project",
+      OWNER_EMAILS: "pronlike9@gmail.com",
+      TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN,
+    };
     if (user) c.set("user", user);
     await next();
   });
@@ -35,13 +56,27 @@ test("POST /api/users/sync persists and returns unified Telegram identity (teleg
     displayName: "Aarav",
     isAdmin: false,
     emailVerified: true,
+    tokenType: "firebase",
   });
+
+  // Unsigned Firebase-to-Telegram link must be rejected fail-closed.
+  const unsignedRes = await app.request("http://localhost/api/users/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      displayName: "Aarav Sharma",
+      telegramUserId: "9996628429",
+    }),
+  });
+  assert.equal(unsignedRes.status, 403);
+  assert.equal((await unsignedRes.json()).code, "TELEGRAM_PROOF_REQUIRED");
 
   const syncRes = await app.request("http://localhost/api/users/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       displayName: "Aarav Sharma",
+      telegramInitData: buildSignedInitData(9996628429, "Aarav Sharma", "aarav_test"),
       telegramUserId: "9996628429",
       username: "@aarav_test",
       phone: "917627018989",

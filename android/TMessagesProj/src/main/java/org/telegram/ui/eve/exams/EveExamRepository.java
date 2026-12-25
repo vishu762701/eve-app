@@ -1260,6 +1260,17 @@ public final class EveExamRepository {
             long expectedAccountGeneration,
             @Nullable EveStorage explicitStorage,
             @Nullable String attemptKey) {
+        pauseAttemptForIdentity(
+                expectedAccountSlot, expectedOwnerUid, expectedAccountGeneration, explicitStorage, attemptKey, null);
+    }
+
+    public void pauseAttemptForIdentity(
+            int expectedAccountSlot,
+            @Nullable String expectedOwnerUid,
+            long expectedAccountGeneration,
+            @Nullable EveStorage explicitStorage,
+            @Nullable String attemptKey,
+            @Nullable String sessionInstanceId) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
@@ -1271,6 +1282,7 @@ public final class EveExamRepository {
             return;
         }
         final String cleanKey = attemptKey.trim();
+        final String cleanSessionInstance = sessionInstanceId != null ? sessionInstanceId.trim() : "";
         final EveStorage capturedStorage = explicitStorage != null ? explicitStorage : storageForAccount(expectedAccountSlot);
         markSessionPaused(capturedStorage, cleanKey);
         EveAuthManager.getInstance().ensureStudentToken(expectedAccountSlot, false, (token, errorMessage) -> {
@@ -1288,7 +1300,11 @@ public final class EveExamRepository {
                     JSONObject payload = new JSONObject();
                     payload.put("examId", cleanKey);
                     payload.put("expectedUid", cleanOwner);
-                    backendClient.postJsonRoot("/api/attempts/pause", token, payload);
+                    if (!cleanSessionInstance.isEmpty()) {
+                        payload.put("sessionInstanceId", cleanSessionInstance);
+                    }
+                    backendClient.postJsonRootWithSessionInstance(
+                            "/api/attempts/pause", token, cleanSessionInstance, payload);
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "pauseAttempt failed", t);
                 }
@@ -1734,7 +1750,12 @@ public final class EveExamRepository {
             ioExecutor.execute(() -> {
                 try {
                     JSONObject payload = new JSONObject(activeSubmitting.payloadJson);
-                    JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
+                    String submitSessionInst = payload.optString("sessionInstanceId", "").trim();
+                    if (submitSessionInst.isEmpty() && activeSubmitting.clientAttemptId != null) {
+                        submitSessionInst = activeSubmitting.clientAttemptId.trim();
+                    }
+                    JSONObject root = backendClient.postJsonRootWithSessionInstance(
+                            "/api/attempts/submit", token, submitSessionInst, payload);
                     SubmitOutcome outcome = finalizeConfirmedSubmission(
                             capturedAccount,
                             capturedGeneration,
@@ -1821,6 +1842,25 @@ public final class EveExamRepository {
                     true,
                     0L,
                     authRec.lastHttpStatus,
+                    record.clientAttemptId);
+        }
+        if (be.kind == EveBackendClient.ErrorKind.UPGRADE_REQUIRED
+                || be.kind == EveBackendClient.ErrorKind.SESSION_CONFLICT) {
+            EveExamModels.PendingSubmitRecord rejectedRec = record.withState(
+                    EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED,
+                    record.retryCount,
+                    0L,
+                    be.httpStatus,
+                    msg,
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, rejectedRec);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED,
+                    null,
+                    msg,
+                    true,
+                    0L,
+                    be.httpStatus,
                     record.clientAttemptId);
         }
         if (be.isRetryableSubmissionError()) {
@@ -5194,28 +5234,87 @@ public final class EveExamRepository {
             @NonNull String questionId,
             @NonNull String selectedAnswer,
             @NonNull ApiCallback<EveExamModels.TutorCheckResult> callback) {
-        withFreshToken(callback, token -> {
-            JSONObject payload = new JSONObject();
-            payload.put("examId", attemptKey);
-            payload.put("generatedTestId", generatedTestId);
-            payload.put("questionId", questionId);
-            payload.put("selectedAnswer", selectedAnswer);
-            JSONObject root = backendClient.postJsonRoot("/api/attempts/tutor-check", token, payload);
-            JSONObject d = root != null ? root.optJSONObject("data") : null;
-            if (d == null) {
-                throw new IllegalStateException("Empty tutor check response.");
+        final int account = UserConfig.selectedAccount;
+        checkTutorAnswer(
+                account,
+                resolveOwnerUidForAccount(account),
+                resolveAccountGeneration(account),
+                attemptKey,
+                generatedTestId,
+                null,
+                questionId,
+                selectedAnswer,
+                callback);
+    }
+
+    public void checkTutorAnswer(
+            int expectedAccountSlot,
+            @Nullable String expectedOwnerUid,
+            long expectedAccountGeneration,
+            @NonNull String attemptKey,
+            @NonNull String generatedTestId,
+            @Nullable String sessionInstanceId,
+            @NonNull String questionId,
+            @NonNull String selectedAnswer,
+            @NonNull ApiCallback<EveExamModels.TutorCheckResult> callback) {
+        final String cleanOwner = expectedOwnerUid != null ? expectedOwnerUid.trim() : "";
+        final String cleanSessionInstance = sessionInstanceId != null ? sessionInstanceId.trim() : "";
+        if (expectedAccountSlot < 0 || cleanOwner.isEmpty()
+                || !isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+            postComplete(callback, null, "Account changed. Please reopen this test.");
+            return;
+        }
+        EveAuthManager.getInstance().ensureStudentToken(expectedAccountSlot, false, (token, errorMessage) -> {
+            if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                return;
             }
-            EveExamModels.TutorCheckResult parsed = new EveExamModels.TutorCheckResult(
-                    d.optString("questionId", questionId),
-                    d.optString("selectedAnswer", selectedAnswer),
-                    d.optString("correctAnswer", ""),
-                    d.optBoolean("isCorrect", false),
-                    d.optBoolean("explanationsLocked", false),
-                    d.optString("explanation", ""),
-                    d.optString("explanationHi", ""),
-                    d.optString("explanationImageUrl", "")
-            );
-            postComplete(callback, parsed, "");
+            if (token == null || token.trim().isEmpty()) {
+                postComplete(callback, null, errorMessage != null && !errorMessage.isEmpty()
+                        ? errorMessage : "Sign in required to check this answer.");
+                return;
+            }
+            ioExecutor.execute(() -> {
+                if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                    return;
+                }
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("examId", attemptKey);
+                    payload.put("generatedTestId", generatedTestId);
+                    payload.put("questionId", questionId);
+                    payload.put("selectedAnswer", selectedAnswer);
+                    if (!cleanSessionInstance.isEmpty()) {
+                        payload.put("sessionInstanceId", cleanSessionInstance);
+                    }
+                    JSONObject root = backendClient.postJsonRootWithSessionInstance(
+                            "/api/attempts/tutor-check", token, cleanSessionInstance, payload);
+                    JSONObject d = root != null ? root.optJSONObject("data") : null;
+                    if (d == null) {
+                        throw new IllegalStateException("Empty tutor check response.");
+                    }
+                    if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                        return;
+                    }
+                    EveExamModels.TutorCheckResult parsed = new EveExamModels.TutorCheckResult(
+                            d.optString("questionId", questionId),
+                            d.optString("selectedAnswer", selectedAnswer),
+                            d.optString("correctAnswer", ""),
+                            d.optBoolean("isCorrect", false),
+                            d.optBoolean("explanationsLocked", false),
+                            d.optString("explanation", ""),
+                            d.optString("explanationHi", ""),
+                            d.optString("explanationImageUrl", "")
+                    );
+                    postComplete(callback, parsed, "");
+                } catch (Throwable t) {
+                    if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                        return;
+                    }
+                    String err = t.getMessage() != null && !t.getMessage().trim().isEmpty()
+                            ? t.getMessage().trim() : "Could not check answer right now.";
+                    postComplete(callback, null, err);
+                }
+            });
         });
     }
 

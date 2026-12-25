@@ -71,68 +71,53 @@ const NATURAL_TEST_COMPARE = (a: { testNumber?: string; generatedAt?: number }, 
   return Number(a.generatedAt || 0) - Number(b.generatedAt || 0);
 };
 
+import { verifyTelegramWebAppInitDataCrypto } from "../services/telegramStudentProof";
+
 /**
  * Verifies Telegram WebApp `initData` strictly using HMAC-SHA256("WebAppData", BOT_TOKEN),
  * enforcing `auth_date` freshness <= 24 hours and owner ID membership.
+ * Owner-only restriction is strictly preserved and never weakened for students.
  */
 export async function verifyTelegramInitData(
   initDataRaw: string,
   env: Pick<Env, "TELEGRAM_BOT_TOKEN" | "TELEGRAM_OWNER_ID">,
   nowSeconds: number = Math.floor(Date.now() / 1000)
 ): Promise<TelegramInitDataVerificationResult> {
-  const botToken = String(env.TELEGRAM_BOT_TOKEN || "").trim();
-  if (!botToken) return { valid: false, reason: "Bot token not configured" };
-  const raw = String(initDataRaw || "").trim();
-  if (!raw) return { valid: false, reason: "Missing X-Telegram-Init-Data header" };
-
-  const params = new URLSearchParams(raw);
-  const hash = String(params.get("hash") || "").trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(hash)) return { valid: false, reason: "Malformed initData signature hash" };
-
-  const authDate = Number(params.get("auth_date") || "0");
-  if (!Number.isSafeInteger(authDate) || authDate <= 0) return { valid: false, reason: "Missing auth_date" };
-  if (nowSeconds - authDate > 86400 || authDate - nowSeconds > 300) {
-    return { valid: false, reason: "initData expired (>24h)" };
+  const cryptoRes = await verifyTelegramWebAppInitDataCrypto(initDataRaw, env.TELEGRAM_BOT_TOKEN, {
+    nowSeconds,
+    maxAgeSeconds: 86400,
+    maxFutureSkewSeconds: 300,
+  });
+  if (!cryptoRes.valid) {
+    if (cryptoRes.code === "PROOF_CONFIG_MISSING") {
+      return { valid: false, reason: "Bot token not configured" };
+    }
+    if (cryptoRes.code === "PROOF_REQUIRED") {
+      return { valid: false, reason: "Missing X-Telegram-Init-Data header" };
+    }
+    if (cryptoRes.code === "PROOF_EXPIRED") {
+      return { valid: false, reason: "initData expired (>24h)" };
+    }
+    return { valid: false, reason: cryptoRes.reason };
   }
 
-  const entries: Array<[string, string]> = [];
-  params.forEach((value, key) => {
-    if (key !== "hash") entries.push([key, value]);
-  });
-  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join("\n");
-
-  const enc = new TextEncoder();
-  const webAppKey = await crypto.subtle.importKey("raw", enc.encode("WebAppData"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const secretKeyBytes = await crypto.subtle.sign("HMAC", webAppKey, enc.encode(botToken));
-  const dataKey = await crypto.subtle.importKey("raw", secretKeyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signatureBytes = await crypto.subtle.sign("HMAC", dataKey, enc.encode(dataCheckString));
-  const expectedHex = Array.from(new Uint8Array(signatureBytes))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-  let diff = 0;
-  for (let i = 0; i < 64; i++) diff |= expectedHex.charCodeAt(i) ^ hash.charCodeAt(i);
-  if (diff !== 0) return { valid: false, reason: "Invalid initData HMAC signature" };
-
-  let parsedUser: any = null;
-  try {
-    parsedUser = JSON.parse(String(params.get("user") || "null"));
-  } catch {}
-
-  const tgId = Number(parsedUser?.id);
-  if (!Number.isSafeInteger(tgId) || tgId <= 0) return { valid: false, reason: "Missing Telegram user in initData" };
+  const tgId = cryptoRes.telegramUserId;
   if (!isTelegramOwner(env, tgId)) {
     return { valid: false, reason: "FORBIDDEN_NON_OWNER", telegramUserId: tgId };
   }
 
-  const username = String(parsedUser?.username || "").trim();
-  const displayName = [parsedUser?.first_name, parsedUser?.last_name].filter(Boolean).join(" ").trim() || "Owner";
-  return { valid: true, telegramUserId: tgId, username, displayName, authDate };
+  return {
+    valid: true,
+    telegramUserId: tgId,
+    username: cryptoRes.username,
+    displayName: cryptoRes.displayName || "Owner",
+    authDate: cryptoRes.authDate,
+  };
 }
 
 // Middleware securing all /api/telegram/miniapp/* routes
 telegramMiniAppApi.use("*", async (c, next) => {
+  c.header("Cache-Control", "no-store");
   const initData = c.req.header("X-Telegram-Init-Data") || c.req.header("x-telegram-init-data") || "";
   const verified = await verifyTelegramInitData(initData, c.env);
   if (!verified.valid) {
@@ -148,6 +133,8 @@ telegramMiniAppApi.use("*", async (c, next) => {
     displayName: verified.displayName || "Telegram Owner",
     emailVerified: true,
     isAdmin: true,
+    tokenType: "telegram_owner_miniapp",
+    telegramUserId: String(verified.telegramUserId),
   });
   await next();
 });

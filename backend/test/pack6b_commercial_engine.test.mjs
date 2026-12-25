@@ -591,6 +591,7 @@ test("Pack 6B (c): Gate precedence, mid-attempt non-interruption, paywall sugges
         examId: "exam_ras__gt_topic_1",
         examName: "RPSC RAS",
         clientAttemptId: "client_mid_1",
+        sessionInstanceId: "sess_mid_attempt",
         answers: [{ questionId: "gt_topic_1_0", selected: "A", timeTakenSeconds: 5 }],
       }),
     },

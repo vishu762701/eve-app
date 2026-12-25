@@ -30,6 +30,15 @@ import {
   PremiumGateFeature,
   PremiumRequiredPayload,
 } from "../services/premiumGates";
+import {
+  hasAuthorizedBookmarkRevisionAccess,
+  isActiveSessionStatus,
+  loadExplanationEntitlementChecker,
+  parseEveClientVersion,
+  resolveSessionInstanceBinding,
+  stripLockedExplanationFields,
+  stripPreSubmitQuestionAnswers,
+} from "../services/attemptAuthorization";
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -838,30 +847,34 @@ attemptRoutes.post("/start", async (c) => {
     } catch (_e) {}
 
     const shouldHide = hideAnswers(c);
-    questions = parsedQuestions.map((q, idx) => ({
-      id: q.id || canonicalGeneratedQuestionId(generatedTestId!, idx),
-      examId: sourceExamId,
-      questionText: q.question_text || q.questionText || "",
-      optionA: q.option_a || q.optionA || "",
-      optionB: q.option_b || q.optionB || "",
-      optionC: q.option_c || q.optionC || "",
-      optionD: q.option_d || q.optionD || "",
-      correctAnswer: shouldHide ? "" : String(q.correct_answer || q.correctAnswer || "").toUpperCase(),
-      explanation: shouldHide ? "" : String(q.explanation || ""),
-      topic: String(q.topic || ""),
-      questionTextHi: q.question_text_hi || q.questionTextHi || "",
-      optionAHi: q.option_a_hi || q.optionAHi || "",
-      optionBHi: q.option_b_hi || q.optionBHi || "",
-      optionCHi: q.option_c_hi || q.optionCHi || "",
-      optionDHi: q.option_d_hi || q.optionDHi || "",
-      explanationHi: shouldHide ? "" : String(q.explanation_hi || q.explanationHi || ""),
-      ...(q.image_url || q.imageUrl ? { imageUrl: String(q.image_url || q.imageUrl) } : {}),
-      ...(!shouldHide && (q.explanation_image_url || q.explanationImageUrl)
-        ? { explanationImageUrl: String(q.explanation_image_url || q.explanationImageUrl) }
-        : {}),
-    }));
+    questions = parsedQuestions.map((q, idx) => {
+      const mapped = {
+        id: q.id || canonicalGeneratedQuestionId(generatedTestId!, idx),
+        examId: sourceExamId,
+        questionText: q.question_text || q.questionText || "",
+        optionA: q.option_a || q.optionA || "",
+        optionB: q.option_b || q.optionB || "",
+        optionC: q.option_c || q.optionC || "",
+        optionD: q.option_d || q.optionD || "",
+        correctAnswer: shouldHide ? "" : String(q.correct_answer || q.correctAnswer || "").toUpperCase(),
+        explanation: shouldHide ? "" : String(q.explanation || ""),
+        topic: String(q.topic || ""),
+        questionTextHi: q.question_text_hi || q.questionTextHi || "",
+        optionAHi: q.option_a_hi || q.optionAHi || "",
+        optionBHi: q.option_b_hi || q.optionBHi || "",
+        optionCHi: q.option_c_hi || q.optionCHi || "",
+        optionDHi: q.option_d_hi || q.optionDHi || "",
+        explanationHi: shouldHide ? "" : String(q.explanation_hi || q.explanationHi || ""),
+        ...(q.image_url || q.imageUrl ? { imageUrl: String(q.image_url || q.imageUrl) } : {}),
+        ...(!shouldHide && (q.explanation_image_url || q.explanationImageUrl)
+          ? { explanationImageUrl: String(q.explanation_image_url || q.explanationImageUrl) }
+          : {}),
+      };
+      return shouldHide ? stripPreSubmitQuestionAnswers(mapped) : mapped;
+    });
   }
 
+  c.header("Cache-Control", "no-store");
   return c.json({
     success: true,
     data: {
@@ -879,20 +892,23 @@ attemptRoutes.post("/start", async (c) => {
   });
 });
 
-// POST /api/attempts/tutor-check - Instant explanation check strictly for Topic-Wise & PYQ tests (never Full Mocks)
+// POST /api/attempts/tutor-check - Instant explanation check strictly for authorized Topic-Wise & PYQ tests (never Full Mocks)
 attemptRoutes.post("/tutor-check", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   if (!user || !user.uid) {
-    return c.json({ success: false, error: "Unauthorized" }, 401);
+    return c.json({ success: false, code: "AUTH_REQUIRED", error: "Unauthorized" }, 401);
   }
+  c.header("Cache-Control", "no-store");
   const uid = user.uid;
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({} as Record<string, any>));
   const rawExamId = String(body.examId || "").trim();
-  const parsedKey = rawExamId ? parseAttemptKey(rawExamId) : { sourceExamId: "", generatedTestId: "" };
+  const parsedKey = rawExamId ? parseAttemptKey(rawExamId) : { sourceExamId: "", generatedTestId: null };
   const generatedTestId = String(body.generatedTestId || parsedKey.generatedTestId || "").trim();
   const questionId = String(body.questionId || "").trim();
   const selectedAnswer = String(body.selectedAnswer || "").trim().toUpperCase();
+  const clientVersion = parseEveClientVersion(c.req.header("X-Eve-Client"));
 
   if (!generatedTestId || !questionId) {
     return c.json({ success: false, error: "generatedTestId and questionId are required" }, 400);
@@ -900,6 +916,24 @@ attemptRoutes.post("/tutor-check", async (c) => {
   if (!["A", "B", "C", "D"].includes(selectedAnswer)) {
     return c.json({ success: false, error: "selectedAnswer must be A, B, C, or D" }, 400);
   }
+  if (rawExamId && parsedKey.generatedTestId && parsedKey.generatedTestId !== generatedTestId) {
+    return c.json(
+      { success: false, code: "EXAM_TEST_MISMATCH", error: "examId does not match generatedTestId." },
+      400
+    );
+  }
+
+  const instCheck = resolveSessionInstanceBinding(
+    body.sessionInstanceId,
+    c.req.header("X-Eve-Session-Instance")
+  );
+  if (!instCheck.ok) {
+    return c.json(
+      { success: false, code: instCheck.code, error: instCheck.error },
+      instCheck.code === "SESSION_INSTANCE_MISMATCH" ? 409 : 400
+    );
+  }
+  const requestedSessionInstanceId = instCheck.value;
 
   const testRow = await db
     .prepare("SELECT * FROM generated_tests WHERE id = ? LIMIT 1")
@@ -907,6 +941,21 @@ attemptRoutes.post("/tutor-check", async (c) => {
     .first<GeneratedTestRow>();
   if (!testRow) {
     return c.json({ success: false, error: "Test not found" }, 404);
+  }
+
+  if (rawExamId) {
+    if (parsedKey.generatedTestId && parsedKey.sourceExamId !== testRow.exam_id) {
+      return c.json(
+        { success: false, code: "EXAM_TEST_MISMATCH", error: "Test does not belong to the specified exam." },
+        400
+      );
+    }
+    if (!parsedKey.generatedTestId && rawExamId !== testRow.exam_id && rawExamId !== testRow.id) {
+      return c.json(
+        { success: false, code: "EXAM_TEST_MISMATCH", error: "Test does not belong to the specified exam." },
+        400
+      );
+    }
   }
 
   const testKind = normalizeTestKind(testRow.test_kind, testRow.topic_id);
@@ -922,28 +971,71 @@ attemptRoutes.post("/tutor-check", async (c) => {
   }
 
   const sourceExamId = testRow.exam_id;
-  const attemptKey = rawExamId || `${sourceExamId}__${testRow.id}`;
-  const activeSession = await db
-    .prepare("SELECT id, status FROM attempt_sessions WHERE user_id = ? AND exam_key = ? LIMIT 1")
-    .bind(uid, attemptKey)
-    .first<{ id: string; status: string }>();
+  const canonicalAttemptKey = `${sourceExamId}${ATTEMPT_KEY_SEP}${testRow.id}`;
+  const [examRow, activeSession] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, parent_exam_id, access_rule, free_mock_limit, enable_topic_tests, enable_pyq_tests, publish_mode, COALESCE(deleted_at, 0) AS deleted_at
+         FROM exams WHERE id = ? LIMIT 1`
+      )
+      .bind(sourceExamId)
+      .first<any>(),
+    db
+      .prepare(
+        `SELECT id, status, session_instance_id, questions_json
+         FROM attempt_sessions WHERE id = ? AND user_id = ? LIMIT 1`
+      )
+      .bind(`${uid}_${canonicalAttemptKey}`, uid)
+      .first<{ id: string; status?: string; session_instance_id?: string; questions_json?: string }>(),
+  ]);
 
-  if (!user.isAdmin && !activeSession) {
+  if (!examRow || Number(examRow.deleted_at || 0) > 0) {
+    return c.json({ success: false, error: "Exam not found" }, 404);
+  }
+
+  if (activeSession) {
+    if (!isActiveSessionStatus(activeSession.status)) {
+      return c.json(
+        { success: false, code: "SESSION_INVALID", error: "This test session is no longer active." },
+        409
+      );
+    }
+    const serverSessInst = String(activeSession.session_instance_id || "").trim();
+    if (serverSessInst) {
+      if (requestedSessionInstanceId && requestedSessionInstanceId !== serverSessInst) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_INSTANCE_MISMATCH",
+            error: "This tutor request does not match the active test session instance.",
+          },
+          409
+        );
+      }
+      if (clientVersion >= 3 && !requestedSessionInstanceId) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_INSTANCE_REQUIRED",
+            error: "Explicit sessionInstanceId is required for tutor checks on an active session.",
+          },
+          409
+        );
+      }
+    }
+  }
+
+  // R6: Session presence ALONE must NEVER bypass visibility, status, availability, module, or entitlement checks.
+  // Because `completedSinceReset` counts only submitted attempts, allowActiveSession=false does NOT double-charge an active session.
+  if (!user.isAdmin) {
+    if (!(await isExamRowVisibleToStudents(db, examRow))) {
+      return c.json({ success: false, code: "EXAM_UNAVAILABLE", error: "Exam is not available." }, 403);
+    }
     if (testRow.status !== "live" && testRow.status !== "published") {
       return c.json({ success: false, error: "Test is not available" }, 403);
     }
     if ((testRow.available_from || 0) > Date.now()) {
       return c.json({ success: false, error: "Test not open yet" }, 403);
-    }
-    const examRow = await db
-      .prepare(
-        `SELECT id, access_rule, free_mock_limit, enable_topic_tests, enable_pyq_tests, publish_mode, deleted_at
-         FROM exams WHERE id = ? LIMIT 1`
-      )
-      .bind(sourceExamId)
-      .first<any>();
-    if (!examRow || examRow.deleted_at) {
-      return c.json({ success: false, error: "Exam not found" }, 404);
     }
     if ((testKind === "topic" && examRow.enable_topic_tests === 0) || (testKind === "pyq" && examRow.enable_pyq_tests === 0)) {
       return c.json({ success: false, code: "MODULE_DISABLED", error: "This test module is disabled for this exam." }, 403);
@@ -951,7 +1043,7 @@ attemptRoutes.post("/tutor-check", async (c) => {
     const allowance = await evaluateStudentAttemptAllowance(
       db,
       uid,
-      attemptKey,
+      canonicalAttemptKey,
       false,
       resolveExamAccessRule(examRow),
       Number(examRow.free_mock_limit ?? 0),
@@ -963,14 +1055,23 @@ attemptRoutes.post("/tutor-check", async (c) => {
       if (allowance.denyPayload) {
         return c.json(allowance.denyPayload, allowance.denyStatus || 403);
       }
-      return c.json({ success: false, code: allowance.denyCode || "PREMIUM_REQUIRED", error: allowance.denyError || "Access denied" }, allowance.denyStatus || 403);
+      return c.json(
+        { success: false, code: allowance.denyCode || "PREMIUM_REQUIRED", error: allowance.denyError || "Access denied" },
+        allowance.denyStatus || 403
+      );
     }
   }
 
+  // Authorize question membership strictly against frozen active session snapshot when present.
   let parsedQuestions: any[] = [];
+  const rawQuestionsSource =
+    activeSession?.questions_json && activeSession.questions_json !== "[]"
+      ? activeSession.questions_json
+      : String(testRow.questions_json || "[]");
   try {
-    const raw = JSON.parse(String(testRow.questions_json || "[]"));
-    if (Array.isArray(raw)) parsedQuestions = raw;
+    const raw = JSON.parse(rawQuestionsSource);
+    parsedQuestions = Array.isArray(raw) ? raw : Array.isArray(raw?.questions) ? raw.questions : [];
+    if (!Array.isArray(parsedQuestions)) throw new Error();
   } catch {
     return c.json({ success: false, error: "Invalid test questions payload" }, 500);
   }
@@ -980,11 +1081,14 @@ attemptRoutes.post("/tutor-check", async (c) => {
     return qId === questionId;
   });
   if (!matched) {
-    return c.json({ success: false, error: "Question not found in test" }, 404);
+    return c.json({ success: false, error: "Question not found in authorized test snapshot" }, 404);
   }
 
   const correctAnswer = String(matched.correct_answer || matched.correctAnswer || "").trim().toUpperCase();
-  const isCorrect = Boolean(correctAnswer && selectedAnswer === correctAnswer);
+  if (!VALID_CORRECT_OPTIONS.has(correctAnswer)) {
+    return c.json({ success: false, error: "Question answer key requires administrator repair" }, 409);
+  }
+  const isCorrect = selectedAnswer === correctAnswer;
 
   // Strictly honor Pack 6B premium explanation gate
   const gates = user.isAdmin ? null : await getPremiumGates(db);
@@ -1001,17 +1105,21 @@ attemptRoutes.post("/tutor-check", async (c) => {
     }
   }
 
+  const responsePayload = {
+    questionId,
+    selectedAnswer,
+    correctAnswer,
+    isCorrect,
+    explanationsLocked,
+    explanation: String(matched.explanation || ""),
+    explanationHi: String(matched.explanation_hi || matched.explanationHi || ""),
+    explanationImageUrl: String(matched.explanation_image_url || matched.explanationImageUrl || ""),
+  };
+
   return c.json({
     success: true,
     data: {
-      questionId,
-      selectedAnswer,
-      correctAnswer,
-      isCorrect,
-      explanationsLocked,
-      explanation: explanationsLocked ? "" : String(matched.explanation || ""),
-      explanationHi: explanationsLocked ? "" : String(matched.explanation_hi || matched.explanationHi || ""),
-      explanationImageUrl: explanationsLocked ? "" : String(matched.explanation_image_url || matched.explanationImageUrl || ""),
+      ...(explanationsLocked ? stripLockedExplanationFields(responsePayload) : responsePayload),
       ...(paywall ? { paywall } : {}),
     },
   });
@@ -1019,24 +1127,70 @@ attemptRoutes.post("/tutor-check", async (c) => {
 
 // POST /api/attempts/pause - Pause an active test session
 attemptRoutes.post("/pause", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const uid = user.uid;
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
   const examId = String(body.examId || "").trim();
+  const clientVersion = parseEveClientVersion(c.req.header("X-Eve-Client"));
 
   if (!examId) {
     return c.json({ success: false, error: "Missing examId" }, 400);
   }
+  if (body.expectedUid !== undefined && body.expectedUid !== null) {
+    if (typeof body.expectedUid !== "string") {
+      return c.json({ success: false, error: "Invalid expectedUid" }, 400);
+    }
+    if (body.expectedUid.trim() && body.expectedUid.trim() !== uid) {
+      return c.json({ success: false, error: "Sign in as the student who owns this session" }, 403);
+    }
+  }
+
+  const instCheck = resolveSessionInstanceBinding(
+    body.sessionInstanceId,
+    c.req.header("X-Eve-Session-Instance")
+  );
+  if (!instCheck.ok) {
+    return c.json(
+      { success: false, code: instCheck.code, error: instCheck.error },
+      instCheck.code === "SESSION_INSTANCE_MISMATCH" ? 409 : 400
+    );
+  }
+  const requestedSessionInstanceId = instCheck.value;
 
   const sessionId = `${uid}_${examId}`;
   const session = await db
-    .prepare("SELECT * FROM attempt_sessions WHERE id = ?")
-    .bind(sessionId)
+    .prepare("SELECT * FROM attempt_sessions WHERE id = ? AND user_id = ?")
+    .bind(sessionId, uid)
     .first<AttemptSessionRow>();
 
   if (!session) {
     return c.json({ success: true, data: { status: "PAUSED", accumulatedActiveSeconds: 0 } });
+  }
+
+  const serverSessInst = String(session.session_instance_id || "").trim();
+  if (serverSessInst) {
+    if (requestedSessionInstanceId && requestedSessionInstanceId !== serverSessInst) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INSTANCE_MISMATCH",
+          error: "Pause request does not match the active server test session instance.",
+        },
+        409
+      );
+    }
+    if (clientVersion >= 3 && !requestedSessionInstanceId) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INSTANCE_REQUIRED",
+          error: "Explicit sessionInstanceId is required to pause this session.",
+        },
+        409
+      );
+    }
   }
 
   const now = Date.now();
@@ -1044,12 +1198,29 @@ attemptRoutes.post("/pause", async (c) => {
   if (session.status !== "PAUSED") {
     const lastResumed = session.last_resumed_at || session.started_at || now;
     accumulated += Math.max(0, Math.floor((now - lastResumed) / 1000));
-    await db
-      .prepare(
-        "UPDATE attempt_sessions SET status = 'PAUSED', accumulated_active_seconds = ?, last_resumed_at = 0 WHERE id = ?"
-      )
-      .bind(accumulated, sessionId)
-      .run();
+    const updRes = serverSessInst
+      ? await db
+          .prepare(
+            "UPDATE attempt_sessions SET status = 'PAUSED', accumulated_active_seconds = ?, last_resumed_at = 0 WHERE id = ? AND session_instance_id = ?"
+          )
+          .bind(accumulated, sessionId, serverSessInst)
+          .run()
+      : await db
+          .prepare(
+            "UPDATE attempt_sessions SET status = 'PAUSED', accumulated_active_seconds = ?, last_resumed_at = 0 WHERE id = ?"
+          )
+          .bind(accumulated, sessionId)
+          .run();
+    if (Number(updRes?.meta?.changes ?? 0) === 0) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INSTANCE_MISMATCH",
+          error: "Session changed concurrently and was not paused.",
+        },
+        409
+      );
+    }
   }
 
   return c.json({
@@ -1063,32 +1234,93 @@ attemptRoutes.post("/pause", async (c) => {
 
 // POST /api/attempts/resume - Resume a paused test session
 attemptRoutes.post("/resume", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const uid = user.uid;
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
   const examId = String(body.examId || "").trim();
+  const clientVersion = parseEveClientVersion(c.req.header("X-Eve-Client"));
 
   if (!examId) {
     return c.json({ success: false, error: "Missing examId" }, 400);
   }
+  if (body.expectedUid !== undefined && body.expectedUid !== null) {
+    if (typeof body.expectedUid !== "string") {
+      return c.json({ success: false, error: "Invalid expectedUid" }, 400);
+    }
+    if (body.expectedUid.trim() && body.expectedUid.trim() !== uid) {
+      return c.json({ success: false, error: "Sign in as the student who owns this session" }, 403);
+    }
+  }
+
+  const instCheck = resolveSessionInstanceBinding(
+    body.sessionInstanceId,
+    c.req.header("X-Eve-Session-Instance")
+  );
+  if (!instCheck.ok) {
+    return c.json(
+      { success: false, code: instCheck.code, error: instCheck.error },
+      instCheck.code === "SESSION_INSTANCE_MISMATCH" ? 409 : 400
+    );
+  }
+  const requestedSessionInstanceId = instCheck.value;
 
   const sessionId = `${uid}_${examId}`;
   const session = await db
-    .prepare("SELECT * FROM attempt_sessions WHERE id = ?")
-    .bind(sessionId)
+    .prepare("SELECT * FROM attempt_sessions WHERE id = ? AND user_id = ?")
+    .bind(sessionId, uid)
     .first<AttemptSessionRow>();
 
   if (!session) {
     return c.json({ success: false, error: "Session not found" }, 404);
   }
 
+  const serverSessInst = String(session.session_instance_id || "").trim();
+  if (serverSessInst) {
+    if (requestedSessionInstanceId && requestedSessionInstanceId !== serverSessInst) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INSTANCE_MISMATCH",
+          error: "Resume request does not match the active server test session instance.",
+        },
+        409
+      );
+    }
+    if (clientVersion >= 3 && !requestedSessionInstanceId) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INSTANCE_REQUIRED",
+          error: "Explicit sessionInstanceId is required to resume this session.",
+        },
+        409
+      );
+    }
+  }
+
   const now = Date.now();
   if (session.status === "PAUSED") {
-    await db
-      .prepare("UPDATE attempt_sessions SET status = 'RUNNING', last_resumed_at = ? WHERE id = ?")
-      .bind(now, sessionId)
-      .run();
+    const updRes = serverSessInst
+      ? await db
+          .prepare("UPDATE attempt_sessions SET status = 'RUNNING', last_resumed_at = ? WHERE id = ? AND session_instance_id = ?")
+          .bind(now, sessionId, serverSessInst)
+          .run()
+      : await db
+          .prepare("UPDATE attempt_sessions SET status = 'RUNNING', last_resumed_at = ? WHERE id = ?")
+          .bind(now, sessionId)
+          .run();
+    if (Number(updRes?.meta?.changes ?? 0) === 0) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INSTANCE_MISMATCH",
+          error: "Session changed concurrently and was not resumed.",
+        },
+        409
+      );
+    }
   }
 
   const accumulated = session.accumulated_active_seconds || 0;
@@ -1101,6 +1333,7 @@ attemptRoutes.post("/resume", async (c) => {
       status: "RUNNING",
       activeSeconds: accumulated,
       remainingSeconds,
+      clientAttemptId: serverSessInst,
     },
   });
 });
@@ -1140,23 +1373,25 @@ export async function computePeerPercentile(
 
 // POST /api/attempts/submit - Server-side trusted test grading & atomic submission
 attemptRoutes.post("/submit", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const uid = user.uid;
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
 
   const examId = String(body.examId || "").trim();
-  const examName = String(body.examName || "Test").trim();
-  const category = String(body.category || "").trim();
+  const requestedExamName = String(body.examName || "Test").trim();
+  const requestedCategory = String(body.category || "").trim();
   const displayName = String(body.displayName || user.displayName || "Student").trim();
   const clientAttemptId = String(
     body.clientAttemptId || body.sessionInstanceId || body.submitIdempotencyKey || ""
   ).trim();
   const rawAnswers: any[] = Array.isArray(body.answers) ? body.answers : [];
 
-  const isV2Client = c.req.header("X-Eve-Client") === "2";
+  const clientVersion = parseEveClientVersion(c.req.header("X-Eve-Client"));
+  const isStrictClient = clientVersion >= 2;
 
-  if (!examId || !Array.isArray(body.answers) || rawAnswers.length > EXAM_MAX_QUESTIONS || clientAttemptId.length > 100 || (isV2Client && !clientAttemptId)) {
+  if (!examId || !Array.isArray(body.answers) || rawAnswers.length > EXAM_MAX_QUESTIONS || clientAttemptId.length > 100 || (isStrictClient && !clientAttemptId)) {
     return c.json({ success: false, error: "Invalid attempt payload" }, 400);
   }
 
@@ -1180,19 +1415,17 @@ attemptRoutes.post("/submit", async (c) => {
     return c.json({ success: false, error: "Sign in as the student who started this attempt" }, 403);
   }
 
-  const bodySessionInstanceId = typeof body.sessionInstanceId === "string" ? body.sessionInstanceId.trim() : "";
-  const headerSessionInstanceId = String(c.req.header("X-Eve-Session-Instance") || "").trim();
-  if (bodySessionInstanceId && headerSessionInstanceId && bodySessionInstanceId !== headerSessionInstanceId) {
+  const instCheck = resolveSessionInstanceBinding(
+    body.sessionInstanceId,
+    c.req.header("X-Eve-Session-Instance")
+  );
+  if (!instCheck.ok) {
     return c.json(
-      {
-        success: false,
-        code: "SESSION_INSTANCE_MISMATCH",
-        error: "Conflicting session instance identities in request body and header.",
-      },
-      409
+      { success: false, code: instCheck.code, error: instCheck.error },
+      instCheck.code === "SESSION_INSTANCE_MISMATCH" ? 409 : 400
     );
   }
-  const requestedSessionInstanceId = bodySessionInstanceId || headerSessionInstanceId;
+  const requestedSessionInstanceId = instCheck.value;
 
   let serverSessionId = "";
   // 1. Idempotency Check: if clientAttemptId (or exact requestedSessionInstanceId) exists, return cached result
@@ -1260,7 +1493,7 @@ attemptRoutes.post("/submit", async (c) => {
         }
         const incomingMap = new Map<string, string>();
         let payloadConflict = false;
-        const isLegacyEmptyLookup = rawAnswers.length === 0 && c.req.header("X-Eve-Client") !== "2";
+        const isLegacyEmptyLookup = rawAnswers.length === 0 && clientVersion < 2;
         if (!isLegacyEmptyLookup) {
           if (rawAnswers.length === 0 && hasStoredNonBlank) {
             payloadConflict = true;
@@ -1366,23 +1599,26 @@ attemptRoutes.post("/submit", async (c) => {
           clientAttemptId: existing.client_attempt_id || "",
           serverSessionId: existingServerSessionId,
           ...(cachedPaywall ? { paywall: cachedPaywall } : {}),
-          answers: (answers || []).map((a) => ({
-            questionId: a.question_id,
-            number: a.question_number,
-            questionText: a.question_text,
-            selected: a.selected,
-            selectedText: a.selected_text,
-            correct: a.correct,
-            correctText: a.correct_text,
-            explanation: cachedExplanationsLocked ? "" : a.explanation,
-            isBookmarked: Boolean(a.is_bookmarked),
-            topic: a.topic,
-            questionTextHi: a.question_text_hi,
-            selectedTextHi: a.selected_text_hi,
-            correctTextHi: a.correct_text_hi,
-            explanationHi: cachedExplanationsLocked ? "" : a.explanation_hi,
-            timeTakenSeconds: a.time_taken_seconds || 0,
-          })),
+          answers: (answers || []).map((a) => {
+            const ansObj = {
+              questionId: a.question_id,
+              number: a.question_number,
+              questionText: a.question_text,
+              selected: a.selected,
+              selectedText: a.selected_text,
+              correct: a.correct,
+              correctText: a.correct_text,
+              explanation: a.explanation,
+              isBookmarked: Boolean(a.is_bookmarked),
+              topic: a.topic,
+              questionTextHi: a.question_text_hi,
+              selectedTextHi: a.selected_text_hi,
+              correctTextHi: a.correct_text_hi,
+              explanationHi: a.explanation_hi,
+              timeTakenSeconds: a.time_taken_seconds || 0,
+            };
+            return cachedExplanationsLocked ? stripLockedExplanationFields(ansObj) : ansObj;
+          }),
         },
       });
     }
@@ -1393,37 +1629,65 @@ attemptRoutes.post("/submit", async (c) => {
   const cached = await cachedResult();
   if (cached) return cached;
 
-  const isPractice = Boolean(body.practice || body.topic || body.pyqYear);
+  const isPractice = Boolean(body.practice);
   const lockKey = `${uid}_${examId}`;
 
   const { sourceExamId, generatedTestId } = parseAttemptKey(examId);
 
   const sessionId = `${uid}_${examId}`;
-  const session = await db.prepare("SELECT * FROM attempt_sessions WHERE id = ?").bind(sessionId).first<AttemptSessionRow>();
-  serverSessionId = session?.session_instance_id || "";
+  const session = !isPractice
+    ? await db.prepare("SELECT * FROM attempt_sessions WHERE id = ?").bind(sessionId).first<AttemptSessionRow>()
+    : null;
+  serverSessionId = !isPractice ? (session?.session_instance_id || "") : "";
   if (serverSessionId) {
     const confirmed = await cachedResult();
     if (confirmed) return confirmed;
   }
-  // Enforce strict session-instance match whenever caller provides sessionInstanceId (body or
-  // X-Eve-Session-Instance header). Real EVE Android clients always send sessionInstanceId.
-  // Callers omitting sessionInstanceId preserve backward compatibility with the existing
-  // system_repair.test.ts / two-device active-session contract.
-  if (
-    !isPractice &&
-    session &&
-    serverSessionId &&
-    requestedSessionInstanceId &&
-    requestedSessionInstanceId !== serverSessionId
-  ) {
-    return c.json(
-      {
-        success: false,
-        code: "SESSION_INSTANCE_MISMATCH",
-        error: "This submission does not match the active server test session instance. Your answers were preserved and not applied to any other session.",
-      },
-      409
-    );
+
+  // R5: Strictly bind non-practice submissions to the active server session instance.
+  if (!isPractice && session) {
+    if (!isActiveSessionStatus(session.status)) {
+      return c.json(
+        {
+          success: false,
+          code: "SESSION_INVALID",
+          error: "This test session is no longer active.",
+        },
+        409
+      );
+    }
+    if (serverSessionId) {
+      if (requestedSessionInstanceId && requestedSessionInstanceId !== serverSessionId) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_INSTANCE_MISMATCH",
+            error: "This submission does not match the active server test session instance. Your answers were preserved and not applied to any other session.",
+          },
+          409
+        );
+      }
+      if (clientVersion >= 3 && !requestedSessionInstanceId) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_INSTANCE_REQUIRED",
+            error: "Explicit sessionInstanceId is required to submit this session.",
+          },
+          409
+        );
+      }
+      if (clientVersion < 3 && !requestedSessionInstanceId && clientAttemptId !== serverSessionId) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_INSTANCE_REQUIRED",
+            error: "Explicit sessionInstanceId is required to submit this session.",
+          },
+          409
+        );
+      }
+    }
   }
 
   const examRow = await db
@@ -1431,39 +1695,124 @@ attemptRoutes.post("/submit", async (c) => {
     .bind(sourceExamId)
     .first<ExamRow>();
 
-  if (!user.isAdmin && !session && examRow && !(await isExamRowVisibleToStudents(db, examRow))) {
+  if (!user.isAdmin && examRow && Number((examRow as any).deleted_at || 0) > 0 && (isPractice || !session)) {
+    return c.json({ success: false, error: "Exam is not available" }, 403);
+  }
+  if (!user.isAdmin && (isPractice || !session) && examRow && !(await isExamRowVisibleToStudents(db, examRow))) {
     return c.json({ success: false, error: "Exam is not available" }, 403);
   }
 
   const accessRule = resolveExamAccessRule(examRow);
   const freeMockLimit = Math.max(0, Number(examRow?.free_mock_limit || 0));
 
-  const submitTestKindRow = generatedTestId
+  const submitGeneratedRow = generatedTestId
     ? await db
-        .prepare("SELECT test_kind, topic_id FROM generated_tests WHERE id = ? LIMIT 1")
+        .prepare("SELECT * FROM generated_tests WHERE id = ? LIMIT 1")
         .bind(generatedTestId)
-        .first<{ test_kind?: string; topic_id?: string | null }>()
-        .catch(() => null)
+        .first<GeneratedTestRow>()
     : null;
-  const submitTestKind = submitTestKindRow
-    ? normalizeTestKind(submitTestKindRow.test_kind, submitTestKindRow.topic_id)
-    : body.pyqYear
+  if (generatedTestId && !submitGeneratedRow) {
+    return c.json({ success: false, error: "Generated test not found" }, 400);
+  }
+  if (submitGeneratedRow && submitGeneratedRow.exam_id !== sourceExamId) {
+    return c.json({ success: false, error: "Test does not belong to specified exam" }, 400);
+  }
+
+  const submitTestKind = submitGeneratedRow
+    ? normalizeTestKind(submitGeneratedRow.test_kind, submitGeneratedRow.topic_id)
+    : isPractice && body.pyqYear
     ? "pyq"
-    : body.topic
+    : isPractice && body.topic
     ? "topic"
     : "full";
 
-  // Enforce access rule & attempt limit (never block submission of an existing in-progress session)
+  // Authoritative exam name & category (never blindly trust caller-supplied metadata when DB rows exist)
+  const examName = String(
+    submitGeneratedRow?.title || (examRow as any)?.name || (examRow as any)?.title || requestedExamName || "Test"
+  ).trim();
+  const category = String(
+    (examRow as any)?.category || requestedCategory || ""
+  ).trim();
+
+  // R4: Enforce visibility, module toggle, and entitlement rules for ALL practice requests
+  // (session presence must never bypass authorization for practice).
+  if (isPractice) {
+    if (!generatedTestId) {
+      const hasTopic = typeof body.topic === "string" && body.topic.trim().length > 0;
+      const parsedYear = body.pyqYear !== undefined && body.pyqYear !== null ? parseInt(String(body.pyqYear), 10) : NaN;
+      const hasPyqYear = Number.isInteger(parsedYear) && parsedYear > 0;
+      if (!hasTopic && !hasPyqYear) {
+        return c.json(
+          {
+            success: false,
+            code: "PRACTICE_SCOPE_REQUIRED",
+            error: "Practice requests require an authorized generated test, topic, or PYQ year.",
+          },
+          400
+        );
+      }
+      if (rawAnswers.length === 0) {
+        return c.json({ success: false, error: "Practice submission requires at least one answer." }, 400);
+      }
+      if (!examRow && !user.isAdmin) {
+        return c.json({ success: false, error: "Exam not found" }, 404);
+      }
+    }
+    if (!user.isAdmin) {
+      if (!examRow || !(await isExamRowVisibleToStudents(db, examRow))) {
+        return c.json({ success: false, error: "Exam is not available" }, 403);
+      }
+      if (submitGeneratedRow) {
+        if (
+          !["live", "published"].includes(submitGeneratedRow.status) ||
+          (submitGeneratedRow.available_from || 0) > Date.now()
+        ) {
+          return c.json({ success: false, error: "Test is not available" }, 403);
+        }
+      }
+      if (
+        (submitTestKind === "full" && examRow.enable_full_tests === 0) ||
+        (submitTestKind === "topic" && examRow.enable_topic_tests === 0) ||
+        (submitTestKind === "pyq" && examRow.enable_pyq_tests === 0)
+      ) {
+        return c.json({ success: false, code: "MODULE_DISABLED", error: "This test module is disabled for this exam." }, 403);
+      }
+      // Full mock practice is allowed ONLY for authorized bookmark/mistake revision of
+      // questions the student both bookmarked and previously submitted.
+      if (submitGeneratedRow && submitTestKind === "full") {
+        const submittedQuestionIds = rawAnswers.map((a) => String(a?.questionId || "").trim()).filter(Boolean);
+        const authorizedRevision = await hasAuthorizedBookmarkRevisionAccess(
+          db,
+          uid,
+          examId,
+          sourceExamId,
+          submittedQuestionIds
+        );
+        if (!authorizedRevision) {
+          return c.json(
+            {
+              success: false,
+              code: "PRACTICE_UNAUTHORIZED",
+              error: "Practice mode is not authorized for these questions.",
+            },
+            403
+          );
+        }
+      }
+    }
+  }
+
+  // Enforce access rule & attempt limit (never block submission of an existing in-progress non-practice session)
   const submitAllowance = await evaluateStudentAttemptAllowance(
     db,
     uid,
     examId,
-    Boolean(isPractice || user.isAdmin),
+    Boolean(user.isAdmin),
     accessRule,
     freeMockLimit,
     sourceExamId,
     submitTestKind,
-    Boolean(session)
+    Boolean(!isPractice && session)
   );
   if (!submitAllowance.allowed) {
     if (submitAllowance.denyPayload) {
@@ -1520,29 +1869,16 @@ attemptRoutes.post("/submit", async (c) => {
       };
       expectedQuestions.push(entry); expectedMap.set(entry.id, entry);
     });
-  } else if (generatedTestId) {
-    const gRow = await db
-      .prepare("SELECT id, exam_id, questions_json, status, available_from FROM generated_tests WHERE id = ?")
-      .bind(generatedTestId)
-      .first<{ id: string; exam_id: string; questions_json: string; status: string; available_from: number }>();
-
-    if (!gRow) {
-      return c.json({ success: false, error: "Generated test not found" }, 400);
-    }
-
-    if (gRow.exam_id !== sourceExamId) {
-      return c.json({ success: false, error: "Test does not belong to specified exam" }, 400);
-    }
-
-    if (!user.isAdmin && !session && (!['live', 'published'].includes(gRow.status) || (gRow.available_from || 0) > Date.now())) {
+  } else if (submitGeneratedRow) {
+    if (!user.isAdmin && (isPractice || !session) && (!['live', 'published'].includes(submitGeneratedRow.status) || (submitGeneratedRow.available_from || 0) > Date.now())) {
       return c.json({ success: false, error: "Test is not available" }, 403);
     }
 
     let parsedQuestions: any[] = [];
     try {
-      parseAndValidateQuestions(gRow.questions_json);
-      parsedQuestions = JSON.parse(gRow.questions_json);
-      if (!Array.isArray(parsedQuestions)) parsedQuestions = JSON.parse(gRow.questions_json).questions;
+      parseAndValidateQuestions(submitGeneratedRow.questions_json);
+      parsedQuestions = JSON.parse(submitGeneratedRow.questions_json);
+      if (!Array.isArray(parsedQuestions)) parsedQuestions = JSON.parse(submitGeneratedRow.questions_json).questions;
     } catch { return c.json({ success: false, error: "Test questions require administrator repair" }, 409); }
 
     parsedQuestions.forEach((q, idx) => {
@@ -1569,20 +1905,24 @@ attemptRoutes.post("/submit", async (c) => {
       expectedMap.set(qId, entry);
     });
   } else if (isPractice) {
-    let qSql = "SELECT * FROM questions WHERE exam_id = ?";
-    const qParams: any[] = [sourceExamId];
+    const requestedQuestionIds = Array.from(
+      new Set(rawAnswers.map((a) => String(a?.questionId || "").trim()).filter(Boolean))
+    ).slice(0, EXAM_MAX_QUESTIONS);
+    let qSql = "SELECT * FROM questions WHERE exam_id = ? AND id IN (SELECT value FROM json_each(?))";
+    const qParams: any[] = [sourceExamId, JSON.stringify(requestedQuestionIds)];
 
     if (body.topic) {
       qSql += " AND (is_pyq = 0 OR is_pyq IS NULL) AND LOWER(TRIM(topic)) = LOWER(TRIM(?))";
       qParams.push(String(body.topic).trim());
     } else if (body.pyqYear) {
       qSql += " AND is_pyq = 1 AND pyq_year = ?";
-      qParams.push(parseInt(body.pyqYear, 10));
+      qParams.push(parseInt(String(body.pyqYear), 10));
       if (body.pyqPaper) {
         qSql += " AND LOWER(TRIM(pyq_paper)) = LOWER(TRIM(?))";
         qParams.push(String(body.pyqPaper).trim());
       }
     }
+    qSql += ` LIMIT ${EXAM_MAX_QUESTIONS}`;
 
     const { results: dbQs } = await db.prepare(qSql).bind(...qParams).all<QuestionRow>();
     (dbQs || []).forEach((q, idx) => {
@@ -2204,7 +2544,7 @@ attemptRoutes.post("/submit", async (c) => {
       serverSessionId,
       ...(paywall ? { paywall } : {}),
       answers: explanationsLocked
-        ? answersData.map((a) => ({ ...a, explanation: "", explanationHi: "" }))
+        ? answersData.map((a) => stripLockedExplanationFields(a))
         : answersData,
     },
   });
@@ -2212,6 +2552,7 @@ attemptRoutes.post("/submit", async (c) => {
 
 // GET /api/attempts - List test attempts for user
 attemptRoutes.get("/", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = c.env.DB;
 
@@ -2229,21 +2570,13 @@ attemptRoutes.get("/", async (c) => {
     .bind(user.uid)
     .all<AttemptAnswerRow>();
 
-  const listGates = user.isAdmin ? null : await getPremiumGates(db);
-  const explanationAccessCache = new Map<string, boolean>();
-  const isExamExpLocked = async (examKey: string): Promise<boolean> => {
-    if (user.isAdmin || !listGates?.lockExplanations) return false;
-    const baseExamId = parseAttemptKey(examKey).sourceExamId;
-    if (explanationAccessCache.has(baseExamId)) {
-      return !explanationAccessCache.get(baseExamId)!;
-    }
-    const acc = await getPremiumAccess(db, user.uid, baseExamId, "explanations");
-    explanationAccessCache.set(baseExamId, acc.hasAccess);
-    return !acc.hasAccess;
-  };
+  const entitlementChecker = await loadExplanationEntitlementChecker(db, user.uid, {
+    isAdmin: user.isAdmin,
+    examIds: attempts.map((a) => String(a.exam_id || "")),
+  });
   const attemptLockedMap = new Map<string, boolean>();
   for (const a of attempts) {
-    attemptLockedMap.set(a.id, await isExamExpLocked(a.exam_id));
+    attemptLockedMap.set(a.id, entitlementChecker.isLockedForExam(String(a.exam_id || "")));
   }
 
   const answersByAttempt = new Map<string, any[]>();
@@ -2439,6 +2772,7 @@ attemptRoutes.get("/sessions", async (c) => {
 
 // GET /api/attempts/mistakes - Mistake Notebook with mastery tracking & filter facets
 attemptRoutes.get("/mistakes", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = c.env.DB;
 
@@ -2502,6 +2836,7 @@ attemptRoutes.get("/mistakes", async (c) => {
       LEFT JOIN miss_counts mc ON mc.questionId = r.questionId
       LEFT JOIN student_mistake_mastery smm ON smm.user_id = ? AND smm.question_id = r.questionId
       LEFT JOIN questions q ON q.id = r.questionId
+        AND (q.exam_id = r.examId OR q.exam_id = CASE WHEN instr(r.examId, '__') > 0 THEN substr(r.examId, 1, instr(r.examId, '__') - 1) ELSE r.examId END)
       WHERE r.rn = 1
         AND (
           (? = 'all' AND (r.selected = '' OR r.selected != r.correct))
@@ -2577,20 +2912,16 @@ attemptRoutes.get("/mistakes", async (c) => {
 
   filteredRows = filteredRows.slice(0, limit);
 
-  const mistakeGates = user.isAdmin ? null : await getPremiumGates(db);
-  if (!user.isAdmin && mistakeGates?.lockExplanations && filteredRows.length > 0) {
-    const accessCache = new Map<string, boolean>();
-    const out: any[] = [];
-    for (const r of filteredRows) {
-      const baseExamId = parseAttemptKey(String(r.examId || "")).sourceExamId;
-      let allowed = accessCache.get(baseExamId);
-      if (allowed === undefined) {
-        allowed = (await getPremiumAccess(db, user.uid, baseExamId, "explanations")).hasAccess;
-        accessCache.set(baseExamId, allowed);
-      }
-      out.push(allowed ? r : { ...r, explanation: "", explanationHi: "", explanationsLocked: true });
-    }
-    filteredRows = out;
+  const mistakeEntitlements = await loadExplanationEntitlementChecker(db, user.uid, {
+    isAdmin: user.isAdmin,
+    examIds: filteredRows.map((r) => String(r.examId || "")),
+  });
+  if (mistakeEntitlements.lockEnabled && filteredRows.length > 0) {
+    filteredRows = filteredRows.map((r) =>
+      mistakeEntitlements.isLockedForExam(String(r.examId || ""))
+        ? { ...stripLockedExplanationFields(r), explanationsLocked: true }
+        : r
+    );
   }
 
   const exams = Array.from(examFacetMap.values()).sort((a, b) => b.count - a.count);
@@ -2742,6 +3073,7 @@ attemptRoutes.get("/streak", async (c) => {
 
 // GET /api/attempts/study-summary - Student Study Hub (IST streak, daily goal, weak topics, wrong revision queue)
 attemptRoutes.get("/study-summary", async (c) => {
+  c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = getReadDb(c.env.DB);
   const rawTz = parseInt(c.req.query("tzOffsetMinutes") || "330", 10);
@@ -2821,6 +3153,7 @@ attemptRoutes.get("/study-summary", async (c) => {
              FROM attempt_answers aa
              JOIN attempts a ON aa.attempt_id = a.id
              LEFT JOIN questions q ON q.id = aa.question_id
+               AND (q.exam_id = a.exam_id OR q.exam_id = CASE WHEN instr(a.exam_id, '__') > 0 THEN substr(a.exam_id, 1, instr(a.exam_id, '__') - 1) ELSE a.exam_id END)
              WHERE a.user_id = ?
            )
            SELECT questionId, questionText, questionTextHi,
@@ -2874,19 +3207,14 @@ attemptRoutes.get("/study-summary", async (c) => {
     .sort((a, b) => a.accuracyPercent - b.accuracyPercent || b.wrongCount - a.wrongCount || b.totalCount - a.totalCount)
     .slice(0, 12);
 
-  const hubGates = user.isAdmin ? null : await getPremiumGates(db);
-  const hubAccessCache = new Map<string, boolean>();
-  const canSeeExpFor = async (examKey: string): Promise<boolean> => {
-    if (user.isAdmin || !hubGates?.lockExplanations) return true;
-    const baseExamId = parseAttemptKey(examKey).sourceExamId;
-    if (hubAccessCache.has(baseExamId)) return hubAccessCache.get(baseExamId)!;
-    const allowed = (await getPremiumAccess(db, user.uid, baseExamId, "explanations")).hasAccess;
-    hubAccessCache.set(baseExamId, allowed);
-    return allowed;
-  };
+  const wrongRows = wrongQueueRes.results || [];
+  const hubEntitlements = await loadExplanationEntitlementChecker(db, user.uid, {
+    isAdmin: user.isAdmin,
+    examIds: wrongRows.map((r: any) => String(r.examId || "")),
+  });
   const wrongRevisionQueue: any[] = [];
-  for (const r of wrongQueueRes.results || []) {
-    const expAllowed = await canSeeExpFor(String(r.examId || ""));
+  for (const r of wrongRows) {
+    const expAllowed = !hubEntitlements.isLockedForExam(String(r.examId || ""));
     wrongRevisionQueue.push({
       questionId: String(r.questionId || ""),
       questionText: String(r.questionText || ""),

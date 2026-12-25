@@ -35,6 +35,12 @@ import { safeSyllabusFilename, validSyllabusPdf } from "./exams";
 import { sha256Hex } from "../services/adminAiCopilot";
 import { buildExamSyllabusVaultPath, uploadOrReuseVaultSyllabusPdf } from "../services/adminSyllabusCopilot";
 import { runOfficialDocGate } from "../services/officialDocGate";
+import {
+  claimWebhookUpdate,
+  markWebhookUpdateDone,
+  releaseWebhookUpdateClaim,
+  verifyTelegramWebhookSecret,
+} from "../services/webhookReplay";
 
 export const telegramWebhookRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -48,7 +54,19 @@ function buildTelegramActor(from: any): AuthUser {
     displayName,
     emailVerified: true,
     isAdmin: true,
+    tokenType: "telegram_owner_miniapp",
+    telegramUserId: id,
   };
+}
+
+function isTrustedOwnerPrivateChat(fromObj: any, chatObj: any): boolean {
+  const fromId = Number(fromObj?.id);
+  if (!Number.isSafeInteger(fromId) || fromId <= 0) return false;
+  if (!chatObj || typeof chatObj !== "object") return false;
+  const chatId = Number(chatObj.id);
+  if (!Number.isSafeInteger(chatId) || chatId !== fromId) return false;
+  if (chatObj.type !== undefined && String(chatObj.type).toLowerCase() !== "private") return false;
+  return true;
 }
 
 function getMainMenuKeyboard(origin: string): TelegramInlineButton[][] {
@@ -260,31 +278,93 @@ async function patchAppConfigFields(
 }
 
 telegramWebhookRoutes.post("/", async (c) => {
-  const expectedSecret = String(c.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
-  if (expectedSecret) {
-    const providedSecret = String(c.req.header("X-Telegram-Bot-Api-Secret-Token") || "").trim();
-    if (providedSecret !== expectedSecret) {
-      return c.json({ success: false, error: "Invalid webhook secret" }, 401);
-    }
+  c.header("Cache-Control", "no-store");
+
+  // 1. Fail-closed constant-time webhook secret verification BEFORE parsing body or touching D1.
+  const secretCheck = await verifyTelegramWebhookSecret(
+    c.req.header("X-Telegram-Bot-Api-Secret-Token"),
+    c.env.TELEGRAM_WEBHOOK_SECRET
+  );
+  if (!secretCheck.ok) {
+    return c.json({ success: false, code: secretCheck.code, error: secretCheck.error }, secretCheck.status);
   }
 
   const update = await c.req.json().catch(() => null);
-  if (!update || typeof update !== "object") {
+  if (!update || typeof update !== "object" || Array.isArray(update)) {
     return c.json({ ok: true, ignored: true });
   }
 
-  const origin = new URL(c.req.url).origin;
-  const db = c.env.DB;
+  const updateId = update.update_id;
+  if (typeof updateId !== "number" || !Number.isSafeInteger(updateId) || updateId <= 0) {
+    return c.json({ success: false, code: "INVALID_UPDATE_ID", error: "Valid numeric update_id is required." }, 400);
+  }
 
+  const isCallback = Boolean(update.callback_query && typeof update.callback_query === "object" && !Array.isArray(update.callback_query));
+  const isMessage = Boolean(update.message && typeof update.message === "object" && !Array.isArray(update.message));
+  if (!isCallback && !isMessage) {
+    return c.json({ ok: true, ignored: true });
+  }
+
+  // 2. Authorize sender and trusted private chat context BEFORE claiming update or executing any D1 write.
+  if (isCallback) {
+    const cq = update.callback_query;
+    if (
+      typeof cq.id !== "string" ||
+      !cq.id.trim() ||
+      !isTelegramOwner(c.env, cq.from?.id) ||
+      !isTrustedOwnerPrivateChat(cq.from, cq.message?.chat)
+    ) {
+      return c.json({ ok: true, ignored: true });
+    }
+  } else {
+    const msg = update.message;
+    if (!isTelegramOwner(c.env, msg.from?.id) || !isTrustedOwnerPrivateChat(msg.from, msg.chat)) {
+      return c.json({ ok: true, ignored: true });
+    }
+  }
+
+  const db = c.env.DB;
+  const updateType = isCallback ? "callback_query" : "message";
+
+  // 3. Durable cross-isolate update_id claim (fail closed on D1 error).
+  let claim: Awaited<ReturnType<typeof claimWebhookUpdate>>;
+  try {
+    claim = await claimWebhookUpdate(db, updateId, updateType);
+  } catch {
+    return c.json(
+      { success: false, code: "WEBHOOK_REPLAY_STORE_UNAVAILABLE", error: "Webhook protection temporarily unavailable." },
+      503
+    );
+  }
+  if (!claim.acquired) {
+    return c.json({ ok: true, duplicate: true });
+  }
+
+  const origin = new URL(c.req.url).origin;
+  try {
+    const response = await handleAuthorizedTelegramUpdate(c, update, updateId, origin, db);
+    await markWebhookUpdateDone(db, updateId);
+    return response;
+  } catch (err) {
+    // Release uncommitted lease so Telegram can safely retry transient failures.
+    await releaseWebhookUpdateClaim(db, updateId);
+    throw err;
+  }
+});
+
+async function handleAuthorizedTelegramUpdate(
+  c: any,
+  update: any,
+  updateId: number,
+  origin: string,
+  db: D1Database
+) {
   // 1. Callback Query Handler
   if (update.callback_query && typeof update.callback_query === "object") {
     const cq = update.callback_query;
-    if (!isTelegramOwner(c.env, cq.from?.id)) {
-      return c.json({ ok: true, ignored: true });
-    }
     const actor = buildTelegramActor(cq.from);
     const data = String(cq.data || "").trim();
-    const chatId = cq.message?.chat?.id ?? cq.from.id;
+    const chatId = cq.message.chat.id;
     const messageId = cq.message?.message_id;
 
     let alertText = "Done";
@@ -425,24 +505,31 @@ telegramWebhookRoutes.post("/", async (c) => {
         if (!valid) {
           alertText = "Test questions failed validation";
         } else {
-          const updateStmt = db.prepare("UPDATE generated_tests SET status = 'live' WHERE id = ?").bind(testId);
+          const updateStmt = db
+            .prepare("UPDATE generated_tests SET status = 'live' WHERE id = ? AND status NOT IN ('live', 'published')")
+            .bind(testId);
           const { stmt: auditStmt } = prepareAdminAuditLog(db, actor, {
             actionType: "GENERATED_TEST_STATUS_UPDATED",
             description: `Telegram Bot published test '${testId}' live`,
             targetType: "generated_test",
             targetId: testId,
             metadata: { status: "live" },
+            condition: { sql: "changes() = 1", bindings: [] },
           });
-          await db.batch([updateStmt, auditStmt]);
-          await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
-          await editOrReplyMessage(
-            c.env,
-            chatId,
-            messageId,
-            `🚀 <b>Published Live!</b>\nTest: <b>${escapeTelegramHtml(test.title)}</b> (${test.question_count} Qs)\nID: <code>${escapeTelegramHtml(testId)}</code>`,
-            [[{ text: "📊 Live Status", callback_data: "cb:status" }]]
-          );
-          alertText = "Published Live!";
+          const [updRes] = await db.batch([updateStmt, auditStmt]);
+          if ((updRes?.meta?.changes ?? 0) === 0) {
+            alertText = "Test is already live";
+          } else {
+            await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+            await editOrReplyMessage(
+              c.env,
+              chatId,
+              messageId,
+              `🚀 <b>Published Live!</b>\nTest: <b>${escapeTelegramHtml(test.title)}</b> (${test.question_count} Qs)\nID: <code>${escapeTelegramHtml(testId)}</code>`,
+              [[{ text: "📊 Live Status", callback_data: "cb:status" }]]
+            );
+            alertText = "Published Live!";
+          }
         }
       }
     } else if (data.startsWith("cb:delete_test:")) {
@@ -508,7 +595,7 @@ telegramWebhookRoutes.post("/", async (c) => {
           order.plan_id,
           order.plan_name,
           order.id,
-          `TG_ADMIN_${now}`,
+          `TG_ADMIN_UPD_${updateId}`,
           order.duration_days,
           Boolean(order.is_lifetime),
           "TELEGRAM_ADMIN_APPROVAL",
@@ -539,15 +626,18 @@ telegramWebhookRoutes.post("/", async (c) => {
         .first<PremiumOrderRow>();
       if (!order) {
         alertText = "Order not found";
+      } else if (order.status !== "CREATED" && order.status !== "PENDING") {
+        alertText = "Order already finalized";
       } else {
         const updateStmt = db
-          .prepare("UPDATE premium_orders SET status = 'FAILED' WHERE id = ?")
+          .prepare("UPDATE premium_orders SET status = 'FAILED' WHERE id = ? AND status IN ('CREATED', 'PENDING')")
           .bind(orderId);
         const { stmt: auditStmt } = prepareAdminAuditLog(db, actor, {
           actionType: "PREMIUM_ORDER_REJECTED",
           description: `Rejected UPI order '${orderId}' via Telegram Bot`,
           targetType: "premium_order",
           targetId: orderId,
+          condition: { sql: "changes() = 1", bindings: [] },
         });
         await db.batch([updateStmt, auditStmt]);
         await editOrReplyMessage(
@@ -586,9 +676,9 @@ telegramWebhookRoutes.post("/", async (c) => {
     return c.json({ ok: true });
   }
 
-  // 2. Message / Command / Media Handler
+  // 2. Message / Command / Media Handler (sender & private chat already verified before update_id claim)
   const msg = update.message;
-  if (!msg || !isTelegramOwner(c.env, msg.from?.id)) {
+  if (!msg) {
     return c.json({ ok: true, ignored: true });
   }
 
@@ -1010,7 +1100,7 @@ telegramWebhookRoutes.post("/", async (c) => {
       targetUser.id,
       "telegram_admin",
       isLifetime ? "Lifetime Grant" : `${days}-Day Premium`,
-      `TG_GRANT_${Date.now()}`,
+      `TG_GRANT_UPD_${updateId}`,
       actor.uid,
       days,
       isLifetime,
@@ -1040,4 +1130,4 @@ telegramWebhookRoutes.post("/", async (c) => {
     getMainMenuKeyboard(origin)
   );
   return c.json({ ok: true });
-});
+}
