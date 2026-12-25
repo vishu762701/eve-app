@@ -810,6 +810,10 @@ public class EveAuthSuiteTest {
         EveBackendClient originalClient = (EveBackendClient) backendField.get(auth);
 
         try {
+            auth.setTelegramProofProviderForTest((acct, expectedTgId) ->
+                    "auth_date=1700000000&user=%7B%22id%22%3A" + expectedTgId + "%7D&hash=test_hmac");
+            auth.resetAuthCooldownForTest("tg_900101");
+            auth.resetAuthCooldownForTest("tg_900202");
             org.telegram.tgnet.TLRPC.TL_user adminTgUser = new org.telegram.tgnet.TLRPC.TL_user();
             adminTgUser.id = 900101L;
             adminTgUser.first_name = "Admin";
@@ -829,6 +833,8 @@ public class EveAuthSuiteTest {
                     String tgId;
                     try {
                         JSONObject req = new JSONObject(body);
+                        String proof = req.optString("telegramInitData", "");
+                        assertFalse("telegramInitData must be sent", proof.trim().isEmpty());
                         tgId = req.getString("telegramUserId");
                     } catch (JSONException je) {
                         throw new IOException(je);
@@ -954,6 +960,9 @@ public class EveAuthSuiteTest {
         } finally {
             org.telegram.messenger.UserConfig.selectedAccount = prevSelected;
             auth.setBackendClientForTest(originalClient);
+            auth.setTelegramProofProviderForTest(null);
+            auth.resetAuthCooldownForTest("tg_900101");
+            auth.resetAuthCooldownForTest("tg_900202");
             org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
             EveTelegramSessionManager.getInstance().clearTelegramSessionState(0);
             EveTelegramSessionManager.getInstance().clearTelegramSessionState(1);

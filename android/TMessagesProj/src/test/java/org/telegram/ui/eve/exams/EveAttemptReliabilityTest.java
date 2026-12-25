@@ -635,30 +635,41 @@ public class EveAttemptReliabilityTest {
         prefs.edit().clear().commit();
         String scope = "slot_0_test";
 
-        // 1. Legacy persisted token with NO subject UID -> MUST fail closed on reload
+        // 1. Persisted v2 token with NO subject UID -> MUST fail closed on reload
         prefs.edit()
-                .putString("student_jwt_v1_" + scope, "tok_missing_uid")
-                .putLong("student_jwt_exp_v1_" + scope, System.currentTimeMillis() + 600_000L)
+                .putString("student_jwt_v2_" + scope, "tok_missing_uid")
+                .putLong("student_jwt_exp_v2_" + scope, System.currentTimeMillis() + 600_000L)
                 .commit();
         auth.evictMemoryTokenCacheForTest(scope);
         assertNull("persisted token without subject UID must NOT be reconstructed from current slot",
                 auth.readValidStudentTokenForIdentity(0, scope, "12345", 0L));
 
-        // 2. Persisted token whose UID belongs to ANOTHER user -> MUST fail closed
+        // 2. Persisted v2 token whose UID belongs to ANOTHER user -> MUST fail closed
         prefs.edit()
-                .putString("student_jwt_v1_" + scope, "tok_wrong_uid")
-                .putLong("student_jwt_exp_v1_" + scope, System.currentTimeMillis() + 600_000L)
-                .putString("student_jwt_uid_v1_" + scope, "tg:99999")
+                .putString("student_jwt_v2_" + scope, "tok_wrong_uid")
+                .putLong("student_jwt_exp_v2_" + scope, System.currentTimeMillis() + 600_000L)
+                .putString("student_jwt_uid_v2_" + scope, "tg:99999")
                 .commit();
         auth.evictMemoryTokenCacheForTest(scope);
         assertNull("persisted token with mismatched subject UID must be rejected",
                 auth.readValidStudentTokenForIdentity(0, scope, "12345", 0L));
 
-        // 3. Matching subject UID reloads cleanly from SharedPreferences
+        // 2b. Legacy v1 token MUST be rejected and removed on reload
         prefs.edit()
-                .putString("student_jwt_v1_" + scope, "tok_right_uid")
+                .clear()
+                .putString("student_jwt_v1_" + scope, "tok_legacy_v1")
                 .putLong("student_jwt_exp_v1_" + scope, System.currentTimeMillis() + 600_000L)
                 .putString("student_jwt_uid_v1_" + scope, "tg:12345")
+                .commit();
+        auth.evictMemoryTokenCacheForTest(scope);
+        assertNull("legacy v1 token must be rejected", auth.readValidStudentTokenForIdentity(0, scope, "12345", 0L));
+        assertFalse("legacy v1 key must be cleared", prefs.contains("student_jwt_v1_" + scope));
+
+        // 3. Matching v2 subject UID reloads cleanly from SharedPreferences
+        prefs.edit()
+                .putString("student_jwt_v2_" + scope, "tok_right_uid")
+                .putLong("student_jwt_exp_v2_" + scope, System.currentTimeMillis() + 600_000L)
+                .putString("student_jwt_uid_v2_" + scope, "tg:12345")
                 .commit();
         auth.evictMemoryTokenCacheForTest(scope);
         assertEquals("tok_right_uid", auth.readValidStudentTokenForIdentity(0, scope, "12345", 0L));
