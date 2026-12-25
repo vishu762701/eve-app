@@ -217,45 +217,94 @@ test('OAuth index preflight validates critical unique, family, and lookup indexe
   } finally { db.close(); }
 });
 
-test('deploy-worker.yml enforces main-only branch guard, read-only preflight separation, and production environment gate', () => {
+test('deploy-worker.yml enforces main-only branch guard, single-action owner-only auth, automatic SHA binding, rerun prevention, and production environment gate', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/deploy-worker.yml', import.meta.url), 'utf8');
   assert.match(workflow, /^on:\s*\n\s*workflow_dispatch:/m);
-  assert.doesNotMatch(workflow, /^\s*(push|pull_request):/m);
+  assert.doesNotMatch(workflow, /^\s*(push|pull_request|schedule|workflow_run):/m);
   assert.match(workflow, /permissions:\s*\n\s*contents:\s*read/);
   assert.match(workflow, /concurrency:\s*\n\s*group:\s*eve-production-worker\s*\n\s*cancel-in-progress:\s*false/);
-  assert.match(workflow, /confirm_production:[\s\S]*?default:\s*false/);
-  assert.match(workflow, /preflight_only:[\s\S]*?default:\s*true/);
+  assert.match(workflow, /operation:\s*\n\s*description:[^\n]*\n\s*required:\s*true\s*\n\s*type:\s*choice\s*\n\s*default:\s*'Read-only preflight'\s*\n\s*options:\s*\n\s*-\s*'Read-only preflight'\s*\n\s*-\s*'Deploy production'/);
+  assert.doesNotMatch(workflow, /^\s*(confirm_production|preflight_only|expected_sha):/m);
   assert.match(workflow, /github\.ref != 'refs\/heads\/main'/);
   assert.match(workflow, /needs:\s*\[preflight\]/);
   assert.match(workflow, /environment:\s*production/);
-  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && inputs\.confirm_production == true && inputs\.preflight_only == false/);
+  assert.match(workflow, /github\.event_name == 'workflow_dispatch'/);
+  assert.match(workflow, /github\.repository == 'vishu762701\/eve-app'/);
+  assert.match(workflow, /github\.repository_id == '1466608878'/);
+  assert.match(workflow, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /github\.run_attempt == '1'/);
+  assert.match(workflow, /github\.actor == 'vishu762701'/);
+  assert.match(workflow, /github\.actor_id == '331275448'/);
+  assert.match(workflow, /github\.triggering_actor == 'vishu762701'/);
+  assert.match(workflow, /inputs\.operation == 'Deploy production'/);
   assert.match(workflow, /node scripts\/production-preflight\.mjs --post-migration/);
   assert.doesNotMatch(workflow, /echo "\$(?:GEMINI|DIAGNOSTIC|TELEGRAM|PREMIUM|OWNER|EVE_MCP)/);
 
-  // 1. Default read-only preflight must NOT be blocked on main when confirm_production=false
+  // Checkout pinned to immutable dispatched github.sha in both jobs
+  const checkoutRefs = [...workflow.matchAll(/uses:\s*actions\/checkout@v4\s*\n\s*with:\s*\n\s*ref:\s*\$\{\{\s*github\.sha\s*\}\}/g)];
+  assert.equal(checkoutRefs.length, 2, 'both preflight and deploy jobs must pin actions/checkout to github.sha');
+
+  // All 3 exact-SHA guard invocations remain present with auto-bound SHA and owner metadata
+  const guardCalls = [...workflow.matchAll(/python3 \.github\/scripts\/verify_production_deploy\.py --mode deploy --repo-root \. --check-local-head/g)];
+  assert.equal(guardCalls.length, 3, 'all 3 exact-SHA gate checks (migrations, secrets, deploy) must remain present');
+  assert.equal([...workflow.matchAll(/EXPECTED_SHA:\s*\$\{\{\s*github\.sha\s*\}\}/g)].length, 4, 'gate step plus all 3 Python guard steps must bind EXPECTED_SHA to github.sha');
+  assert.equal([...workflow.matchAll(/GITHUB_ACTOR_ID:\s*\$\{\{\s*github\.actor_id\s*\}\}/g)].length, 3);
+  assert.equal([...workflow.matchAll(/GITHUB_TRIGGERING_ACTOR:\s*\$\{\{\s*github\.triggering_actor\s*\}\}/g)].length, 3);
+  assert.equal([...workflow.matchAll(/GITHUB_RUN_ATTEMPT:\s*\$\{\{\s*github\.run_attempt\s*\}\}/g)].length, 3);
+  assert.equal([...workflow.matchAll(/GITHUB_RUN_ID:\s*\$\{\{\s*github\.run_id\s*\}\}/g)].length, 3);
+
+  // 1. Default read-only preflight must NOT be blocked on main
   const preflightBlock = workflow.match(/^\s{2}preflight:\n([\s\S]*?)(?=^\s{2}deploy:)/m)?.[1] ?? '';
   assert.ok(preflightBlock.length > 0, 'preflight job block must exist');
-  assert.doesNotMatch(preflightBlock, /^\s{4}if:\s*.*confirm_production/m, 'preflight job must allow read-only dispatch on main without confirm_production=true');
+  assert.doesNotMatch(preflightBlock, /^\s{4}if:\s*.*operation/m, 'preflight job must allow read-only dispatch on main');
 
-  // 2. Evaluate exact workflow conditions across dispatch scenarios
-  const evalDeployGate = (ref, confirmProduction, preflightOnly) =>
-    ref === 'refs/heads/main' && confirmProduction === true && preflightOnly === false;
+  // 2. Evaluate exact deploy job conditions across dispatch scenarios
+  const evalDeployGate = (ctx) =>
+    ctx.event === 'workflow_dispatch' &&
+    ctx.repo === 'vishu762701/eve-app' &&
+    ctx.repoId === '1466608878' &&
+    ctx.ref === 'refs/heads/main' &&
+    ctx.runAttempt === '1' &&
+    ctx.actor === 'vishu762701' &&
+    ctx.actorId === '331275448' &&
+    ctx.triggeringActor === 'vishu762701' &&
+    ctx.operation === 'Deploy production';
+  const okCtx = {
+    event: 'workflow_dispatch',
+    repo: 'vishu762701/eve-app',
+    repoId: '1466608878',
+    ref: 'refs/heads/main',
+    runAttempt: '1',
+    actor: 'vishu762701',
+    actorId: '331275448',
+    triggeringActor: 'vishu762701',
+    operation: 'Deploy production',
+  };
+  assert.equal(evalDeployGate(okCtx), true);
+  assert.equal(evalDeployGate({ ...okCtx, operation: 'Read-only preflight' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, ref: 'refs/heads/feature/test' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, event: 'push' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, repo: 'vishu762701/eve-mock-test-app' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, repoId: '999999' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, runAttempt: '2' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, actor: 'attacker' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, actorId: '123456' }), false);
+  assert.equal(evalDeployGate({ ...okCtx, triggeringActor: 'attacker' }), false);
+
   const evalNonMainGuardRejects = (ref) => ref !== 'refs/heads/main';
-
   assert.equal(evalNonMainGuardRejects('refs/heads/main'), false);
-  assert.equal(evalDeployGate('refs/heads/main', false, true), false); // default read-only preflight on main never deploys
   assert.equal(evalNonMainGuardRejects('refs/heads/feature/test'), true);
   assert.equal(evalNonMainGuardRejects('refs/tags/v1.0.0'), true);
-  assert.equal(evalDeployGate('refs/heads/feature/test', true, false), false); // non-main never deploys
-  assert.equal(evalDeployGate('refs/heads/main', true, true), false); // confirmed preflight-only never deploys
-  assert.equal(evalDeployGate('refs/heads/main', false, false), false); // unconfirmed never deploys
-  assert.equal(evalDeployGate('refs/heads/main', true, false), true); // all 3 required conditions
 
-  // 3. github.ref must NEVER be interpolated directly into any shell `run:` script
+  // 3. Untrusted or dynamic expressions must NEVER be interpolated directly into any shell `run:` script
   const runBlocks = [...workflow.matchAll(/run:\s*\|\n((?:[ \t]+.*\n?)*)/g)].map(m => m[1]);
   assert.ok(runBlocks.length > 0);
   for (const script of runBlocks) {
-    assert.doesNotMatch(script, /\$\{\{\s*github\.ref\s*\}\}/, 'github.ref must not be directly interpolated in run scripts');
+    assert.doesNotMatch(
+      script,
+      /\$\{\{\s*(?:github\.(?:ref|actor|triggering_actor|sha)|inputs\.operation)\s*\}\}/,
+      'dynamic GitHub context and inputs must not be directly interpolated in run scripts',
+    );
   }
 
   // 4. Execute the branch-guard step script with hostile ref strings to prove no shell command injection
@@ -280,6 +329,48 @@ test('deploy-worker.yml enforces main-only branch guard, read-only preflight sep
       assert.match(res.stdout, /::error::/);
       assert.equal(existsSync(marker), false, `shell injection executed for ref: ${hostileRef}`);
     }
+
+    // 5. Execute the live deployment gate script across valid, invalid, rerun, and hostile inputs
+    const gateMatch = workflow.match(
+      /- name: Verify live deployment gate[\s\S]*?DEPLOY_OPERATION:\s*\$\{\{\s*inputs\.operation\s*\}\}\s*\n\s*run:\s*\|\n((?:\s{10}.*\n?)*)/
+    );
+    assert.ok(gateMatch, 'live deployment gate step must pass inputs.operation via env var');
+    const gateScript = gateMatch[1].replace(/^ {10}/gm, '');
+    const goodSha = 'a'.repeat(40);
+    const baseGateEnv = {
+      PATH: process.env.PATH,
+      DISPATCH_SHA: goodSha,
+      EXPECTED_SHA: goodSha,
+      DISPATCH_EVENT: 'workflow_dispatch',
+      DISPATCH_REF: 'refs/heads/main',
+      DISPATCH_REPO: 'vishu762701/eve-app',
+      DISPATCH_REPO_ID: '1466608878',
+      DISPATCH_RUN_ID: '51762143612',
+      DISPATCH_RUN_ATTEMPT: '1',
+      DISPATCH_ACTOR: 'vishu762701',
+      DISPATCH_ACTOR_ID: '331275448',
+      DISPATCH_TRIGGERING_ACTOR: 'vishu762701',
+      DEPLOY_OPERATION: 'Deploy production',
+    };
+    const runGate = (overrides = {}) =>
+      spawnSync('bash', ['-euo', 'pipefail', '-c', gateScript], {
+        env: { ...baseGateEnv, ...overrides },
+        encoding: 'utf8',
+      });
+
+    assert.equal(runGate().status, 0);
+    assert.equal(runGate({ EXPECTED_SHA: '' }).status, 0);
+    assert.equal(runGate({ EXPECTED_SHA: 'b'.repeat(40) }).status, 1);
+    assert.equal(runGate({ DEPLOY_OPERATION: 'Read-only preflight' }).status, 1);
+    assert.equal(runGate({ DISPATCH_RUN_ATTEMPT: '2' }).status, 1);
+    assert.equal(runGate({ DISPATCH_RUN_ID: '0' }).status, 1);
+    assert.equal(runGate({ DISPATCH_ACTOR: 'other' }).status, 1);
+    assert.equal(runGate({ DISPATCH_ACTOR_ID: '999' }).status, 1);
+    assert.equal(runGate({ DISPATCH_TRIGGERING_ACTOR: 'other' }).status, 1);
+    assert.equal(runGate({ DISPATCH_SHA: 'short' }).status, 1);
+    const gateMarker = join(scratch, 'gate-injected');
+    assert.equal(runGate({ DEPLOY_OPERATION: `$(touch ${gateMarker})` }).status, 1);
+    assert.equal(existsSync(gateMarker), false);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -11,6 +11,7 @@ import verify_production_deploy as vpd
 GOOD_SHA = "a" * 40
 STALE_SHA = "b" * 40
 RUN_ID = 51608549867
+DISPATCH_RUN_ID = 51762143612
 
 
 def _base_env(**overrides):
@@ -20,13 +21,43 @@ def _base_env(**overrides):
         "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": "refs/heads/main",
         "GITHUB_SHA": GOOD_SHA,
-        "CONFIRM_PRODUCTION": "true",
-        "PREFLIGHT_ONLY": "false",
-        "EXPECTED_SHA": GOOD_SHA,
+        "GITHUB_RUN_ID": str(DISPATCH_RUN_ID),
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_ACTOR": vpd.EXPECTED_OWNER_LOGIN,
+        "GITHUB_ACTOR_ID": str(vpd.EXPECTED_OWNER_ID),
+        "GITHUB_TRIGGERING_ACTOR": vpd.EXPECTED_OWNER_LOGIN,
+        "DEPLOY_OPERATION": vpd.OPERATION_DEPLOY,
         "GITHUB_TOKEN": "synthetic-test-token",
     }
     env.update(overrides)
     return env
+
+
+def _make_dispatch_run(
+    run_id=DISPATCH_RUN_ID,
+    run_attempt=1,
+    sha=GOOD_SHA,
+    event="workflow_dispatch",
+    branch="main",
+    path=vpd.DEPLOY_WORKFLOW_PATH,
+    actor_login=vpd.EXPECTED_OWNER_LOGIN,
+    actor_id=vpd.EXPECTED_OWNER_ID,
+    trigger_login=vpd.EXPECTED_OWNER_LOGIN,
+    trigger_id=vpd.EXPECTED_OWNER_ID,
+    repo_id=vpd.EXPECTED_REPO_ID,
+    repo_full_name=vpd.EXPECTED_REPO_FULL_NAME,
+):
+    return {
+        "id": run_id,
+        "path": path,
+        "event": event,
+        "head_branch": branch,
+        "head_sha": sha,
+        "run_attempt": run_attempt,
+        "repository": {"id": repo_id, "full_name": repo_full_name},
+        "actor": {"id": actor_id, "login": actor_login},
+        "triggering_actor": {"id": trigger_id, "login": trigger_login},
+    }
 
 
 def _make_run(run_id=RUN_ID, run_attempt=1, status="completed", conclusion="success", sha=GOOD_SHA):
@@ -71,6 +102,7 @@ def _make_fetcher(
     page_totals=None,
     run_detail_sequence=None,
     repo_override=None,
+    dispatch_run_override=None,
     fail_url_part=None,
 ):
     if runs is None:
@@ -88,7 +120,14 @@ def _make_fetcher(
                 "id": vpd.EXPECTED_REPO_ID,
                 "full_name": vpd.EXPECTED_REPO_FULL_NAME,
                 "default_branch": "main",
+                "owner": {
+                    "id": vpd.EXPECTED_OWNER_ID,
+                    "login": vpd.EXPECTED_OWNER_LOGIN,
+                    "type": "User",
+                },
             }
+        if f"/actions/runs/{DISPATCH_RUN_ID}" in url and "/jobs" not in url:
+            return dispatch_run_override if dispatch_run_override is not None else _make_dispatch_run()
         if "/git/ref/heads/main" in url:
             return {"object": {"sha": remote_sha}}
         if "/actions/workflows/build.yml/runs?" in url:
@@ -116,37 +155,60 @@ def _make_fetcher(
 
 
 class VerifyProductionDeployTest(unittest.TestCase):
-    def test_valid_sha_and_all_mandatory_jobs_pass_with_optional_skipped(self):
-        errs = vpd.verify_production_deploy(
+    def test_automatic_dispatched_sha_binding_passes_without_manual_expected_sha(self):
+        # No EXPECTED_SHA key at all
+        errs_absent = vpd.verify_production_deploy(
             _base_env(),
             mode="deploy",
             check_local_head=True,
             fetch_fn=_make_fetcher(),
             local_head_fn=lambda _r: GOOD_SHA,
         )
-        self.assertEqual(errs, [])
+        self.assertEqual(errs_absent, [])
 
-    def test_missing_blank_and_malformed_expected_sha_rejected_in_deploy_only(self):
-        for bad_sha in ("", "   ", "not-a-sha", "a" * 39):
-            env = _base_env(EXPECTED_SHA=bad_sha)
-            errs = vpd.verify_production_deploy(env, mode="deploy", fetch_fn=_make_fetcher())
+        # Blank/whitespace EXPECTED_SHA auto-binds to GITHUB_SHA
+        for blank in ("", "   "):
+            errs_blank = vpd.verify_production_deploy(
+                _base_env(EXPECTED_SHA=blank),
+                mode="deploy",
+                check_local_head=True,
+                fetch_fn=_make_fetcher(),
+                local_head_fn=lambda _r: GOOD_SHA,
+            )
+            self.assertEqual(errs_blank, [], f"Expected auto-bind for EXPECTED_SHA={blank!r}, got {errs_blank}")
+
+        # Explicit matching override (including uppercase) passes
+        errs_match = vpd.verify_production_deploy(
+            _base_env(EXPECTED_SHA=GOOD_SHA.upper()),
+            mode="deploy",
+            check_local_head=True,
+            fetch_fn=_make_fetcher(),
+            local_head_fn=lambda _r: GOOD_SHA,
+        )
+        self.assertEqual(errs_match, [])
+
+    def test_malformed_or_mismatching_expected_sha_rejected_in_deploy_and_preflight(self):
+        for bad_sha in ("not-a-sha", "a" * 39, STALE_SHA):
+            env_deploy = _base_env(EXPECTED_SHA=bad_sha)
+            errs_deploy = vpd.verify_production_deploy(env_deploy, mode="deploy", fetch_fn=_make_fetcher())
             self.assertTrue(
-                any("expected_sha" in e.lower() for e in errs),
-                f"Expected deploy rejection for EXPECTED_SHA={bad_sha!r}, got: {errs}",
+                any("expected_sha" in e.lower() for e in errs_deploy),
+                f"Expected deploy rejection for EXPECTED_SHA={bad_sha!r}, got: {errs_deploy}",
             )
 
-        # Missing key completely in deploy mode
-        missing_env = _base_env()
-        del missing_env["EXPECTED_SHA"]
-        errs_missing = vpd.verify_production_deploy(missing_env, mode="deploy", fetch_fn=_make_fetcher())
-        self.assertTrue(any("expected_sha" in e.lower() for e in errs_missing), errs_missing)
+            env_pf = _base_env(DEPLOY_OPERATION=vpd.OPERATION_PREFLIGHT, EXPECTED_SHA=bad_sha)
+            errs_pf = vpd.verify_production_deploy(env_pf, mode="preflight")
+            self.assertTrue(
+                any("expected_sha" in e.lower() for e in errs_pf),
+                f"Expected preflight rejection for EXPECTED_SHA={bad_sha!r}, got: {errs_pf}",
+            )
 
         # Blank expected_sha remains permitted in read-only preflight mode
-        errs_pf = vpd.verify_production_deploy(
-            _base_env(CONFIRM_PRODUCTION="false", PREFLIGHT_ONLY="true", EXPECTED_SHA=""),
+        errs_pf_ok = vpd.verify_production_deploy(
+            _base_env(DEPLOY_OPERATION=vpd.OPERATION_PREFLIGHT, EXPECTED_SHA=""),
             mode="preflight",
         )
-        self.assertEqual(errs_pf, [])
+        self.assertEqual(errs_pf_ok, [])
 
     def test_duplicate_successful_mandatory_jobs_rejected(self):
         dup_jobs = _good_jobs() + [
@@ -356,20 +418,113 @@ class VerifyProductionDeployTest(unittest.TestCase):
                 )
             self.assertTrue(errs_api, f"Expected API failure for {part}")
 
-    def test_missing_confirmation_and_preflight_cannot_reach_deploy(self):
-        errs = vpd.verify_production_deploy(
-            _base_env(CONFIRM_PRODUCTION="false"),
-            mode="deploy",
-            fetch_fn=_make_fetcher(),
-        )
-        self.assertTrue(any("confirm_production" in e for e in errs), errs)
+    def test_preflight_and_missing_operation_cannot_reach_deploy(self):
+        for bad_op in ("", vpd.OPERATION_PREFLIGHT, "true", "other"):
+            errs = vpd.verify_production_deploy(
+                _base_env(DEPLOY_OPERATION=bad_op),
+                mode="deploy",
+                fetch_fn=_make_fetcher(),
+            )
+            self.assertTrue(
+                any("DEPLOY_OPERATION" in e for e in errs),
+                f"Expected deploy rejection for DEPLOY_OPERATION={bad_op!r}, got {errs}",
+            )
 
-        errs_pf = vpd.verify_production_deploy(
-            _base_env(PREFLIGHT_ONLY="true"),
-            mode="deploy",
-            fetch_fn=_make_fetcher(),
+        errs_pf_unknown = vpd.verify_production_deploy(
+            _base_env(DEPLOY_OPERATION="delete-prod"),
+            mode="preflight",
         )
-        self.assertTrue(any("preflight_only" in e for e in errs_pf), errs_pf)
+        self.assertTrue(any("DEPLOY_OPERATION" in e for e in errs_pf_unknown), errs_pf_unknown)
+
+    def test_unauthorized_actor_triggering_actor_event_repo_id_and_rerun_rejected(self):
+        cases = [
+            ({"GITHUB_ACTOR": "someone-else"}, "actor"),
+            ({"GITHUB_ACTOR_ID": "999999"}, "actor ID"),
+            ({"GITHUB_ACTOR_ID": ""}, "actor ID"),
+            ({"GITHUB_TRIGGERING_ACTOR": "someone-else"}, "triggering_actor"),
+            ({"GITHUB_EVENT_NAME": "push"}, "event"),
+            ({"GITHUB_REPOSITORY_ID": "999999"}, "repository ID"),
+            ({"GITHUB_RUN_ATTEMPT": "2"}, "Reruns"),
+            ({"GITHUB_RUN_ATTEMPT": ""}, "Reruns"),
+            ({"GITHUB_RUN_ID": "0"}, "GITHUB_RUN_ID"),
+            ({"GITHUB_RUN_ID": "0123"}, "GITHUB_RUN_ID"),
+            ({"GITHUB_RUN_ID": ""}, "GITHUB_RUN_ID"),
+        ]
+        for overrides, expected_substr in cases:
+            errs = vpd.verify_production_deploy(
+                _base_env(**overrides),
+                mode="deploy",
+                fetch_fn=_make_fetcher(),
+            )
+            self.assertTrue(
+                any(expected_substr in e for e in errs),
+                f"Expected '{expected_substr}' error for {overrides}, got {errs}",
+            )
+
+        # Local HEAD mismatch rejected
+        errs_head = vpd.verify_production_deploy(
+            _base_env(),
+            mode="deploy",
+            check_local_head=True,
+            fetch_fn=_make_fetcher(),
+            local_head_fn=lambda _r: STALE_SHA,
+        )
+        self.assertTrue(any("HEAD" in e for e in errs_head), errs_head)
+
+    def test_api_repo_owner_and_dispatch_run_identity_and_rerun_rejected(self):
+        bad_owners = [
+            None,
+            {"id": 999999, "login": vpd.EXPECTED_OWNER_LOGIN, "type": "User"},
+            {"id": vpd.EXPECTED_OWNER_ID, "login": "renamed-login", "type": "User"},
+            {"id": vpd.EXPECTED_OWNER_ID, "login": vpd.EXPECTED_OWNER_LOGIN, "type": "Organization"},
+        ]
+        for bad_owner in bad_owners:
+            repo_meta = {
+                "id": vpd.EXPECTED_REPO_ID,
+                "full_name": vpd.EXPECTED_REPO_FULL_NAME,
+                "default_branch": "main",
+            }
+            if bad_owner is not None:
+                repo_meta["owner"] = bad_owner
+            errs = vpd.verify_production_deploy(
+                _base_env(),
+                mode="deploy",
+                fetch_fn=_make_fetcher(repo_override=repo_meta),
+            )
+            self.assertTrue(any("owner" in e.lower() for e in errs), errs)
+
+        bad_dispatch_runs = [
+            (_make_dispatch_run(actor_login="other"), "actor"),
+            (_make_dispatch_run(actor_id=999999), "actor"),
+            (_make_dispatch_run(trigger_login="other"), "triggering_actor"),
+            (_make_dispatch_run(trigger_id=999999), "triggering_actor"),
+            (_make_dispatch_run(run_attempt=2), "Reruns"),
+            (_make_dispatch_run(run_attempt=True), "Reruns"),
+            (_make_dispatch_run(event="push"), "event"),
+            (_make_dispatch_run(branch="feature"), "branch"),
+            (_make_dispatch_run(sha=STALE_SHA), "SHA"),
+            (_make_dispatch_run(path=".github/workflows/other.yml"), "workflow path"),
+            (_make_dispatch_run(repo_id=999999), "repository"),
+            (_make_dispatch_run(run_id=DISPATCH_RUN_ID + 1), "ID mismatch"),
+        ]
+        for bad_run, expected_substr in bad_dispatch_runs:
+            errs = vpd.verify_production_deploy(
+                _base_env(),
+                mode="deploy",
+                fetch_fn=_make_fetcher(dispatch_run_override=bad_run),
+            )
+            self.assertTrue(
+                any(expected_substr.lower() in e.lower() for e in errs),
+                f"Expected '{expected_substr}' for dispatch run {bad_run}, got {errs}",
+            )
+
+        # API error fetching dispatch run fails closed
+        errs_api = vpd.verify_production_deploy(
+            _base_env(),
+            mode="deploy",
+            fetch_fn=_make_fetcher(fail_url_part=f"/actions/runs/{DISPATCH_RUN_ID}"),
+        )
+        self.assertTrue(any("Dispatch run owner verification failed" in e for e in errs_api), errs_api)
 
 
 if __name__ == "__main__":

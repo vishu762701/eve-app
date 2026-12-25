@@ -2,25 +2,18 @@ name: Deploy Eve Worker & Apply D1 Migrations
 
 # Fast Batch Engineering v6: backend/API/D1 changes can be staged together on main
 # with Android callers and tests, but normal pushes NEVER deploy production.
-# Explicit owner-approved manual dispatch on refs/heads/main is required for live D1 + Worker release.
+# Explicit owner-only manual dispatch on refs/heads/main is required for live D1 + Worker release.
 on:
   workflow_dispatch:
     inputs:
-      confirm_production:
-        description: 'I authorize LIVE production D1 migrations and Worker deployment'
+      operation:
+        description: 'Operation to run (default is read-only preflight)'
         required: true
-        type: boolean
-        default: false
-      preflight_only:
-        description: 'Inspect remote migration/schema state and recovery bookmark without production writes'
-        required: true
-        type: boolean
-        default: true
-      expected_sha:
-        description: 'Reviewed 40-char commit SHA (required for live deployment; optional for read-only preflight)'
-        required: false
-        type: string
-        default: ''
+        type: choice
+        default: 'Read-only preflight'
+        options:
+          - 'Read-only preflight'
+          - 'Deploy production'
 
 permissions:
   contents: read
@@ -53,6 +46,7 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           filter: blob:none
 
       - name: Setup Node.js
@@ -84,7 +78,16 @@ jobs:
   deploy:
     name: Apply D1 Migrations & Deploy Production Worker
     needs: [preflight]
-    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'vishu762701/eve-app' && github.repository_id == '1466608878' && github.ref == 'refs/heads/main' && inputs.confirm_production == true && inputs.preflight_only == false }}
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'vishu762701/eve-app' &&
+      github.repository_id == '1466608878' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' &&
+      github.actor == 'vishu762701' &&
+      github.actor_id == '331275448' &&
+      github.triggering_actor == 'vishu762701' &&
+      inputs.operation == 'Deploy production'
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -93,23 +96,41 @@ jobs:
     steps:
       - name: Verify live deployment gate
         env:
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ github.sha }}
           DISPATCH_EVENT: ${{ github.event_name }}
           DISPATCH_REF: ${{ github.ref }}
           DISPATCH_REPO: ${{ github.repository }}
           DISPATCH_REPO_ID: ${{ github.repository_id }}
-          CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
-          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
+          DISPATCH_RUN_ID: ${{ github.run_id }}
+          DISPATCH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          DISPATCH_ACTOR: ${{ github.actor }}
+          DISPATCH_ACTOR_ID: ${{ github.actor_id }}
+          DISPATCH_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          DEPLOY_OPERATION: ${{ inputs.operation }}
         run: |
-          TRIMMED_SHA="$(printf '%s' "$EXPECTED_SHA" | tr -d '[:space:]')"
-          if [ "$DISPATCH_EVENT" != "workflow_dispatch" ] || [ "$DISPATCH_REF" != "refs/heads/main" ] || [ "$DISPATCH_REPO" != "vishu762701/eve-app" ] || [ "$DISPATCH_REPO_ID" != "1466608878" ] || [ "$CONFIRM_PRODUCTION" != "true" ] || [ "$PREFLIGHT_ONLY" != "false" ] || [ -z "$TRIMMED_SHA" ]; then
-            echo "::error::Live production deployment requires vishu762701/eve-app (1466608878), workflow_dispatch, refs/heads/main, confirm_production=true, preflight_only=false, and a full 40-char expected_sha."
+          SHA_LC="$(printf '%s' "$DISPATCH_SHA" | tr '[:upper:]' '[:lower:]')"
+          EXP_LC="$(printf '%s' "${EXPECTED_SHA:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ "$DISPATCH_EVENT" != "workflow_dispatch" ] || \
+             [ "$DISPATCH_REF" != "refs/heads/main" ] || \
+             [ "$DISPATCH_REPO" != "vishu762701/eve-app" ] || \
+             [ "$DISPATCH_REPO_ID" != "1466608878" ] || \
+             [ "$DISPATCH_RUN_ATTEMPT" != "1" ] || \
+             [ "$DISPATCH_ACTOR" != "vishu762701" ] || \
+             [ "$DISPATCH_ACTOR_ID" != "331275448" ] || \
+             [ "$DISPATCH_TRIGGERING_ACTOR" != "vishu762701" ] || \
+             [ "$DEPLOY_OPERATION" != "Deploy production" ] || \
+             ! [[ "$DISPATCH_RUN_ID" =~ ^[1-9][0-9]*$ ]] || \
+             ! [[ "$SHA_LC" =~ ^[0-9a-f]{40}$ ]] || \
+             { [ -n "$EXP_LC" ] && [ "$EXP_LC" != "$SHA_LC" ]; }; then
+            echo "::error::Live production deployment requires vishu762701/eve-app (1466608878), owner vishu762701 (331275448), workflow_dispatch on refs/heads/main, run_attempt=1, operation='Deploy production', and an immutable 40-char dispatched SHA."
             exit 1
           fi
 
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           filter: blob:none
 
       - name: Setup Node.js
@@ -131,9 +152,13 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
-          CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
-          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          DEPLOY_OPERATION: ${{ inputs.operation }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: python3 .github/scripts/verify_production_deploy.py --mode deploy --repo-root . --check-local-head
 
       - name: Apply D1 Migrations
@@ -172,9 +197,13 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
-          CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
-          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          DEPLOY_OPERATION: ${{ inputs.operation }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: python3 .github/scripts/verify_production_deploy.py --mode deploy --repo-root . --check-local-head
 
       - name: Configure Worker Secrets (if present)
@@ -244,9 +273,13 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
-          CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
-          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          DEPLOY_OPERATION: ${{ inputs.operation }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: python3 .github/scripts/verify_production_deploy.py --mode deploy --repo-root . --check-local-head
 
       - name: Deploy Cloudflare Worker

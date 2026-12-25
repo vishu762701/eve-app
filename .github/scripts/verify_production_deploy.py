@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
 Read-only production deployment guard for EVE Worker/D1 releases.
-Validates repository identity, explicit manual authorization, refs/heads/main,
-mandatory reviewed expected_sha (in deploy mode), checked-out HEAD, live remote
-main tip, and a completed successful trusted push build of
-.github/workflows/build.yml covering every mandatory job with strict pagination,
-duplicate detection, run/job/attempt binding, and post-jobs run revalidation.
+Validates repository identity, immutable owner identity (repo owner, actor,
+and triggering_actor), single-action manual operation authorization,
+non-rerun attempt=1 dispatch identity, refs/heads/main, automatic binding to
+immutable dispatched github.sha (with optional matching expected_sha override),
+checked-out HEAD, live remote main tip, and a completed successful trusted push
+build of .github/workflows/build.yml covering every mandatory job with strict
+pagination, duplicate detection, run/job/attempt binding, and post-jobs run
+revalidation.
 
 Pure Python 3 stdlib (zero external dependencies). Never logs tokens.
 """
@@ -22,9 +25,14 @@ import urllib.request
 
 EXPECTED_REPO_FULL_NAME = "vishu762701/eve-app"
 EXPECTED_REPO_ID = 1466608878
+EXPECTED_OWNER_LOGIN = "vishu762701"
+EXPECTED_OWNER_ID = 331275448
 EXPECTED_BRANCH = "main"
 EXPECTED_REF = "refs/heads/main"
 EXPECTED_EVENT = "workflow_dispatch"
+DEPLOY_WORKFLOW_PATH = ".github/workflows/deploy-worker.yml"
+OPERATION_PREFLIGHT = "Read-only preflight"
+OPERATION_DEPLOY = "Deploy production"
 TRUSTED_BUILD_WORKFLOW_FILE = "build.yml"
 TRUSTED_BUILD_WORKFLOW_PATH = ".github/workflows/build.yml"
 MANDATORY_BUILD_JOBS = (
@@ -33,6 +41,7 @@ MANDATORY_BUILD_JOBS = (
     "Build New Android App (android/)",
 )
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_POS_INT_RE = re.compile(r"^[1-9][0-9]*$")
 _MAX_PAGES = 20
 
 
@@ -187,25 +196,10 @@ def validate_context_env(env, mode):
     if not _SHA_RE.fullmatch(sha):
         errors.append(f"Invalid or missing 40-char commit SHA '{sha}'")
 
+    # Automatic SHA binding: blank/missing EXPECTED_SHA binds to immutable GITHUB_SHA.
+    # If an explicit EXPECTED_SHA override is supplied, it must be valid and strictly match GITHUB_SHA.
     expected_sha = (env.get("EXPECTED_SHA") or "").strip().lower()
-    if mode == "deploy":
-        if not expected_sha:
-            errors.append(
-                "Missing mandatory expected_sha for live production deployment (must be a full 40-char hex SHA)"
-            )
-        elif not _SHA_RE.fullmatch(expected_sha):
-            errors.append(
-                f"Invalid expected_sha format '{expected_sha}' (must be 40 hex chars)"
-            )
-        elif sha and expected_sha != sha:
-            errors.append(
-                f"Reviewed commit SHA mismatch: expected_sha={expected_sha} != workflow SHA={sha}"
-            )
-        if (env.get("CONFIRM_PRODUCTION") or "").strip() != "true":
-            errors.append("Missing explicit production authorization (confirm_production=true)")
-        if (env.get("PREFLIGHT_ONLY") or "").strip() != "false":
-            errors.append("Read-only preflight mode active (preflight_only must be false)")
-    elif expected_sha:
+    if expected_sha:
         if not _SHA_RE.fullmatch(expected_sha):
             errors.append(
                 f"Invalid expected_sha format '{expected_sha}' (must be 40 hex chars)"
@@ -214,6 +208,42 @@ def validate_context_env(env, mode):
             errors.append(
                 f"Reviewed commit SHA mismatch: expected_sha={expected_sha} != workflow SHA={sha}"
             )
+
+    operation = (env.get("DEPLOY_OPERATION") or "").strip()
+    if mode == "deploy":
+        if operation != OPERATION_DEPLOY:
+            errors.append(
+                f"Missing explicit production authorization (DEPLOY_OPERATION must be '{OPERATION_DEPLOY}', got '{operation}')"
+            )
+        actor = (env.get("GITHUB_ACTOR") or "").strip()
+        if actor != EXPECTED_OWNER_LOGIN:
+            errors.append(
+                f"Unauthorized actor '{actor}' (expected owner '{EXPECTED_OWNER_LOGIN}')"
+            )
+        actor_id = (env.get("GITHUB_ACTOR_ID") or "").strip()
+        if actor_id != str(EXPECTED_OWNER_ID):
+            errors.append(
+                f"Unauthorized or missing actor ID '{actor_id}' (expected '{EXPECTED_OWNER_ID}')"
+            )
+        triggering_actor = (env.get("GITHUB_TRIGGERING_ACTOR") or "").strip()
+        if triggering_actor != EXPECTED_OWNER_LOGIN:
+            errors.append(
+                f"Unauthorized triggering_actor '{triggering_actor}' (expected owner '{EXPECTED_OWNER_LOGIN}')"
+            )
+        run_attempt = (env.get("GITHUB_RUN_ATTEMPT") or "").strip()
+        if run_attempt != "1":
+            errors.append(
+                f"Reruns are forbidden for live production deployment (GITHUB_RUN_ATTEMPT='{run_attempt}', expected '1')"
+            )
+        run_id = (env.get("GITHUB_RUN_ID") or "").strip()
+        if not _POS_INT_RE.fullmatch(run_id):
+            errors.append(
+                f"Invalid or missing GITHUB_RUN_ID '{run_id}' (expected positive integer)"
+            )
+    elif operation and operation not in (OPERATION_PREFLIGHT, OPERATION_DEPLOY):
+        errors.append(
+            f"Unsupported DEPLOY_OPERATION '{operation}' (expected '{OPERATION_PREFLIGHT}' or '{OPERATION_DEPLOY}')"
+        )
 
     return errors
 
@@ -382,6 +412,84 @@ def verify_production_deploy(
             f"GitHub API repository identity mismatch: id={repo_meta.get('id')}, "
             f"full_name={repo_meta.get('full_name')}, default_branch={repo_meta.get('default_branch')}"
         ]
+
+    repo_owner = repo_meta.get("owner")
+    if (
+        not isinstance(repo_owner, dict)
+        or not _is_positive_int(repo_owner.get("id"))
+        or repo_owner.get("id") != EXPECTED_OWNER_ID
+        or repo_owner.get("login") != EXPECTED_OWNER_LOGIN
+        or repo_owner.get("type") != "User"
+    ):
+        return [
+            f"GitHub API repository owner mismatch: expected {EXPECTED_OWNER_LOGIN} ({EXPECTED_OWNER_ID}, type=User)"
+        ]
+
+    dispatch_run_id = int(env["GITHUB_RUN_ID"].strip())
+    dispatch_run_url = f"{repo_url}/actions/runs/{dispatch_run_id}"
+    try:
+        dispatch_run = fetch_fn(dispatch_run_url, token, 15)
+    except RuntimeError as exc:
+        return [f"Dispatch run owner verification failed: {exc}"]
+
+    if not isinstance(dispatch_run, dict):
+        return [f"Malformed dispatch run response for run {dispatch_run_id}"]
+    dispatch_repo = dispatch_run.get("repository")
+    dispatch_actor = dispatch_run.get("actor")
+    dispatch_trigger = dispatch_run.get("triggering_actor")
+    dispatch_attempt = dispatch_run.get("run_attempt")
+    dispatch_errors = []
+    if not _is_positive_int(dispatch_run.get("id")) or dispatch_run.get("id") != dispatch_run_id:
+        dispatch_errors.append(
+            f"Dispatch run ID mismatch: got {dispatch_run.get('id')!r}, expected {dispatch_run_id}"
+        )
+    if dispatch_run.get("path") != DEPLOY_WORKFLOW_PATH:
+        dispatch_errors.append(
+            f"Dispatch run workflow path mismatch: got {dispatch_run.get('path')!r}, expected '{DEPLOY_WORKFLOW_PATH}'"
+        )
+    if dispatch_run.get("event") != EXPECTED_EVENT:
+        dispatch_errors.append(
+            f"Dispatch run event mismatch: got {dispatch_run.get('event')!r}, expected '{EXPECTED_EVENT}'"
+        )
+    if dispatch_run.get("head_branch") != EXPECTED_BRANCH:
+        dispatch_errors.append(
+            f"Dispatch run branch mismatch: got {dispatch_run.get('head_branch')!r}, expected '{EXPECTED_BRANCH}'"
+        )
+    if not isinstance(dispatch_run.get("head_sha"), str) or dispatch_run["head_sha"].lower() != target_sha:
+        dispatch_errors.append(
+            f"Dispatch run SHA mismatch: got {dispatch_run.get('head_sha')!r}, expected '{target_sha}'"
+        )
+    if not _is_positive_int(dispatch_attempt) or dispatch_attempt != 1:
+        dispatch_errors.append(
+            f"Reruns are forbidden for live production deployment (API run_attempt={dispatch_attempt!r}, expected 1)"
+        )
+    if (
+        not isinstance(dispatch_repo, dict)
+        or not _is_positive_int(dispatch_repo.get("id"))
+        or dispatch_repo.get("id") != EXPECTED_REPO_ID
+        or dispatch_repo.get("full_name") != EXPECTED_REPO_FULL_NAME
+    ):
+        dispatch_errors.append("Dispatch run repository identity mismatch")
+    if (
+        not isinstance(dispatch_actor, dict)
+        or not _is_positive_int(dispatch_actor.get("id"))
+        or dispatch_actor.get("id") != EXPECTED_OWNER_ID
+        or dispatch_actor.get("login") != EXPECTED_OWNER_LOGIN
+    ):
+        dispatch_errors.append(
+            f"Unauthorized dispatch run actor (expected owner {EXPECTED_OWNER_LOGIN} / ID {EXPECTED_OWNER_ID})"
+        )
+    if (
+        not isinstance(dispatch_trigger, dict)
+        or not _is_positive_int(dispatch_trigger.get("id"))
+        or dispatch_trigger.get("id") != EXPECTED_OWNER_ID
+        or dispatch_trigger.get("login") != EXPECTED_OWNER_LOGIN
+    ):
+        dispatch_errors.append(
+            f"Unauthorized dispatch run triggering_actor (expected owner {EXPECTED_OWNER_LOGIN} / ID {EXPECTED_OWNER_ID})"
+        )
+    if dispatch_errors:
+        return dispatch_errors
 
     ref_url = f"{repo_url}/git/ref/heads/{EXPECTED_BRANCH}"
     try:
