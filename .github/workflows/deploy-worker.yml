@@ -161,6 +161,28 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: python3 .github/scripts/verify_production_deploy.py --mode deploy --repo-root . --check-local-head
 
+      - name: Validate deployment configuration before D1 migrations
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STUDENT_JWT_SECRET: ${{ secrets.STUDENT_JWT_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_MEDIA_CHANNEL_ID: ${{ secrets.TELEGRAM_MEDIA_CHANNEL_ID }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          DIAGNOSTIC_KEY: ${{ secrets.DIAGNOSTIC_KEY }}
+          PREMIUM_WEBHOOK_SECRET: ${{ secrets.PREMIUM_WEBHOOK_SECRET }}
+          OWNER_EMAILS: ${{ secrets.OWNER_EMAILS }}
+          EVE_MCP_SECRET: ${{ secrets.EVE_MCP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          TELEGRAM_AUTH_BOT_USERNAME: ${{ vars.TELEGRAM_AUTH_BOT_USERNAME }}
+          TELEGRAM_AUTH_WEBAPP_URL: ${{ vars.TELEGRAM_AUTH_WEBAPP_URL }}
+        run: node scripts/validate-deployment-config.mjs --mode=deploy --wrangler wrangler.toml
+
       - name: Apply D1 Migrations
         working-directory: backend
         env:
@@ -206,17 +228,17 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: python3 .github/scripts/verify_production_deploy.py --mode deploy --repo-root . --check-local-head
 
-      - name: Configure Worker Secrets (if present)
+      - name: Prepare validated atomic Worker secrets bundle
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: a50b9cf54c5e84de0183a5d3a4b38844
+          STUDENT_JWT_SECRET: ${{ secrets.STUDENT_JWT_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_MEDIA_CHANNEL_ID: ${{ secrets.TELEGRAM_MEDIA_CHANNEL_ID }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
-          PREMIUM_WEBHOOK_SECRET: ${{ secrets.PREMIUM_WEBHOOK_SECRET }}
           DIAGNOSTIC_KEY: ${{ secrets.DIAGNOSTIC_KEY }}
+          PREMIUM_WEBHOOK_SECRET: ${{ secrets.PREMIUM_WEBHOOK_SECRET }}
           OWNER_EMAILS: ${{ secrets.OWNER_EMAILS }}
           EVE_MCP_SECRET: ${{ secrets.EVE_MCP_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -224,46 +246,13 @@ jobs:
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
           GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          TELEGRAM_AUTH_BOT_USERNAME: ${{ vars.TELEGRAM_AUTH_BOT_USERNAME }}
+          TELEGRAM_AUTH_WEBAPP_URL: ${{ vars.TELEGRAM_AUTH_WEBAPP_URL }}
         run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
-            printf %s "$TELEGRAM_BOT_TOKEN" | npx --no-install wrangler secret put TELEGRAM_BOT_TOKEN
-          fi
-          if [ -n "$TELEGRAM_MEDIA_CHANNEL_ID" ]; then
-            printf %s "$TELEGRAM_MEDIA_CHANNEL_ID" | npx --no-install wrangler secret put TELEGRAM_MEDIA_CHANNEL_ID
-          fi
-          if [ -n "$TELEGRAM_OWNER_ID" ]; then
-            printf %s "$TELEGRAM_OWNER_ID" | npx --no-install wrangler secret put TELEGRAM_OWNER_ID
-          fi
-          if [ -n "$TELEGRAM_WEBHOOK_SECRET" ]; then
-            printf %s "$TELEGRAM_WEBHOOK_SECRET" | npx --no-install wrangler secret put TELEGRAM_WEBHOOK_SECRET
-          fi
-          if [ -n "$DIAGNOSTIC_KEY" ]; then
-            printf %s "$DIAGNOSTIC_KEY" | npx --no-install wrangler secret put DIAGNOSTIC_KEY
-          fi
-          if [ -n "$PREMIUM_WEBHOOK_SECRET" ]; then
-            printf %s "$PREMIUM_WEBHOOK_SECRET" | npx --no-install wrangler secret put PREMIUM_WEBHOOK_SECRET
-          fi
-          if [ -n "$OWNER_EMAILS" ]; then
-            printf %s "$OWNER_EMAILS" | npx --no-install wrangler secret put OWNER_EMAILS
-          fi
-          if [ -n "$EVE_MCP_SECRET" ]; then
-            printf %s "$EVE_MCP_SECRET" | npx --no-install wrangler secret put EVE_MCP_SECRET
-          fi
-          if [ -n "$GEMINI_API_KEY" ]; then
-            printf %s "$GEMINI_API_KEY" | npx --no-install wrangler secret put GEMINI_API_KEY
-          fi
-          if [ -n "$GEMINI_API_KEY_1" ]; then
-            printf %s "$GEMINI_API_KEY_1" | npx --no-install wrangler secret put GEMINI_API_KEY_1
-          fi
-          if [ -n "$GEMINI_API_KEY_2" ]; then
-            printf %s "$GEMINI_API_KEY_2" | npx --no-install wrangler secret put GEMINI_API_KEY_2
-          fi
-          if [ -n "$GEMINI_API_KEY_3" ]; then
-            printf %s "$GEMINI_API_KEY_3" | npx --no-install wrangler secret put GEMINI_API_KEY_3
-          fi
-          if [ -n "$GEMINI_API_KEY_4" ]; then
-            printf %s "$GEMINI_API_KEY_4" | npx --no-install wrangler secret put GEMINI_API_KEY_4
-          fi
+          SECRETS_FILE="$RUNNER_TEMP/eve-worker-secrets.json"
+          rm -f "$SECRETS_FILE"
+          node scripts/validate-deployment-config.mjs --mode=deploy --wrangler wrangler.toml --write-secrets-file "$SECRETS_FILE"
+          chmod 600 "$SECRETS_FILE"
 
       - name: Revalidate exact-SHA gate before Deploy Cloudflare Worker
         env:
@@ -282,14 +271,33 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: python3 .github/scripts/verify_production_deploy.py --mode deploy --repo-root . --check-local-head
 
-      - name: Deploy Cloudflare Worker
+      - name: Deploy Cloudflare Worker atomically with secrets and public vars
         id: deploy
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: 'a50b9cf54c5e84de0183a5d3a4b38844'
-          workingDirectory: 'backend'
-          wranglerVersion: '4.83.0'
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: a50b9cf54c5e84de0183a5d3a4b38844
+          TELEGRAM_AUTH_BOT_USERNAME: ${{ vars.TELEGRAM_AUTH_BOT_USERNAME }}
+          TELEGRAM_AUTH_WEBAPP_URL: ${{ vars.TELEGRAM_AUTH_WEBAPP_URL }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          SECRETS_FILE="$RUNNER_TEMP/eve-worker-secrets.json"
+          trap 'rm -f "$SECRETS_FILE"' EXIT
+          VAR_ARGS=()
+          if [ -n "$TELEGRAM_AUTH_BOT_USERNAME" ]; then
+            CLEAN_BOT="${TELEGRAM_AUTH_BOT_USERNAME#@}"
+            VAR_ARGS+=(--var "TELEGRAM_AUTH_BOT_USERNAME:$CLEAN_BOT")
+          fi
+          if [ -n "$TELEGRAM_AUTH_WEBAPP_URL" ]; then
+            VAR_ARGS+=(--var "TELEGRAM_AUTH_WEBAPP_URL:$TELEGRAM_AUTH_WEBAPP_URL")
+          fi
+          # Repo-pinned Wrangler 4.83.0 uploads code, public vars, and secret_text bindings
+          # in a single Worker version while preserving any omitted existing secrets.
+          npx --no-install wrangler deploy --secrets-file "$SECRETS_FILE" --keep-vars "${VAR_ARGS[@]}"
+
+      - name: Clean up temporary Worker secrets bundle
+        if: always()
+        run: rm -f "$RUNNER_TEMP/eve-worker-secrets.json"
 
       - name: Run Live Production Smoke Tests
         working-directory: backend
@@ -297,6 +305,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: a50b9cf54c5e84de0183a5d3a4b38844
           DIAGNOSTIC_KEY: ${{ secrets.DIAGNOSTIC_KEY }}
+          SMOKE_REQUIRE_APP_CONFIG: '1'
         run: |
           chmod +x scripts/smoke-test.sh
           ./scripts/smoke-test.sh

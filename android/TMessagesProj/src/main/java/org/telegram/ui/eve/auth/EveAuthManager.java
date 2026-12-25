@@ -207,6 +207,25 @@ public final class EveAuthManager {
         String botUsername = cfg != null ? safeTrim(cfg.telegramAuthBotUsername).replaceFirst("^@+", "") : "";
         String webAppUrl = cfg != null ? safeTrim(cfg.telegramAuthWebAppUrl) : "";
         if (botUsername.isEmpty() || !webAppUrl.startsWith("https://")) {
+            // First-launch path: fetch public unauthenticated /api/app-config once so auth
+            // never depends on a cache that could only be populated post-authentication.
+            try {
+                EveBackendClient.AppConfigResult fresh = backendClient.fetchPublicAppConfig();
+                if (fresh != null) {
+                    cfg = fresh;
+                    try {
+                        org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(fresh.toJson());
+                    } catch (Throwable ignored) {
+                    }
+                    botUsername = safeTrim(fresh.telegramAuthBotUsername).replaceFirst("^@+", "");
+                    webAppUrl = safeTrim(fresh.telegramAuthWebAppUrl);
+                }
+            } catch (EveBackendClient.BackendException fetchErr) {
+                throw fetchErr;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (botUsername.isEmpty() || !webAppUrl.startsWith("https://")) {
             throw new EveBackendClient.BackendException(
                     503, "/api/auth/telegram-student-session", "TELEGRAM_AUTH_NOT_CONFIGURED",
                     EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR,

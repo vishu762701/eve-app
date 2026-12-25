@@ -12,9 +12,16 @@ mode = "smart"
 FIREBASE_PROJECT_ID = "eve-mock-test"
 FIREBASE_WEB_API_KEY = "AIzaSyD2c5avus_egdF7maXVI9GOUvGuGh5mdP4"
 GEMINI_MODEL = "gemini-3.8-flash"
-# Required secret (do not hardcode owner emails in source):
-# Configure comma-separated owner emails via `wrangler secret put OWNER_EMAILS`
-# or GitHub Actions secret `OWNER_EMAILS` before deploying the Worker.
+# Required secrets (do not hardcode secrets in source or commit credentials):
+# Configure via GitHub Actions `production` environment secrets (or `wrangler secret put`):
+#   - STUDENT_JWT_SECRET (dedicated >=32-char random secret; MUST differ from all other secrets)
+#   - TELEGRAM_BOT_TOKEN (Telegram Bot API token for Media Vault & WebApp initData HMAC verification)
+#   - TELEGRAM_WEBHOOK_SECRET (webhook secret token header verification)
+#   - TELEGRAM_OWNER_ID (comma-separated numeric Telegram owner IDs)
+#   - OWNER_EMAILS (comma-separated owner emails)
+# Required public configuration (NOT secrets; set via GitHub Variables or uncomment below):
+#   TELEGRAM_AUTH_BOT_USERNAME = "<your_bot_username>"
+#   TELEGRAM_AUTH_WEBAPP_URL = "https://<your-public-webapp-host>/..."
 # Optional Admin AI Copilot (Pack 8A/8C) configuration (never breaks deploy when unset):
 #   wrangler secret put GEMINI_API_KEY_1 (.. GEMINI_API_KEY_4, optional legacy GEMINI_API_KEY)
 #   Optional vars: GEMINI_DAILY_CAP = "150"
