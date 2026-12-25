@@ -36,16 +36,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Enforce repository identity and refs/heads/main guard
+      - name: Enforce refs/heads/main branch guard
         if: ${{ github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || github.repository != 'vishu762701/eve-app' || github.repository_id != '1466608878' }}
         env:
-          DISPATCH_REF: ${{ github.ref }}
           DISPATCH_REPO: ${{ github.repository }}
           DISPATCH_REPO_ID: ${{ github.repository_id }}
+          DISPATCH_REF: ${{ github.ref }}
         run: |
           SAFE_REF="${DISPATCH_REF//$'\n'/ }"
-          SAFE_REPO="${DISPATCH_REPO//$'\n'/ }"
-          printf '::error::Production deployment workflow is restricted to vishu762701/eve-app (1466608878) on refs/heads/main (got repo=%s id=%s ref=%s).\n' "$SAFE_REPO" "$DISPATCH_REPO_ID" "$SAFE_REF"
+          SAFE_REPO="${DISPATCH_REPO:-}"
+          SAFE_REPO="${SAFE_REPO//$'\n'/ }"
+          SAFE_REPO_ID="${DISPATCH_REPO_ID:-}"
+          printf '::error::Production deployment workflow is restricted to vishu762701/eve-app (1466608878) on refs/heads/main (got repo=%s id=%s ref=%s).\n' "$SAFE_REPO" "$SAFE_REPO_ID" "$SAFE_REF"
           exit 1
 
       - name: Checkout Code
@@ -82,7 +84,7 @@ jobs:
   deploy:
     name: Apply D1 Migrations & Deploy Production Worker
     needs: [preflight]
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'vishu762701/eve-app' && github.repository_id == '1466608878' && inputs.confirm_production == true && inputs.preflight_only == false }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'vishu762701/eve-app' && github.repository_id == '1466608878' && github.ref == 'refs/heads/main' && inputs.confirm_production == true && inputs.preflight_only == false }}
     runs-on: ubuntu-latest
     environment: production
     permissions:
