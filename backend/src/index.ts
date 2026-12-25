@@ -37,6 +37,7 @@ import { questionRoutes } from "./routes/questions";
 import { crashIngestRoutes } from "./routes/crashes";
 import { telegramWebhookRoutes } from "./routes/telegramWebhook";
 import { telegramMiniAppApi, telegramMiniAppPage } from "./routes/telegramMiniApp";
+import { handleStudentAuthPage, studentAuthPage } from "./routes/studentAuth";
 import { AssetStorage } from "./storage";
 import { TelegramMediaVault, TelegramMediaVaultError } from "./telegramMediaVault";
 import { AuthUser, Env } from "./types";
@@ -373,6 +374,8 @@ app.route("/api/typography", typographyRoutes);
 app.route("/api/telegram/webhook", telegramWebhookRoutes);
 app.route("/api/telegram/miniapp", telegramMiniAppApi);
 app.route("/admin-miniapp", telegramMiniAppPage);
+app.route("/student-auth", studentAuthPage);
+app.get("/student-auth/", handleStudentAuthPage);
 
 // 6. Global Error Handling & 404
 app.notFound((c) => {

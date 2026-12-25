@@ -147,22 +147,23 @@ public final class EveAuthManager {
         studentAuthRetryAfterMs.remove(scope);
     }
 
+    /**
+     * Extracts {@code tgWebAppData} strictly from a Telegram Mini App URL fragment.
+     * Rejects empty/malformed URLs, query-string-only transport, and duplicate keys.
+     */
+    @NonNull
     public static String extractTgWebAppDataFromUrl(@Nullable String rawUrl) {
         if (rawUrl == null || rawUrl.isEmpty()) {
             return "";
         }
         int hashIdx = rawUrl.indexOf('#');
-        String fragment = hashIdx >= 0 ? rawUrl.substring(hashIdx + 1) : "";
-        if (fragment.isEmpty()) {
-            int qIdx = rawUrl.indexOf('?');
-            if (qIdx >= 0) {
-                fragment = rawUrl.substring(qIdx + 1);
-            }
-        }
-        if (fragment.isEmpty()) {
+        if (hashIdx < 0 || hashIdx >= rawUrl.length() - 1) {
             return "";
         }
+        String fragment = rawUrl.substring(hashIdx + 1);
         String[] pairs = fragment.split("&");
+        String extracted = "";
+        int matchCount = 0;
         for (String pair : pairs) {
             int eqIdx = pair.indexOf('=');
             if (eqIdx <= 0) {
@@ -170,19 +171,161 @@ public final class EveAuthManager {
             }
             String key = pair.substring(0, eqIdx).trim();
             if ("tgWebAppData".equals(key)) {
+                matchCount++;
+                if (matchCount > 1) {
+                    return "";
+                }
                 String encoded = pair.substring(eqIdx + 1);
                 try {
-                    return URLDecoder.decode(encoded, "UTF-8").trim();
+                    extracted = URLDecoder.decode(encoded, "UTF-8").trim();
                 } catch (Throwable ignored) {
                     return "";
                 }
             }
         }
+        return matchCount == 1 ? extracted : "";
+    }
+
+    /**
+     * Builds the official MTProto {@code messages.requestMainWebView} request for a
+     * BotFather-configured Main Mini App. Does not pass a client-supplied URL.
+     */
+    @NonNull
+    public static TLRPC.TL_messages_requestMainWebView buildMainWebViewRequest(@NonNull TLRPC.InputUser inputBot) {
+        TLRPC.TL_messages_requestMainWebView webReq = new TLRPC.TL_messages_requestMainWebView();
+        webReq.flags = 0;
+        webReq.compact = false;
+        webReq.fullscreen = false;
+        webReq.peer = new TLRPC.TL_inputPeerEmpty();
+        webReq.bot = inputBot;
+        webReq.platform = "android";
+        return webReq;
+    }
+
+    /**
+     * Validates structural integrity and expected Telegram account binding of raw
+     * {@code initData} before sending it to the Worker. Cryptographic HMAC-SHA256
+     * verification and replay protection are enforced strictly server-side.
+     */
+    @NonNull
+    public static String validateTelegramInitDataProof(@Nullable String rawInitData, @NonNull String expectedTgUserId) {
+        String cleanExpected = safeTrim(expectedTgUserId);
+        if (cleanExpected.isEmpty() || !cleanExpected.matches("^[1-9]\\d{0,15}$")) {
+            return "IDENTITY_MISMATCH";
+        }
+        String initData = safeTrim(rawInitData);
+        if (initData.isEmpty()) {
+            return "EMPTY_PROOF";
+        }
+        String[] pairs = initData.split("&");
+        java.util.HashSet<String> seenKeys = new java.util.HashSet<>();
+        String hash = "";
+        String authDateRaw = "";
+        String userJsonRaw = "";
+        for (String pair : pairs) {
+            if (pair.isEmpty()) {
+                return "MALFORMED_PROOF";
+            }
+            int eqIdx = pair.indexOf('=');
+            if (eqIdx <= 0) {
+                return "MALFORMED_PROOF";
+            }
+            String key;
+            String value;
+            try {
+                key = URLDecoder.decode(pair.substring(0, eqIdx), "UTF-8").trim();
+                value = URLDecoder.decode(pair.substring(eqIdx + 1), "UTF-8");
+            } catch (Throwable ignored) {
+                return "MALFORMED_PROOF";
+            }
+            if (key.isEmpty() || !seenKeys.add(key)) {
+                return "MALFORMED_PROOF";
+            }
+            if ("hash".equals(key)) {
+                hash = value.trim().toLowerCase(java.util.Locale.US);
+            } else if ("auth_date".equals(key)) {
+                authDateRaw = value.trim();
+            } else if ("user".equals(key)) {
+                userJsonRaw = value;
+            }
+        }
+        if (!hash.matches("^[0-9a-f]{64}$")) {
+            return "MALFORMED_PROOF";
+        }
+        if (!authDateRaw.matches("^\\d{1,12}$")) {
+            return "MALFORMED_PROOF";
+        }
+        try {
+            long authDate = Long.parseLong(authDateRaw);
+            if (authDate <= 0L) {
+                return "MALFORMED_PROOF";
+            }
+        } catch (NumberFormatException ignored) {
+            return "MALFORMED_PROOF";
+        }
+        if (userJsonRaw.isEmpty()) {
+            return "MALFORMED_PROOF";
+        }
+        try {
+            JSONObject userObj = new JSONObject(userJsonRaw);
+            long proofUserId = userObj.optLong("id", -1L);
+            if (proofUserId <= 0L) {
+                return "MALFORMED_PROOF";
+            }
+            if (!cleanExpected.equals(String.valueOf(proofUserId))) {
+                return "IDENTITY_MISMATCH";
+            }
+        } catch (Throwable ignored) {
+            return "MALFORMED_PROOF";
+        }
         return "";
     }
 
     @NonNull
-    private String acquireTelegramInitDataProof(int account, @NonNull String expectedTgUserId)
+    public static String resolveStudentAuthConfigError(
+            @Nullable String rawBotUsername,
+            @Nullable String rawWebAppUrl) {
+        String botUsername = safeTrim(rawBotUsername).replaceFirst("^@+", "");
+        String webAppUrl = safeTrim(rawWebAppUrl);
+        if (botUsername.isEmpty() || !botUsername.matches("^[a-zA-Z][a-zA-Z0-9_]{4,31}$")) {
+            return "TELEGRAM_AUTH_NOT_CONFIGURED";
+        }
+        if (!webAppUrl.startsWith("https://")) {
+            return "TELEGRAM_AUTH_NOT_CONFIGURED";
+        }
+        return "";
+    }
+
+    private void ensureProofRequestStillCurrent(
+            int account,
+            @NonNull String capturedScope,
+            long capturedGeneration,
+            @NonNull String expectedTgUserId) throws EveBackendClient.BackendException {
+        if (capturedGeneration != getAccountGeneration(account)
+                || !capturedScope.equals(resolveAccountScopeKey(account))
+                || !expectedTgUserId.equals(safeTrim(EveTelegramSessionManager.getInstance().getLinkedTelegramUserId(account)))) {
+            throw new EveBackendClient.BackendException(
+                    409, "/api/auth/telegram-student-session", "ACCOUNT_CHANGED",
+                    EveBackendClient.ErrorKind.SESSION_CONFLICT, "Account changed during Telegram verification.");
+        }
+    }
+
+    private void cancelMtprotoRequestQuietly(int account, int reqId) {
+        if (reqId == 0) {
+            return;
+        }
+        try {
+            ConnectionsManager.getInstance(account).cancelRequest(reqId, false);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @NonNull
+    private String acquireTelegramInitDataProof(
+            int account,
+            @NonNull String capturedScope,
+            long capturedGeneration,
+            @NonNull String expectedTgUserId)
             throws EveBackendClient.BackendException {
         TelegramProofProvider override = this.telegramProofProvider;
         if (override != null) {
@@ -206,13 +349,12 @@ public final class EveAuthManager {
         }
         String botUsername = cfg != null ? safeTrim(cfg.telegramAuthBotUsername).replaceFirst("^@+", "") : "";
         String webAppUrl = cfg != null ? safeTrim(cfg.telegramAuthWebAppUrl) : "";
-        if (botUsername.isEmpty() || !webAppUrl.startsWith("https://")) {
+        if (!resolveStudentAuthConfigError(botUsername, webAppUrl).isEmpty()) {
             // First-launch path: fetch public unauthenticated /api/app-config once so auth
             // never depends on a cache that could only be populated post-authentication.
             try {
                 EveBackendClient.AppConfigResult fresh = backendClient.fetchPublicAppConfig();
                 if (fresh != null) {
-                    cfg = fresh;
                     try {
                         org.telegram.ui.eve.exams.EveExamRepository.getInstance().updateCachedAppConfig(fresh.toJson());
                     } catch (Throwable ignored) {
@@ -225,18 +367,20 @@ public final class EveAuthManager {
             } catch (Throwable ignored) {
             }
         }
-        if (botUsername.isEmpty() || !webAppUrl.startsWith("https://")) {
+        if (!resolveStudentAuthConfigError(botUsername, webAppUrl).isEmpty()) {
             throw new EveBackendClient.BackendException(
                     503, "/api/auth/telegram-student-session", "TELEGRAM_AUTH_NOT_CONFIGURED",
                     EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR,
                     "Telegram verification bot is not configured yet. Please try again later or update the app.");
         }
+        ensureProofRequestStillCurrent(account, capturedScope, capturedGeneration, expectedTgUserId);
+
         final AtomicReference<TLRPC.User> resolvedBot = new AtomicReference<>();
         final AtomicReference<String> resolveErr = new AtomicReference<>();
         final CountDownLatch resolveLatch = new CountDownLatch(1);
         TLRPC.TL_contacts_resolveUsername resolveReq = new TLRPC.TL_contacts_resolveUsername();
         resolveReq.username = botUsername;
-        ConnectionsManager.getInstance(account).sendRequest(resolveReq, (response, error) -> {
+        final int resolveReqId = ConnectionsManager.getInstance(account).sendRequest(resolveReq, (response, error) -> {
             if (error != null || !(response instanceof TLRPC.TL_contacts_resolvedPeer)) {
                 resolveErr.set("Could not resolve verification bot.");
             } else {
@@ -257,11 +401,21 @@ public final class EveAuthManager {
             resolveLatch.countDown();
         });
         boolean resolvedOk;
+        boolean interrupted = false;
         try {
             resolvedOk = resolveLatch.await(MTPROTO_PROOF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            interrupted = true;
             resolvedOk = false;
+        }
+        if (!resolvedOk) {
+            cancelMtprotoRequestQuietly(account, resolveReqId);
+        }
+        if (interrupted) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_CANCELLED",
+                    EveBackendClient.ErrorKind.NETWORK_TIMEOUT, "Telegram verification was cancelled.");
         }
         TLRPC.User botUser = resolvedBot.get();
         if (!resolvedOk || botUser == null) {
@@ -270,6 +424,13 @@ public final class EveAuthManager {
                     EveBackendClient.ErrorKind.NETWORK_TIMEOUT,
                     resolveErr.get() != null ? resolveErr.get() : "Telegram verification timed out.");
         }
+        ensureProofRequestStillCurrent(account, capturedScope, capturedGeneration, expectedTgUserId);
+        if (!botUser.bot_has_main_app) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_MAIN_APP_DISABLED",
+                    EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR,
+                    "Verification Mini App is not enabled for this bot yet.");
+        }
         MessagesController.getInstance(account).putUser(botUser, false);
         TLRPC.InputUser inputBot = MessagesController.getInstance(account).getInputUser(botUser);
         if (inputBot == null || inputBot instanceof TLRPC.TL_inputUserEmpty) {
@@ -277,15 +438,15 @@ public final class EveAuthManager {
                     503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
                     EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Verification bot handle is unavailable.");
         }
+
         final AtomicReference<String> webViewUrlRef = new AtomicReference<>();
+        final AtomicReference<String> webErrRef = new AtomicReference<>();
         final CountDownLatch webLatch = new CountDownLatch(1);
-        TLRPC.TL_messages_requestSimpleWebView webReq = new TLRPC.TL_messages_requestSimpleWebView();
-        webReq.bot = inputBot;
-        webReq.url = webAppUrl;
-        webReq.flags |= 8; // FLAG_3: include url
-        webReq.platform = "android";
-        ConnectionsManager.getInstance(account).sendRequest(webReq, (response, error) -> {
-            if (error == null && response instanceof TLRPC.TL_webViewResultUrl) {
+        TLRPC.TL_messages_requestMainWebView webReq = buildMainWebViewRequest(inputBot);
+        final int webReqId = ConnectionsManager.getInstance(account).sendRequest(webReq, (response, error) -> {
+            if (error != null) {
+                webErrRef.set(error.text != null ? error.text : "RPC_ERROR");
+            } else if (response instanceof TLRPC.TL_webViewResultUrl) {
                 TLRPC.TL_webViewResultUrl urlRes = (TLRPC.TL_webViewResultUrl) response;
                 if (urlRes.url != null && !urlRes.url.isEmpty()) {
                     webViewUrlRef.set(urlRes.url);
@@ -294,14 +455,41 @@ public final class EveAuthManager {
             webLatch.countDown();
         });
         boolean webOk;
+        boolean webInterrupted = false;
         try {
             webOk = webLatch.await(MTPROTO_PROOF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            webInterrupted = true;
             webOk = false;
         }
-        String initData = webOk ? extractTgWebAppDataFromUrl(webViewUrlRef.get()) : "";
-        if (initData.isEmpty()) {
+        if (!webOk) {
+            cancelMtprotoRequestQuietly(account, webReqId);
+        }
+        if (webInterrupted) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_CANCELLED",
+                    EveBackendClient.ErrorKind.NETWORK_TIMEOUT, "Telegram verification was cancelled.");
+        }
+        ensureProofRequestStillCurrent(account, capturedScope, capturedGeneration, expectedTgUserId);
+        if (!webOk) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
+                    EveBackendClient.ErrorKind.NETWORK_TIMEOUT, "Telegram verification timed out.");
+        }
+        if (webErrRef.get() != null) {
+            throw new EveBackendClient.BackendException(
+                    503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
+                    EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Could not open verification Mini App.");
+        }
+        String initData = extractTgWebAppDataFromUrl(webViewUrlRef.get());
+        String validationError = validateTelegramInitDataProof(initData, expectedTgUserId);
+        if (!validationError.isEmpty()) {
+            if ("IDENTITY_MISMATCH".equals(validationError)) {
+                throw new EveBackendClient.BackendException(
+                        409, "/api/auth/telegram-student-session", "IDENTITY_MISMATCH",
+                        EveBackendClient.ErrorKind.SESSION_CONFLICT, "Verified Telegram proof does not match the active account.");
+            }
             throw new EveBackendClient.BackendException(
                     503, "/api/auth/telegram-student-session", "TELEGRAM_PROOF_UNAVAILABLE",
                     EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, "Could not obtain signed Telegram verification proof.");
@@ -329,8 +517,10 @@ public final class EveAuthManager {
                     EveBackendClient.ErrorKind.RATE_LIMITED,
                     "Verification temporarily paused. Please wait a moment and try again.");
         }
+        long capturedGeneration = getAccountGeneration(account);
         try {
-            String initDataProof = acquireTelegramInitDataProof(account, capturedTgUserId);
+            String initDataProof = acquireTelegramInitDataProof(account, capturedScope, capturedGeneration, capturedTgUserId);
+            ensureProofRequestStillCurrent(account, capturedScope, capturedGeneration, capturedTgUserId);
             EveBackendClient.StudentSessionResponse resp = backendClient.fetchTelegramStudentSession(
                     initDataProof, capturedTgUserId, displayName, username,
                     phone, photoUrl, category, pwd, appVersion);
@@ -340,7 +530,8 @@ public final class EveAuthManager {
             if (be.kind == EveBackendClient.ErrorKind.ACCOUNT_DISABLED
                     || be.kind == EveBackendClient.ErrorKind.UPGRADE_REQUIRED
                     || be.kind == EveBackendClient.ErrorKind.UNAUTHORIZED
-                    || "TELEGRAM_AUTH_NOT_CONFIGURED".equalsIgnoreCase(be.serverCode)) {
+                    || "TELEGRAM_AUTH_NOT_CONFIGURED".equalsIgnoreCase(be.serverCode)
+                    || "TELEGRAM_MAIN_APP_DISABLED".equalsIgnoreCase(be.serverCode)) {
                 studentAuthRetryAfterMs.put(capturedScope, System.currentTimeMillis() + STUDENT_AUTH_COOLDOWN_MS);
             }
             throw be;

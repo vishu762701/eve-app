@@ -971,6 +971,71 @@ public class EveAuthSuiteTest {
         }
     }
 
+    @Test
+    public void studentMainMiniApp_buildsOfficialMainWebViewRequestAndValidatesProofStrictly() throws Exception {
+        TLRPC.TL_inputUser inputBot = new TLRPC.TL_inputUser();
+        inputBot.user_id = 123456789L;
+        inputBot.access_hash = 987654321L;
+
+        TLRPC.TL_messages_requestMainWebView req = EveAuthManager.buildMainWebViewRequest(inputBot);
+        assertEquals(0, req.flags);
+        assertFalse(req.compact);
+        assertFalse(req.fullscreen);
+        assertTrue(req.peer instanceof TLRPC.TL_inputPeerEmpty);
+        assertEquals(inputBot, req.bot);
+        assertEquals("android", req.platform);
+
+        String validHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        String validInitData = "auth_date=1700000000&user=%7B%22id%22%3A900202%2C%22first_name%22%3A%22Priya%22%7D&hash=" + validHash;
+        String fragmentUrl = "https://eve-backend.anyqueairdrop.workers.dev/student-auth#tgWebAppData="
+                + java.net.URLEncoder.encode(validInitData, "UTF-8")
+                + "&tgWebAppVersion=8.0";
+
+        String extracted = EveAuthManager.extractTgWebAppDataFromUrl(fragmentUrl);
+        assertEquals(validInitData, extracted);
+        assertEquals("", EveAuthManager.validateTelegramInitDataProof(extracted, "900202"));
+
+        // Reject query-string-only transport and duplicate tgWebAppData keys
+        String queryOnlyUrl = "https://eve-backend.anyqueairdrop.workers.dev/student-auth?tgWebAppData="
+                + java.net.URLEncoder.encode(validInitData, "UTF-8");
+        assertEquals("", EveAuthManager.extractTgWebAppDataFromUrl(queryOnlyUrl));
+        String duplicateKeyUrl = "https://eve-backend.anyqueairdrop.workers.dev/student-auth#tgWebAppData="
+                + java.net.URLEncoder.encode(validInitData, "UTF-8")
+                + "&tgWebAppData=" + java.net.URLEncoder.encode(validInitData, "UTF-8");
+        assertEquals("", EveAuthManager.extractTgWebAppDataFromUrl(duplicateKeyUrl));
+
+        // Reject empty, malformed, missing-user, duplicate-inner-key, and wrong-account proofs
+        assertEquals("EMPTY_PROOF", EveAuthManager.validateTelegramInitDataProof("", "900202"));
+        assertEquals("EMPTY_PROOF", EveAuthManager.validateTelegramInitDataProof(null, "900202"));
+        assertEquals("MALFORMED_PROOF", EveAuthManager.validateTelegramInitDataProof("auth_date=1700000000&user=%7B%22id%22%3A900202%7D&hash=short", "900202"));
+        assertEquals("MALFORMED_PROOF", EveAuthManager.validateTelegramInitDataProof("auth_date=0&user=%7B%22id%22%3A900202%7D&hash=" + validHash, "900202"));
+        assertEquals("MALFORMED_PROOF", EveAuthManager.validateTelegramInitDataProof("auth_date=1700000000&hash=" + validHash, "900202"));
+        assertEquals("MALFORMED_PROOF", EveAuthManager.validateTelegramInitDataProof(validInitData + "&auth_date=1700000001", "900202"));
+        assertEquals("IDENTITY_MISMATCH", EveAuthManager.validateTelegramInitDataProof(validInitData, "900101"));
+        assertEquals("IDENTITY_MISMATCH", EveAuthManager.validateTelegramInitDataProof(validInitData, ""));
+
+        // Public config validation requires valid bot username and https:// URL
+        assertEquals("", EveAuthManager.resolveStudentAuthConfigError(
+                "@eve_media_vault_bot",
+                "https://eve-backend.anyqueairdrop.workers.dev/student-auth"));
+        assertEquals("TELEGRAM_AUTH_NOT_CONFIGURED", EveAuthManager.resolveStudentAuthConfigError(
+                "", "https://eve-backend.anyqueairdrop.workers.dev/student-auth"));
+        assertEquals("TELEGRAM_AUTH_NOT_CONFIGURED", EveAuthManager.resolveStudentAuthConfigError(
+                "eve_media_vault_bot", "http://insecure.example.com/student-auth"));
+        assertEquals("TELEGRAM_AUTH_NOT_CONFIGURED", EveAuthManager.resolveStudentAuthConfigError(
+                "bad", "https://eve-backend.anyqueairdrop.workers.dev/student-auth"));
+
+        // Confirm obsolete requestSimpleWebView is no longer used in EveAuthManager source
+        java.io.File mgrFile = new java.io.File("src/main/java/org/telegram/ui/eve/auth/EveAuthManager.java");
+        if (mgrFile.exists()) {
+            String src = new String(java.nio.file.Files.readAllBytes(mgrFile.toPath()), StandardCharsets.UTF_8);
+            assertFalse("EveAuthManager must not use obsolete TL_messages_requestSimpleWebView",
+                    src.contains("TL_messages_requestSimpleWebView"));
+            assertTrue("EveAuthManager must check bot_has_main_app before requesting Main Mini App",
+                    src.contains("bot_has_main_app"));
+        }
+    }
+
     private static boolean hasTextViewWithText(View view, String needle) {
         if (view instanceof TextView) {
             CharSequence text = ((TextView) view).getText();

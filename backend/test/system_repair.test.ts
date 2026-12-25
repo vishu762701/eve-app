@@ -816,3 +816,55 @@ test('GET /api/attempts/sessions returns authenticated user active/paused sessio
   assert.deepEqual((await afterSubmitRes.json()).data, []);
   db.sqlite.close();
 });
+
+test('GET /student-auth serves safe public Telegram Mini App landing page without leaking secrets or affecting admin Mini App', async () => {
+  const db = new LocalD1();
+  const fakeEnv = {
+    DB: db,
+    STUDENT_JWT_SECRET: 's'.repeat(48) + '_unique_student_key_value',
+    TELEGRAM_BOT_TOKEN: '123456:TEST_BOT_TOKEN_MUST_NEVER_LEAK',
+    TELEGRAM_AUTH_BOT_USERNAME: 'eve_media_vault_bot',
+    TELEGRAM_AUTH_WEBAPP_URL: 'https://eve-backend.anyqueairdrop.workers.dev/student-auth',
+    TELEGRAM_WEBHOOK_SECRET: 'webhook_secret_must_never_leak_999',
+  } as any;
+
+  const pageRes = await worker.fetch(new Request('https://eve-backend.anyqueairdrop.workers.dev/student-auth'), fakeEnv, { waitUntil() {} } as any);
+  assert.equal(pageRes.status, 200);
+  assert.match(pageRes.headers.get('Content-Type') || '', /text\/html/i);
+  assert.match(pageRes.headers.get('Cache-Control') || '', /no-store/i);
+  assert.equal(pageRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(pageRes.headers.get('Referrer-Policy'), 'no-referrer');
+  const csp = pageRes.headers.get('Content-Security-Policy') || '';
+  assert.match(csp, /connect-src 'none'/);
+  assert.match(csp, /frame-ancestors https:\/\/web\.telegram\.org https:\/\/\*\.telegram\.org/);
+
+  const html = await pageRes.text();
+  assert.match(html, /https:\/\/telegram\.org\/js\/telegram-web-app\.js/);
+  assert.match(html, /tg\.ready\(\)/);
+  assert.match(html, /Open this page from the EVE app inside Telegram/);
+  assert.doesNotMatch(html, /TEST_BOT_TOKEN_MUST_NEVER_LEAK|unique_student_key_value|webhook_secret_must_never_leak/);
+  assert.doesNotMatch(html, /localStorage|sessionStorage|document\.cookie|console\.log|fetch\(|XMLHttpRequest|admin-miniapp/i);
+  assert.doesNotMatch(html, /login successful|successfully signed in|you are authenticated/i);
+
+  // Trailing slash resolves cleanly
+  const slashRes = await worker.fetch(new Request('https://eve-backend.anyqueairdrop.workers.dev/student-auth/'), fakeEnv, { waitUntil() {} } as any);
+  assert.equal(slashRes.status, 200);
+
+  // Existing /admin-miniapp page stays distinct and /api/telegram/miniapp/* stays fail-closed
+  const adminPageRes = await worker.fetch(new Request('https://eve-backend.anyqueairdrop.workers.dev/admin-miniapp'), fakeEnv, { waitUntil() {} } as any);
+  assert.equal(adminPageRes.status, 200);
+  const adminHtml = await adminPageRes.text();
+  assert.match(adminHtml, /EVE Admin Control Center/);
+
+  const adminApiRes = await worker.fetch(new Request('https://eve-backend.anyqueairdrop.workers.dev/api/telegram/miniapp/overview'), fakeEnv, { waitUntil() {} } as any);
+  assert.equal(adminApiRes.status, 401);
+
+  // Public /api/app-config exposes bot username and HTTPS WebApp URL without secrets
+  const cfgRes = await worker.fetch(new Request('https://eve-backend.anyqueairdrop.workers.dev/api/app-config'), fakeEnv, { waitUntil() {} } as any);
+  assert.equal(cfgRes.status, 200);
+  const cfgJson = await cfgRes.json() as any;
+  assert.equal(cfgJson.data.telegramAuthBotUsername, 'eve_media_vault_bot');
+  assert.equal(cfgJson.data.telegramAuthWebAppUrl, 'https://eve-backend.anyqueairdrop.workers.dev/student-auth');
+  assert.ok(!('STUDENT_JWT_SECRET' in cfgJson.data) && !('TELEGRAM_BOT_TOKEN' in cfgJson.data));
+  db.sqlite.close();
+});
