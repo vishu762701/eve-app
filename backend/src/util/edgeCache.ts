@@ -9,6 +9,7 @@ import { Env } from "../types";
 export const STUDENT_EDGE_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=60";
 export const MEMORY_CACHE_TTL_MS = 45_000;
 export const MAX_MEMORY_CACHE_ENTRIES = 100;
+export const MAX_TRACKED_CACHE_KEYS = 500;
 
 export interface EdgeCacheOptions {
   allowPublicAdminRead?: boolean;
@@ -34,6 +35,16 @@ const trackedCacheKeys = new Set<string>([
   "https://eve-edge-cache.internal/api/generated-tests",
   "https://eve-edge-cache.internal/api/leaderboard?examId=overall&limit=50",
 ]);
+
+function trackCacheKey(keyUrl: string): void {
+  if (trackedCacheKeys.has(keyUrl)) {
+    trackedCacheKeys.delete(keyUrl);
+  } else if (trackedCacheKeys.size >= MAX_TRACKED_CACHE_KEYS) {
+    const oldest = trackedCacheKeys.values().next().value;
+    if (oldest) trackedCacheKeys.delete(oldest);
+  }
+  trackedCacheKeys.add(keyUrl);
+}
 
 function resolveMemoryBucket(
   c?: Context<{ Bindings: Env; Variables: any }, any, any> | null
@@ -147,7 +158,7 @@ function setInMemoryCache(
       bucket.delete(oldestKey);
     }
   }
-  trackedCacheKeys.add(keyUrl);
+  trackCacheKey(keyUrl);
   bucket.set(keyUrl, entry);
 }
 
@@ -309,19 +320,22 @@ export async function storePublicJsonCache<T>(
   c: Context<{ Bindings: Env; Variables: any }, any, any> | null | undefined,
   rawUrl: string,
   payload: T,
-  cacheOverride?: Cache | null
+  cacheOverride?: Cache | null,
+  memoryTtlMs: number = MEMORY_CACHE_TTL_MS
 ): Promise<void> {
   const keyUrl = buildStudentEdgeCacheUrl(rawUrl);
   const bodyBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const safeTtl = typeof memoryTtlMs === "number" && memoryTtlMs > 0 ? memoryTtlMs : MEMORY_CACHE_TTL_MS;
+  const maxAgeSec = Math.max(1, Math.floor(safeTtl / 1000));
   const headers: Array<[string, string]> = [
     ["Content-Type", "application/json; charset=UTF-8"],
-    ["Cache-Control", STUDENT_EDGE_CACHE_CONTROL],
+    ["Cache-Control", `public, max-age=${maxAgeSec}, stale-while-revalidate=${maxAgeSec * 2}`],
   ];
   setInMemoryCache(c, keyUrl, {
     body: bodyBytes,
     status: 200,
     headers,
-    expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+    expiresAt: Date.now() + safeTtl,
   });
   const cache = cacheOverride !== undefined ? cacheOverride : resolveDefaultCache();
   if (cache && typeof cache.put === "function") {
@@ -348,19 +362,31 @@ export async function purgeEdgeCache(
   }
 
   const urlsToDelete = new Set<string>();
-  const pathPrefixes: string[] = [];
+  const pathMatchers: Array<{ pathname: string; queryParams: Array<[string, string]> }> = [];
   for (const p of normalizedPrefixes) {
     urlsToDelete.add(buildStudentEdgeCacheUrl(p));
     try {
-      pathPrefixes.push(new URL(p, "https://eve-edge-cache.internal").pathname);
+      const parsed = new URL(p, "https://eve-edge-cache.internal");
+      pathMatchers.push({
+        pathname: parsed.pathname,
+        queryParams: Array.from(parsed.searchParams.entries()),
+      });
     } catch {
-      pathPrefixes.push(p);
+      pathMatchers.push({ pathname: p, queryParams: [] });
     }
   }
   const matchesPrefix = (urlStr: string): boolean => {
     try {
-      const path = new URL(urlStr).pathname;
-      return pathPrefixes.some((prefix) => path === prefix || path.startsWith(prefix));
+      const parsed = new URL(urlStr);
+      return pathMatchers.some((matcher) => {
+        if (parsed.pathname !== matcher.pathname && !parsed.pathname.startsWith(matcher.pathname)) {
+          return false;
+        }
+        if (matcher.queryParams.length === 0) {
+          return true;
+        }
+        return matcher.queryParams.every(([k, v]) => parsed.searchParams.get(k) === v);
+      });
     } catch {
       return false;
     }

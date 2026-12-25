@@ -1042,6 +1042,10 @@ public class EveStorage extends BaseController {
         return usingJvmFallback;
     }
 
+    public boolean isOpened() {
+        return openSync.getCount() == 0;
+    }
+
     public void ensureOpened() {
         try {
             openSync.await(10, TimeUnit.SECONDS);
@@ -1853,13 +1857,21 @@ public class EveStorage extends BaseController {
 
     @NonNull
     public List<EveExamModels.AttemptResult> loadAttempts() {
+        return loadAttempts(0);
+    }
+
+    @NonNull
+    public List<EveExamModels.AttemptResult> loadAttempts(int limit) {
         ensureOpened();
         synchronized (dbLock) {
             if (driver == null) return Collections.emptyList();
             try {
                 JSONArray arr = new JSONArray();
-                List<String> payloads = driver.queryStrings(
-                        "SELECT payload_json FROM eve_attempts ORDER BY timestamp DESC");
+                List<String> payloads = limit > 0
+                        ? driver.queryStrings(
+                                "SELECT payload_json FROM eve_attempts ORDER BY timestamp DESC LIMIT " + Math.max(1, Math.min(limit, 500)))
+                        : driver.queryStrings(
+                                "SELECT payload_json FROM eve_attempts ORDER BY timestamp DESC");
                 for (String raw : payloads) {
                     if (raw != null && !raw.isEmpty()) {
                         arr.put(new JSONObject(raw));

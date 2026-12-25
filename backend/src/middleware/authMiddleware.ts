@@ -6,6 +6,14 @@ import { Context, Next } from "hono";
 import { AdminRight, getAdminPermissions, hasStudentJwtSecret, isUserAdmin, peekJwtAlgorithm, verifyFirebaseIdToken, verifyStudentSessionToken } from "../auth";
 import { AuthUser, Env } from "../types";
 import { isMaintenanceWindowActive, readAppConfig } from "../util/appConfig";
+import { shouldEmitThrottledEvent } from "../util/performanceMetrics";
+
+const LAST_ACTIVE_THROTTLE_MS = 120_000;
+
+function shouldEmitLastActiveUpdate(db: D1Database | undefined, uid: string, nowMs: number): boolean {
+  if (!db || !uid) return false;
+  return shouldEmitThrottledEvent(db, `la:${uid}`, LAST_ACTIVE_THROTTLE_MS, nowMs);
+}
 
 export type MaintenanceRoutePolicy = "ALLOW" | "BLOCK" | "ACTIVE_ATTEMPT_ONLY";
 
@@ -408,14 +416,17 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: { us
       c.header("Cache-Control", "no-store");
     }
 
-    // Keep 'Online Now' truthful by updating last_active on authenticated activity (throttled to at most once per 2 minutes)
+    // Keep 'Online Now' truthful by updating last_active at most once per 2 minutes per user.
+    // Pre-throttle per isolate to avoid firing redundant D1 UPDATE statements on active bursts.
     try {
       const now = Date.now();
-      const updateStmt = c.env.DB.prepare(
-        "UPDATE users SET last_active = ?1 WHERE id = ?2 AND (?1 - COALESCE(last_active, 0)) > 120000"
-      ).bind(now, user.uid);
-      if (typeof updateStmt.run === "function") {
-        updateStmt.run().catch(() => {});
+      if (shouldEmitLastActiveUpdate(c.env.DB, user.uid, now)) {
+        const updateStmt = c.env.DB.prepare(
+          "UPDATE users SET last_active = ?1 WHERE id = ?2 AND (?1 - COALESCE(last_active, 0)) > 120000"
+        ).bind(now, user.uid);
+        if (typeof updateStmt.run === "function") {
+          updateStmt.run().catch(() => {});
+        }
       }
     } catch {}
 

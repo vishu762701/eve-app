@@ -353,13 +353,17 @@ export async function verifyAndConsumeTelegramStudentProof(
  */
 export async function pruneExpiredTelegramProofReplays(
   db: D1Database,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  batchLimit: number = 500
 ): Promise<number> {
   const nowSeconds = Math.floor(nowMs / 1000);
+  const safeLimit = Math.max(1, Math.min(Math.floor(batchLimit || 500), 2000));
   try {
     const res = await db
-      .prepare("DELETE FROM telegram_proof_replays WHERE expires_at <= ?")
-      .bind(nowSeconds)
+      .prepare(
+        "DELETE FROM telegram_proof_replays WHERE proof_hash IN (SELECT proof_hash FROM telegram_proof_replays WHERE expires_at <= ? LIMIT ?)"
+      )
+      .bind(nowSeconds, safeLimit)
       .run();
     return Number(res?.meta?.changes ?? 0);
   } catch {

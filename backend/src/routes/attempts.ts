@@ -16,7 +16,7 @@ import { hideAnswers } from "../util/clientProtocol";
 import { getReadDb } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
 import { isExamRowVisibleToStudents } from "../util/publishMode";
-import { getTableColumns } from "../util/avatarMedia";
+import { getCachedTableColumns as getTableColumns } from "../util/avatarMedia";
 import {
   AccessRule,
   CanonicalMarkingRules,
@@ -701,12 +701,41 @@ attemptRoutes.post("/start", async (c) => {
         409
       );
     }
-    snapshotQuestions = (
+    const idRows = (
       await db
-        .prepare("SELECT * FROM questions WHERE exam_id = ? AND (is_pyq = 0 OR is_pyq IS NULL) ORDER BY RANDOM() LIMIT ?")
-        .bind(sourceExamId, targetCount)
+        .prepare("SELECT id FROM questions WHERE exam_id = ? AND (is_pyq = 0 OR is_pyq IS NULL)")
+        .bind(sourceExamId)
+        .all<{ id: string }>()
+    ).results || [];
+    if (idRows.length < targetCount) {
+      return c.json(
+        {
+          success: false,
+          code: "INSUFFICIENT_BANK_QUESTIONS",
+          error: `Not enough questions in the bank to start this test (${idRows.length}/${targetCount}).`,
+        },
+        409
+      );
+    }
+    const candidateIds = idRows.map((r) => r.id);
+    const randBuf = new Uint32Array(targetCount);
+    crypto.getRandomValues(randBuf);
+    for (let i = 0; i < targetCount; i++) {
+      const j = i + (randBuf[i] % (candidateIds.length - i));
+      const tmp = candidateIds[i];
+      candidateIds[i] = candidateIds[j];
+      candidateIds[j] = tmp;
+    }
+    const selectedIds = candidateIds.slice(0, targetCount);
+    const fetchedRows = (
+      await db
+        .prepare("SELECT * FROM questions WHERE exam_id = ? AND id IN (SELECT value FROM json_each(?))")
+        .bind(sourceExamId, JSON.stringify(selectedIds))
         .all<QuestionRow>()
     ).results || [];
+    const byId = new Map<string, QuestionRow>();
+    for (const q of fetchedRows) byId.set(q.id, q);
+    snapshotQuestions = selectedIds.map((id) => byId.get(id)).filter((q): q is QuestionRow => Boolean(q));
     if (snapshotQuestions.length < targetCount) {
       return c.json(
         {
@@ -1352,13 +1381,11 @@ export async function computePeerPercentile(
   const row = await db
     .prepare(
       `SELECT
-         COUNT(*) AS peer_count,
-         SUM(CASE WHEN score < ? THEN 1 ELSE 0 END) AS strictly_below,
-         SUM(CASE WHEN score = ? THEN 1 ELSE 0 END) AS equal_count
-       FROM attempts
-       WHERE exam_id = ? AND counted = 1`
+         (SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1) AS peer_count,
+         (SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score < ?2) AS strictly_below,
+         (SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score = ?2) AS equal_count`
     )
-    .bind(score, score, cleanExamId)
+    .bind(cleanExamId, score)
     .first<{ peer_count: number; strictly_below: number; equal_count: number }>();
   const peerCount = Math.max(0, Number(row?.peer_count || 0));
   if (peerCount < MIN_PERCENTILE_PEERS) {
@@ -2489,7 +2516,14 @@ attemptRoutes.post("/submit", async (c) => {
     );
   }
 
-  await purgeEdgeCache(c, ["/api/leaderboard"]);
+  const leaderboardPurgePrefixes = [
+    `/api/leaderboard?examId=${encodeURIComponent(examId)}`,
+    "/api/leaderboard?examId=overall",
+  ];
+  if (sourceExamId && sourceExamId !== examId) {
+    leaderboardPurgePrefixes.push(`/api/leaderboard?examId=${encodeURIComponent(sourceExamId)}`);
+  }
+  await purgeEdgeCache(c, leaderboardPurgePrefixes);
 
   let explanationsLocked = false;
   let paywall: PremiumRequiredPayload | undefined;
@@ -2550,26 +2584,74 @@ attemptRoutes.post("/submit", async (c) => {
   });
 });
 
-// GET /api/attempts - List test attempts for user
+// GET /api/attempts - List test attempts for user (backward-compatible bounded cursor pagination & summaryOnly mode)
 attemptRoutes.get("/", async (c) => {
   c.header("Cache-Control", "no-store");
   const user = c.get("user");
   const db = c.env.DB;
+  const rawLimit = c.req.query("limit");
+  const rawCursor = c.req.query("cursor");
+  const summaryOnly = c.req.query("summaryOnly") === "1" || c.req.query("summaryOnly") === "true";
+  const isPaginated = Boolean(rawLimit || rawCursor);
 
-  const { results: attempts } = await db
-    .prepare("SELECT * FROM attempts WHERE user_id = ? ORDER BY timestamp DESC")
-    .bind(user.uid)
-    .all<AttemptRow>();
+  let attempts: AttemptRow[] = [];
+  let hasMore = false;
+  let nextCursor: string | null = null;
 
-  if (!attempts || attempts.length === 0) {
-    return c.json({ success: true, data: [] });
+  if (isPaginated) {
+    const pageLimit = Math.max(1, Math.min(Number.parseInt(String(rawLimit || "25"), 10) || 25, 100));
+    const cursorParts = rawCursor ? String(rawCursor).trim().split(":") : null;
+    const cursorTs = cursorParts && cursorParts.length === 2 && /^\d{1,16}$/.test(cursorParts[0]) ? Number(cursorParts[0]) : null;
+    const cursorId = cursorParts && cursorParts.length === 2 ? cursorParts[1].trim() : "";
+
+    if (rawCursor && (cursorTs === null || !Number.isSafeInteger(cursorTs) || !cursorId || /\s/.test(cursorId))) {
+      return c.json({ success: false, code: "INVALID_CURSOR", error: "Invalid history pagination cursor." }, 400);
+    }
+
+    const res = cursorTs !== null && cursorId
+      ? await db
+          .prepare(
+            `SELECT * FROM attempts
+             WHERE user_id = ?1 AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+             ORDER BY timestamp DESC, id DESC
+             LIMIT ?4`
+          )
+          .bind(user.uid, cursorTs, cursorId, pageLimit + 1)
+          .all<AttemptRow>()
+      : await db
+          .prepare(
+            `SELECT * FROM attempts
+             WHERE user_id = ?1
+             ORDER BY timestamp DESC, id DESC
+             LIMIT ?2`
+          )
+          .bind(user.uid, pageLimit + 1)
+          .all<AttemptRow>();
+
+    const rows = res.results || [];
+    hasMore = rows.length > pageLimit;
+    attempts = hasMore ? rows.slice(0, pageLimit) : rows;
+    if (hasMore && attempts.length > 0) {
+      const last = attempts[attempts.length - 1];
+      nextCursor = `${Math.floor(Number(last.timestamp || 0))}:${last.id}`;
+    }
+  } else {
+    const res = await db
+      .prepare("SELECT * FROM attempts WHERE user_id = ? ORDER BY timestamp DESC, id DESC")
+      .bind(user.uid)
+      .all<AttemptRow>();
+    attempts = res.results || [];
   }
 
-  const { results: allAnswers } = await db
-    .prepare(`SELECT aa.* FROM attempt_answers aa JOIN attempts a ON a.id = aa.attempt_id WHERE a.user_id = ? ORDER BY aa.question_number ASC`)
-    .bind(user.uid)
-    .all<AttemptAnswerRow>();
+  if (!attempts || attempts.length === 0) {
+    return c.json({
+      success: true,
+      data: [],
+      ...(isPaginated ? { pagination: { hasMore: false, nextCursor: null, complete: true } } : {}),
+    });
+  }
 
+  const answersByAttempt = new Map<string, any[]>();
   const entitlementChecker = await loadExplanationEntitlementChecker(db, user.uid, {
     isAdmin: user.isAdmin,
     examIds: attempts.map((a) => String(a.exam_id || "")),
@@ -2579,77 +2661,86 @@ attemptRoutes.get("/", async (c) => {
     attemptLockedMap.set(a.id, entitlementChecker.isLockedForExam(String(a.exam_id || "")));
   }
 
-  const answersByAttempt = new Map<string, any[]>();
-  for (const ans of allAnswers || []) {
-    if (!answersByAttempt.has(ans.attempt_id)) {
-      answersByAttempt.set(ans.attempt_id, []);
+  if (!summaryOnly) {
+    const attemptIds = attempts.map((a) => a.id);
+    const allAnswers: AttemptAnswerRow[] = [];
+    if (isPaginated && attemptIds.length <= 100) {
+      const res = await db
+        .prepare(
+          `SELECT * FROM attempt_answers
+           WHERE attempt_id IN (SELECT value FROM json_each(?))
+           ORDER BY question_number ASC`
+        )
+        .bind(JSON.stringify(attemptIds))
+        .all<AttemptAnswerRow>();
+      allAnswers.push(...(res.results || []));
+    } else {
+      const res = await db
+        .prepare(`SELECT aa.* FROM attempt_answers aa JOIN attempts a ON a.id = aa.attempt_id WHERE a.user_id = ? ORDER BY aa.question_number ASC`)
+        .bind(user.uid)
+        .all<AttemptAnswerRow>();
+      allAnswers.push(...(res.results || []));
     }
-    const hideExp = attemptLockedMap.get(ans.attempt_id) === true;
-    answersByAttempt.get(ans.attempt_id)!.push({
-      questionId: ans.question_id || "",
-      number: ans.question_number || 0,
-      questionText: ans.question_text || "",
-      selected: ans.selected || "",
-      selectedText: ans.selected_text || "",
-      correct: ans.correct || "",
-      correctText: ans.correct_text || "",
-      explanation: hideExp ? "" : ans.explanation || "",
-      isBookmarked: Boolean(ans.is_bookmarked),
-      topic: ans.topic || "",
-      questionTextHi: ans.question_text_hi || "",
-      selectedTextHi: ans.selected_text_hi || "",
-      correctTextHi: ans.correct_text_hi || "",
-      explanationHi: hideExp ? "" : ans.explanation_hi || "",
-      timeTakenSeconds: ans.time_taken_seconds || 0,
-      optionA: "",
-      optionB: "",
-      optionC: "",
-      optionD: "",
-      optionAHi: "",
-      optionBHi: "",
-      optionCHi: "",
-      optionDHi: "",
-    });
+
+    for (const ans of allAnswers) {
+      if (!answersByAttempt.has(ans.attempt_id)) {
+        answersByAttempt.set(ans.attempt_id, []);
+      }
+      const hideExp = attemptLockedMap.get(ans.attempt_id) === true;
+      answersByAttempt.get(ans.attempt_id)!.push({
+        questionId: ans.question_id || "",
+        number: ans.question_number || 0,
+        questionText: ans.question_text || "",
+        selected: ans.selected || "",
+        selectedText: ans.selected_text || "",
+        correct: ans.correct || "",
+        correctText: ans.correct_text || "",
+        explanation: hideExp ? "" : ans.explanation || "",
+        isBookmarked: Boolean(ans.is_bookmarked),
+        topic: ans.topic || "",
+        questionTextHi: ans.question_text_hi || "",
+        selectedTextHi: ans.selected_text_hi || "",
+        correctTextHi: ans.correct_text_hi || "",
+        explanationHi: hideExp ? "" : ans.explanation_hi || "",
+        timeTakenSeconds: ans.time_taken_seconds || 0,
+        optionA: "",
+        optionB: "",
+        optionC: "",
+        optionD: "",
+        optionAHi: "",
+        optionBHi: "",
+        optionCHi: "",
+        optionDHi: "",
+      });
+    }
   }
 
+  // Use covering-index percentile counts per unique (examId, score) instead of loading all peer scores into memory.
   const uniqueExamIds = Array.from(new Set(attempts.map((a) => String(a.exam_id || "")).filter(Boolean)));
-  const peerScoresByExam = new Map<string, number[]>();
-  if (uniqueExamIds.length > 0) {
-    const { results: peerRows } = await db
-      .prepare(
-        `SELECT exam_id, score FROM attempts
-         WHERE counted = 1 AND exam_id IN (SELECT value FROM json_each(?))`
-      )
-      .bind(JSON.stringify(uniqueExamIds))
-      .all<{ exam_id: string; score: number }>();
-    for (const pr of peerRows || []) {
-      const k = String(pr.exam_id || "");
-      let arr = peerScoresByExam.get(k);
-      if (!arr) {
-        arr = [];
-        peerScoresByExam.set(k, arr);
-      }
-      arr.push(Number(pr.score || 0));
+  const percentileByAttemptId = new Map<string, { percentile: number | null; peerCount: number; percentileReady: boolean }>();
+  if (uniqueExamIds.length > 0 && attempts.length <= 200) {
+    const scoreKeys = Array.from(new Set(attempts.map((a) => `${a.exam_id}\0${Number(a.score || 0)}`)));
+    const scoreResultMap = new Map<string, { percentile: number | null; peerCount: number; percentileReady: boolean }>();
+    await Promise.all(
+      scoreKeys.map(async (k) => {
+        const sep = k.indexOf("\0");
+        const exId = k.slice(0, sep);
+        const sc = Number(k.slice(sep + 1));
+        scoreResultMap.set(k, await computePeerPercentile(db, exId, sc));
+      })
+    );
+    for (const a of attempts) {
+      percentileByAttemptId.set(
+        a.id,
+        scoreResultMap.get(`${a.exam_id}\0${Number(a.score || 0)}`) || { percentile: null, peerCount: 0, percentileReady: false }
+      );
     }
   }
 
   const list = attempts.map((a) => {
     const snapshot = a.marking_rules_snapshot_json ? safeJsonParseObject(a.marking_rules_snapshot_json) : null;
     const explanationsLocked = attemptLockedMap.get(a.id) === true;
-    const peers = peerScoresByExam.get(String(a.exam_id || "")) || [];
-    const peerCount = peers.length;
-    let percentile: number | null = null;
-    const percentileReady = peerCount >= MIN_PERCENTILE_PEERS;
-    if (percentileReady) {
-      let below = 0;
-      let equal = 0;
-      const myScore = Number(a.score || 0);
-      for (const s of peers) {
-        if (s < myScore) below++;
-        else if (s === myScore) equal++;
-      }
-      percentile = Math.max(0, Math.min(100, Math.round((((below + 0.5 * equal) / peerCount) * 100) * 10) / 10));
-    }
+    const pct = percentileByAttemptId.get(a.id) || { percentile: null, peerCount: 0, percentileReady: false };
     return {
       id: a.id,
       userId: a.user_id,
@@ -2669,15 +2760,102 @@ attemptRoutes.get("/", async (c) => {
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
       counted: a.counted !== undefined ? a.counted : 1,
-      percentile,
-      peerCount,
-      percentileReady,
+      percentile: pct.percentile,
+      peerCount: pct.peerCount,
+      percentileReady: pct.percentileReady,
       explanationsLocked,
-      answers: answersByAttempt.get(a.id) || [],
+      answers: summaryOnly ? [] : answersByAttempt.get(a.id) || [],
     };
   });
 
-  return c.json({ success: true, data: list });
+  return c.json({
+    success: true,
+    data: list,
+    ...(isPaginated ? { pagination: { hasMore, nextCursor, complete: !hasMore } } : {}),
+  });
+});
+
+// GET /api/attempts/detail/:attemptId - Owner-scoped single-attempt detail without loading full history
+attemptRoutes.get("/detail/:attemptId", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const user = c.get("user");
+  const db = c.env.DB;
+  const attemptId = String(c.req.param("attemptId") || "").trim();
+  if (!attemptId) {
+    return c.json({ success: false, error: "Attempt ID is required" }, 400);
+  }
+  const attempt = await db
+    .prepare("SELECT * FROM attempts WHERE id = ? AND user_id = ? LIMIT 1")
+    .bind(attemptId, user.uid)
+    .first<AttemptRow>();
+  if (!attempt) {
+    return c.json({ success: false, error: "Attempt not found" }, 404);
+  }
+  const [{ results: answers }, entitlementChecker, pct] = await Promise.all([
+    db
+      .prepare("SELECT * FROM attempt_answers WHERE attempt_id = ? ORDER BY question_number ASC")
+      .bind(attempt.id)
+      .all<AttemptAnswerRow>(),
+    loadExplanationEntitlementChecker(db, user.uid, {
+      isAdmin: user.isAdmin,
+      examIds: [String(attempt.exam_id || "")],
+    }),
+    computePeerPercentile(db, String(attempt.exam_id || ""), Number(attempt.score || 0)),
+  ]);
+  const hideExp = entitlementChecker.isLockedForExam(String(attempt.exam_id || ""));
+  const snapshot = attempt.marking_rules_snapshot_json ? safeJsonParseObject(attempt.marking_rules_snapshot_json) : null;
+  return c.json({
+    success: true,
+    data: {
+      id: attempt.id,
+      userId: attempt.user_id,
+      displayName: attempt.display_name,
+      examId: attempt.exam_id,
+      examName: attempt.exam_name,
+      category: attempt.category,
+      score: attempt.score,
+      total: attempt.total,
+      correct: attempt.correct,
+      wrong: attempt.wrong,
+      unattempted: attempt.unattempted,
+      blankPenaltyTotal: Number(attempt.blank_penalty_total || 0),
+      unmarkedCount: Number(attempt.unmarked_count || 0),
+      disqualifiedBlankRule: Boolean(attempt.disqualified_blank_rule),
+      ...(snapshot ? { markingRulesSnapshot: snapshot } : {}),
+      timestamp: attempt.timestamp,
+      timeTakenSeconds: attempt.time_taken_seconds || 0,
+      counted: attempt.counted !== undefined ? attempt.counted : 1,
+      percentile: pct.percentile,
+      peerCount: pct.peerCount,
+      percentileReady: pct.percentileReady,
+      explanationsLocked: hideExp,
+      answers: (answers || []).map((ans) => ({
+        questionId: ans.question_id || "",
+        number: ans.question_number || 0,
+        questionText: ans.question_text || "",
+        selected: ans.selected || "",
+        selectedText: ans.selected_text || "",
+        correct: ans.correct || "",
+        correctText: ans.correct_text || "",
+        explanation: hideExp ? "" : ans.explanation || "",
+        isBookmarked: Boolean(ans.is_bookmarked),
+        topic: ans.topic || "",
+        questionTextHi: ans.question_text_hi || "",
+        selectedTextHi: ans.selected_text_hi || "",
+        correctTextHi: ans.correct_text_hi || "",
+        explanationHi: hideExp ? "" : ans.explanation_hi || "",
+        timeTakenSeconds: ans.time_taken_seconds || 0,
+        optionA: "",
+        optionB: "",
+        optionC: "",
+        optionD: "",
+        optionAHi: "",
+        optionBHi: "",
+        optionCHi: "",
+        optionDHi: "",
+      })),
+    },
+  });
 });
 
 // GET /api/attempts/locks - Get all completed exam IDs for user

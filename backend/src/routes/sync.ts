@@ -16,7 +16,8 @@ import {
   ExamRow,
   GeneratedTestRow,
 } from "../types";
-import { getReadDb } from "../util/d1Session";
+import { batchReadRows, getReadDb } from "../util/d1Session";
+import { runSingleFlight } from "../util/performanceMetrics";
 import { isMaintenanceWindowActive, normalizeAppConfigObject, readAppConfig, toPublicAppConfig } from "../util/appConfig";
 import { isRoomPinActive, isUserEligibleForAudience, resolveStudentAudienceContext } from "../util/audience";
 import { normalizeTestKind } from "../util/questionValidation";
@@ -68,27 +69,11 @@ async function computeSyncVersion(
        WHERE (status IS NULL OR status = '' OR status = 'sent')
        ORDER BY id ASC`;
 
+  const sharedRoleKey = canManageTests ? "mgr" : canSendBroadcasts ? "bc" : "stu";
   const [
     audienceCtx,
-    examsRes,
-    testsRes,
-    pinsRes,
-    attemptsRes,
-    sessionsRes,
-    emojiRes,
-    topicsRes,
-    broadcastsRes,
-    broadcastReactionsRes,
-    myBroadcastReactionsRes,
-    pollsRes,
-    roomPollsRes,
-    pollVotesRes,
-    roomPollVotesRes,
-    myPollVotesRes,
-    myRoomPollVotesRes,
-    bannersRes,
-    bookmarksRes,
-    studentNotifsRes,
+    sharedData,
+    userData,
   ] = await Promise.all([
     resolveStudentAudienceContext(
       db,
@@ -96,179 +81,171 @@ async function computeSyncVersion(
       canSendBroadcasts,
       now
     ),
-    db
-      .prepare(
-        `SELECT id, exam_name, COALESCE(publish_mode, 'inherit') AS pm, test_number,
-                question_count, time_limit_minutes, COALESCE(negative_marking_text, '0') AS nm,
-                COALESCE(parent_exam_id, '') AS pid, COALESCE(display_order, 0) AS dord,
-                COALESCE(last_generation_time, 0) AS lgt,
-                COALESCE(avatar_url, image_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
-                COALESCE(avatar_color, -1) AS ac, COALESCE(ai_difficulty, 'mixed') AS aid,
-                COALESCE(custom_prompt_notes, '') AS cpn,
-                COALESCE(ai_language, '') AS ail, COALESCE(official_syllabus_url, '') AS osu,
-                COALESCE(syllabus_hash, '') AS sh,
-                COALESCE(deleted_at, 0) AS da,
-                COALESCE(access_rule, 'free') AS ar,
-                COALESCE(free_mock_limit, 0) AS fml,
-                COALESCE(target_exam_date, '') AS ted,
-                COALESCE(enable_full_tests, 1) AS eft,
-                COALESCE(enable_topic_tests, 1) AS ett,
-                COALESCE(enable_pyq_tests, 1) AS ept,
-                COALESCE(enable_leaderboard, 1) AS elb,
-                COALESCE(cutoff_mode, 'off') AS cm,
-                COALESCE(official_cutoff_year, 0) AS ocy,
-                COALESCE(marking_rules_json, '{}') AS mr,
-                COALESCE(sections_json, '[]') AS sec,
-                COALESCE(official_cutoffs_json, '{}') AS oc
-         FROM exams
-         ORDER BY id ASC`
-      )
-      .all<Record<string, unknown>>(),
-    db
-      .prepare(
-        `SELECT id, exam_id, status, COALESCE(test_kind, 'full') AS tk,
-                COALESCE(topic_id, '') AS tid, COALESCE(review_status, '') AS rs,
-                generated_at, question_count, COALESCE(title, '') AS title,
-                COALESCE(available_from, 0) AS af, COALESCE(time_limit_minutes, 0) AS tlm,
-                COALESCE(avatar_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
-                COALESCE(avatar_color, -1) AS ac, COALESCE(difficulty, '') AS diff,
-                COALESCE(difficulty_mode, '') AS dm, COALESCE(validation_status, '') AS vs
-         FROM generated_tests ${testsWhere}
-         ORDER BY id ASC`
-      )
-      .all<Record<string, unknown>>(),
-    db
-      .prepare("SELECT exam_id, COALESCE(pinned_at, 0) AS pa FROM pinned_exams WHERE user_id = ? ORDER BY exam_id ASC")
-      .bind(userId)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare("SELECT id, exam_id, timestamp, score, COALESCE(counted, 1) AS c FROM attempts WHERE user_id = ? ORDER BY id ASC")
-      .bind(userId)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare(
+    runSingleFlight(`sync-shared-ver:${sharedRoleKey}`, async () => {
+      const [
+        examsRows,
+        testsRows,
+        emojiRows,
+        topicsRows,
+        broadcastsRows,
+        broadcastReactionsRows,
+        pollsRows,
+        roomPollsRows,
+        pollVotesRows,
+        roomPollVotesRows,
+        bannersRows,
+      ] = await batchReadRows<Record<string, unknown>>(db, [
+        db.prepare(
+          `SELECT id, exam_name, COALESCE(publish_mode, 'inherit') AS pm, test_number,
+                  question_count, time_limit_minutes, COALESCE(negative_marking_text, '0') AS nm,
+                  COALESCE(parent_exam_id, '') AS pid, COALESCE(display_order, 0) AS dord,
+                  COALESCE(last_generation_time, 0) AS lgt,
+                  COALESCE(avatar_url, image_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
+                  COALESCE(avatar_color, -1) AS ac, COALESCE(ai_difficulty, 'mixed') AS aid,
+                  COALESCE(custom_prompt_notes, '') AS cpn,
+                  COALESCE(ai_language, '') AS ail, COALESCE(official_syllabus_url, '') AS osu,
+                  COALESCE(syllabus_hash, '') AS sh,
+                  COALESCE(deleted_at, 0) AS da,
+                  COALESCE(access_rule, 'free') AS ar,
+                  COALESCE(free_mock_limit, 0) AS fml,
+                  COALESCE(target_exam_date, '') AS ted,
+                  COALESCE(enable_full_tests, 1) AS eft,
+                  COALESCE(enable_topic_tests, 1) AS ett,
+                  COALESCE(enable_pyq_tests, 1) AS ept,
+                  COALESCE(enable_leaderboard, 1) AS elb,
+                  COALESCE(cutoff_mode, 'off') AS cm,
+                  COALESCE(official_cutoff_year, 0) AS ocy,
+                  COALESCE(marking_rules_json, '{}') AS mr,
+                  COALESCE(sections_json, '[]') AS sec,
+                  COALESCE(official_cutoffs_json, '{}') AS oc
+           FROM exams
+           ORDER BY id ASC`
+        ),
+        db.prepare(
+          `SELECT id, exam_id, status, COALESCE(test_kind, 'full') AS tk,
+                  COALESCE(topic_id, '') AS tid, COALESCE(review_status, '') AS rs,
+                  generated_at, question_count, COALESCE(title, '') AS title,
+                  COALESCE(available_from, 0) AS af, COALESCE(time_limit_minutes, 0) AS tlm,
+                  COALESCE(avatar_url, '') AS av, COALESCE(avatar_emoji, '') AS aem,
+                  COALESCE(avatar_color, -1) AS ac, COALESCE(difficulty, '') AS diff,
+                  COALESCE(difficulty_mode, '') AS dm, COALESCE(validation_status, '') AS vs
+           FROM generated_tests ${testsWhere}
+           ORDER BY id ASC`
+        ),
+        db.prepare("SELECT id, slot_type, target_id, item_id, updated_at FROM emoji_placements ORDER BY id ASC"),
+        db.prepare("SELECT id, exam_id, title FROM exam_topics ORDER BY id ASC"),
+        db.prepare(notificationsSql),
+        db.prepare(
+          `SELECT broadcast_id, emoji, COUNT(*) AS cnt
+           FROM broadcast_reactions
+           GROUP BY broadcast_id, emoji
+           ORDER BY broadcast_id ASC, emoji ASC`
+        ),
+        db.prepare(
+          `SELECT id, question, options_json, created_at, ends_at, active, COALESCE(is_quiz, 1) AS iq,
+                  COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
+           FROM polls
+           ORDER BY id ASC`
+        ),
+        db.prepare(
+          `SELECT id, poll_json, edited_at, created_at,
+                  COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
+           FROM eve_room_messages
+           WHERE room_id = 'announcements' AND media_type = 'poll' AND status = 'sent' AND thread_top_msg_id = 0
+           ORDER BY id ASC`
+        ),
+        db.prepare(
+          `SELECT poll_id, option_index, COUNT(*) AS cnt
+           FROM poll_votes
+           GROUP BY poll_id, option_index
+           ORDER BY poll_id ASC, option_index ASC`
+        ),
+        db.prepare(
+          `SELECT msg_id, option_index, COUNT(*) AS cnt
+           FROM eve_room_poll_votes
+           WHERE room_id = 'announcements'
+           GROUP BY msg_id, option_index
+           ORDER BY msg_id ASC, option_index ASC`
+        ),
+        db.prepare(
+          `SELECT id, image_url, COALESCE(storage_path, '') AS sp, COALESCE(media_type, 'image') AS mt,
+                  order_index, active, COALESCE(link_url, '') AS lu, COALESCE(link_label, '') AS ll,
+                  COALESCE(placement, 'home') AS pl, COALESCE(content_kind, 'media') AS ck,
+                  COALESCE(status, 'active') AS st, COALESCE(cap_version, 1) AS cv,
+                  COALESCE(starts_at, 0) AS sa, COALESCE(ends_at, 0) AS ea,
+                  COALESCE(updated_at, 0) AS ua, COALESCE(size_preset, '') AS sz,
+                  COALESCE(custom_height_dp, 0) AS ch, COALESCE(link_display_mode, 'hidden') AS dm,
+                  COALESCE(action_type, 'none') AS at, COALESCE(action_target, '') AS atg,
+                  COALESCE(target_exam_id, '') AS tei, COALESCE(target_tier, 'all') AS tt
+           FROM home_banners
+           WHERE active = 1 AND deleted_at IS NULL
+           ORDER BY order_index ASC, id ASC`
+        ),
+      ]);
+      return {
+        examsRows,
+        testsRows,
+        emojiRows,
+        topicsRows,
+        broadcastsRows,
+        broadcastReactionsRows,
+        pollsRows,
+        roomPollsRows,
+        pollVotesRows,
+        roomPollVotesRows,
+        bannersRows,
+      };
+    }, db),
+    batchReadRows<Record<string, unknown>>(db, [
+      db.prepare("SELECT exam_id, COALESCE(pinned_at, 0) AS pa FROM pinned_exams WHERE user_id = ? ORDER BY exam_id ASC").bind(userId),
+      db.prepare("SELECT id, exam_id, timestamp, score, COALESCE(counted, 1) AS c FROM attempts WHERE user_id = ? ORDER BY id ASC").bind(userId),
+      db.prepare(
         `SELECT exam_key, COALESCE(status, 'RUNNING') AS st, started_at,
                 COALESCE(last_resumed_at, 0) AS lra,
                 COALESCE(accumulated_active_seconds, 0) AS aas
          FROM attempt_sessions
          WHERE user_id = ? AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED')
          ORDER BY exam_key ASC`
-      )
-      .bind(userId)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare("SELECT id, slot_type, target_id, item_id, updated_at FROM emoji_placements ORDER BY id ASC")
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare("SELECT id, exam_id, title FROM exam_topics ORDER BY id ASC")
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(notificationsSql)
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
-        `SELECT broadcast_id, emoji, COUNT(*) AS cnt
-         FROM broadcast_reactions
-         GROUP BY broadcast_id, emoji
-         ORDER BY broadcast_id ASC, emoji ASC`
-      )
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare("SELECT broadcast_id, emoji FROM broadcast_reactions WHERE user_id = ? ORDER BY broadcast_id ASC")
-      .bind(userId)
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
-        `SELECT id, question, options_json, created_at, ends_at, active, COALESCE(is_quiz, 1) AS iq,
-                COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
-         FROM polls
-         ORDER BY id ASC`
-      )
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
-        `SELECT id, poll_json, edited_at, created_at,
-                COALESCE(target_category, 'All Users') AS target_category, COALESCE(target_exam_id, '') AS target_exam_id
-         FROM eve_room_messages
-         WHERE room_id = 'announcements' AND media_type = 'poll' AND status = 'sent' AND thread_top_msg_id = 0
-         ORDER BY id ASC`
-      )
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
-        `SELECT poll_id, option_index, COUNT(*) AS cnt
-         FROM poll_votes
-         GROUP BY poll_id, option_index
-         ORDER BY poll_id ASC, option_index ASC`
-      )
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
-        `SELECT msg_id, option_index, COUNT(*) AS cnt
-         FROM eve_room_poll_votes
-         WHERE room_id = 'announcements'
-         GROUP BY msg_id, option_index
-         ORDER BY msg_id ASC, option_index ASC`
-      )
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare("SELECT poll_id, option_index FROM poll_votes WHERE user_id = ? ORDER BY poll_id ASC")
-      .bind(userId)
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare("SELECT msg_id, option_index FROM eve_room_poll_votes WHERE room_id = 'announcements' AND user_id = ? ORDER BY msg_id ASC")
-      .bind(userId)
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
-        `SELECT id, image_url, COALESCE(storage_path, '') AS sp, COALESCE(media_type, 'image') AS mt,
-                order_index, active, COALESCE(link_url, '') AS lu, COALESCE(link_label, '') AS ll,
-                COALESCE(placement, 'home') AS pl, COALESCE(content_kind, 'media') AS ck,
-                COALESCE(status, 'active') AS st, COALESCE(cap_version, 1) AS cv,
-                COALESCE(starts_at, 0) AS sa, COALESCE(ends_at, 0) AS ea,
-                COALESCE(updated_at, 0) AS ua, COALESCE(size_preset, '') AS sz,
-                COALESCE(custom_height_dp, 0) AS ch, COALESCE(link_display_mode, 'hidden') AS dm,
-                COALESCE(action_type, 'none') AS at, COALESCE(action_target, '') AS atg,
-                COALESCE(target_exam_id, '') AS tei, COALESCE(target_tier, 'all') AS tt
-         FROM home_banners
-         WHERE active = 1 AND deleted_at IS NULL
-         ORDER BY order_index ASC, id ASC`
-      )
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
+      ).bind(userId),
+      db.prepare("SELECT broadcast_id, emoji FROM broadcast_reactions WHERE user_id = ? ORDER BY broadcast_id ASC").bind(userId),
+      db.prepare("SELECT poll_id, option_index FROM poll_votes WHERE user_id = ? ORDER BY poll_id ASC").bind(userId),
+      db.prepare("SELECT msg_id, option_index FROM eve_room_poll_votes WHERE room_id = 'announcements' AND user_id = ? ORDER BY msg_id ASC").bind(userId),
+      db.prepare(
         `SELECT id, question_id, exam_id, bookmarked_at, COALESCE(personal_note, '') AS pn, COALESCE(note_updated_at, 0) AS nua
          FROM bookmarks
          WHERE user_id = ?
          ORDER BY id ASC`
-      )
-      .bind(userId)
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
-    db
-      .prepare(
+      ).bind(userId),
+      db.prepare(
         `SELECT id, is_read, created_at
          FROM student_notifications
          WHERE user_id = ?
          ORDER BY created_at DESC
          LIMIT 30`
-      )
-      .bind(userId)
-      .all<Record<string, unknown>>()
-      .catch(() => ({ results: [] as Record<string, unknown>[] })),
+      ).bind(userId),
+    ]),
   ]);
+
+  const examsRes = { results: sharedData.examsRows };
+  const testsRes = { results: sharedData.testsRows };
+  const emojiRes = { results: sharedData.emojiRows };
+  const topicsRes = { results: sharedData.topicsRows };
+  const broadcastsRes = { results: sharedData.broadcastsRows };
+  const broadcastReactionsRes = { results: sharedData.broadcastReactionsRows };
+  const pollsRes = { results: sharedData.pollsRows };
+  const roomPollsRes = { results: sharedData.roomPollsRows };
+  const pollVotesRes = { results: sharedData.pollVotesRows };
+  const roomPollVotesRes = { results: sharedData.roomPollVotesRows };
+  const bannersRes = { results: sharedData.bannersRows };
+
+  const pinsRes = { results: userData[0] };
+  const attemptsRes = { results: userData[1] };
+  const sessionsRes = { results: userData[2] };
+  const myBroadcastReactionsRes = { results: userData[3] };
+  const myPollVotesRes = { results: userData[4] };
+  const myRoomPollVotesRes = { results: userData[5] };
+  const bookmarksRes = { results: userData[6] };
+  const studentNotifsRes = { results: userData[7] };
 
   const publicCfg = toPublicAppConfig(appConfig);
   const { server_time: _st1, serverTime: _st2, ...stablePublicCfg } = publicCfg;

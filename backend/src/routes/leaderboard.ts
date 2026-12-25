@@ -20,6 +20,12 @@ import {
   storePublicJsonCache,
   storeStudentEdgeCache,
 } from "../util/edgeCache";
+import {
+  filterUnseenPublicIdEntries,
+  findExamNextRankScore,
+  findOverallNextRankScore,
+  shouldPersistLeaderboardSnapshot,
+} from "../services/leaderboardPerformance";
 
 export const leaderboardRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
@@ -578,20 +584,27 @@ async function persistSnapshotAndPublicIdsBestEffort(
   try {
     const slice = entries.slice(0, 100);
     const stmts: D1PreparedStatement[] = [];
-    for (const item of slice) {
-      if (!item.rawUserId || !item.publicId) continue;
+    const unseenPublicIds = filterUnseenPublicIdEntries(db, slice, nowMs);
+    for (const item of unseenPublicIds) {
       stmts.push(
         db
           .prepare(
-            "INSERT INTO leaderboard_public_ids (public_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET public_id = excluded.public_id"
+            "INSERT OR IGNORE INTO leaderboard_public_ids (public_id, user_id, created_at) VALUES (?, ?, ?)"
           )
-          .bind(item.publicId, item.rawUserId, nowMs),
-        db
-          .prepare(
-            "INSERT OR IGNORE INTO leaderboard_rank_snapshots (scope_key, period, snapshot_day, user_id, rank, score, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-          )
-          .bind(scopeKey, period, todayDay, item.rawUserId, item.rank, item.score, nowMs)
+          .bind(item.publicId, item.rawUserId, nowMs)
       );
+    }
+    if (shouldPersistLeaderboardSnapshot(db, scopeKey, period, todayDay, nowMs)) {
+      for (const item of slice) {
+        if (!item.rawUserId || !item.publicId) continue;
+        stmts.push(
+          db
+            .prepare(
+              "INSERT OR IGNORE INTO leaderboard_rank_snapshots (scope_key, period, snapshot_day, user_id, rank, score, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            )
+            .bind(scopeKey, period, todayDay, item.rawUserId, item.rank, item.score, nowMs)
+        );
+      }
     }
     if (stmts.length > 0) {
       await db.batch(stmts);
@@ -754,14 +767,9 @@ async function resolveOverallUserRank(
   let nextRankScore: number | null = Number(myDoc.score || 0);
   if (rank > 1) {
     nextRankTargetRank = rank - 1;
-    const above = await db
-      .prepare(
-        "SELECT score FROM overall_leaderboard ORDER BY score DESC, accuracy DESC, timestamp ASC LIMIT 1 OFFSET ?"
-      )
-      .bind(rank - 2)
-      .first<{ score: number }>();
-    if (above && typeof above.score === "number") {
-      nextRankScore = Number(above.score);
+    const aboveScore = await findOverallNextRankScore(db, Number(myDoc.score || 0), myAccuracy, Number(myDoc.timestamp || 0));
+    if (typeof aboveScore === "number") {
+      nextRankScore = aboveScore;
       nextRankScoreGap = Math.max(0, Math.round((nextRankScore - Number(myDoc.score || 0)) * 100) / 100);
     } else {
       nextRankScore = null;
@@ -844,14 +852,9 @@ async function resolveExamUserRank(
   let nextRankScore: number | null = Number(myDoc.score || 0);
   if (myRank > 1) {
     nextRankTargetRank = myRank - 1;
-    const above = await db
-      .prepare(
-        "SELECT score FROM leaderboard WHERE exam_id = ? ORDER BY score DESC, time_taken_seconds ASC, timestamp ASC LIMIT 1 OFFSET ?"
-      )
-      .bind(examId, myRank - 2)
-      .first<{ score: number }>();
-    if (above && typeof above.score === "number") {
-      nextRankScore = Number(above.score);
+    const aboveScore = await findExamNextRankScore(db, examId, Number(myDoc.score || 0), myTime, Number(myDoc.timestamp || 0));
+    if (typeof aboveScore === "number") {
+      nextRankScore = aboveScore;
       nextRankScoreGap = Math.max(0, Math.round((nextRankScore - Number(myDoc.score || 0)) * 100) / 100);
     } else {
       nextRankScore = null;

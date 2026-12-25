@@ -25422,7 +25422,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "bdb6327fa9ae0f20cbe68a314de3e3e2cc5886dcd8f5b08cabc0750a4f15da86"
+      "eve_sha256": "562852406702563d97400640a4d67e2fa5d5762a346a7bf08866d79b728fb459"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java",
@@ -25518,7 +25518,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "21ba3b611b1b3f480b78d7774b9bb21a49b0b0121a4b3efe21b46758eaf0e8d8"
+      "eve_sha256": "c5a165cabc22a8baefea16f077b45e8599508ca7736f959aa26ffb64a2fc35c8"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveTestResultFragment.java",
@@ -25662,7 +25662,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "0efc244e2cabc1ccb6e3ec0be751881951295b20ec0c29e262c2c9e3f4ae06f9"
+      "eve_sha256": "09668e750197783b24f88480efab0821fb794eddc519d60e58d29383d0d5b4d0"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/iv/BlockRow.java",

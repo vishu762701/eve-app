@@ -112,7 +112,14 @@ generatedTestRoutes.get("/", async (c) => {
     }
   }
 
-  let query = "SELECT * FROM generated_tests";
+  const selectCols = canManage
+    ? "*"
+    : `id, exam_id, exam_name, test_number, title, generated_at, status,
+       question_count, available_from, avatar_url, avatar_emoji, avatar_color,
+       test_kind, topic_id, cycle_tag, review_status, review_note, time_limit_minutes,
+       marking_rules_json, difficulty, difficulty_mode, generation_run_id,
+       prompt_fingerprint, validation_status, validation_report_json`;
+  let query = `SELECT ${selectCols} FROM generated_tests`;
   const params: any[] = [];
   const conditions: string[] = [];
 

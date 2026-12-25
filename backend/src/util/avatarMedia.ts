@@ -14,22 +14,48 @@ const ALLOWED_AVATAR_MIMES = new Set([
   "image/gif",
 ]);
 
+const tableColumnsCache = new WeakMap<object, Map<string, Set<string>>>();
+
 export async function getTableColumns(
   db: D1Database,
-  tableName: string
+  tableName: string,
+  options?: { useCache?: boolean }
 ): Promise<Set<string>> {
+  const safeTable = String(tableName || "").replace(/[^a-zA-Z0-9_]/g, "");
+  if (!safeTable) return new Set();
+  const useCache = Boolean(options?.useCache);
+  const scope = useCache && typeof db === "object" && db !== null ? (db as unknown as object) : null;
+  if (scope) {
+    const dbMap = tableColumnsCache.get(scope);
+    const cached = dbMap?.get(safeTable);
+    if (cached && cached.size > 0) {
+      return cached;
+    }
+  }
   const cols = new Set<string>();
   try {
     const { results } = await db
-      .prepare(`PRAGMA table_info(${tableName})`)
+      .prepare(`PRAGMA table_info(${safeTable})`)
       .all<{ name: string }>();
     for (const row of results || []) {
       if (row?.name) cols.add(String(row.name).trim());
+    }
+    if (scope && cols.size > 0) {
+      let dbMap = tableColumnsCache.get(scope);
+      if (!dbMap) {
+        dbMap = new Map<string, Set<string>>();
+        tableColumnsCache.set(scope, dbMap);
+      }
+      dbMap.set(safeTable, cols);
     }
   } catch {
     // Callers treat empty set safely via defensive fallbacks.
   }
   return cols;
+}
+
+export function getCachedTableColumns(db: D1Database, tableName: string): Promise<Set<string>> {
+  return getTableColumns(db, tableName, { useCache: true });
 }
 
 export function detectAvatarImage(

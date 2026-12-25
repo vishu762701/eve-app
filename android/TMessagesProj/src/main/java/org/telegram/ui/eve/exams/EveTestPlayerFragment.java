@@ -326,11 +326,29 @@ public class EveTestPlayerFragment extends BaseFragment {
     private final Map<String, String> firstSelectedAnswers = new HashMap<>();
     private final Map<String, EveExamModels.TutorCheckResult> tutorResults = new HashMap<>();
     private final Set<String> tutorInFlight = new HashSet<>();
-    private static final ExecutorService DIAGRAM_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "EveDiagramLoader");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final int MAX_DIAGRAM_DIMENSION_PX = 1280;
+    private static final android.util.LruCache<String, Bitmap> DIAGRAM_BITMAP_CACHE =
+            new android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
+                @Override
+                protected int sizeOf(String key, Bitmap value) {
+                    return value != null ? value.getByteCount() : 0;
+                }
+            };
+    private static final Set<String> DIAGRAM_IN_FLIGHT = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final ExecutorService DIAGRAM_EXECUTOR = new java.util.concurrent.ThreadPoolExecutor(
+            1,
+            2,
+            30L,
+            java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<>(24),
+            r -> {
+                Thread t = new Thread(r, "EveDiagramLoader");
+                t.setDaemon(true);
+                return t;
+            },
+            new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+    private final android.os.Handler draftDebounceHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean draftSaveScheduled = false;
 
     private List<EveExamModels.TestQuestion> allQuestions = new ArrayList<>();
     private List<Integer> filteredIndices = new ArrayList<>();
@@ -1893,19 +1911,60 @@ public class EveTestPlayerFragment extends BaseFragment {
         imageView.setVisibility(View.VISIBLE);
         imageView.setTag(resolved);
         imageView.setOnClickListener(v -> openDiagramInPhotoViewer(fragment, resolved));
+        Bitmap cachedBmp = DIAGRAM_BITMAP_CACHE.get(resolved);
+        if (cachedBmp != null && !cachedBmp.isRecycled()) {
+            imageView.setImageBitmap(cachedBmp);
+            return;
+        }
+        imageView.setImageDrawable(null);
         Context ctx = imageView.getContext();
         if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        final java.lang.ref.WeakReference<ImageView> viewRef = new java.lang.ref.WeakReference<>(imageView);
+        if (!DIAGRAM_IN_FLIGHT.add(resolved)) {
+            return;
+        }
         DIAGRAM_EXECUTOR.execute(() -> {
-            File cached = downloadDiagramToCache(ctx, resolved);
-            if (cached == null) return;
-            Bitmap bmp = BitmapFactory.decodeFile(cached.getAbsolutePath());
-            if (bmp == null) return;
-            AndroidUtilities.runOnUIThread(() -> {
-                if (resolved.equals(imageView.getTag())) {
-                    imageView.setImageBitmap(bmp);
+            try {
+                ImageView checkBefore = viewRef.get();
+                if (checkBefore == null || !resolved.equals(checkBefore.getTag())) {
+                    return;
                 }
-            });
+                File cached = downloadDiagramToCache(appCtx, resolved);
+                if (cached == null) return;
+                Bitmap bmp = decodeSampledDiagramBitmap(cached.getAbsolutePath(), MAX_DIAGRAM_DIMENSION_PX);
+                if (bmp == null) return;
+                DIAGRAM_BITMAP_CACHE.put(resolved, bmp);
+                AndroidUtilities.runOnUIThread(() -> {
+                    ImageView target = viewRef.get();
+                    if (target != null && resolved.equals(target.getTag())) {
+                        target.setImageBitmap(bmp);
+                    }
+                });
+            } finally {
+                DIAGRAM_IN_FLIGHT.remove(resolved);
+            }
         });
+    }
+
+    @Nullable
+    private static Bitmap decodeSampledDiagramBitmap(@NonNull String path, int maxDimPx) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, bounds);
+        int srcW = bounds.outWidth;
+        int srcH = bounds.outHeight;
+        if (srcW <= 0 || srcH <= 0) {
+            return null;
+        }
+        int sample = 1;
+        while ((srcW / sample) > maxDimPx || (srcH / sample) > maxDimPx) {
+            sample *= 2;
+        }
+        BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+        decodeOpts.inSampleSize = sample;
+        decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeFile(path, decodeOpts);
     }
 
     public static void openDiagramInPhotoViewer(@Nullable BaseFragment fragment, @Nullable String rawUrl) {
@@ -3085,7 +3144,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 recordCurrentQuestionTime();
                 questionShownElapsedMs = 0L;
             }
-            saveDraftAnswers();
+            saveDraftAnswers(true);
         }
         super.onPause();
     }
@@ -3100,13 +3159,15 @@ public class EveTestPlayerFragment extends BaseFragment {
             activePlayerInstance = null;
         }
         timerHandler.removeCallbacks(timerRunnable);
+        draftDebounceHandler.removeCallbacksAndMessages(null);
+        draftSaveScheduled = false;
         if (!finishedAttempt && !allQuestions.isEmpty()) {
             if (!attemptFinalized) {
                 remainingSeconds = computeSecondsLeft();
                 recordCurrentQuestionTime();
                 questionShownElapsedMs = 0L;
             }
-            saveDraftAnswers();
+            saveDraftAnswers(true);
             if (!attemptFinalized && !offlineAttemptMode) {
                 EveExamRepository.getInstance().pauseAttemptForIdentity(
                         capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey, clientAttemptId);
@@ -3395,10 +3456,21 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void saveDraftAnswers() {
-        saveDraftAnswers(false);
+        if (draftSaveScheduled) {
+            return;
+        }
+        draftSaveScheduled = true;
+        draftDebounceHandler.postDelayed(() -> {
+            draftSaveScheduled = false;
+            saveDraftAnswers(false);
+        }, 250L);
     }
 
     private boolean saveDraftAnswers(boolean commitSync) {
+        if (commitSync) {
+            draftDebounceHandler.removeCallbacksAndMessages(null);
+            draftSaveScheduled = false;
+        }
         DraftSnapshot snap = buildDraftSnapshot(true);
         if (snap == null) {
             return false;

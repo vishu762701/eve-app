@@ -236,6 +236,11 @@ public final class EveExamRepository {
     private final Map<String, EveExamModels.AttemptSessionSummary> recentActiveSessions = new ConcurrentHashMap<>();
     private final Set<String> recentlyClearedSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> inFlightSubmitKeys = ConcurrentHashMap.newKeySet();
+    private final Set<String> flushInFlightOwners = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean attemptHistoryHydrating = new AtomicBoolean(false);
+    @Nullable
+    private volatile Set<String> cachedOfflineTestKeys;
+    private volatile int cachedOfflineTestAccount = -1;
     private final java.util.concurrent.atomic.AtomicLong sessionsGeneration = new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile boolean hasAuthoritativeServerSessions = false;
     private final AtomicBoolean loading = new AtomicBoolean(false);
@@ -647,6 +652,8 @@ public final class EveExamRepository {
         pinnedExamIds = Collections.emptySet();
         cachedActivePolls = Collections.emptyList();
         cachedBookmarks = Collections.emptyList();
+        cachedOfflineTestKeys = null;
+        cachedOfflineTestAccount = -1;
         lastSuccessLoadMs = 0L;
         lastChannelSummarySuccessMs = 0L;
         lastSeenAnnouncementMsCache = 0L;
@@ -2206,7 +2213,37 @@ public final class EveExamRepository {
         if (mem instanceof List<?>) {
             return mergeRecentAttempts((List<EveExamModels.AttemptResult>) mem);
         }
+        // Avoid blocking the Android main thread on SQLite disk hydration during fragment creation.
+        Looper mainLooper = Looper.getMainLooper();
+        if (mainLooper != null && Looper.myLooper() == mainLooper) {
+            hydrateAttemptHistoryAsync(null);
+            return mergeRecentAttempts(Collections.emptyList());
+        }
         return mergeRecentAttempts(hydrateAttemptHistoryFromDisk());
+    }
+
+    public void hydrateAttemptHistoryAsync(@Nullable ApiCallback<List<EveExamModels.AttemptResult>> callback) {
+        if (!attemptHistoryHydrating.compareAndSet(false, true)) {
+            if (callback != null) {
+                Object mem = parsedMemoryCache.get("attempt_history");
+                if (mem instanceof List<?>) {
+                    @SuppressWarnings("unchecked")
+                    List<EveExamModels.AttemptResult> list = mergeRecentAttempts((List<EveExamModels.AttemptResult>) mem);
+                    postComplete(callback, list, "");
+                }
+            }
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                List<EveExamModels.AttemptResult> loaded = hydrateAttemptHistoryFromDisk();
+                if (callback != null) {
+                    postComplete(callback, mergeRecentAttempts(loaded), "");
+                }
+            } finally {
+                attemptHistoryHydrating.set(false);
+            }
+        });
     }
 
     private List<EveExamModels.AttemptResult> hydrateAttemptHistoryFromDisk() {
@@ -2261,20 +2298,45 @@ public final class EveExamRepository {
     }
 
     public void loadAttemptById(String attemptId, ApiCallback<EveExamModels.AttemptResult> callback) {
-        loadAttemptHistory((list, err) -> {
-            if (!err.isEmpty()) {
-                callback.onComplete(null, err);
-                return;
-            }
-            if (list != null) {
-                for (EveExamModels.AttemptResult item : list) {
-                    if (attemptId != null && attemptId.equals(item.attemptId)) {
-                        callback.onComplete(item, "");
+        final String cleanId = attemptId != null ? attemptId.trim() : "";
+        if (cleanId.isEmpty()) {
+            callback.onComplete(null, "Submitted result not found.");
+            return;
+        }
+        withFreshToken(callback, token -> {
+            try {
+                JSONObject root = backendClient.getJsonRoot("/api/attempts/detail/" + urlEncode(cleanId), token);
+                JSONObject dataObj = root != null ? root.optJSONObject("data") : null;
+                if (dataObj != null) {
+                    EveExamModels.AttemptResult parsed = parseAttemptResult(
+                            dataObj, "", "Mock Test", "General", "Student");
+                    if (parsed != null) {
+                        postComplete(callback, parsed, "");
                         return;
                     }
                 }
+            } catch (EveBackendClient.BackendException be) {
+                if (be.httpStatus == 404) {
+                    postComplete(callback, null, "Submitted result not found.");
+                    return;
+                }
+                // Fall back to full history lookup on older servers without /detail/:attemptId.
+            } catch (Throwable ignored) {
             }
-            callback.onComplete(null, "Submitted result not found.");
+            JSONObject root = backendClient.getJsonRoot("/api/attempts", token);
+            JSONArray dataArr = root != null ? root.optJSONArray("data") : null;
+            List<EveExamModels.AttemptResult> parsed = parseAttemptHistory(dataArr);
+            if (dataArr != null) {
+                storage().replaceAttempts(dataArr);
+                parsedMemoryCache.put("attempt_history", Collections.unmodifiableList(parsed));
+            }
+            for (EveExamModels.AttemptResult item : mergeRecentAttempts(parsed)) {
+                if (cleanId.equals(item.attemptId)) {
+                    postComplete(callback, item, "");
+                    return;
+                }
+            }
+            postComplete(callback, null, "Submitted result not found.");
         });
     }
 
@@ -4979,9 +5041,15 @@ public final class EveExamRepository {
             postComplete(safeCb, 0, "");
             return;
         }
+        final String flushKey = capturedAccount + ":" + capturedOwnerUid;
+        if (!flushInFlightOwners.add(flushKey)) {
+            postComplete(safeCb, 0, "");
+            return;
+        }
         final List<EveExamModels.PendingSubmitRecord> pending =
                 capturedStorage.listPendingSubmitRecordsForOwner(capturedOwnerUid);
         if (pending.isEmpty()) {
+            flushInFlightOwners.remove(flushKey);
             postComplete(safeCb, 0, "");
             return;
         }
@@ -5007,6 +5075,7 @@ public final class EveExamRepository {
             }
         }
         if (eligible.isEmpty()) {
+            flushInFlightOwners.remove(flushKey);
             postComplete(safeCb, 0, "");
             return;
         }
@@ -5015,6 +5084,7 @@ public final class EveExamRepository {
         for (EveExamModels.PendingSubmitRecord rec : eligible) {
             if (!isSameAccountAndOwnerAndGeneration(capturedAccount, capturedOwnerUid, capturedGeneration)) {
                 if (remaining.decrementAndGet() == 0) {
+                    flushInFlightOwners.remove(flushKey);
                     postComplete(safeCb, flushed.get(), "");
                 }
                 continue;
@@ -5024,6 +5094,7 @@ public final class EveExamRepository {
                     flushed.incrementAndGet();
                 }
                 if (remaining.decrementAndGet() == 0) {
+                    flushInFlightOwners.remove(flushKey);
                     postComplete(safeCb, flushed.get(), "");
                 }
             });
@@ -5036,17 +5107,35 @@ public final class EveExamRepository {
 
     public boolean hasOfflineTest(@Nullable String attemptKey) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) return false;
-        return storage().hasOfflineTest(attemptKey.trim());
+        String cleanKey = attemptKey.trim();
+        int activeAccount = UserConfig.selectedAccount;
+        Set<String> cached = cachedOfflineTestKeys;
+        if (cached != null && cachedOfflineTestAccount == activeAccount) {
+            return cached.contains(cleanKey);
+        }
+        Set<String> loaded = listOfflineTestKeys();
+        return loaded.contains(cleanKey);
     }
 
     @NonNull
     public java.util.Set<String> listOfflineTestKeys() {
-        return storage().listOfflineTestKeys();
+        int activeAccount = UserConfig.selectedAccount;
+        Set<String> cached = cachedOfflineTestKeys;
+        if (cached != null && cachedOfflineTestAccount == activeAccount) {
+            return cached;
+        }
+        EveStorage s = storage();
+        Set<String> loaded = new HashSet<>(s.listOfflineTestKeys());
+        Set<String> unmod = Collections.unmodifiableSet(loaded);
+        cachedOfflineTestKeys = unmod;
+        cachedOfflineTestAccount = activeAccount;
+        return unmod;
     }
 
     public void removeOfflineTest(@Nullable String attemptKey) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) return;
         storage().deleteOfflineTest(attemptKey.trim());
+        cachedOfflineTestKeys = null;
     }
 
     public void downloadTestForOffline(
@@ -5116,6 +5205,7 @@ public final class EveExamRepository {
             bundle.put("downloadedAtMs", System.currentTimeMillis());
             bundle.put("questions", sanitized);
             storage().saveOfflineTest(attemptKey.trim(), bundle.toString());
+            cachedOfflineTestKeys = null;
             postComplete(callback, sanitized.length(), "");
         });
     }
