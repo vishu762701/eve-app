@@ -2,8 +2,15 @@
 // Attempt Submission, Results History, Mistakes, Streak, and Anti-Cheat Locking
 // ============================================================================
 
-import { parseAndValidateQuestions, normalizeTestKind } from "../util/questionValidation";
+import { parseAndValidateQuestions, normalizeTestKind, EXAM_MIN_QUESTIONS, EXAM_MAX_QUESTIONS } from "../util/questionValidation";
 import { Hono } from "hono";
+
+// Safe ceiling below Cloudflare D1's 2 MB max string/BLOB/row limit.
+export const MAX_D1_BOUND_UTF8_BYTES = 1_800_000;
+const utf8Encoder = new TextEncoder();
+export function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).byteLength;
+}
 import { AttemptAnswerRow, AttemptRow, AttemptSessionRow, AuthUser, Env, ExamRow, GeneratedTestRow, QuestionRow } from "../types";
 import { hideAnswers } from "../util/clientProtocol";
 import { getReadDb } from "../util/d1Session";
@@ -362,6 +369,125 @@ function questionOptionTextHi(q: any, letter: string): string {
   }
 }
 
+const WORST_CASE_UUID_PLACEHOLDER = "00000000-0000-4000-8000-000000000000";
+
+/**
+ * Splits an array of JSON-serializable records into chunks whose serialized UTF-8 byte length
+ * is strictly <= maxBytes. Returns null if any single item alone exceeds maxBytes.
+ */
+export function buildChunkedJsonPayloads(items: any[], maxBytes: number = MAX_D1_BOUND_UTF8_BYTES): string[] | null {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const full = JSON.stringify(items);
+  if (utf8ByteLength(full) <= maxBytes) {
+    return [full];
+  }
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let currentBytes = 2; // "[]"
+  for (const item of items) {
+    const serialized = JSON.stringify(item);
+    const itemBytes = utf8ByteLength(serialized);
+    if (itemBytes + 2 > maxBytes) {
+      return null;
+    }
+    const separatorBytes = current.length > 0 ? 1 : 0;
+    if (current.length > 0 && currentBytes + separatorBytes + itemBytes > maxBytes) {
+      chunks.push("[" + current.join(",") + "]");
+      current = [serialized];
+      currentBytes = 2 + itemBytes;
+    } else {
+      current.push(serialized);
+      currentBytes += separatorBytes + itemBytes;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push("[" + current.join(",") + "]");
+  }
+  return chunks;
+}
+
+/**
+ * Measures worst-case expanded UTF-8 byte lengths of submit-time D1-bound JSON payloads
+ * (storedAnswers duplicating longest selected option + correct option text in EN/HI, and
+ * trimmed analytics questionStats) so admission at /start implies /submit can fit cleanly.
+ */
+export function measureWorstCaseSubmitBoundBytes(
+  snapshotQuestions: any[],
+  rules: Pick<CanonicalMarkingRules, "omrFifthOptionEnabled">,
+  attemptKey: string,
+  generatedTestId?: string | null
+): { worstAnswersBytes: number; worstStatsBytes: number } {
+  const longestText = (candidates: string[]): string => {
+    let best = "";
+    let bestBytes = 0;
+    for (const raw of candidates) {
+      const val = String(raw || "");
+      const len = utf8ByteLength(val);
+      if (len > bestBytes) {
+        best = val;
+        bestBytes = len;
+      }
+    }
+    return best;
+  };
+  const worstAnswers: any[] = [];
+  const worstStats: any[] = [];
+  for (let i = 0; i < snapshotQuestions.length; i++) {
+    const q = snapshotQuestions[i] || {};
+    const qId = String(q.id || (generatedTestId ? canonicalGeneratedQuestionId(generatedTestId, i) : `q_${i}`));
+    const correct = String(q.correct_answer || q.correctAnswer || "A").toUpperCase();
+    const optEn = [
+      q.option_a || q.optionA || "",
+      q.option_b || q.optionB || "",
+      q.option_c || q.optionC || "",
+      q.option_d || q.optionD || "",
+      ...(rules.omrFifthOptionEnabled ? ["Question Not Attempted"] : []),
+    ];
+    const optHi = [
+      q.option_a_hi || q.optionAHi || "",
+      q.option_b_hi || q.optionBHi || "",
+      q.option_c_hi || q.optionCHi || "",
+      q.option_d_hi || q.optionDHi || "",
+      ...(rules.omrFifthOptionEnabled ? ["प्रश्न अनुत्तरित"] : []),
+    ];
+    const qText = String(q.question_text || q.questionText || "");
+    const topic = String(q.topic || "");
+    worstAnswers.push({
+      questionId: qId,
+      number: i + 1,
+      questionText: qText,
+      selected: rules.omrFifthOptionEnabled ? "E" : "D",
+      selectedText: longestText(optEn),
+      correct,
+      correctText: questionOptionText(q, correct),
+      explanation: String(q.explanation || ""),
+      isBookmarked: 1,
+      topic,
+      questionTextHi: String(q.question_text_hi || q.questionTextHi || ""),
+      selectedTextHi: longestText(optHi),
+      correctTextHi: questionOptionTextHi(q, correct),
+      explanationHi: String(q.explanation_hi || q.explanationHi || ""),
+      timeTakenSeconds: 7200,
+      id: WORST_CASE_UUID_PLACEHOLDER,
+    });
+    worstStats.push({
+      key: `${attemptKey}_${qId}`,
+      questionId: qId,
+      number: i + 1,
+      questionText: qText,
+      topic,
+      isCorrect: 1,
+      isWrong: 1,
+      isUnattempted: 1,
+      timeTakenSeconds: 7200,
+    });
+  }
+  return {
+    worstAnswersBytes: utf8ByteLength(JSON.stringify(worstAnswers)),
+    worstStatsBytes: utf8ByteLength(JSON.stringify(worstStats)),
+  };
+}
+
 // POST /api/attempts/start - Begin test attempt session & fetch generated questions
 attemptRoutes.post("/start", async (c) => {
   const user = c.get("user");
@@ -542,13 +668,58 @@ attemptRoutes.post("/start", async (c) => {
   } else if (generatedTestRow) {
     try {
       const valid = parseAndValidateQuestions(generatedTestRow.questions_json);
-      if (valid.length !== generatedTestRow.question_count) throw new Error();
+      if (
+        valid.length < EXAM_MIN_QUESTIONS ||
+        valid.length > EXAM_MAX_QUESTIONS ||
+        valid.length !== generatedTestRow.question_count
+      ) {
+        throw new Error();
+      }
       const stored = JSON.parse(generatedTestRow.questions_json);
       const list = Array.isArray(stored) ? stored : stored.questions;
       snapshotQuestions = list.map((q: any, index: number) => ({ ...q, ...valid[index], id: canonicalGeneratedQuestionId(generatedTestId!, index) }));
     } catch { return c.json({ success: false, error: "Test questions require administrator repair" }, 409); }
   } else {
-    snapshotQuestions = (await db.prepare("SELECT * FROM questions WHERE exam_id = ? AND (is_pyq = 0 OR is_pyq IS NULL) ORDER BY RANDOM()").bind(sourceExamId).all<QuestionRow>()).results || [];
+    const rawConfigured = examRow.question_count;
+    const targetCount = typeof rawConfigured === "number" ? rawConfigured : Number(rawConfigured);
+    if (!Number.isInteger(targetCount) || targetCount < EXAM_MIN_QUESTIONS || targetCount > EXAM_MAX_QUESTIONS) {
+      return c.json(
+        {
+          success: false,
+          code: "INVALID_EXAM_QUESTION_COUNT",
+          error: `Test question count configuration is invalid and requires administrator repair.`,
+        },
+        409
+      );
+    }
+    snapshotQuestions = (
+      await db
+        .prepare("SELECT * FROM questions WHERE exam_id = ? AND (is_pyq = 0 OR is_pyq IS NULL) ORDER BY RANDOM() LIMIT ?")
+        .bind(sourceExamId, targetCount)
+        .all<QuestionRow>()
+    ).results || [];
+    if (snapshotQuestions.length < targetCount) {
+      return c.json(
+        {
+          success: false,
+          code: "INSUFFICIENT_BANK_QUESTIONS",
+          error: `Not enough questions in the bank to start this test (${snapshotQuestions.length}/${targetCount}).`,
+        },
+        409
+      );
+    }
+  }
+
+  const snapshotQuestionsJson = JSON.stringify(snapshotQuestions);
+  if (utf8ByteLength(snapshotQuestionsJson) > MAX_D1_BOUND_UTF8_BYTES) {
+    return c.json(
+      {
+        success: false,
+        code: "PAPER_TOO_LARGE",
+        error: "This test paper exceeds safe storage limits and requires administrator review.",
+      },
+      409
+    );
   }
 
   const sessionRules = resolveCanonicalMarkingRules(
@@ -559,6 +730,29 @@ attemptRoutes.post("/start", async (c) => {
       negativeMarkingValue: examRow.negative_marking_value,
     }
   );
+  // Enforce worst-case expanded submit bound check before admitting a NEW session
+  // so an accepted paper cannot pass /start and then become unsubmitable at /submit.
+  if (!activeSession) {
+    const worstBounds = measureWorstCaseSubmitBoundBytes(
+      snapshotQuestions,
+      sessionRules,
+      examId,
+      generatedTestId
+    );
+    if (
+      worstBounds.worstAnswersBytes > MAX_D1_BOUND_UTF8_BYTES ||
+      worstBounds.worstStatsBytes > MAX_D1_BOUND_UTF8_BYTES
+    ) {
+      return c.json(
+        {
+          success: false,
+          code: "PAPER_TOO_LARGE",
+          error: "This test paper exceeds safe expanded submission storage limits and requires administrator review.",
+        },
+        409
+      );
+    }
+  }
   const sessionSnapshotJson = JSON.stringify(sessionRules);
 
   // Idempotent: INSERT OR IGNORE then SELECT (freezes both questions_json & marking_rules_snapshot_json)
@@ -572,7 +766,7 @@ attemptRoutes.post("/start", async (c) => {
            id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id, marking_rules_snapshot_json
          ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
       )
-      .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sessionSnapshotJson, sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
+      .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, snapshotQuestionsJson, examRow.negative_marking_value ?? 0, crypto.randomUUID(), sessionSnapshotJson, sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
       .run();
   } else {
     await db
@@ -581,7 +775,7 @@ attemptRoutes.post("/start", async (c) => {
            id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id
          ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
       )
-      .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, JSON.stringify(snapshotQuestions), examRow.negative_marking_value ?? 0, crypto.randomUUID(), sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
+      .bind(sessionId, uid, examId, now, effectiveLimitSeconds, now, snapshotQuestionsJson, examRow.negative_marking_value ?? 0, crypto.randomUUID(), sourceExamId, generatedTestId || '', generatedTestId || '', sourceExamId)
       .run();
   }
 
@@ -960,27 +1154,149 @@ attemptRoutes.post("/submit", async (c) => {
   ).trim();
   const rawAnswers: any[] = Array.isArray(body.answers) ? body.answers : [];
 
-  if (!examId || !Array.isArray(body.answers) || rawAnswers.length > 300 || clientAttemptId.length > 100 || (c.req.header("X-Eve-Client") === "2" && !clientAttemptId)) {
+  const isV2Client = c.req.header("X-Eve-Client") === "2";
+
+  if (!examId || !Array.isArray(body.answers) || rawAnswers.length > EXAM_MAX_QUESTIONS || clientAttemptId.length > 100 || (isV2Client && !clientAttemptId)) {
     return c.json({ success: false, error: "Invalid attempt payload" }, 400);
   }
 
-  if (body.expectedUid && body.expectedUid !== uid) return c.json({ success: false, error: "Sign in as the student who started this attempt" }, 403);
+  for (const item of rawAnswers) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return c.json({ success: false, error: "Each answer entry must be an object" }, 400);
+    }
+    if (typeof item.questionId !== "string" || !item.questionId.trim()) {
+      return c.json({ success: false, error: "Each answer entry requires a non-empty questionId" }, 400);
+    }
+    if (item.selected !== undefined && item.selected !== null && typeof item.selected !== "string") {
+      return c.json({ success: false, error: "Answer option must be a string" }, 400);
+    }
+  }
+
+  if (body.expectedUid !== undefined && body.expectedUid !== null && typeof body.expectedUid !== "string") {
+    return c.json({ success: false, error: "Invalid expectedUid" }, 400);
+  }
+  const expectedUid = typeof body.expectedUid === "string" ? body.expectedUid.trim() : "";
+  if (expectedUid && expectedUid !== uid) {
+    return c.json({ success: false, error: "Sign in as the student who started this attempt" }, 403);
+  }
+
+  const bodySessionInstanceId = typeof body.sessionInstanceId === "string" ? body.sessionInstanceId.trim() : "";
+  const headerSessionInstanceId = String(c.req.header("X-Eve-Session-Instance") || "").trim();
+  if (bodySessionInstanceId && headerSessionInstanceId && bodySessionInstanceId !== headerSessionInstanceId) {
+    return c.json(
+      {
+        success: false,
+        code: "SESSION_INSTANCE_MISMATCH",
+        error: "Conflicting session instance identities in request body and header.",
+      },
+      409
+    );
+  }
+  const requestedSessionInstanceId = bodySessionInstanceId || headerSessionInstanceId;
 
   let serverSessionId = "";
-  // 1. Idempotency Check: if clientAttemptId exists, return cached result
+  // 1. Idempotency Check: if clientAttemptId (or exact requestedSessionInstanceId) exists, return cached result
   const cachedResult = async () => {
   if (clientAttemptId) {
     const existing = await db
-      .prepare("SELECT * FROM attempts WHERE user_id = ? AND (client_attempt_id = ? OR server_session_id = ?)")
-      .bind(uid, clientAttemptId, serverSessionId || clientAttemptId)
+      .prepare("SELECT * FROM attempts WHERE user_id = ? AND (client_attempt_id = ? OR (server_session_id != '' AND server_session_id = ?))")
+      .bind(uid, clientAttemptId, requestedSessionInstanceId || serverSessionId || clientAttemptId)
       .first<AttemptRow>();
 
     if (existing) {
       if (existing.exam_id !== examId) return c.json({ success: false, error: "Attempt ID belongs to another test" }, 409);
+      const existingServerSessionId = String(
+        (existing as { server_session_id?: string | null }).server_session_id || ""
+      ).trim();
+      if (requestedSessionInstanceId && existingServerSessionId && existingServerSessionId !== requestedSessionInstanceId) {
+        return c.json(
+          {
+            success: false,
+            code: "SESSION_INSTANCE_MISMATCH",
+            error: "Submitted session instance does not match the recorded attempt session.",
+          },
+          409
+        );
+      }
+      const isExactClientMatch = existing.client_attempt_id === clientAttemptId;
+      const isExactSessionReplay =
+        Boolean(requestedSessionInstanceId) &&
+        Boolean(existingServerSessionId) &&
+        existingServerSessionId === requestedSessionInstanceId;
+      const isLegacyEchoMatch =
+        Boolean(existingServerSessionId) &&
+        clientAttemptId === existingServerSessionId;
+      const isActiveSessionPeer =
+        !requestedSessionInstanceId &&
+        Boolean(serverSessionId) &&
+        Boolean(existingServerSessionId) &&
+        serverSessionId === existingServerSessionId;
+      if (!isExactClientMatch && !isExactSessionReplay && !isLegacyEchoMatch && !isActiveSessionPeer) {
+        return c.json(
+          {
+            success: false,
+            code: "ATTEMPT_PAYLOAD_CONFLICT",
+            error: "Replay identity does not match the recorded attempt.",
+          },
+          409
+        );
+      }
       const { results: answers } = await db
         .prepare("SELECT * FROM attempt_answers WHERE attempt_id = ? ORDER BY question_number ASC")
         .bind(existing.id)
         .all<AttemptAnswerRow>();
+
+      // Detect conflicting payloads sent under the exact same reused clientAttemptId.
+      // Never overwrite or re-score the authoritative original result.
+      // Note: concurrent devices sharing only server_session_id still receive the winner's result.
+      if (existing.client_attempt_id === clientAttemptId && Array.isArray(answers)) {
+        const storedMap = new Map<string, string>();
+        let hasStoredNonBlank = false;
+        for (const row of answers) {
+          const qId = String(row.question_id || "").trim();
+          const sel = String(row.selected || "").trim().toUpperCase();
+          if (sel !== "") hasStoredNonBlank = true;
+          storedMap.set(qId, sel);
+        }
+        const incomingMap = new Map<string, string>();
+        let payloadConflict = false;
+        const isLegacyEmptyLookup = rawAnswers.length === 0 && c.req.header("X-Eve-Client") !== "2";
+        if (!isLegacyEmptyLookup) {
+          if (rawAnswers.length === 0 && hasStoredNonBlank) {
+            payloadConflict = true;
+          }
+          if (!payloadConflict) {
+            for (const item of rawAnswers) {
+              const qId = String(item.questionId).trim();
+              const sel = item.selected !== undefined && item.selected !== null ? String(item.selected).trim().toUpperCase() : "";
+              if (incomingMap.has(qId) || !storedMap.has(qId) || storedMap.get(qId) !== sel) {
+                payloadConflict = true;
+                break;
+              }
+              incomingMap.set(qId, sel);
+            }
+          }
+          if (!payloadConflict) {
+            for (const [storedQid, storedSel] of storedMap.entries()) {
+              // Omitted blanks are equivalent to ""; any omitted non-blank selection is a conflict.
+              if (storedSel !== "" && incomingMap.get(storedQid) !== storedSel) {
+                payloadConflict = true;
+                break;
+              }
+            }
+          }
+        }
+        if (payloadConflict) {
+          return c.json(
+            {
+              success: false,
+              code: "ATTEMPT_PAYLOAD_CONFLICT",
+              error: "Attempt ID was already finalized with different answers.",
+            },
+            409
+          );
+        }
+      }
 
       const cachedRules = existing.marking_rules_snapshot_json
         ? safeJsonParseObject(existing.marking_rules_snapshot_json)
@@ -1000,15 +1316,42 @@ attemptRoutes.post("/submit", async (c) => {
         }
       }
       const cachedPercentile = await computePeerPercentile(db, existing.exam_id, existing.score);
+      const cachedExplicitECount = (answers || []).reduce(
+        (acc, a) => acc + (String(a.selected || "").trim().toUpperCase() === "E" ? 1 : 0),
+        0
+      );
+      const cachedResolvedRules = cachedRules
+        ? resolveCanonicalMarkingRules(cachedRules, { questionCount: existing.total || (answers || []).length || 1 })
+        : null;
+      const cachedEval = cachedResolvedRules
+        ? evaluateAttemptRational(
+            (answers || []).map((a) => ({ correctAnswer: a.correct, selected: a.selected })),
+            cachedResolvedRules
+          )
+        : null;
       return c.json({
         success: true,
         data: {
           attemptId: existing.id,
+          examId: existing.exam_id,
+          examName: existing.exam_name,
+          category: existing.category,
+          displayName: existing.display_name,
+          timestamp: existing.timestamp,
           score: existing.score,
+          ...(cachedEval
+            ? {
+                maxScore: cachedEval.maxScore,
+                positiveTotal: cachedEval.positiveTotal,
+                wrongPenaltyTotal: cachedEval.wrongPenaltyTotal,
+                explicitEPenaltyTotal: cachedEval.explicitEPenaltyTotal,
+              }
+            : {}),
           total: existing.total,
           correct: existing.correct,
           wrong: existing.wrong,
           unattempted: existing.unattempted,
+          explicitECount: cachedExplicitECount,
           blankPenaltyTotal: Number(existing.blank_penalty_total || 0),
           unmarkedCount: Number(existing.unmarked_count || 0),
           disqualifiedBlankRule: Boolean(existing.disqualified_blank_rule),
@@ -1019,6 +1362,9 @@ attemptRoutes.post("/submit", async (c) => {
           peerCount: cachedPercentile.peerCount,
           percentileReady: cachedPercentile.percentileReady,
           explanationsLocked: cachedExplanationsLocked,
+          replayed: true,
+          clientAttemptId: existing.client_attempt_id || "",
+          serverSessionId: existingServerSessionId,
           ...(cachedPaywall ? { paywall: cachedPaywall } : {}),
           answers: (answers || []).map((a) => ({
             questionId: a.question_id,
@@ -1058,6 +1404,26 @@ attemptRoutes.post("/submit", async (c) => {
   if (serverSessionId) {
     const confirmed = await cachedResult();
     if (confirmed) return confirmed;
+  }
+  // Enforce strict session-instance match whenever caller provides sessionInstanceId (body or
+  // X-Eve-Session-Instance header). Real EVE Android clients always send sessionInstanceId.
+  // Callers omitting sessionInstanceId preserve backward compatibility with the existing
+  // system_repair.test.ts / two-device active-session contract.
+  if (
+    !isPractice &&
+    session &&
+    serverSessionId &&
+    requestedSessionInstanceId &&
+    requestedSessionInstanceId !== serverSessionId
+  ) {
+    return c.json(
+      {
+        success: false,
+        code: "SESSION_INSTANCE_MISMATCH",
+        error: "This submission does not match the active server test session instance. Your answers were preserved and not applied to any other session.",
+      },
+      409
+    );
   }
 
   const examRow = await db
@@ -1242,92 +1608,31 @@ attemptRoutes.post("/submit", async (c) => {
       expectedMap.set(q.id, entry);
     });
   } else {
-    // Plain non-practice mock test: load mock questions (is_pyq = 0 or null)
-    const { results: dbQs } = await db
-      .prepare("SELECT * FROM questions WHERE exam_id = ? AND (is_pyq = 0 OR is_pyq IS NULL)")
-      .bind(sourceExamId)
-      .all<QuestionRow>();
-
-    const candidateGenTestId = rawAnswers
-      .map((a) => String(a?.questionId || "").trim())
-      .map((id) => parseGeneratedQuestionId(id)?.testId)
-      .find((id) => Boolean(id));
-
-    if ((!dbQs || dbQs.length === 0 || candidateGenTestId) && expectedMap.size === 0) {
-      let gRow: { questions_json: string; id: string } | null = null;
-      if (candidateGenTestId) {
-        gRow = await db
-          .prepare("SELECT id, questions_json FROM generated_tests WHERE id = ? AND exam_id = ?")
-          .bind(candidateGenTestId, sourceExamId)
-          .first<{ id: string; questions_json: string }>();
-      }
-      if (!gRow) {
-        gRow = await db
-          .prepare(
-            "SELECT id, questions_json FROM generated_tests WHERE exam_id = ? AND status IN ('live', 'published') ORDER BY generated_at DESC LIMIT 1"
-          )
-          .bind(sourceExamId)
-          .first<{ id: string; questions_json: string }>();
-      }
-
-      if (gRow) {
-        let parsedQuestions: any[] = [];
-        try {
-          parseAndValidateQuestions(gRow.questions_json);
-          parsedQuestions = JSON.parse(gRow.questions_json);
-          if (!Array.isArray(parsedQuestions)) parsedQuestions = JSON.parse(gRow.questions_json).questions;
-        } catch { return c.json({ success: false, error: "Test questions require administrator repair" }, 409); }
-
-        parsedQuestions.forEach((q, idx) => {
-          const qId = canonicalGeneratedQuestionId(gRow!.id, idx);
-          const entry: ExpectedQ = {
-            id: qId,
-            questionText: q.question_text || q.questionText || "",
-            questionTextHi: q.question_text_hi || q.questionTextHi || "",
-            optionA: q.option_a || q.optionA || "",
-            optionB: q.option_b || q.optionB || "",
-            optionC: q.option_c || q.optionC || "",
-            optionD: q.option_d || q.optionD || "",
-            optionAHi: q.option_a_hi || q.optionAHi || "",
-            optionBHi: q.option_b_hi || q.optionBHi || "",
-            optionCHi: q.option_c_hi || q.optionCHi || "",
-            optionDHi: q.option_d_hi || q.optionDHi || "",
-            correctAnswer: String(q.correct_answer || q.correctAnswer || "").toUpperCase(),
-            explanation: String(q.explanation || ""),
-            explanationHi: String(q.explanation_hi || q.explanationHi || ""),
-            topic: String(q.topic || ""),
-            defaultNumber: idx + 1,
-          };
-          expectedQuestions.push(entry);
-          expectedMap.set(qId, entry);
-        });
-      }
+    // Plain non-practice mock test with no frozen session snapshot:
+    // Never infer historical paper membership from cardinality (dbQs.length === target)
+    // or from caller-supplied generated question IDs (e.g. lq_0) or latest generated test.
+    const rawFallbackTarget = examRow?.question_count;
+    const fallbackTarget = typeof rawFallbackTarget === "number" ? rawFallbackTarget : Number(rawFallbackTarget);
+    if (!Number.isInteger(fallbackTarget) || fallbackTarget < EXAM_MIN_QUESTIONS || fallbackTarget > EXAM_MAX_QUESTIONS) {
+      return c.json(
+        {
+          success: false,
+          code: "INVALID_EXAM_QUESTION_COUNT",
+          error: "Test question count configuration is invalid and requires administrator repair.",
+        },
+        409
+      );
     }
-
-    if (expectedMap.size === 0 && dbQs) {
-      (dbQs || []).forEach((q, idx) => {
-        const entry: ExpectedQ = {
-          id: q.id,
-          questionText: q.question_text,
-          questionTextHi: q.question_text_hi || "",
-          optionA: q.option_a,
-          optionB: q.option_b,
-          optionC: q.option_c,
-          optionD: q.option_d,
-          optionAHi: q.option_a_hi || "",
-          optionBHi: q.option_b_hi || "",
-          optionCHi: q.option_c_hi || "",
-          optionDHi: q.option_d_hi || "",
-          correctAnswer: String(q.correct_answer || "").toUpperCase(),
-          explanation: q.explanation || "",
-          explanationHi: q.explanation_hi || "",
-          topic: q.topic || "",
-          defaultNumber: idx + 1,
-        };
-        expectedQuestions.push(entry);
-        expectedMap.set(q.id, entry);
-      });
-    }
+    return c.json(
+      {
+        success: false,
+        code: "SESSION_SNAPSHOT_MISSING",
+        error: session
+          ? "Saved test session is missing its authoritative question snapshot and cannot be scored safely. Your answers are preserved for administrator repair."
+          : "No active test session snapshot was found for this paper. Your answers are preserved and require administrator review.",
+      },
+      409
+    );
   }
 
   if (expectedQuestions.some((q) => !VALID_CORRECT_OPTIONS.has(q.correctAnswer))) return c.json({ success: false, error: "Test has an invalid answer key. Contact an administrator." }, 409);
@@ -1551,35 +1856,21 @@ attemptRoutes.post("/submit", async (c) => {
   const attemptId = crypto.randomUUID();
 
   const batchStatements: D1PreparedStatement[] = [];
+  const attemptInsertedGuardSql = "EXISTS (SELECT 1 FROM attempts WHERE id = ?)";
+  const sessionStillMatchesSql = session
+    ? serverSessionId
+      ? "EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ? AND session_instance_id = ?)"
+      : "EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ? AND (session_instance_id = '' OR session_instance_id IS NULL))"
+    : "1 = 1";
+  const sessionStillMatchesBinds = session
+    ? serverSessionId
+      ? [sessionId, serverSessionId]
+      : [sessionId]
+    : [];
 
-  // 1. Consume bonus attempt if beyond base limit and lock test ONLY when 0 attempts remain after this submission
-  if (!isPractice && !user.isAdmin && !submitAllowance.isPremium) {
-    if ((accessRule !== "free" || submitAllowance.completedSinceReset >= submitAllowance.baseFreeAttemptLimit) && submitAllowance.nextBonusId) {
-      batchStatements.push(
-        db
-          .prepare(
-            "UPDATE user_bonus_attempts SET consumed_count = consumed_count + 1 WHERE id = ? AND reversed_at IS NULL AND consumed_count < delta"
-          )
-          .bind(submitAllowance.nextBonusId)
-      );
-    }
-    if (submitAllowance.remainingBeforeSubmit - 1 <= 0) {
-      batchStatements.push(
-        db
-          .prepare(
-            "INSERT INTO attempt_locks (id, user_id, exam_id, timestamp, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, source = excluded.source"
-          )
-          .bind(lockKey, uid, examId, now, "submit")
-      );
-    }
-  }
-
-  // 2. Remove session row
-  if (session) {
-    batchStatements.push(db.prepare("DELETE FROM attempt_sessions WHERE id = ?").bind(sessionId));
-  }
-
-  // 3. Insert attempt with immutable marking_rules_snapshot_json & OMR 5th-option metrics
+  // 1. Insert attempt FIRST, atomically gated on the exact session instance still existing.
+  // If the session was reset/replaced/consumed between read and batch, 0 rows are inserted
+  // and every downstream side effect below is gated on attemptInsertedGuardSql.
   const attemptCols = await getTableColumns(db, "attempts");
   const hasSnapshotAttempts = attemptCols.has("marking_rules_snapshot_json");
   batchStatements.push(
@@ -1590,7 +1881,8 @@ attemptRoutes.post("/submit", async (c) => {
                id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted,
                timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id,
                marking_rules_snapshot_json, blank_penalty_total, unmarked_count, disqualified_blank_rule
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
           )
           .bind(
             attemptId,
@@ -1612,12 +1904,14 @@ attemptRoutes.post("/submit", async (c) => {
             markingRulesSnapshotJson,
             blankPenaltyTotal,
             unmarkedCount,
-            disqualifiedBlankRule ? 1 : 0
+            disqualifiedBlankRule ? 1 : 0,
+            ...sessionStillMatchesBinds
           )
       : db
           .prepare(
             `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
           )
           .bind(
             attemptId,
@@ -1635,31 +1929,88 @@ attemptRoutes.post("/submit", async (c) => {
             attemptTimeTakenSeconds,
             clientAttemptId,
             counted,
-            serverSessionId
+            serverSessionId,
+            ...sessionStillMatchesBinds
           )
   );
 
-  // One JSON set insert avoids one query per answer and stays within free D1 query limits.
-  const storedAnswers = answersData.map((answer) => ({ ...answer, id: crypto.randomUUID(), isBookmarked: answer.isBookmarked ? 1 : 0 }));
-  batchStatements.push(db.prepare(`INSERT INTO attempt_answers (
-    id, attempt_id, question_id, question_number, question_text, selected, selected_text,
-    correct, correct_text, explanation, is_bookmarked, topic,
-    question_text_hi, selected_text_hi, correct_text_hi, explanation_hi, time_taken_seconds
-  ) SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.questionId'),
-    json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.selected'),
-    json_extract(value, '$.selectedText'), json_extract(value, '$.correct'), json_extract(value, '$.correctText'),
-    json_extract(value, '$.explanation'), json_extract(value, '$.isBookmarked'), json_extract(value, '$.topic'),
-    json_extract(value, '$.questionTextHi'), json_extract(value, '$.selectedTextHi'), json_extract(value, '$.correctTextHi'),
-    json_extract(value, '$.explanationHi'), json_extract(value, '$.timeTakenSeconds') FROM json_each(?)`).bind(attemptId, JSON.stringify(storedAnswers)));
+  // 2. Consume bonus attempt / write lock ONLY if the attempt row was atomically inserted
+  if (!isPractice && !user.isAdmin && !submitAllowance.isPremium) {
+    if ((accessRule !== "free" || submitAllowance.completedSinceReset >= submitAllowance.baseFreeAttemptLimit) && submitAllowance.nextBonusId) {
+      batchStatements.push(
+        db
+          .prepare(
+            `UPDATE user_bonus_attempts SET consumed_count = consumed_count + 1
+             WHERE id = ? AND reversed_at IS NULL AND consumed_count < delta AND ${attemptInsertedGuardSql}`
+          )
+          .bind(submitAllowance.nextBonusId, attemptId)
+      );
+    }
+    if (submitAllowance.remainingBeforeSubmit - 1 <= 0) {
+      batchStatements.push(
+        db
+          .prepare(
+            `INSERT INTO attempt_locks (id, user_id, exam_id, timestamp, source)
+             SELECT ?, ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
+             ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, source = excluded.source`
+          )
+          .bind(lockKey, uid, examId, now, "submit", attemptId)
+      );
+    }
+  }
 
-  // 5. Leaderboard, overall, and analytics ONLY when counted = 1
+  // 3. Remove session row strictly matching the session instance we scored against (and only if attempt inserted)
+  if (session) {
+    if (serverSessionId) {
+      batchStatements.push(
+        db
+          .prepare(`DELETE FROM attempt_sessions WHERE id = ? AND session_instance_id = ? AND ${attemptInsertedGuardSql}`)
+          .bind(sessionId, serverSessionId, attemptId)
+      );
+    } else {
+      batchStatements.push(
+        db
+          .prepare(`DELETE FROM attempt_sessions WHERE id = ? AND (session_instance_id = '' OR session_instance_id IS NULL) AND ${attemptInsertedGuardSql}`)
+          .bind(sessionId, attemptId)
+      );
+    }
+  }
+
+  // 4. Chunked JSON set inserts stay strictly under D1's 2MB bound-string limit inside the SAME atomic batch.
+  const storedAnswers = answersData.map((answer) => ({ ...answer, id: crypto.randomUUID(), isBookmarked: answer.isBookmarked ? 1 : 0 }));
+  const storedAnswerChunks = buildChunkedJsonPayloads(storedAnswers, MAX_D1_BOUND_UTF8_BYTES);
+  if (storedAnswerChunks === null) {
+    return c.json(
+      {
+        success: false,
+        code: "PAPER_TOO_LARGE",
+        error: "Submission payload exceeds safe storage limits. Your answers remain preserved for review.",
+      },
+      409
+    );
+  }
+  for (const chunkJson of storedAnswerChunks) {
+    batchStatements.push(db.prepare(`INSERT INTO attempt_answers (
+      id, attempt_id, question_id, question_number, question_text, selected, selected_text,
+      correct, correct_text, explanation, is_bookmarked, topic,
+      question_text_hi, selected_text_hi, correct_text_hi, explanation_hi, time_taken_seconds
+    ) SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.questionId'),
+      json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.selected'),
+      json_extract(value, '$.selectedText'), json_extract(value, '$.correct'), json_extract(value, '$.correctText'),
+      json_extract(value, '$.explanation'), json_extract(value, '$.isBookmarked'), json_extract(value, '$.topic'),
+      json_extract(value, '$.questionTextHi'), json_extract(value, '$.selectedTextHi'), json_extract(value, '$.correctTextHi'),
+      json_extract(value, '$.explanationHi'), json_extract(value, '$.timeTakenSeconds') FROM json_each(?)
+      WHERE ${attemptInsertedGuardSql}`).bind(attemptId, chunkJson, attemptId));
+  }
+
+  // 5. Leaderboard, overall, and analytics ONLY when counted = 1 AND attempt row was inserted
   if (counted === 1) {
     const lbKey = `${examId}_${uid}`;
     batchStatements.push(
       db
         .prepare(
           `INSERT INTO leaderboard (id, user_id, exam_id, exam_name, category, display_name, score, total, timestamp, time_taken_seconds)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
            ON CONFLICT(id) DO UPDATE SET
              time_taken_seconds = CASE
                WHEN excluded.score > leaderboard.score THEN excluded.time_taken_seconds
@@ -1676,14 +2027,14 @@ attemptRoutes.post("/submit", async (c) => {
                WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.timestamp
                ELSE leaderboard.timestamp END`
         )
-        .bind(lbKey, uid, examId, examName, category, displayName, score, total, now, attemptTimeTakenSeconds)
+        .bind(lbKey, uid, examId, examName, category, displayName, score, total, now, attemptTimeTakenSeconds, attemptId)
     );
 
     batchStatements.push(
       db
         .prepare(
           `INSERT INTO overall_leaderboard (user_id, display_name, score, total_score, total, tests_taken, total_correct, accuracy, timestamp)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+           SELECT ?, ?, ?, ?, ?, 1, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
            ON CONFLICT(user_id) DO UPDATE SET
              display_name = excluded.display_name,
              score = ROUND(overall_leaderboard.score + excluded.score, 2),
@@ -1696,7 +2047,7 @@ attemptRoutes.post("/submit", async (c) => {
                              ELSE 0 END,
              timestamp = excluded.timestamp`
         )
-        .bind(uid, displayName, score, score, total, correct, total > 0 ? Math.round((correct * 100) / total) : 0, now)
+        .bind(uid, displayName, score, score, total, correct, total > 0 ? Math.round((correct * 100) / total) : 0, now, attemptId)
     );
 
     const examUserMarker = `${examId}_${uid}`;
@@ -1704,51 +2055,69 @@ attemptRoutes.post("/submit", async (c) => {
       db
         .prepare(
           `INSERT INTO admin_analytics_exams (exam_id, exam_name, category, attempt_count, unique_users, last_attempt_at)
-           VALUES (?, ?, ?, 1, 1, ?)
+           SELECT ?, ?, ?, 1, 1, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
            ON CONFLICT(exam_id) DO UPDATE SET
              attempt_count = admin_analytics_exams.attempt_count + 1,
              last_attempt_at = excluded.last_attempt_at`
         )
-        .bind(examId, examName, category, now)
+        .bind(examId, examName, category, now, attemptId)
     );
 
     batchStatements.push(
       db
         .prepare(
           `INSERT INTO admin_analytics_exam_users (id, exam_id, user_id, created_at)
-           VALUES (?, ?, ?, ?)
+           SELECT ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
            ON CONFLICT(id) DO NOTHING`
         )
-        .bind(examUserMarker, examId, uid, now)
+        .bind(examUserMarker, examId, uid, now, attemptId)
     );
 
-    // Upsert admin_analytics_questions per evaluated answer (treat 'E' as unattempted, never wrong)
+    // Upsert admin_analytics_questions per evaluated answer (treat 'E' as unattempted, never wrong).
+    // Project only fields extracted by the SQL query and chunk under D1's 2 MB bound-string limit.
     const questionStats = answersData.map((answer) => {
       const isExplE = answer.selected === "E";
       return {
-        ...answer,
         key: `${examId}_${answer.questionId}`,
+        questionId: answer.questionId,
+        number: answer.number,
+        questionText: answer.questionText,
+        topic: answer.topic,
         isCorrect: answer.selected !== "" && !isExplE && answer.selected === answer.correct ? 1 : 0,
         isWrong: answer.selected !== "" && !isExplE && answer.selected !== answer.correct ? 1 : 0,
         isUnattempted: answer.selected === "" || isExplE ? 1 : 0,
+        timeTakenSeconds: answer.timeTakenSeconds,
       };
     });
-    batchStatements.push(db.prepare(`INSERT INTO admin_analytics_questions (
-      id, exam_id, exam_name, question_id, question_number, question_text, topic,
-      attempts, correct, wrong, unattempted, total_time_seconds
-    ) SELECT json_extract(value, '$.key'), ?, ?, json_extract(value, '$.questionId'),
-      json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.topic'),
-      1, json_extract(value, '$.isCorrect'), json_extract(value, '$.isWrong'), json_extract(value, '$.isUnattempted'),
-      json_extract(value, '$.timeTakenSeconds') FROM json_each(?) WHERE 1
-    ON CONFLICT(id) DO UPDATE SET
-      exam_name = excluded.exam_name, question_number = excluded.question_number,
-      question_text = excluded.question_text, topic = excluded.topic,
-      attempts = admin_analytics_questions.attempts + 1,
-      correct = admin_analytics_questions.correct + excluded.correct,
-      wrong = admin_analytics_questions.wrong + excluded.wrong,
-      unattempted = admin_analytics_questions.unattempted + excluded.unattempted,
-      total_time_seconds = admin_analytics_questions.total_time_seconds + excluded.total_time_seconds
-    `).bind(examId, examName, JSON.stringify(questionStats)));
+    const questionStatsChunks = buildChunkedJsonPayloads(questionStats, MAX_D1_BOUND_UTF8_BYTES);
+    if (questionStatsChunks === null) {
+      return c.json(
+        {
+          success: false,
+          code: "PAPER_TOO_LARGE",
+          error: "Analytics payload exceeds safe storage limits. Your answers remain preserved for review.",
+        },
+        409
+      );
+    }
+    for (const statsChunkJson of questionStatsChunks) {
+      batchStatements.push(db.prepare(`INSERT INTO admin_analytics_questions (
+        id, exam_id, exam_name, question_id, question_number, question_text, topic,
+        attempts, correct, wrong, unattempted, total_time_seconds
+      ) SELECT json_extract(value, '$.key'), ?, ?, json_extract(value, '$.questionId'),
+        json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.topic'),
+        1, json_extract(value, '$.isCorrect'), json_extract(value, '$.isWrong'), json_extract(value, '$.isUnattempted'),
+        json_extract(value, '$.timeTakenSeconds') FROM json_each(?) WHERE ${attemptInsertedGuardSql}
+      ON CONFLICT(id) DO UPDATE SET
+        exam_name = excluded.exam_name, question_number = excluded.question_number,
+        question_text = excluded.question_text, topic = excluded.topic,
+        attempts = admin_analytics_questions.attempts + 1,
+        correct = admin_analytics_questions.correct + excluded.correct,
+        wrong = admin_analytics_questions.wrong + excluded.wrong,
+        unattempted = admin_analytics_questions.unattempted + excluded.unattempted,
+        total_time_seconds = admin_analytics_questions.total_time_seconds + excluded.total_time_seconds
+      `).bind(examId, examName, statsChunkJson, attemptId));
+    }
   }
 
   // D1 batch is one transaction: a failed answer/stat write rolls back the attempt too.
@@ -1759,6 +2128,25 @@ attemptRoutes.post("/submit", async (c) => {
     const winner = await cachedResult();
     if (winner) return winner;
     throw err;
+  }
+
+  // Confirm atomic claim actually succeeded (if session vanished/replaced between read and batch,
+  // zero rows were inserted or mutated across attempts, answers, allowance, leaderboard, and analytics).
+  const insertedRow = await db
+    .prepare("SELECT id FROM attempts WHERE id = ?")
+    .bind(attemptId)
+    .first<{ id: string }>();
+  if (!insertedRow) {
+    const winner = await cachedResult();
+    if (winner) return winner;
+    return c.json(
+      {
+        success: false,
+        code: "SESSION_INSTANCE_MISMATCH",
+        error: "This test session was replaced, reset, or already completed before submission finished. Your answers were preserved and not applied to any newer session.",
+      },
+      409
+    );
   }
 
   await purgeEdgeCache(c, ["/api/leaderboard"]);
@@ -1785,6 +2173,11 @@ attemptRoutes.post("/submit", async (c) => {
     success: true,
     data: {
       attemptId,
+      examId,
+      examName,
+      category,
+      displayName,
+      timestamp: now,
       score,
       maxScore,
       total,
@@ -1806,6 +2199,9 @@ attemptRoutes.post("/submit", async (c) => {
       peerCount: freshPercentile.peerCount,
       percentileReady: freshPercentile.percentileReady,
       explanationsLocked,
+      replayed: false,
+      clientAttemptId,
+      serverSessionId,
       ...(paywall ? { paywall } : {}),
       answers: explanationsLocked
         ? answersData.map((a) => ({ ...a, explanation: "", explanationHi: "" }))

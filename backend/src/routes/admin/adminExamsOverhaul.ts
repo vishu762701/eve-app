@@ -193,7 +193,7 @@ adminExamsOverhaulRoutes.post("/exams/ai-import", requirePermission("manage_exam
   for (const item of rawList) {
     const bp = normalizeExamBlueprint(item);
     if (!bp) {
-      return adminError(c, 400, "INVALID_BLUEPRINT", "Each blueprint must include a valid examName");
+      return adminError(c, 400, "INVALID_BLUEPRINT", "Each blueprint must include a valid examName and integer questionCount between 1 and 500");
     }
     // Enforce STRICT OWNER QUALITY RULE: Master AI Prompt MUST ALWAYS be ""
     bp.customPrompt = "";

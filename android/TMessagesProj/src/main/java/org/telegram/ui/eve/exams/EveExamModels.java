@@ -697,9 +697,13 @@ public final class EveExamModels {
         public final boolean alreadySubmitted;
         public final String completedAttemptId;
         public final String clientAttemptId;
+        public static final int MIN_EXAM_QUESTIONS = 1;
+        public static final int MAX_EXAM_QUESTIONS = 500;
+
         public final long startedAtMs;
         public final int timeLimitSeconds;
         public final int remainingSeconds;
+        public final boolean hasRemainingSeconds;
         public final List<TestQuestion> questions;
         public final boolean omrFifthOptionEnabled;
         public final int extraMinutesForE;
@@ -717,7 +721,7 @@ public final class EveExamModels {
                 int remainingSeconds,
                 List<TestQuestion> questions) {
             this(alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
-                    timeLimitSeconds, remainingSeconds, questions,
+                    timeLimitSeconds, remainingSeconds, true, questions,
                     false, 0, 1.0, "0", "0", 10.0);
         }
 
@@ -735,12 +739,34 @@ public final class EveExamModels {
                 String wrongPenaltyText,
                 String blankPenaltyText,
                 double disqualifyBlankPct) {
+            this(alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
+                    timeLimitSeconds, remainingSeconds, true, questions,
+                    omrFifthOptionEnabled, extraMinutesForE, marksPerQuestion,
+                    wrongPenaltyText, blankPenaltyText, disqualifyBlankPct);
+        }
+
+        public StartAttemptResult(
+                boolean alreadySubmitted,
+                String completedAttemptId,
+                String clientAttemptId,
+                long startedAtMs,
+                int timeLimitSeconds,
+                int remainingSeconds,
+                boolean hasRemainingSeconds,
+                List<TestQuestion> questions,
+                boolean omrFifthOptionEnabled,
+                int extraMinutesForE,
+                double marksPerQuestion,
+                String wrongPenaltyText,
+                String blankPenaltyText,
+                double disqualifyBlankPct) {
             this.alreadySubmitted = alreadySubmitted;
             this.completedAttemptId = completedAttemptId != null ? completedAttemptId : "";
             this.clientAttemptId = clientAttemptId != null ? clientAttemptId : "";
             this.startedAtMs = startedAtMs;
             this.timeLimitSeconds = Math.max(0, timeLimitSeconds);
             this.remainingSeconds = Math.max(0, remainingSeconds);
+            this.hasRemainingSeconds = hasRemainingSeconds;
             this.questions = questions != null ? Collections.unmodifiableList(questions) : Collections.emptyList();
             this.omrFifthOptionEnabled = omrFifthOptionEnabled;
             this.extraMinutesForE = omrFifthOptionEnabled ? Math.max(0, extraMinutesForE) : 0;
@@ -748,6 +774,165 @@ public final class EveExamModels {
             this.wrongPenaltyText = wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0";
             this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
             this.disqualifyBlankPct = (disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0;
+        }
+    }
+
+    public static final int MIN_EXAM_QUESTIONS = 1;
+    public static final int MAX_EXAM_QUESTIONS = 500;
+
+    public enum PendingSubmitState {
+        IN_PROGRESS,
+        FINALIZED_PENDING,
+        SUBMITTING,
+        RETRYABLE_FAILURE,
+        AUTH_REQUIRED,
+        NON_RETRYABLE_REJECTED,
+        COMPLETED;
+
+        @NonNull
+        public static PendingSubmitState fromWire(@Nullable String raw) {
+            if (raw == null || raw.trim().isEmpty()) {
+                return FINALIZED_PENDING;
+            }
+            try {
+                return PendingSubmitState.valueOf(raw.trim().toUpperCase(Locale.US));
+            } catch (IllegalArgumentException ignored) {
+                return FINALIZED_PENDING;
+            }
+        }
+    }
+
+    public static final class PendingSubmitRecord {
+        public static final int ENVELOPE_VERSION = 2;
+
+        @NonNull public final String ownerUid;
+        @NonNull public final String attemptKey;
+        @NonNull public final String clientAttemptId;
+        @NonNull public final PendingSubmitState state;
+        public final int retryCount;
+        public final long nextRetryAtMs;
+        public final int lastHttpStatus;
+        @NonNull public final String lastError;
+        public final long createdAtMs;
+        public final long updatedAtMs;
+        @NonNull public final String payloadJson;
+
+        public PendingSubmitRecord(
+                @NonNull String ownerUid,
+                @NonNull String attemptKey,
+                @NonNull String clientAttemptId,
+                @NonNull PendingSubmitState state,
+                int retryCount,
+                long nextRetryAtMs,
+                int lastHttpStatus,
+                @Nullable String lastError,
+                long createdAtMs,
+                long updatedAtMs,
+                @NonNull String payloadJson) {
+            this.ownerUid = ownerUid.trim();
+            this.attemptKey = attemptKey.trim();
+            this.clientAttemptId = clientAttemptId.trim();
+            this.state = state;
+            this.retryCount = Math.max(0, retryCount);
+            this.nextRetryAtMs = Math.max(0L, nextRetryAtMs);
+            this.lastHttpStatus = Math.max(0, lastHttpStatus);
+            this.lastError = lastError != null ? lastError.trim() : "";
+            this.createdAtMs = Math.max(0L, createdAtMs);
+            this.updatedAtMs = Math.max(0L, updatedAtMs);
+            this.payloadJson = payloadJson;
+        }
+
+        @NonNull
+        public PendingSubmitRecord withState(
+                @NonNull PendingSubmitState nextState,
+                int nextRetryCount,
+                long nextRetryAt,
+                int httpStatus,
+                @Nullable String error,
+                long nowMs) {
+            return new PendingSubmitRecord(
+                    ownerUid,
+                    attemptKey,
+                    clientAttemptId,
+                    nextState,
+                    nextRetryCount,
+                    nextRetryAt,
+                    httpStatus,
+                    error,
+                    createdAtMs,
+                    nowMs,
+                    payloadJson);
+        }
+
+        @NonNull
+        public org.json.JSONObject toEnvelopeJson() throws org.json.JSONException {
+            org.json.JSONObject obj = new org.json.JSONObject();
+            obj.put("envelopeVersion", ENVELOPE_VERSION);
+            obj.put("ownerUid", ownerUid);
+            obj.put("attemptKey", attemptKey);
+            obj.put("clientAttemptId", clientAttemptId);
+            obj.put("state", state.name());
+            obj.put("retryCount", retryCount);
+            obj.put("nextRetryAtMs", nextRetryAtMs);
+            obj.put("lastHttpStatus", lastHttpStatus);
+            obj.put("lastError", lastError);
+            obj.put("createdAtMs", createdAtMs);
+            obj.put("updatedAtMs", updatedAtMs);
+            obj.put("payload", new org.json.JSONObject(payloadJson));
+            return obj;
+        }
+
+        @Nullable
+        public static PendingSubmitRecord fromEnvelopeJson(
+                @NonNull String fallbackAttemptKey,
+                @Nullable String rawJson) {
+            if (rawJson == null || rawJson.trim().isEmpty()) {
+                return null;
+            }
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject(rawJson);
+                if (obj.optInt("envelopeVersion", 0) == ENVELOPE_VERSION && obj.has("payload")) {
+                    org.json.JSONObject payload = obj.optJSONObject("payload");
+                    if (payload == null) return null;
+                    String owner = obj.optString("ownerUid", "").trim();
+                    String key = obj.optString("attemptKey", fallbackAttemptKey).trim();
+                    String cid = obj.optString("clientAttemptId", payload.optString("clientAttemptId", "")).trim();
+                    if (owner.isEmpty() || key.isEmpty()) return null;
+                    return new PendingSubmitRecord(
+                            owner,
+                            key,
+                            cid,
+                            PendingSubmitState.fromWire(obj.optString("state", "")),
+                            obj.optInt("retryCount", 0),
+                            obj.optLong("nextRetryAtMs", 0L),
+                            obj.optInt("lastHttpStatus", 0),
+                            obj.optString("lastError", ""),
+                            obj.optLong("createdAtMs", 0L),
+                            obj.optLong("updatedAtMs", 0L),
+                            payload.toString());
+                }
+                // Legacy unbound raw payload: only recoverable if it explicitly carries expectedUid.
+                String expectedUid = obj.optString("expectedUid", "").trim();
+                String key = obj.optString("examId", fallbackAttemptKey).trim();
+                String cid = obj.optString("clientAttemptId", obj.optString("sessionInstanceId", "")).trim();
+                if (expectedUid.isEmpty() || key.isEmpty()) {
+                    return null;
+                }
+                return new PendingSubmitRecord(
+                        expectedUid,
+                        key,
+                        cid,
+                        PendingSubmitState.FINALIZED_PENDING,
+                        0,
+                        0L,
+                        0,
+                        "",
+                        0L,
+                        0L,
+                        obj.toString());
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
     }
 

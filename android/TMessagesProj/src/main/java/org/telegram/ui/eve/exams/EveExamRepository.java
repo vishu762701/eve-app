@@ -70,6 +70,113 @@ public final class EveExamRepository {
     private static volatile EveExamRepository instance;
 
     private static final String PREFS_DRAFTS = "eve_test_drafts";
+    private static final String DRAFT_OWNER_PREFIX = "draft_u_";
+    private static final String DRAFT_LEGACY_PREFIX = "draft_";
+    public static final int MAX_SUBMIT_RETRY_ATTEMPTS = 8;
+    public static final int MAX_FLUSH_BATCH_SIZE = 5;
+
+    public interface OwnerUidProvider {
+        @NonNull String resolveOwnerUid(int account);
+    }
+
+    public interface AccountGenerationProvider {
+        long resolveGeneration(int account);
+    }
+
+    public enum RecoveryStatus {
+        COMPLETED,
+        PENDING_STILL_PRESENT,
+        AUTH_REQUIRED,
+        REJECTED,
+        STORAGE_ERROR,
+        NOT_FOUND,
+        ACCOUNT_CHANGED
+    }
+
+    public static final class RecoveryOutcome {
+        @NonNull public final RecoveryStatus status;
+        @Nullable public final EveExamModels.AttemptResult result;
+        @Nullable public final EveExamModels.PendingSubmitRecord record;
+        @NonNull public final String message;
+        public final int httpStatus;
+
+        public RecoveryOutcome(
+                @NonNull RecoveryStatus status,
+                @Nullable EveExamModels.AttemptResult result,
+                @Nullable EveExamModels.PendingSubmitRecord record,
+                @Nullable String message,
+                int httpStatus) {
+            this.status = status;
+            this.result = result;
+            this.record = record;
+            this.message = message != null ? message.trim() : "";
+            this.httpStatus = Math.max(0, httpStatus);
+        }
+
+        public boolean isCompleted() {
+            return status == RecoveryStatus.COMPLETED && result != null;
+        }
+    }
+
+    public static final class SubmitOutcome {
+        @NonNull public final EveExamModels.PendingSubmitState state;
+        @Nullable public final EveExamModels.AttemptResult result;
+        @NonNull public final String errorMessage;
+        public final boolean savedLocally;
+        public final long retryAfterMs;
+        public final int httpStatus;
+        @NonNull public final String clientAttemptId;
+
+        public SubmitOutcome(
+                @NonNull EveExamModels.PendingSubmitState state,
+                @Nullable EveExamModels.AttemptResult result,
+                @Nullable String errorMessage,
+                boolean savedLocally,
+                long retryAfterMs,
+                int httpStatus,
+                @Nullable String clientAttemptId) {
+            this.state = state;
+            this.result = result;
+            this.errorMessage = errorMessage != null ? errorMessage.trim() : "";
+            this.savedLocally = savedLocally;
+            this.retryAfterMs = Math.max(0L, retryAfterMs);
+            this.httpStatus = Math.max(0, httpStatus);
+            this.clientAttemptId = clientAttemptId != null ? clientAttemptId.trim() : "";
+        }
+
+        public boolean isCompleted() {
+            return state == EveExamModels.PendingSubmitState.COMPLETED && result != null;
+        }
+    }
+
+    @NonNull
+    public static String buildDraftPrefsKey(@Nullable String ownerUid, @Nullable String attemptKey) {
+        String cleanAttempt = attemptKey != null ? attemptKey.trim() : "";
+        if (cleanAttempt.isEmpty()) {
+            return "";
+        }
+        String token = EveStorage.buildOwnerScopeToken(ownerUid);
+        if (token.isEmpty()) {
+            return "";
+        }
+        return DRAFT_OWNER_PREFIX + token + "__" + cleanAttempt;
+    }
+
+    @NonNull
+    private static String buildDraftOwnerPrefix(@Nullable String ownerUid) {
+        String token = EveStorage.buildOwnerScopeToken(ownerUid);
+        if (token.isEmpty()) {
+            return "";
+        }
+        return DRAFT_OWNER_PREFIX + token + "__";
+    }
+
+    public static long computeRetryBackoffMs(int retryCount, long serverRetryAfterMs) {
+        int clampedAttempt = Math.max(1, Math.min(MAX_SUBMIT_RETRY_ATTEMPTS, retryCount));
+        long expMs = 5_000L * (1L << Math.min(9, clampedAttempt - 1));
+        long capped = Math.min(30 * 60_000L, expMs);
+        return Math.max(capped, Math.max(0L, Math.min(3_600_000L, serverRetryAfterMs)));
+    }
 
     public static final class AnnouncementChannelSummary {
         public final String channelName;
@@ -128,6 +235,7 @@ public final class EveExamRepository {
     private final Map<String, EveExamModels.AttemptResult> recentSubmittedAttempts = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, EveExamModels.AttemptSessionSummary> recentActiveSessions = new ConcurrentHashMap<>();
     private final Set<String> recentlyClearedSessions = ConcurrentHashMap.newKeySet();
+    private final Set<String> inFlightSubmitKeys = ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.atomic.AtomicLong sessionsGeneration = new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile boolean hasAuthoritativeServerSessions = false;
     private final AtomicBoolean loading = new AtomicBoolean(false);
@@ -139,6 +247,9 @@ public final class EveExamRepository {
     private final boolean hasCustomTokenProvider;
     @Nullable
     private final EveStorage overrideStorage;
+    @Nullable
+    private volatile OwnerUidProvider overrideOwnerUidProvider;
+    private volatile AccountGenerationProvider overrideAccountGenerationProvider;
 
     private final Object appConfigLock = new Object();
     private final Object hydrationLock = new Object();
@@ -336,7 +447,50 @@ public final class EveExamRepository {
     }
 
     private EveStorage storage() {
-        return overrideStorage != null ? overrideStorage : EveStorage.getInstance(UserConfig.selectedAccount);
+        return storageForAccount(UserConfig.selectedAccount);
+    }
+
+    private EveStorage storageForAccount(int account) {
+        return overrideStorage != null ? overrideStorage : EveStorage.getInstance(account);
+    }
+
+    void setOwnerUidProviderForTest(@Nullable OwnerUidProvider provider) {
+        this.overrideOwnerUidProvider = provider;
+    }
+
+    void setAccountGenerationProviderForTest(@Nullable AccountGenerationProvider provider) {
+        this.overrideAccountGenerationProvider = provider;
+    }
+
+    public long resolveAccountGeneration(int account) {
+        AccountGenerationProvider provider = overrideAccountGenerationProvider;
+        if (provider != null) {
+            return provider.resolveGeneration(account);
+        }
+        try {
+            return EveAuthManager.getInstance().getAccountGeneration(account);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    @NonNull
+    public String resolveOwnerUidForAccount(int account) {
+        OwnerUidProvider provider = overrideOwnerUidProvider;
+        if (provider != null) {
+            String custom = provider.resolveOwnerUid(account);
+            return custom != null ? custom.trim() : "";
+        }
+        try {
+            return EveAuthManager.getInstance().getUidForAccountSync(account);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    @NonNull
+    public String getCurrentOwnerUid() {
+        return resolveOwnerUidForAccount(UserConfig.selectedAccount);
     }
 
     void expireStartupTtlsForTest() {
@@ -475,6 +629,10 @@ public final class EveExamRepository {
     }
 
     public void clearCacheOnSignOut() {
+        clearCacheOnSignOut(false);
+    }
+
+    public void clearCacheOnSignOut(boolean preservePendingSubmits) {
         for (String key : parsedMemoryCache.keySet()) {
             if (!"app_config".equals(key) && !"broadcasts_all".equals(key)) {
                 parsedMemoryCache.remove(key);
@@ -497,7 +655,11 @@ public final class EveExamRepository {
         cachedTestsJson = null;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
-            storage().clearAll();
+            if (preservePendingSubmits) {
+                storage().clearUserData();
+            } else {
+                storage().clearAll();
+            }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);
         }
@@ -1083,19 +1245,49 @@ public final class EveExamRepository {
     }
 
     public void pauseAttempt(String attemptKey) {
+        final int account = UserConfig.selectedAccount;
+        pauseAttemptForIdentity(
+                account,
+                resolveOwnerUidForAccount(account),
+                resolveAccountGeneration(account),
+                storageForAccount(account),
+                attemptKey);
+    }
+
+    public void pauseAttemptForIdentity(
+            int expectedAccountSlot,
+            @Nullable String expectedOwnerUid,
+            long expectedAccountGeneration,
+            @Nullable EveStorage explicitStorage,
+            @Nullable String attemptKey) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
+        final String cleanOwner = expectedOwnerUid != null ? expectedOwnerUid.trim() : "";
+        if (expectedAccountSlot < 0 || cleanOwner.isEmpty()) {
+            return;
+        }
+        if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+            return;
+        }
         final String cleanKey = attemptKey.trim();
-        markSessionPaused(cleanKey);
-        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
+        final EveStorage capturedStorage = explicitStorage != null ? explicitStorage : storageForAccount(expectedAccountSlot);
+        markSessionPaused(capturedStorage, cleanKey);
+        EveAuthManager.getInstance().ensureStudentToken(expectedAccountSlot, false, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
                 return;
             }
+            if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                return;
+            }
             ioExecutor.execute(() -> {
+                if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                    return;
+                }
                 try {
                     JSONObject payload = new JSONObject();
                     payload.put("examId", cleanKey);
+                    payload.put("expectedUid", cleanOwner);
                     backendClient.postJsonRoot("/api/attempts/pause", token, payload);
                 } catch (Throwable t) {
                     EveErrorReporter.report("EveExamRepository", "pauseAttempt failed", t);
@@ -1111,56 +1303,847 @@ public final class EveExamRepository {
             String clientAttemptId,
             JSONArray answersPayload,
             ApiCallback<EveExamModels.AttemptResult> callback) {
-        withFreshToken(callback, token -> {
-            EveAuthManager auth = EveAuthManager.getInstance();
-            String displayName = auth.getCachedProfile() != null && !auth.getCachedProfile().displayName.trim().isEmpty()
-                    ? auth.getCachedProfile().displayName.trim()
-                    : "Student";
-            JSONObject payload = new JSONObject();
-            payload.put("examId", attemptKey);
-            payload.put("examName", examName != null && !examName.trim().isEmpty() ? examName : "Test");
-            payload.put("category", category != null ? category : "General");
-            payload.put("displayName", displayName);
-            payload.put("clientAttemptId", clientAttemptId != null ? clientAttemptId : "");
-            payload.put("sessionInstanceId", clientAttemptId != null ? clientAttemptId : "");
-            payload.put("answers", answersPayload != null ? answersPayload : new JSONArray());
-            // Durable offline-safe queue: persist BEFORE network POST, clear ONLY after server 200 confirmation.
-            if (attemptKey != null && !attemptKey.trim().isEmpty()) {
-                storage().savePendingSubmit(attemptKey.trim(), payload.toString());
+        submitAttemptWithStatus(attemptKey, examName, category, clientAttemptId, answersPayload, outcome -> {
+            if (callback != null) {
+                callback.onComplete(
+                        outcome != null && outcome.isCompleted() ? outcome.result : null,
+                        outcome != null && !outcome.isCompleted() ? outcome.errorMessage : "");
             }
-            JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
-            if (attemptKey != null && !attemptKey.trim().isEmpty()) {
-                storage().clearPendingSubmit(attemptKey.trim());
+        });
+    }
+
+    public void submitAttemptWithStatus(
+            String attemptKey,
+            String examName,
+            String category,
+            String clientAttemptId,
+            JSONArray answersPayload,
+            @NonNull java.util.function.Consumer<SubmitOutcome> callback) {
+        final int capturedAccount = UserConfig.selectedAccount;
+        submitAttemptWithStatus(
+                capturedAccount,
+                resolveOwnerUidForAccount(capturedAccount),
+                resolveAccountGeneration(capturedAccount),
+                storageForAccount(capturedAccount),
+                attemptKey,
+                examName,
+                category,
+                clientAttemptId,
+                answersPayload,
+                callback);
+    }
+
+    public void submitAttemptWithStatus(
+            int expectedAccountSlot,
+            @Nullable String expectedOwnerUid,
+            long expectedAccountGeneration,
+            @Nullable EveStorage explicitStorage,
+            String attemptKey,
+            String examName,
+            String category,
+            String clientAttemptId,
+            JSONArray answersPayload,
+            @NonNull java.util.function.Consumer<SubmitOutcome> callback) {
+        final String cleanKey = attemptKey != null ? attemptKey.trim() : "";
+        final String stableClientAttemptId = (clientAttemptId != null && !clientAttemptId.trim().isEmpty())
+                ? clientAttemptId.trim()
+                : java.util.UUID.randomUUID().toString();
+        if (cleanKey.isEmpty()) {
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED,
+                    null,
+                    "Invalid test identifier.",
+                    false,
+                    0L,
+                    400,
+                    stableClientAttemptId)));
+            return;
+        }
+        final JSONArray safeAnswers = answersPayload != null ? answersPayload : new JSONArray();
+        if (safeAnswers.length() > EveExamModels.MAX_EXAM_QUESTIONS) {
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED,
+                    null,
+                    "Paper exceeds maximum supported question limit (" + EveExamModels.MAX_EXAM_QUESTIONS + ").",
+                    false,
+                    0L,
+                    400,
+                    stableClientAttemptId)));
+            return;
+        }
+
+        final int capturedAccount = expectedAccountSlot;
+        final EveStorage capturedStorage = explicitStorage != null ? explicitStorage : storageForAccount(capturedAccount);
+        final String capturedOwnerUid = expectedOwnerUid != null ? expectedOwnerUid.trim() : "";
+        final long capturedGeneration = expectedAccountGeneration;
+        final String safeExamName = examName != null && !examName.trim().isEmpty() ? examName.trim() : "Test";
+        final String safeCategory = category != null && !category.trim().isEmpty() ? category.trim() : "General";
+
+        if (capturedAccount < 0 || capturedOwnerUid.isEmpty()) {
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    null,
+                    "Sign in again to finalize and save your submission safely.",
+                    false,
+                    0L,
+                    401,
+                    stableClientAttemptId)));
+            return;
+        }
+
+        // Fail closed BEFORE any write or network call if account/owner/generation already shifted.
+        if (!isSameAccountAndOwnerAndGeneration(capturedAccount, capturedOwnerUid, capturedGeneration)) {
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    null,
+                    "Account changed before submission. Sign in as the original student to submit.",
+                    false,
+                    0L,
+                    401,
+                    stableClientAttemptId)));
+            return;
+        }
+
+        final String flightKey = buildSubmitFlightKey(capturedOwnerUid, cleanKey, stableClientAttemptId);
+        // Acquire reservation BEFORE reading/saving/mutating any pending record.
+        if (!inFlightSubmitKeys.add(flightKey)) {
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.SUBMITTING,
+                    null,
+                    "Submission is already in progress. Please wait.",
+                    true,
+                    0L,
+                    0,
+                    stableClientAttemptId)));
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            if (!isSameAccountAndOwnerAndGeneration(capturedAccount, capturedOwnerUid, capturedGeneration)) {
+                inFlightSubmitKeys.remove(flightKey);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        null,
+                        "Account changed before saving submission. Switch back to the original student to submit.",
+                        false,
+                        0L,
+                        401,
+                        stableClientAttemptId)));
+                return;
             }
-            parsedMemoryCache.remove("leaderboard_overall");
-            storage().invalidateLeaderboard("overall");
-            if (attemptKey != null && !attemptKey.trim().isEmpty()) {
-                String cleanKey = attemptKey.trim();
-                parsedMemoryCache.remove("leaderboard_" + cleanKey);
-                storage().invalidateLeaderboard(cleanKey);
-                int sep = cleanKey.indexOf("__");
-                if (sep > 0) {
-                    String baseId = cleanKey.substring(0, sep);
-                    parsedMemoryCache.remove("leaderboard_" + baseId);
-                    storage().invalidateLeaderboard(baseId);
+
+            String displayName = "Student";
+            try {
+                if (isSameAccountAndOwnerAndGeneration(capturedAccount, capturedOwnerUid, capturedGeneration)) {
+                    EveAuthManager auth = EveAuthManager.getInstance();
+                    org.telegram.ui.eve.auth.EveUserProfile p = auth.getCachedProfile();
+                    if (p != null && capturedOwnerUid.equals(p.uid) && p.displayName != null && !p.displayName.trim().isEmpty()) {
+                        displayName = p.displayName.trim();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+
+            final JSONObject payload;
+            try {
+                payload = new JSONObject();
+                payload.put("examId", cleanKey);
+                payload.put("examName", safeExamName);
+                payload.put("category", safeCategory);
+                payload.put("displayName", displayName);
+                payload.put("clientAttemptId", stableClientAttemptId);
+                payload.put("sessionInstanceId", stableClientAttemptId);
+                payload.put("expectedUid", capturedOwnerUid);
+                payload.put("answers", new JSONArray(safeAnswers.toString()));
+            } catch (Throwable t) {
+                inFlightSubmitKeys.remove(flightKey);
+                EveErrorReporter.report("EveExamRepository", "submit payload serialization failed", t);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.FINALIZED_PENDING,
+                        null,
+                        "Could not prepare your answers for saving. Do not close this screen.",
+                        false,
+                        0L,
+                        0,
+                        stableClientAttemptId)));
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+            EveExamModels.PendingSubmitRecord existing =
+                    capturedStorage.loadPendingSubmitRecord(capturedOwnerUid, cleanKey, stableClientAttemptId);
+            EveExamModels.PendingSubmitRecord record;
+            if (existing != null) {
+                record = existing;
+            } else {
+                record = new EveExamModels.PendingSubmitRecord(
+                        capturedOwnerUid,
+                        cleanKey,
+                        stableClientAttemptId,
+                        EveExamModels.PendingSubmitState.FINALIZED_PENDING,
+                        0,
+                        0L,
+                        0,
+                        "",
+                        now,
+                        now,
+                        payload.toString());
+                // DURABLE SAVE FIRST — strictly before token refresh or network call, non-destructive if-absent.
+                boolean savedDurably = capturedStorage.savePendingSubmitRecordIfAbsent(record);
+                if (!savedDurably) {
+                    inFlightSubmitKeys.remove(flightKey);
+                    mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                            EveExamModels.PendingSubmitState.FINALIZED_PENDING,
+                            null,
+                            "Could not save your answers on this device. Free storage space and retry saving.",
+                            false,
+                            0L,
+                            0,
+                            stableClientAttemptId)));
+                    return;
                 }
             }
-            JSONObject rawAttemptData = root.optJSONObject("data");
-            EveExamModels.AttemptResult result = parseAttemptResult(
-                    rawAttemptData,
-                    attemptKey,
-                    examName,
-                    category,
-                    displayName
-            );
-            if (result != null && attemptKey != null && !attemptKey.trim().isEmpty()) {
-                recentSubmittedAttempts.put(attemptKey.trim(), result);
-                storage().upsertAttempt(result, rawAttemptData);
-                storage().clearSyncVersion();
-                markSessionCleared(attemptKey);
-            }
-            postComplete(callback, result, "");
+
+            executePendingRecordSubmitLocked(
+                    capturedAccount,
+                    capturedGeneration,
+                    capturedStorage,
+                    flightKey,
+                    record,
+                    true,
+                    callback);
         });
+    }
+
+    @NonNull
+    private static String buildSubmitFlightKey(
+            @NonNull String ownerUid,
+            @NonNull String attemptKey,
+            @NonNull String clientAttemptId) {
+        return EveStorage.buildOwnerScopeToken(ownerUid)
+                + "__" + attemptKey.trim()
+                + "__" + EveStorage.buildOwnerScopeToken(clientAttemptId);
+    }
+
+    private boolean isSameAccountAndOwner(int capturedAccount, @NonNull String expectedOwnerUid) {
+        if (UserConfig.selectedAccount != capturedAccount) {
+            return false;
+        }
+        String liveOwner = resolveOwnerUidForAccount(capturedAccount);
+        return !liveOwner.isEmpty() && expectedOwnerUid.equals(liveOwner);
+    }
+
+    private boolean isSameAccountAndOwnerAndGeneration(
+            int capturedAccount,
+            @NonNull String expectedOwnerUid,
+            long capturedGeneration) {
+        if (!isSameAccountAndOwner(capturedAccount, expectedOwnerUid)) {
+            return false;
+        }
+        return resolveAccountGeneration(capturedAccount) == capturedGeneration;
+    }
+
+    private void postOutcomeSuppressedIfStale(
+            int capturedAccount,
+            @NonNull String expectedOwnerUid,
+            long capturedGeneration,
+            @NonNull java.util.function.Consumer<SubmitOutcome> callback,
+            @NonNull SubmitOutcome outcome) {
+        mainHandler.post(() -> {
+            if (outcome.isCompleted()
+                    && !isSameAccountAndOwnerAndGeneration(capturedAccount, expectedOwnerUid, capturedGeneration)) {
+                // Never present a stale student's authoritative AttemptResult after an account switch.
+                callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        null,
+                        "Account changed before displaying result. Sign in as the original student to view it.",
+                        true,
+                        0L,
+                        200,
+                        outcome.clientAttemptId));
+                return;
+            }
+            callback.accept(outcome);
+        });
+    }
+
+    private void executePendingRecordSubmit(
+            int capturedAccount,
+            long capturedGeneration,
+            @NonNull EveStorage capturedStorage,
+            @NonNull EveExamModels.PendingSubmitRecord record,
+            boolean allowRetryOn401,
+            @NonNull java.util.function.Consumer<SubmitOutcome> callback) {
+        final String flightKey = buildSubmitFlightKey(record.ownerUid, record.attemptKey, record.clientAttemptId);
+        if (!inFlightSubmitKeys.add(flightKey)) {
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.SUBMITTING,
+                    null,
+                    "Submission is already in progress. Please wait.",
+                    true,
+                    0L,
+                    0,
+                    record.clientAttemptId)));
+            return;
+        }
+        executePendingRecordSubmitLocked(
+                capturedAccount,
+                capturedGeneration,
+                capturedStorage,
+                flightKey,
+                record,
+                allowRetryOn401,
+                callback);
+    }
+
+    private void executePendingRecordSubmitLocked(
+            int capturedAccount,
+            long capturedGeneration,
+            @NonNull EveStorage capturedStorage,
+            @NonNull String flightKey,
+            @NonNull EveExamModels.PendingSubmitRecord record,
+            boolean allowRetryOn401,
+            @NonNull java.util.function.Consumer<SubmitOutcome> callback) {
+        if (!isSameAccountAndOwnerAndGeneration(capturedAccount, record.ownerUid, capturedGeneration)) {
+            inFlightSubmitKeys.remove(flightKey);
+            EveExamModels.PendingSubmitRecord authPending = record.withState(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    record.retryCount,
+                    0L,
+                    401,
+                    "Account changed before submission. Sign in as the original student to submit.",
+                    System.currentTimeMillis());
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, authPending);
+            mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    null,
+                    authPending.lastError,
+                    true,
+                    0L,
+                    401,
+                    record.clientAttemptId)));
+            return;
+        }
+
+        long startNow = Math.max(System.currentTimeMillis(), record.updatedAtMs + 1L);
+        EveExamModels.PendingSubmitRecord submittingRecord = record.withState(
+                EveExamModels.PendingSubmitState.SUBMITTING,
+                record.retryCount,
+                0L,
+                record.lastHttpStatus,
+                "",
+                startNow);
+        if (!capturedStorage.updatePendingSubmitRecordIfMatching(record, submittingRecord)) {
+            // Keep flightKey reservation held across CAS reload + retry so no concurrent duplicate
+            // POST can slip in while we reconcile or transition state.
+            EveExamModels.PendingSubmitRecord latest =
+                    capturedStorage.loadPendingSubmitRecord(record.ownerUid, record.attemptKey, record.clientAttemptId);
+            if (latest == null) {
+                inFlightSubmitKeys.remove(flightKey);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.FINALIZED_PENDING,
+                        null,
+                        "Pending submission state changed. Retry to verify status.",
+                        false,
+                        0L,
+                        0,
+                        record.clientAttemptId)));
+                return;
+            }
+            if (!isSameAccountAndOwnerAndGeneration(capturedAccount, latest.ownerUid, capturedGeneration)) {
+                inFlightSubmitKeys.remove(flightKey);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        null,
+                        "Account changed before submission. Sign in as the original student to submit.",
+                        true,
+                        0L,
+                        401,
+                        latest.clientAttemptId)));
+                return;
+            }
+            EveExamModels.PendingSubmitRecord refreshed = latest.withState(
+                    EveExamModels.PendingSubmitState.SUBMITTING,
+                    latest.retryCount,
+                    0L,
+                    latest.lastHttpStatus,
+                    "",
+                    Math.max(System.currentTimeMillis(), latest.updatedAtMs + 1L));
+            if (!capturedStorage.updatePendingSubmitRecordIfMatching(latest, refreshed)) {
+                inFlightSubmitKeys.remove(flightKey);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.SUBMITTING,
+                        null,
+                        "Submission state updated concurrently. Please wait and retry.",
+                        true,
+                        0L,
+                        0,
+                        record.clientAttemptId)));
+                return;
+            }
+            submittingRecord = refreshed;
+        }
+
+        final EveExamModels.PendingSubmitRecord activeSubmitting = submittingRecord;
+        resolveTokenForAccount(capturedAccount, !allowRetryOn401, (token, tokenErr) -> {
+            if (token == null || token.trim().isEmpty()) {
+                inFlightSubmitKeys.remove(flightKey);
+                String msg = (tokenErr != null && !tokenErr.trim().isEmpty())
+                        ? tokenErr.trim()
+                        : "Could not verify your session. Sign in with the same account to submit.";
+                EveExamModels.PendingSubmitRecord authRec = activeSubmitting.withState(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        activeSubmitting.retryCount,
+                        0L,
+                        401,
+                        msg,
+                        Math.max(System.currentTimeMillis(), activeSubmitting.updatedAtMs + 1L));
+                capturedStorage.updatePendingSubmitRecordIfMatching(activeSubmitting, authRec);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        null,
+                        msg,
+                        true,
+                        0L,
+                        401,
+                        activeSubmitting.clientAttemptId)));
+                return;
+            }
+
+            if (!isSameAccountAndOwnerAndGeneration(capturedAccount, activeSubmitting.ownerUid, capturedGeneration)) {
+                inFlightSubmitKeys.remove(flightKey);
+                EveExamModels.PendingSubmitRecord authRec = activeSubmitting.withState(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        activeSubmitting.retryCount,
+                        0L,
+                        401,
+                        "Account changed during token refresh. Saved answers preserved for the original student.",
+                        Math.max(System.currentTimeMillis(), activeSubmitting.updatedAtMs + 1L));
+                capturedStorage.updatePendingSubmitRecordIfMatching(activeSubmitting, authRec);
+                mainHandler.post(() -> callback.accept(new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        null,
+                        authRec.lastError,
+                        true,
+                        0L,
+                        401,
+                        activeSubmitting.clientAttemptId)));
+                return;
+            }
+
+            ioExecutor.execute(() -> {
+                try {
+                    JSONObject payload = new JSONObject(activeSubmitting.payloadJson);
+                    JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
+                    SubmitOutcome outcome = finalizeConfirmedSubmission(
+                            capturedAccount,
+                            capturedGeneration,
+                            capturedStorage,
+                            activeSubmitting,
+                            payload,
+                            root);
+                    inFlightSubmitKeys.remove(flightKey);
+                    postOutcomeSuppressedIfStale(
+                            capturedAccount, activeSubmitting.ownerUid, capturedGeneration, callback, outcome);
+                } catch (EveBackendClient.BackendException be) {
+                    if (be.unauthorized && allowRetryOn401
+                            && isSameAccountAndOwnerAndGeneration(capturedAccount, activeSubmitting.ownerUid, capturedGeneration)) {
+                        executePendingRecordSubmitLocked(
+                                capturedAccount,
+                                capturedGeneration,
+                                capturedStorage,
+                                flightKey,
+                                activeSubmitting,
+                                false,
+                                callback);
+                        return;
+                    }
+                    SubmitOutcome failureOutcome = handleSubmitBackendFailure(capturedStorage, activeSubmitting, be);
+                    inFlightSubmitKeys.remove(flightKey);
+                    postOutcomeSuppressedIfStale(
+                            capturedAccount, activeSubmitting.ownerUid, capturedGeneration, callback, failureOutcome);
+                } catch (Throwable t) {
+                    long now = Math.max(System.currentTimeMillis(), activeSubmitting.updatedAtMs + 1L);
+                    int nextRetries = activeSubmitting.retryCount + 1;
+                    long backoff = computeRetryBackoffMs(nextRetries, 0L);
+                    String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
+                            ? t.getMessage().trim()
+                            : "Network error while submitting. Answers remain safely saved on this device.";
+                    EveExamModels.PendingSubmitRecord retryRec = activeSubmitting.withState(
+                            EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                            nextRetries,
+                            now + backoff,
+                            0,
+                            msg,
+                            now);
+                    capturedStorage.updatePendingSubmitRecordIfMatching(activeSubmitting, retryRec);
+                    inFlightSubmitKeys.remove(flightKey);
+                    postOutcomeSuppressedIfStale(
+                            capturedAccount,
+                            activeSubmitting.ownerUid,
+                            capturedGeneration,
+                            callback,
+                            new SubmitOutcome(
+                                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                                    null,
+                                    msg,
+                                    true,
+                                    backoff,
+                                    0,
+                                    activeSubmitting.clientAttemptId));
+                }
+            });
+        });
+    }
+
+    @NonNull
+    private SubmitOutcome handleSubmitBackendFailure(
+            @NonNull EveStorage capturedStorage,
+            @NonNull EveExamModels.PendingSubmitRecord record,
+            @NonNull EveBackendClient.BackendException be) {
+        long now = Math.max(System.currentTimeMillis(), record.updatedAtMs + 1L);
+        String msg = be.getMessage() != null && !be.getMessage().trim().isEmpty()
+                ? be.getMessage().trim()
+                : "Submission request failed.";
+        if (be.unauthorized) {
+            EveExamModels.PendingSubmitRecord authRec = record.withState(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    record.retryCount,
+                    0L,
+                    be.httpStatus > 0 ? be.httpStatus : 401,
+                    msg,
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, authRec);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    null,
+                    msg,
+                    true,
+                    0L,
+                    authRec.lastHttpStatus,
+                    record.clientAttemptId);
+        }
+        if (be.isRetryableSubmissionError()) {
+            int nextRetries = record.retryCount + 1;
+            long backoff = computeRetryBackoffMs(nextRetries, be.retryAfterMs);
+            EveExamModels.PendingSubmitRecord retryRec = record.withState(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    nextRetries,
+                    now + backoff,
+                    be.httpStatus,
+                    msg,
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, retryRec);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    null,
+                    msg,
+                    true,
+                    be.retryAfterMs > 0L ? be.retryAfterMs : backoff,
+                    be.httpStatus,
+                    record.clientAttemptId);
+        }
+        // Non-retryable 4xx (400, 403, 404, 409, 422, ACCOUNT_DISABLED): stop auto-retry loop, preserve payload.
+        EveExamModels.PendingSubmitRecord rejectedRec = record.withState(
+                EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED,
+                record.retryCount,
+                0L,
+                be.httpStatus,
+                msg,
+                now);
+        capturedStorage.updatePendingSubmitRecordIfMatching(record, rejectedRec);
+        return new SubmitOutcome(
+                EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED,
+                null,
+                msg,
+                true,
+                0L,
+                be.httpStatus,
+                record.clientAttemptId);
+    }
+
+    private static int readStrictNonNegativeInt(@NonNull JSONObject obj, @NonNull String key) {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return -1;
+        }
+        Object raw = obj.opt(key);
+        if (raw instanceof Number) {
+            double d = ((Number) raw).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d) || d < 0.0 || Math.rint(d) != d || d > Integer.MAX_VALUE) {
+                return -1;
+            }
+            return (int) d;
+        }
+        return -1;
+    }
+
+    @Nullable
+    public static String validateAuthoritativeSubmitData(
+            @Nullable JSONObject rawData,
+            @NonNull String expectedExamId) {
+        return validateAuthoritativeSubmitData(rawData, expectedExamId, "", "");
+    }
+
+    @Nullable
+    public static String validateAuthoritativeSubmitData(
+            @Nullable JSONObject rawData,
+            @NonNull String expectedExamId,
+            @Nullable String expectedClientAttemptId,
+            @Nullable String expectedServerSessionId) {
+        if (rawData == null) {
+            return "Server returned an empty submission result.";
+        }
+        String attemptId = firstNonEmpty(rawData, "attemptId", "id");
+        if (attemptId.isEmpty()) {
+            return "Server result is missing attemptId.";
+        }
+        // Score 0 and valid negative scores under negative-marking rules are accepted;
+        // only missing, non-numeric, boolean, string, NaN, or Infinite values are rejected.
+        if (!rawData.has("score") || rawData.isNull("score") || !(rawData.opt("score") instanceof Number)) {
+            return "Server result is missing a valid numeric score.";
+        }
+        double scoreVal = ((Number) rawData.opt("score")).doubleValue();
+        if (Double.isNaN(scoreVal) || Double.isInfinite(scoreVal)) {
+            return "Server result contains an invalid score.";
+        }
+        String returnedExamId = cleanOptString(rawData, "examId", "");
+        if (returnedExamId.isEmpty()) {
+            return "Server result is missing examId.";
+        }
+        if (!expectedExamId.isEmpty() && !expectedExamId.equals(returnedExamId)) {
+            return "Server result belongs to a different test.";
+        }
+        String cleanExpectedCid = expectedClientAttemptId != null ? expectedClientAttemptId.trim() : "";
+        if (!cleanExpectedCid.isEmpty()) {
+            String returnedCid = cleanOptString(rawData, "clientAttemptId", "");
+            if (returnedCid.isEmpty()) {
+                return "Server result is missing clientAttemptId.";
+            }
+            if (!cleanExpectedCid.equals(returnedCid)) {
+                return "Server result belongs to a different attempt ID.";
+            }
+        }
+        String cleanExpectedSess = expectedServerSessionId != null ? expectedServerSessionId.trim() : "";
+        if (!cleanExpectedSess.isEmpty()) {
+            String returnedSess = cleanOptString(rawData, "serverSessionId", "");
+            if (returnedSess.isEmpty()) {
+                return "Server result is missing serverSessionId.";
+            }
+            if (!cleanExpectedSess.equals(returnedSess)) {
+                return "Server result belongs to a different server session.";
+            }
+        }
+        int totalVal = readStrictNonNegativeInt(rawData, "total");
+        if (totalVal < 0) {
+            return "Server result contains an invalid question total.";
+        }
+        int c = readStrictNonNegativeInt(rawData, "correct");
+        int w = readStrictNonNegativeInt(rawData, "wrong");
+        int u = readStrictNonNegativeInt(rawData, "unattempted");
+        if (c < 0 || w < 0 || u < 0) {
+            return "Server result is missing required answer counts.";
+        }
+        // Overflow-safe count consistency check using 64-bit arithmetic.
+        if (((long) c + (long) w + (long) u) != (long) totalVal) {
+            return "Server result answer breakdown does not match total.";
+        }
+        if (rawData.has("explicitECount") && !rawData.isNull("explicitECount")) {
+            int eCount = readStrictNonNegativeInt(rawData, "explicitECount");
+            if (eCount < 0 || eCount > u) {
+                return "Server result contains an invalid explicitECount.";
+            }
+        }
+        JSONArray answersArr = rawData.optJSONArray("answers");
+        if (answersArr == null) {
+            return "Server result is missing answers breakdown.";
+        }
+        // Enforce exact answer count match including when total == 0.
+        if (answersArr.length() != totalVal) {
+            return "Server result answer count does not match total.";
+        }
+        java.util.Set<String> seenQids = new java.util.HashSet<>();
+        for (int i = 0; i < answersArr.length(); i++) {
+            Object entry = answersArr.opt(i);
+            if (!(entry instanceof JSONObject)) {
+                return "Server result contains a malformed answer entry.";
+            }
+            JSONObject ao = (JSONObject) entry;
+            Object qidRaw = ao.opt("questionId");
+            if (!(qidRaw instanceof String) || ((String) qidRaw).trim().isEmpty()) {
+                return "Server result answer entry is missing questionId.";
+            }
+            String qid = ((String) qidRaw).trim();
+            if (!seenQids.add(qid)) {
+                return "Server result contains duplicate questionId entries.";
+            }
+            if (ao.has("selected") && !ao.isNull("selected") && !(ao.opt("selected") instanceof String)) {
+                return "Server result answer entry has invalid selected option.";
+            }
+            if (ao.has("correct") && !ao.isNull("correct") && !(ao.opt("correct") instanceof String)) {
+                return "Server result answer entry has invalid correct option.";
+            }
+        }
+        return null;
+    }
+
+    @NonNull
+    private SubmitOutcome finalizeConfirmedSubmission(
+            int capturedAccount,
+            long capturedGeneration,
+            @NonNull EveStorage capturedStorage,
+            @NonNull EveExamModels.PendingSubmitRecord record,
+            @NonNull JSONObject payload,
+            @Nullable JSONObject root) {
+        long now = Math.max(System.currentTimeMillis(), record.updatedAtMs + 1L);
+        JSONObject rawAttemptData = root != null ? root.optJSONObject("data") : null;
+        String expectedSess = payload.optString("sessionInstanceId", "").trim();
+        String validationError = validateAuthoritativeSubmitData(
+                rawAttemptData, record.attemptKey, record.clientAttemptId, expectedSess);
+        if (validationError != null) {
+            int nextRetries = record.retryCount + 1;
+            long backoff = computeRetryBackoffMs(nextRetries, 0L);
+            EveExamModels.PendingSubmitRecord retryRec = record.withState(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    nextRetries,
+                    now + backoff,
+                    200,
+                    validationError,
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, retryRec);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    null,
+                    validationError + " Your answers remain safely saved for recovery.",
+                    true,
+                    backoff,
+                    200,
+                    record.clientAttemptId);
+        }
+
+        EveExamModels.AttemptResult result = parseAttemptResult(
+                rawAttemptData,
+                record.attemptKey,
+                payload.optString("examName", "Test"),
+                payload.optString("category", "General"),
+                payload.optString("displayName", "Student"));
+        if (result == null || result.attemptId.trim().isEmpty()) {
+            int nextRetries = record.retryCount + 1;
+            long backoff = computeRetryBackoffMs(nextRetries, 0L);
+            EveExamModels.PendingSubmitRecord retryRec = record.withState(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    nextRetries,
+                    now + backoff,
+                    200,
+                    "Failed to parse authoritative submission result.",
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, retryRec);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    null,
+                    "Result could not be read. Your answers remain safely saved for recovery.",
+                    true,
+                    backoff,
+                    200,
+                    record.clientAttemptId);
+        }
+
+        // ATOMIC OWNER CHECK + RESULT-BEFORE-CLEAR inside EveStorage.dbLock right before SQLite COMMIT.
+        final EveStorage.OwnerStillMatchesCheck ownerCheck =
+                () -> isSameAccountAndOwnerAndGeneration(capturedAccount, record.ownerUid, capturedGeneration);
+        if (!ownerCheck.stillMatches()) {
+            EveExamModels.PendingSubmitRecord deferred = record.withState(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    record.retryCount,
+                    0L,
+                    200,
+                    "Account changed before saving result locally. Sign in as the original student to recover it.",
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, deferred);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                    null,
+                    deferred.lastError,
+                    true,
+                    0L,
+                    200,
+                    record.clientAttemptId);
+        }
+
+        boolean committed = capturedStorage.commitAttemptResultAndClearPending(
+                result,
+                rawAttemptData,
+                record.ownerUid,
+                record.attemptKey,
+                record.clientAttemptId,
+                ownerCheck);
+        if (!committed) {
+            boolean ownerLost = !ownerCheck.stillMatches();
+            if (ownerLost) {
+                EveExamModels.PendingSubmitRecord deferred = record.withState(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        record.retryCount,
+                        0L,
+                        200,
+                        "Account changed before committing result locally. Sign in as the original student to recover it.",
+                        now);
+                capturedStorage.updatePendingSubmitRecordIfMatching(record, deferred);
+                return new SubmitOutcome(
+                        EveExamModels.PendingSubmitState.AUTH_REQUIRED,
+                        null,
+                        deferred.lastError,
+                        true,
+                        0L,
+                        200,
+                        record.clientAttemptId);
+            }
+            int nextRetries = record.retryCount + 1;
+            long backoff = computeRetryBackoffMs(nextRetries, 0L);
+            EveExamModels.PendingSubmitRecord retryRec = record.withState(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    nextRetries,
+                    now + backoff,
+                    200,
+                    "Accepted by server, but could not save result on this device yet.",
+                    now);
+            capturedStorage.updatePendingSubmitRecordIfMatching(record, retryRec);
+            return new SubmitOutcome(
+                    EveExamModels.PendingSubmitState.RETRYABLE_FAILURE,
+                    null,
+                    "Result could not be saved on this device. Retry to recover your saved result safely.",
+                    true,
+                    backoff,
+                    200,
+                    record.clientAttemptId);
+        }
+
+        // Side effects ONLY AFTER durable local commit succeeded.
+        capturedStorage.invalidateLeaderboard("overall");
+        capturedStorage.invalidateLeaderboard(record.attemptKey);
+        int sep = record.attemptKey.indexOf("__");
+        if (sep > 0) {
+            capturedStorage.invalidateLeaderboard(record.attemptKey.substring(0, sep));
+        }
+        capturedStorage.clearSyncVersion();
+        clearLocalDraftIfMatching(record.ownerUid, record.attemptKey, record.clientAttemptId);
+
+        if (isSameAccountAndOwnerAndGeneration(capturedAccount, record.ownerUid, capturedGeneration)) {
+            parsedMemoryCache.remove("leaderboard_overall");
+            parsedMemoryCache.remove("leaderboard_" + record.attemptKey);
+            if (sep > 0) {
+                parsedMemoryCache.remove("leaderboard_" + record.attemptKey.substring(0, sep));
+            }
+            recentSubmittedAttempts.put(record.attemptKey, result);
+            markSessionClearedInMemory(record.attemptKey);
+        }
+
+        return new SubmitOutcome(
+                EveExamModels.PendingSubmitState.COMPLETED,
+                result,
+                "",
+                true,
+                0L,
+                200,
+                record.clientAttemptId);
     }
 
     public void resetForReattempt(String attemptKey, ApiCallback<Boolean> callback) {
@@ -1398,6 +2381,10 @@ public final class EveExamRepository {
     }
 
     private void markSessionPaused(@Nullable String attemptKey) {
+        markSessionPaused(storage(), attemptKey);
+    }
+
+    private void markSessionPaused(@NonNull EveStorage targetStorage, @Nullable String attemptKey) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
@@ -1417,11 +2404,11 @@ public final class EveExamRepository {
                 prev != null && prev.fromLocalDraft
         );
         recentActiveSessions.put(cleanKey, summary);
-        storage().upsertSession(summary);
-        storage().clearSyncVersion();
+        targetStorage.upsertSession(summary);
+        targetStorage.clearSyncVersion();
     }
 
-    private void markSessionCleared(@Nullable String attemptKey) {
+    private void markSessionClearedInMemory(@Nullable String attemptKey) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
@@ -1429,7 +2416,6 @@ public final class EveExamRepository {
         sessionsGeneration.incrementAndGet();
         recentlyClearedSessions.add(cleanKey);
         recentActiveSessions.remove(cleanKey);
-        storage().deleteSession(cleanKey);
         Object mem = parsedMemoryCache.get("attempt_sessions");
         if (mem instanceof Map<?, ?>) {
             @SuppressWarnings("unchecked")
@@ -1440,29 +2426,80 @@ public final class EveExamRepository {
                 parsedMemoryCache.put("attempt_sessions", Collections.unmodifiableMap(copy));
             }
         }
-        clearLocalDraft(cleanKey);
     }
 
-    public void clearLocalDraft(@Nullable String attemptKey) {
+    private void markSessionCleared(@Nullable String attemptKey) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) {
             return;
         }
         String cleanKey = attemptKey.trim();
+        EveExamModels.AttemptSessionSummary prev = getActiveSessionForKey(cleanKey);
+        String expectedCid = prev != null ? prev.clientAttemptId : "";
+        markSessionClearedInMemory(cleanKey);
+        if (!expectedCid.isEmpty()) {
+            storage().deleteSessionIfMatching(cleanKey, expectedCid);
+            clearLocalDraftIfMatching(getCurrentOwnerUid(), cleanKey, expectedCid);
+        }
+    }
+
+    /**
+     * Fails closed instead of passing an empty expectedClientAttemptId (which would never match
+     * or could accidentally risk unbound draft deletion).
+     */
+    public void clearLocalDraft(@Nullable String attemptKey) {
+        // Intentionally no-op: callers must supply exact (ownerUid, attemptKey, expectedClientAttemptId)
+        // via clearLocalDraftIfMatching(...) so unresolved or newer drafts are never discarded.
+    }
+
+    public boolean clearLocalDraftIfMatching(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey,
+            @Nullable String expectedClientAttemptId) {
+        String cleanAttempt = attemptKey != null ? attemptKey.trim() : "";
+        String cleanOwner = ownerUid != null ? ownerUid.trim() : "";
+        String cleanCid = expectedClientAttemptId != null ? expectedClientAttemptId.trim() : "";
+        if (cleanAttempt.isEmpty() || cleanOwner.isEmpty() || cleanCid.isEmpty()) {
+            return false;
+        }
+        String scopedKey = buildDraftPrefsKey(cleanOwner, cleanAttempt);
+        if (scopedKey.isEmpty()) {
+            return false;
+        }
         try {
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx != null) {
-                ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
-                        .edit()
-                        .remove("draft_" + cleanKey)
-                        .apply();
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+                String existingRaw = prefs.getString(scopedKey, "");
+                if (existingRaw == null || existingRaw.trim().isEmpty()) {
+                    return true;
+                }
+                final JSONObject obj;
+                try {
+                    obj = new JSONObject(existingRaw);
+                } catch (Throwable malformed) {
+                    // Quarantine malformed drafts instead of deleting potentially recoverable data.
+                    return false;
+                }
+                String savedCid = cleanOptString(obj, "clientAttemptId", "");
+                if (savedCid.isEmpty() || !cleanCid.equals(savedCid)) {
+                    // Never delete an unbound draft or a newer attempt's draft for the same exam.
+                    return false;
+                }
+                return prefs.edit().remove(scopedKey).commit();
             }
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
     @NonNull
     private Map<String, EveExamModels.AttemptSessionSummary> getLocalDraftSessions() {
         Map<String, EveExamModels.AttemptSessionSummary> out = new LinkedHashMap<>();
+        String ownerUid = getCurrentOwnerUid();
+        String ownerPrefix = buildDraftOwnerPrefix(ownerUid);
+        if (ownerPrefix.isEmpty()) {
+            return out;
+        }
         try {
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx == null) {
@@ -1474,10 +2511,10 @@ public final class EveExamRepository {
             }
             for (Map.Entry<String, ?> entry : all.entrySet()) {
                 String key = entry.getKey();
-                if (key == null || !key.startsWith("draft_")) {
+                if (key == null || !key.startsWith(ownerPrefix)) {
                     continue;
                 }
-                String attemptKey = key.substring("draft_".length()).trim();
+                String attemptKey = key.substring(ownerPrefix.length()).trim();
                 if (attemptKey.isEmpty() || !(entry.getValue() instanceof String)) {
                     continue;
                 }
@@ -1487,12 +2524,18 @@ public final class EveExamRepository {
                 }
                 try {
                     JSONObject obj = new JSONObject(raw);
+                    String savedOwner = cleanOptString(obj, "ownerUid", "");
+                    if (!savedOwner.isEmpty() && !ownerUid.equals(savedOwner)) {
+                        continue;
+                    }
                     String cid = cleanOptString(obj, "clientAttemptId", "");
+                    int limitSec = Math.max(0, obj.optInt("timeLimitSeconds", 0));
+                    long startedAtMs = Math.max(0L, obj.optLong("startedAtWallMs", 0L));
                     out.put(attemptKey, new EveExamModels.AttemptSessionSummary(
                             attemptKey,
-                            "PAUSED",
-                            0L,
-                            0,
+                            obj.optBoolean("attemptFinalized", false) ? "PENDING_SUBMIT" : "PAUSED",
+                            startedAtMs,
+                            limitSec,
                             0,
                             0L,
                             cid,
@@ -1508,6 +2551,11 @@ public final class EveExamRepository {
     }
 
     private void pruneStaleLocalDrafts(@NonNull Map<String, EveExamModels.AttemptSessionSummary> serverSessions) {
+        String ownerUid = getCurrentOwnerUid();
+        String ownerPrefix = buildDraftOwnerPrefix(ownerUid);
+        if (ownerPrefix.isEmpty()) {
+            return;
+        }
         try {
             Context ctx = ApplicationLoader.applicationContext;
             if (ctx == null) {
@@ -1519,17 +2567,35 @@ public final class EveExamRepository {
                 return;
             }
             SharedPreferences.Editor editor = null;
-            for (String key : all.keySet()) {
-                if (key == null || !key.startsWith("draft_")) {
+            EveStorage db = storage();
+            for (Map.Entry<String, ?> entry : all.entrySet()) {
+                String key = entry.getKey();
+                // Only prune the current verified owner's scoped drafts; never touch other owners or legacy unbound drafts.
+                if (key == null || !key.startsWith(ownerPrefix)) {
                     continue;
                 }
-                String attemptKey = key.substring("draft_".length()).trim();
-                if (!attemptKey.isEmpty() && !serverSessions.containsKey(attemptKey) && !recentActiveSessions.containsKey(attemptKey)) {
-                    if (editor == null) {
-                        editor = prefs.edit();
-                    }
-                    editor.remove(key);
+                String attemptKey = key.substring(ownerPrefix.length()).trim();
+                if (attemptKey.isEmpty() || serverSessions.containsKey(attemptKey) || recentActiveSessions.containsKey(attemptKey)) {
+                    continue;
                 }
+                // Never prune a draft that has a pending submission or is an offline-started / finalized draft!
+                if (db.loadPendingSubmitRecord(ownerUid, attemptKey) != null) {
+                    continue;
+                }
+                if (entry.getValue() instanceof String) {
+                    try {
+                        JSONObject obj = new JSONObject(((String) entry.getValue()).trim());
+                        if (obj.optBoolean("attemptFinalized", false) || obj.optBoolean("offlineAttemptMode", false)) {
+                            continue;
+                        }
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                }
+                if (editor == null) {
+                    editor = prefs.edit();
+                }
+                editor.remove(key);
             }
             if (editor != null) {
                 editor.apply();
@@ -2643,9 +3709,38 @@ public final class EveExamRepository {
         withFreshTokenInternal(callback, task, true);
     }
 
+    private void resolveTokenForAccount(int account, boolean forceRefresh, ApiCallback<String> callback) {
+        if (hasCustomTokenProvider) {
+            asyncTokenProvider.resolveToken(callback);
+            return;
+        }
+        try {
+            EveAuthManager.getInstance().ensureStudentToken(account, forceRefresh, (token, errorMessage) -> {
+                if (callback != null) {
+                    callback.onComplete(token, errorMessage != null ? errorMessage : "");
+                }
+            });
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "resolveTokenForAccount failed", t);
+            if (callback != null) {
+                callback.onComplete(null, "");
+            }
+        }
+    }
+
     private <T> void withFreshTokenInternal(ApiCallback<T> callback, TokenTask task, boolean allowRetryOn401) {
         final int account = org.telegram.messenger.UserConfig.selectedAccount;
-        EveAuthManager.getInstance().ensureStudentToken(account, !allowRetryOn401, (token, errorMessage) -> {
+        final String ownerUid = resolveOwnerUidForAccount(account);
+        withFreshTokenInternal(account, ownerUid, callback, task, allowRetryOn401);
+    }
+
+    private <T> void withFreshTokenInternal(
+            int account,
+            @NonNull String expectedOwnerUid,
+            ApiCallback<T> callback,
+            TokenTask task,
+            boolean allowRetryOn401) {
+        resolveTokenForAccount(account, !allowRetryOn401, (token, errorMessage) -> {
             if (token == null || token.trim().isEmpty()) {
                 String msg = (errorMessage != null && !errorMessage.trim().isEmpty())
                         ? errorMessage
@@ -2653,12 +3748,20 @@ public final class EveExamRepository {
                 postComplete(callback, null, msg);
                 return;
             }
+            if (!expectedOwnerUid.isEmpty() && !isSameAccountAndOwner(account, expectedOwnerUid)) {
+                postComplete(callback, null, "Account changed during authentication. Please retry.");
+                return;
+            }
             ioExecutor.execute(() -> {
                 try {
                     task.execute(token);
                 } catch (EveBackendClient.BackendException be) {
                     if (be.unauthorized && allowRetryOn401) {
-                        withFreshTokenInternal(callback, task, false);
+                        if (!expectedOwnerUid.isEmpty() && !isSameAccountAndOwner(account, expectedOwnerUid)) {
+                            postComplete(callback, null, "Account changed. Sign in as the original student to continue.");
+                            return;
+                        }
+                        withFreshTokenInternal(account, expectedOwnerUid, callback, task, false);
                         return;
                     }
                     String msg = be.getMessage() != null && !be.getMessage().trim().isEmpty()
@@ -2692,14 +3795,15 @@ public final class EveExamRepository {
 
     public static EveExamModels.StartAttemptResult parseStartAttemptResult(JSONObject data, String fallbackExamId) {
         if (data == null) {
-            return new EveExamModels.StartAttemptResult(false, "", "", 0L, 0, 0, Collections.emptyList());
+            return new EveExamModels.StartAttemptResult(false, "", "", 0L, 0, 0, false, Collections.emptyList(), false, 0, 1.0, "0", "0", 10.0);
         }
         boolean alreadySubmitted = data.optBoolean("alreadySubmitted", false);
         String completedAttemptId = data.optString("completedAttemptId", "");
         String clientAttemptId = data.optString("clientAttemptId", "");
         long startedAt = data.optLong("startedAt", 0L);
-        int timeLimit = data.optInt("timeLimitSeconds", 0);
-        int remaining = data.optInt("remainingSeconds", timeLimit);
+        int timeLimit = Math.max(0, data.optInt("timeLimitSeconds", 0));
+        boolean hasRemaining = data.has("remainingSeconds") && !data.isNull("remainingSeconds");
+        int remaining = hasRemaining ? Math.max(0, data.optInt("remainingSeconds", 0)) : timeLimit;
         List<EveExamModels.TestQuestion> questions = parseQuestionsArray(data.optJSONArray("questions"), fallbackExamId, "");
         JSONObject mr = data.optJSONObject("markingRules");
         boolean omrEnabled = data.optBoolean("omrFifthOptionEnabled",
@@ -2722,6 +3826,7 @@ public final class EveExamRepository {
                 startedAt,
                 timeLimit,
                 remaining,
+                hasRemaining,
                 questions,
                 omrEnabled,
                 extraMinutesForE,
@@ -3670,54 +4775,219 @@ public final class EveExamRepository {
     }
 
     public boolean hasPendingSubmit(@Nullable String attemptKey) {
-        if (attemptKey == null || attemptKey.trim().isEmpty()) return false;
-        return !storage().loadPendingSubmit(attemptKey.trim()).trim().isEmpty();
+        return getPendingSubmitRecord(attemptKey) != null;
+    }
+
+    @Nullable
+    public EveExamModels.PendingSubmitRecord getPendingSubmitRecord(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return null;
+        String ownerUid = getCurrentOwnerUid();
+        if (ownerUid.isEmpty()) return null;
+        EveExamModels.PendingSubmitRecord rec = storage().loadPendingSubmitRecord(ownerUid, attemptKey.trim());
+        if (rec == null || rec.state == EveExamModels.PendingSubmitState.COMPLETED) {
+            return null;
+        }
+        return rec;
+    }
+
+    @Nullable
+    public EveExamModels.AttemptResult getRecentSubmittedAttempt(@Nullable String attemptKey) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return null;
+        return recentSubmittedAttempts.get(attemptKey.trim());
+    }
+
+    @Nullable
+    public EveExamModels.PendingSubmitRecord getPendingSubmitRecord(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey,
+            @Nullable String clientAttemptId) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()
+                || attemptKey == null || attemptKey.trim().isEmpty()
+                || clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
+            return null;
+        }
+        EveExamModels.PendingSubmitRecord rec = storage().loadPendingSubmitRecord(
+                ownerUid.trim(), attemptKey.trim(), clientAttemptId.trim());
+        if (rec == null || rec.state == EveExamModels.PendingSubmitState.COMPLETED) {
+            return null;
+        }
+        return rec;
+    }
+
+    /**
+     * Recovers ONE exact owner/attempt/clientAttemptId pending submission without running
+     * a global flush or inferring completion from a missing row or read error.
+     */
+    public void recoverSinglePendingSubmit(
+            int expectedAccountSlot,
+            @Nullable String expectedOwnerUid,
+            long expectedAccountGeneration,
+            @Nullable EveStorage explicitStorage,
+            @Nullable String attemptKey,
+            @Nullable String clientAttemptId,
+            boolean manualRetry,
+            @NonNull java.util.function.Consumer<RecoveryOutcome> callback) {
+        final String cleanOwner = expectedOwnerUid != null ? expectedOwnerUid.trim() : "";
+        final String cleanKey = attemptKey != null ? attemptKey.trim() : "";
+        final String cleanCid = clientAttemptId != null ? clientAttemptId.trim() : "";
+        if (cleanOwner.isEmpty() || cleanKey.isEmpty() || cleanCid.isEmpty()) {
+            mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                    RecoveryStatus.NOT_FOUND, null, null, "No matching saved submission identity found.", 0)));
+            return;
+        }
+        if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+            mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                    RecoveryStatus.ACCOUNT_CHANGED, null, null,
+                    "Account changed. Sign in as the original student to recover this submission.", 401)));
+            return;
+        }
+        final EveStorage capturedStorage = explicitStorage != null ? explicitStorage : storageForAccount(expectedAccountSlot);
+        ioExecutor.execute(() -> {
+            if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                        RecoveryStatus.ACCOUNT_CHANGED, null, null,
+                        "Account changed before reading saved submission.", 401)));
+                return;
+            }
+            final EveExamModels.PendingSubmitRecord rec;
+            try {
+                rec = capturedStorage.loadPendingSubmitRecord(cleanOwner, cleanKey, cleanCid);
+            } catch (Throwable t) {
+                mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                        RecoveryStatus.STORAGE_ERROR, null, null,
+                        "Could not read saved submission from device storage.", 0)));
+                return;
+            }
+            if (rec == null || !cleanOwner.equals(rec.ownerUid) || !cleanCid.equals(rec.clientAttemptId)) {
+                mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                        RecoveryStatus.NOT_FOUND, null, null,
+                        "Saved submission record could not be found on this device. It has not been marked complete.", 0)));
+                return;
+            }
+            if (rec.state == EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED && !manualRetry) {
+                mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                        RecoveryStatus.REJECTED, null, rec,
+                        !rec.lastError.isEmpty() ? rec.lastError : "Submission was rejected by server.", rec.lastHttpStatus)));
+                return;
+            }
+            if (rec.state == EveExamModels.PendingSubmitState.AUTH_REQUIRED && !manualRetry) {
+                mainHandler.post(() -> callback.accept(new RecoveryOutcome(
+                        RecoveryStatus.AUTH_REQUIRED, null, rec,
+                        !rec.lastError.isEmpty() ? rec.lastError : "Sign in again as the original student to recover.", 401)));
+                return;
+            }
+            executePendingRecordSubmit(
+                    expectedAccountSlot,
+                    expectedAccountGeneration,
+                    capturedStorage,
+                    rec,
+                    true,
+                    outcome -> {
+                        if (outcome == null) {
+                            callback.accept(new RecoveryOutcome(
+                                    RecoveryStatus.PENDING_STILL_PRESENT, null, rec, "Submission remains pending.", 0));
+                            return;
+                        }
+                        if (outcome.isCompleted()) {
+                            callback.accept(new RecoveryOutcome(
+                                    RecoveryStatus.COMPLETED, outcome.result, null, "", 200));
+                            return;
+                        }
+                        if (outcome.state == EveExamModels.PendingSubmitState.AUTH_REQUIRED) {
+                            callback.accept(new RecoveryOutcome(
+                                    RecoveryStatus.AUTH_REQUIRED, null, rec, outcome.errorMessage, outcome.httpStatus));
+                            return;
+                        }
+                        if (outcome.state == EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED) {
+                            callback.accept(new RecoveryOutcome(
+                                    RecoveryStatus.REJECTED, null, rec, outcome.errorMessage, outcome.httpStatus));
+                            return;
+                        }
+                        callback.accept(new RecoveryOutcome(
+                                RecoveryStatus.PENDING_STILL_PRESENT, null, rec, outcome.errorMessage, outcome.httpStatus));
+                    });
+        });
     }
 
     public int getPendingSubmitCount() {
-        return storage().listPendingSubmits().size();
+        String ownerUid = getCurrentOwnerUid();
+        if (ownerUid.isEmpty()) return 0;
+        int count = 0;
+        for (EveExamModels.PendingSubmitRecord rec : storage().listPendingSubmitRecordsForOwner(ownerUid)) {
+            if (rec.state != EveExamModels.PendingSubmitState.COMPLETED) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public int getQuarantinedLegacyPendingCount() {
+        return storage().listLegacyUnboundPendingSubmits().size();
     }
 
     public void flushPendingSubmits(@Nullable ApiCallback<Integer> callback) {
-        Map<String, String> pending = storage().listPendingSubmits();
-        if (pending.isEmpty()) {
-            if (callback != null) {
-                postComplete(callback, 0, "");
-            }
+        flushPendingSubmits(false, callback);
+    }
+
+    public void flushPendingSubmits(boolean forceIgnoreBackoff, @Nullable ApiCallback<Integer> callback) {
+        final ApiCallback<Integer> safeCb = callback != null ? callback : (count, err) -> {};
+        final int capturedAccount = UserConfig.selectedAccount;
+        final String capturedOwnerUid = resolveOwnerUidForAccount(capturedAccount);
+        final long capturedGeneration = resolveAccountGeneration(capturedAccount);
+        final EveStorage capturedStorage = storageForAccount(capturedAccount);
+        if (capturedOwnerUid.isEmpty()) {
+            postComplete(safeCb, 0, "");
             return;
         }
-        ApiCallback<Integer> safeCb = callback != null ? callback : (count, err) -> {};
-        withFreshToken(safeCb, token -> {
-            int flushed = 0;
-            for (Map.Entry<String, String> entry : pending.entrySet()) {
-                String aKey = entry.getKey();
-                String rawJson = entry.getValue();
-                if (aKey == null || rawJson == null || rawJson.trim().isEmpty()) continue;
-                try {
-                    JSONObject payload = new JSONObject(rawJson);
-                    JSONObject root = backendClient.postJsonRoot("/api/attempts/submit", token, payload);
-                    JSONObject rawData = root != null ? root.optJSONObject("data") : null;
-                    // Clear durable pending submit ONLY after confirmed server 200 response.
-                    storage().clearPendingSubmit(aKey);
-                    EveExamModels.AttemptResult parsed = parseAttemptResult(
-                            rawData,
-                            aKey,
-                            payload.optString("examName", "Mock Test"),
-                            payload.optString("category", "General"),
-                            payload.optString("displayName", "Student"));
-                    if (parsed != null) {
-                        recentSubmittedAttempts.put(aKey, parsed);
-                        storage().upsertAttempt(parsed, rawData);
-                        storage().clearSyncVersion();
-                        markSessionCleared(aKey);
-                    }
-                    flushed++;
-                } catch (Throwable ignored) {
-                    // Keep pending payload intact for next retry cycle.
+        final List<EveExamModels.PendingSubmitRecord> pending =
+                capturedStorage.listPendingSubmitRecordsForOwner(capturedOwnerUid);
+        if (pending.isEmpty()) {
+            postComplete(safeCb, 0, "");
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        final List<EveExamModels.PendingSubmitRecord> eligible = new ArrayList<>();
+        for (EveExamModels.PendingSubmitRecord rec : pending) {
+            if (rec == null || !capturedOwnerUid.equals(rec.ownerUid) || rec.clientAttemptId.isEmpty()) continue;
+            if (rec.state == EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED
+                    || rec.state == EveExamModels.PendingSubmitState.COMPLETED) {
+                continue;
+            }
+            if (!forceIgnoreBackoff && rec.state == EveExamModels.PendingSubmitState.RETRYABLE_FAILURE) {
+                if (rec.retryCount >= MAX_SUBMIT_RETRY_ATTEMPTS || rec.nextRetryAtMs > now) {
+                    continue;
                 }
             }
-            postComplete(safeCb, flushed, "");
-        });
+            if (!forceIgnoreBackoff && rec.state == EveExamModels.PendingSubmitState.AUTH_REQUIRED) {
+                continue;
+            }
+            eligible.add(rec);
+            if (eligible.size() >= MAX_FLUSH_BATCH_SIZE) {
+                break;
+            }
+        }
+        if (eligible.isEmpty()) {
+            postComplete(safeCb, 0, "");
+            return;
+        }
+        final java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(eligible.size());
+        final java.util.concurrent.atomic.AtomicInteger flushed = new java.util.concurrent.atomic.AtomicInteger(0);
+        for (EveExamModels.PendingSubmitRecord rec : eligible) {
+            if (!isSameAccountAndOwnerAndGeneration(capturedAccount, capturedOwnerUid, capturedGeneration)) {
+                if (remaining.decrementAndGet() == 0) {
+                    postComplete(safeCb, flushed.get(), "");
+                }
+                continue;
+            }
+            executePendingRecordSubmit(capturedAccount, capturedGeneration, capturedStorage, rec, true, outcome -> {
+                if (outcome != null && outcome.isCompleted()) {
+                    flushed.incrementAndGet();
+                }
+                if (remaining.decrementAndGet() == 0) {
+                    postComplete(safeCb, flushed.get(), "");
+                }
+            });
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -3790,6 +5060,19 @@ public final class EveExamRepository {
             bundle.put("generatedTestId", generatedTestId.trim());
             bundle.put("timeLimitSeconds", timeLimitSeconds);
             bundle.put("omrFifthOptionEnabled", fallbackOmrFifthOption);
+            JSONObject mr = detailData.optJSONObject("markingRules");
+            if (mr != null) {
+                bundle.put("extraMinutesForE", mr.optInt("extraMinutesForE", 0));
+                int mpqNum = mr.optInt("marksPerQuestionNum", 1);
+                int mpqDen = mr.optInt("marksPerQuestionDen", 1);
+                bundle.put("marksPerQuestion", mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0);
+                bundle.put("wrongPenaltyText", cleanOptString(mr, "wrongPenaltyText", "0"));
+                bundle.put("blankPenaltyText", cleanOptString(mr, "blankPenaltyText", "0"));
+                bundle.put("disqualifyBlankPct", mr.optDouble("disqualifyBlankPct", 10.0));
+                if (mr.has("omrFifthOptionEnabled")) {
+                    bundle.put("omrFifthOptionEnabled", mr.optBoolean("omrFifthOptionEnabled", fallbackOmrFifthOption));
+                }
+            }
             bundle.put("downloadedAtMs", System.currentTimeMillis());
             bundle.put("questions", sanitized);
             storage().saveOfflineTest(attemptKey.trim(), bundle.toString());
@@ -3803,7 +5086,8 @@ public final class EveExamRepository {
             @Nullable String fallbackExamId,
             @Nullable String fallbackTestId) {
         if (attemptKey == null || attemptKey.trim().isEmpty()) return null;
-        String raw = storage().loadOfflineTest(attemptKey.trim());
+        String cleanKey = attemptKey.trim();
+        String raw = storage().loadOfflineTest(cleanKey);
         if (raw.trim().isEmpty()) return null;
         try {
             JSONObject root = new JSONObject(raw);
@@ -3813,22 +5097,86 @@ public final class EveExamRepository {
             if (qs.isEmpty()) return null;
             int timeLimitSeconds = Math.max(0, root.optInt("timeLimitSeconds", 0));
             boolean omr = root.optBoolean("omrFifthOptionEnabled", false);
-            String offlineAttemptId = "offline_" + System.currentTimeMillis() + "_"
-                    + Integer.toHexString((attemptKey + "_" + Math.random()).hashCode());
+            int extraMinE = omr ? Math.max(0, root.optInt("extraMinutesForE", 0)) : 0;
+            double mpq = root.optDouble("marksPerQuestion", 1.0);
+            if (Double.isNaN(mpq) || Double.isInfinite(mpq) || mpq <= 0.0) mpq = 1.0;
+            String wrongText = cleanOptString(root, "wrongPenaltyText", "0");
+            String blankText = cleanOptString(root, "blankPenaltyText", "0");
+            double dqPct = root.optDouble("disqualifyBlankPct", 10.0);
+
+            long nowWall = System.currentTimeMillis();
+            long nowElapsed = 0L;
+            try {
+                nowElapsed = android.os.SystemClock.elapsedRealtime();
+            } catch (Throwable ignored) {
+            }
+
+            // Reuse any existing owner-scoped pending or draft offline attempt identity & conservative timer state.
+            String ownerUid = getCurrentOwnerUid();
+            String offlineAttemptId = "";
+            long startedAtWallMs = nowWall;
+            int remainingSeconds = timeLimitSeconds;
+            boolean hasRemaining = true;
+
+            if (!ownerUid.isEmpty()) {
+                EveExamModels.PendingSubmitRecord pending = storage().loadPendingSubmitRecord(ownerUid, cleanKey);
+                if (pending != null && !pending.clientAttemptId.isEmpty()) {
+                    offlineAttemptId = pending.clientAttemptId;
+                    startedAtWallMs = pending.createdAtMs > 0L ? pending.createdAtMs : nowWall;
+                    remainingSeconds = 0;
+                } else {
+                    String scopedDraftKey = buildDraftPrefsKey(ownerUid, cleanKey);
+                    Context ctx = ApplicationLoader.applicationContext;
+                    if (ctx != null && !scopedDraftKey.isEmpty()) {
+                        String draftRaw = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                                .getString(scopedDraftKey, "");
+                        if (draftRaw != null && !draftRaw.trim().isEmpty()) {
+                            JSONObject draftObj = new JSONObject(draftRaw);
+                            String savedOwner = cleanOptString(draftObj, "ownerUid", "");
+                            if (savedOwner.isEmpty() || ownerUid.equals(savedOwner)) {
+                                String savedCid = cleanOptString(draftObj, "clientAttemptId", "");
+                                if (!savedCid.isEmpty()) {
+                                    offlineAttemptId = savedCid;
+                                }
+                                long savedStarted = draftObj.optLong("startedAtWallMs", 0L);
+                                if (savedStarted > 0L) {
+                                    startedAtWallMs = savedStarted;
+                                }
+                                if (draftObj.optBoolean("attemptFinalized", false)) {
+                                    remainingSeconds = 0;
+                                } else if (timeLimitSeconds > 0 && draftObj.has("remainingSeconds")) {
+                                    remainingSeconds = EveTestPlayerFragment.computeConservativeRestoredRemainingSeconds(
+                                            timeLimitSeconds,
+                                            draftObj.optInt("remainingSeconds", timeLimitSeconds),
+                                            draftObj.optLong("savedAtElapsedMs", 0L),
+                                            nowElapsed,
+                                            draftObj.optLong("savedAtWallMs", 0L),
+                                            nowWall);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (offlineAttemptId.isEmpty()) {
+                offlineAttemptId = "offline_" + nowWall + "_" + java.util.UUID.randomUUID().toString().substring(0, 8);
+            }
             return new EveExamModels.StartAttemptResult(
                     false,
                     "",
                     offlineAttemptId,
-                    System.currentTimeMillis(),
+                    startedAtWallMs,
                     timeLimitSeconds,
-                    timeLimitSeconds,
+                    timeLimitSeconds <= 0 ? 0 : remainingSeconds,
+                    hasRemaining,
                     qs,
                     omr,
-                    0,
-                    1,
-                    "0",
-                    "0",
-                    10.0
+                    extraMinE,
+                    mpq,
+                    wrongText,
+                    blankText,
+                    dqPct
             );
         } catch (Throwable t) {
             FileLog.e("EveExamRepository: loadOfflineStartResult failed", t);
@@ -3876,20 +5224,52 @@ public final class EveExamRepository {
     // -------------------------------------------------------------------------
 
     public void saveFirstAnswerPicks(@Nullable String idOrKey, @Nullable Map<String, String> firstPicks) {
+        final int account = UserConfig.selectedAccount;
+        saveFirstAnswerPicksForIdentity(
+                account,
+                resolveOwnerUidForAccount(account),
+                resolveAccountGeneration(account),
+                storageForAccount(account),
+                idOrKey,
+                firstPicks);
+    }
+
+    public void saveFirstAnswerPicksForIdentity(
+            int expectedAccountSlot,
+            @Nullable String expectedOwnerUid,
+            long expectedAccountGeneration,
+            @Nullable EveStorage explicitStorage,
+            @Nullable String idOrKey,
+            @Nullable Map<String, String> firstPicks) {
         if (idOrKey == null || idOrKey.trim().isEmpty() || firstPicks == null || firstPicks.isEmpty()) {
             return;
         }
-        try {
-            JSONObject obj = new JSONObject();
-            for (Map.Entry<String, String> e : firstPicks.entrySet()) {
-                if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && !e.getValue().isEmpty()) {
-                    obj.put(e.getKey(), e.getValue());
-                }
-            }
-            storage().saveAnswerChanges(idOrKey.trim(), obj.toString());
-        } catch (Throwable t) {
-            FileLog.e("EveExamRepository: saveFirstAnswerPicks failed", t);
+        final String cleanOwner = expectedOwnerUid != null ? expectedOwnerUid.trim() : "";
+        if (expectedAccountSlot < 0 || cleanOwner.isEmpty()) {
+            return;
         }
+        if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+            return;
+        }
+        final String cleanId = idOrKey.trim();
+        final EveStorage capturedStorage = explicitStorage != null ? explicitStorage : storageForAccount(expectedAccountSlot);
+        final Map<String, String> snapshot = new HashMap<>(firstPicks);
+        capturedStorage.runOnStorageQueue(() -> {
+            if (!isSameAccountAndOwnerAndGeneration(expectedAccountSlot, cleanOwner, expectedAccountGeneration)) {
+                return;
+            }
+            try {
+                JSONObject obj = new JSONObject();
+                for (Map.Entry<String, String> e : snapshot.entrySet()) {
+                    if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && !e.getValue().isEmpty()) {
+                        obj.put(e.getKey(), e.getValue());
+                    }
+                }
+                capturedStorage.saveAnswerChanges(cleanId, obj.toString());
+            } catch (Throwable t) {
+                FileLog.e("EveExamRepository: saveFirstAnswerPicks failed", t);
+            }
+        });
     }
 
     @NonNull

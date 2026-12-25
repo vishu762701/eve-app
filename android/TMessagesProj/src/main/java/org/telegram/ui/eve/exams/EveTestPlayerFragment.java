@@ -152,6 +152,124 @@ public class EveTestPlayerFragment extends BaseFragment {
         return timeLimitSeconds > 0 && secondsLeft <= 120;
     }
 
+    /**
+     * Resolves initial remaining seconds while strictly preserving explicit zero for timed tests
+     * and untimed (timeLimitSeconds <= 0) mode. Only substitutes timeLimitSeconds when the server
+     * field is genuinely absent (hasRemainingSeconds == false).
+     */
+    public static int resolveInitialRemainingSeconds(
+            int timeLimitSeconds,
+            int serverRemainingSeconds,
+            boolean hasRemainingSeconds) {
+        int safeLimit = Math.max(0, timeLimitSeconds);
+        if (safeLimit <= 0) {
+            return 0;
+        }
+        if (!hasRemainingSeconds) {
+            return safeLimit;
+        }
+        return Math.max(0, Math.min(safeLimit, serverRemainingSeconds));
+    }
+
+    /**
+     * Computes conservative remaining time across process death or device reboot.
+     * Uses monotonic elapsedRealtime only when same-boot continuity is verified;
+     * otherwise applies wall-clock delta and locks conservatively (0 remaining)
+     * when a reboot or unknown boot continuity coincides with a backward wall clock.
+     * Never grants extra time above savedRemaining.
+     */
+    public static int computeConservativeRestoredRemainingSeconds(
+            int timeLimitSeconds,
+            int savedRemainingSeconds,
+            long savedElapsedMs,
+            long nowElapsedMs,
+            long savedWallMs,
+            long nowWallMs) {
+        return computeConservativeRestoredRemainingSeconds(
+                timeLimitSeconds,
+                savedRemainingSeconds,
+                savedElapsedMs,
+                nowElapsedMs,
+                savedWallMs,
+                nowWallMs,
+                -1,
+                -1);
+    }
+
+    public static int computeConservativeRestoredRemainingSeconds(
+            int timeLimitSeconds,
+            int savedRemainingSeconds,
+            long savedElapsedMs,
+            long nowElapsedMs,
+            long savedWallMs,
+            long nowWallMs,
+            int savedBootCount,
+            int nowBootCount) {
+        int safeLimit = Math.max(0, timeLimitSeconds);
+        if (safeLimit <= 0) {
+            return 0;
+        }
+        int clampedSaved = Math.max(0, Math.min(safeLimit, savedRemainingSeconds));
+        boolean hasBootCounts = savedBootCount >= 0 && nowBootCount >= 0;
+        boolean confirmedSameBoot = hasBootCounts && savedBootCount == nowBootCount;
+        boolean confirmedReboot = hasBootCounts && savedBootCount != nowBootCount;
+        long wallDeltaSec = (savedWallMs > 0L && nowWallMs >= savedWallMs)
+                ? (nowWallMs - savedWallMs) / 1000L
+                : -1L;
+        if (confirmedReboot) {
+            // Different boot: elapsedRealtime cannot measure downtime even if nowElapsed >= savedElapsed.
+            if (wallDeltaSec < 0L) {
+                return 0;
+            }
+            return (int) Math.max(0L, clampedSaved - wallDeltaSec);
+        }
+        if (confirmedSameBoot && savedElapsedMs > 0L && nowElapsedMs >= savedElapsedMs) {
+            long elapsedDeltaSec = (nowElapsedMs - savedElapsedMs) / 1000L;
+            return (int) Math.max(0L, clampedSaved - elapsedDeltaSec);
+        }
+        // Boot continuity unknown: never trust elapsedRealtime alone if wall clock jumped backward
+        // or moved further forward than elapsedRealtime (which could hide a reboot with higher uptime).
+        if (savedWallMs > 0L && nowWallMs < savedWallMs) {
+            return 0;
+        }
+        long elapsedDeltaSec = (savedElapsedMs > 0L && nowElapsedMs >= savedElapsedMs)
+                ? (nowElapsedMs - savedElapsedMs) / 1000L
+                : -1L;
+        if (elapsedDeltaSec < 0L && wallDeltaSec < 0L) {
+            return 0;
+        }
+        long conservativeDelta = Math.max(elapsedDeltaSec, wallDeltaSec);
+        return (int) Math.max(0L, clampedSaved - conservativeDelta);
+    }
+
+    private static final int BOOT_COUNT_UNINITIALIZED = Integer.MIN_VALUE;
+    private static volatile int cachedBootCount = BOOT_COUNT_UNINITIALIZED;
+
+    private static int readDeviceBootCountOffMain() {
+        int cached = cachedBootCount;
+        if (cached != BOOT_COUNT_UNINITIALIZED) {
+            return cached;
+        }
+        int resolved = -1;
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                resolved = android.provider.Settings.Global.getInt(
+                        ctx.getContentResolver(),
+                        android.provider.Settings.Global.BOOT_COUNT,
+                        -1);
+            }
+        } catch (Throwable ignored) {
+        }
+        cachedBootCount = resolved;
+        return resolved;
+    }
+
+    /** Test-only helper to clear cached boot count when simulating reboot tests. */
+    public static void resetCachedBootCountForTest() {
+        cachedBootCount = BOOT_COUNT_UNINITIALIZED;
+    }
+
     @NonNull
     public static String formatCountdownTime(int secondsLeft) {
         int safe = Math.max(0, secondsLeft);
@@ -220,6 +338,11 @@ public class EveTestPlayerFragment extends BaseFragment {
     private String selectedSection = "";
 
     private String clientAttemptId = "";
+    private String capturedOwnerUid = "";
+    private int capturedAccountSlot = -1;
+    private long capturedAccountGeneration = 0L;
+    @Nullable private org.telegram.ui.eve.storage.EveStorage capturedStorage;
+    private long startedAtWallMs = 0L;
     private int currentQuestionIdx = 0;
     private int savedFurthestGlobalIdx = 0;
     private int furthestRevealedPos = 0;
@@ -259,10 +382,21 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private boolean submitting = false;
+    private boolean attemptFinalized = false;
+    private boolean pendingSavedDurably = false;
+    private EveExamModels.PendingSubmitState submitState = EveExamModels.PendingSubmitState.IN_PROGRESS;
+    @Nullable private JSONArray finalizedAnswersSnapshot;
+    private String finalizedExamName = "";
+    private String finalizedCategory = "";
+    @Nullable private AlertDialog activeSubmitDialog;
     private boolean pendingOfflineSubmit = false;
     private boolean mistakeDrillMode = false;
     private boolean tutorMode = false;
     private boolean offlineAttemptMode = false;
+    private final java.util.concurrent.atomic.AtomicLong startRequestSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+    private final java.util.concurrent.atomic.AtomicLong draftWriteSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+    private final java.util.concurrent.atomic.AtomicLong lastCommittedDraftSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile boolean draftClearedForSession = false;
     private String drillTitle = "";
     private final List<EveExamModels.MistakeDrillItem> drillItems = new ArrayList<>();
     private final Map<String, EveExamModels.MistakeDrillItem> drillItemById = new HashMap<>();
@@ -311,7 +445,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             if (destroyed) {
                 return;
             }
-            if (!finishedAttempt && !submitting) {
+            if (!finishedAttempt && !submitting && !attemptFinalized) {
                 if (timeLimitSeconds > 0 && timerAnchorElapsedMs > 0L) {
                     int left = computeSecondsLeft();
                     updateTimerPill(left);
@@ -821,8 +955,24 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void updateOfflineBannerVisibility() {
         if (offlineBanner == null) return;
-        if (pendingOfflineSubmit) {
-            offlineBanner.setText("Answers Saved Offline \u2014 Tap to Retry Submit");
+        if (attemptFinalized) {
+            if (!pendingSavedDurably) {
+                offlineBanner.setText("Answers finalized \u2014 NOT YET SAVED on this device. Tap Retry.");
+                offlineBanner.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (submitState == EveExamModels.PendingSubmitState.AUTH_REQUIRED) {
+                offlineBanner.setText("Answers saved on this device \u2022 Sign in with the same account to submit");
+            } else if (submitState == EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED) {
+                offlineBanner.setText("Submission rejected by server \u2022 Answers preserved for review");
+            } else {
+                offlineBanner.setText("Answers finalized & saved on this device \u2022 Waiting to submit");
+            }
+            offlineBanner.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (offlineAttemptMode) {
+            offlineBanner.setText("Offline download \u2022 No live server session; saved locally until submitted");
             offlineBanner.setVisibility(View.VISIBLE);
             return;
         }
@@ -940,6 +1090,9 @@ public class EveTestPlayerFragment extends BaseFragment {
             errorTitleView.setText(!TextUtils.isEmpty(title) ? title : "Unable to Load Test");
             errorBodyView.setText(!TextUtils.isEmpty(message) ? message : "Please try again or return to the test list.");
             errorRetryBtn.setVisibility(showRetry ? View.VISIBLE : View.GONE);
+            // Always reset retry button label & listener so obsolete offline-save handlers never stick.
+            errorRetryBtn.setText("Retry");
+            errorRetryBtn.setOnClickListener(v -> startTestSession());
         }
     }
 
@@ -1007,55 +1160,297 @@ public class EveTestPlayerFragment extends BaseFragment {
             showErrorCard("Test Unavailable", "Invalid mock test identifier. Please go back and try again.", false);
             return;
         }
-        if (EveExamRepository.getInstance().hasPendingSubmit(attemptKey)) {
-            pendingOfflineSubmit = true;
+        capturedAccountSlot = org.telegram.messenger.UserConfig.selectedAccount;
+        capturedOwnerUid = EveExamRepository.getInstance().resolveOwnerUidForAccount(capturedAccountSlot);
+        capturedAccountGeneration = EveExamRepository.getInstance().resolveAccountGeneration(capturedAccountSlot);
+        capturedStorage = org.telegram.ui.eve.storage.EveStorage.getInstance(capturedAccountSlot);
+        if (capturedAccountSlot < 0 || capturedOwnerUid == null || capturedOwnerUid.trim().isEmpty()) {
+            showErrorCard("Sign In Required", "Please sign in to start or recover this test safely.", false);
+            return;
         }
-        String draftAttemptId = loadSavedClientAttemptId();
-        String sourceExamId = exam != null ? exam.id : (test != null ? test.examId : "");
-        String testId = test != null ? test.id : "";
+        final long capturedStartSeq = startRequestSeq.incrementAndGet();
+        final int initSlot = capturedAccountSlot;
+        final String initOwner = capturedOwnerUid;
+        final long initGen = capturedAccountGeneration;
+        final org.telegram.ui.eve.storage.EveStorage initStorage = capturedStorage;
+        final String sourceExamId = exam != null ? exam.id : (test != null ? test.examId : "");
+        final String testId = test != null ? test.id : "";
         if (errorCard != null) errorCard.setVisibility(View.GONE);
         if (contentContainer != null) contentContainer.setVisibility(View.GONE);
         loadingBar.setVisibility(View.VISIBLE);
         statusMessageView.setVisibility(View.VISIBLE);
         statusMessageView.setText("Preparing live test session...");
 
-        boolean isOnlineNow = true;
-        try {
-            isOnlineNow = ApplicationLoader.isNetworkOnline();
-        } catch (Throwable ignored) {
-            FileLog.e("EveTestPlayer: startup network check failed", ignored);
-        }
-        if (!isOnlineNow && EveExamRepository.getInstance().hasOfflineTest(attemptKey)) {
-            EveExamModels.StartAttemptResult offlineRes = EveExamRepository.getInstance().loadOfflineStartResult(attemptKey, sourceExamId, testId);
-            if (offlineRes != null && !offlineRes.questions.isEmpty()) {
-                offlineAttemptMode = true;
-                tutorMode = false;
-                applyOfflineOrOnlineStart(offlineRes, true);
-                return;
+        // Perform ALL pending submission, draft JSON, and offline paper reads off the UI thread
+        // using the existing serial EveStorage DispatchQueue.
+        initStorage.runOnStorageQueue(() -> {
+            final int bootCount = readDeviceBootCountOffMain();
+            final org.telegram.ui.eve.storage.EveStorage.PendingReadResult pendingRead =
+                    initStorage.listPendingSubmitRecordsForOwnerAndAttemptChecked(initOwner, attemptKey);
+            final LoadedDraftInfo loadedDraft = loadDraftInfoOffMain(initOwner);
+            EveExamModels.StartAttemptResult offlinePaperPreloaded = null;
+            boolean hasOfflinePaper = false;
+            try {
+                hasOfflinePaper = EveExamRepository.getInstance().hasOfflineTest(attemptKey);
+                if (hasOfflinePaper && (loadedDraft.offlineAttemptMode || !isNetworkOnlineSafe())) {
+                    offlinePaperPreloaded = EveExamRepository.getInstance().loadOfflineStartResult(attemptKey, sourceExamId, testId);
+                }
+            } catch (Throwable ignored) {
             }
+            final EveExamModels.StartAttemptResult finalOfflinePaper = offlinePaperPreloaded;
+            final boolean finalHasOfflinePaper = hasOfflinePaper;
+            org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                if (destroyed || getParentActivity() == null || capturedStartSeq != startRequestSeq.get()) {
+                    return;
+                }
+                if (initSlot != capturedAccountSlot
+                        || !initOwner.equals(capturedOwnerUid)
+                        || initGen != capturedAccountGeneration
+                        || !EveExamRepository.getInstance().resolveOwnerUidForAccount(initSlot).equals(initOwner)
+                        || EveExamRepository.getInstance().resolveAccountGeneration(initSlot) != initGen) {
+                    showErrorCard("Account Changed", "Please reopen the test for the current account.", false);
+                    return;
+                }
+                if (!pendingRead.ok) {
+                    showErrorCard(
+                            "Could Not Read Saved Submissions",
+                            "Device storage could not be read safely. Please free storage space and retry.",
+                            true);
+                    return;
+                }
+                if (!pendingRead.records.isEmpty()) {
+                    EveExamModels.PendingSubmitRecord matched = null;
+                    if (!loadedDraft.clientAttemptId.isEmpty()) {
+                        for (EveExamModels.PendingSubmitRecord rec : pendingRead.records) {
+                            if (loadedDraft.clientAttemptId.equals(rec.clientAttemptId)) {
+                                matched = rec;
+                                break;
+                            }
+                        }
+                    }
+                    if (matched == null && pendingRead.records.size() == 1) {
+                        matched = pendingRead.records.get(0);
+                    }
+                    if (matched == null) {
+                        showPendingRecordChooser(pendingRead.records);
+                        return;
+                    }
+                    pendingOfflineSubmit = true;
+                    pendingSavedDurably = true;
+                    attemptFinalized = true;
+                    submitState = matched.state;
+                    clientAttemptId = matched.clientAttemptId;
+                    if (isNetworkOnlineSafe()) {
+                        attemptPendingRecoverySubmit(matched);
+                        return;
+                    }
+                    showPendingRecoveryDialog(matched);
+                    loadingBar.setVisibility(View.GONE);
+                    statusMessageView.setVisibility(View.VISIBLE);
+                    statusMessageView.setText("Answers finalized and saved on this device. Waiting for connection to submit.");
+                    updateOfflineBannerVisibility();
+                    return;
+                }
+                if (loadedDraft.corrupt) {
+                    showErrorCard(
+                            "Saved Draft Unreadable",
+                            "A saved attempt draft on this device could not be read safely. It has been preserved intact so your answers are not overwritten.",
+                            false);
+                    return;
+                }
+                // R2: Proven existing offline draft ALWAYS receives recovery priority — even after reconnect!
+                if (loadedDraft.exists && loadedDraft.offlineAttemptMode) {
+                    resumeExistingOfflineDraft(loadedDraft, finalHasOfflinePaper, finalOfflinePaper, bootCount);
+                    return;
+                }
+                continueStartAfterPendingCheck(
+                        capturedStartSeq, sourceExamId, testId, loadedDraft, finalOfflinePaper, bootCount);
+            });
+        });
+    }
+
+    private static boolean isNetworkOnlineSafe() {
+        try {
+            return ApplicationLoader.isNetworkOnline();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void resumeExistingOfflineDraft(
+            @NonNull LoadedDraftInfo draft,
+            boolean hasOfflinePaper,
+            @Nullable EveExamModels.StartAttemptResult offlinePaper,
+            int nowBootCount) {
+        if (!hasOfflinePaper || offlinePaper == null || offlinePaper.questions == null || offlinePaper.questions.isEmpty()) {
+            showErrorCard(
+                    "Offline Paper Unavailable",
+                    "Your saved offline draft is preserved on this device, but the downloaded test paper is missing or unreadable. Do not overwrite it with a new online attempt.",
+                    false);
+            return;
+        }
+        if (!verifyDraftMembershipInPaper(draft, offlinePaper.questions)) {
+            showErrorCard(
+                    "Offline Paper Changed",
+                    "Your saved offline draft references questions that do not match the current downloaded paper. Your original answers remain preserved without merging.",
+                    false);
+            return;
+        }
+        offlineAttemptMode = true;
+        tutorMode = false;
+        EveExamModels.StartAttemptResult stableOffline = new EveExamModels.StartAttemptResult(
+                offlinePaper.alreadySubmitted,
+                offlinePaper.completedAttemptId,
+                !draft.clientAttemptId.isEmpty() ? draft.clientAttemptId : offlinePaper.clientAttemptId,
+                offlinePaper.startedAtMs,
+                offlinePaper.timeLimitSeconds,
+                offlinePaper.remainingSeconds,
+                offlinePaper.hasRemainingSeconds,
+                offlinePaper.questions,
+                offlinePaper.omrFifthOptionEnabled,
+                offlinePaper.extraMinutesForE,
+                offlinePaper.marksPerQuestion,
+                offlinePaper.wrongPenaltyText,
+                offlinePaper.blankPenaltyText,
+                offlinePaper.disqualifyBlankPct);
+        applyOfflineOrOnlineStart(stableOffline, true, draft, nowBootCount);
+    }
+
+    /**
+     * Proves every question ID referenced in a saved draft belongs to the loaded paper before
+     * restoring answers — never merges answers into a different or replaced paper.
+     */
+    public static boolean verifyDraftMembershipInPaper(
+            @Nullable LoadedDraftInfo draft,
+            @Nullable List<EveExamModels.TestQuestion> questions) {
+        if (draft == null || !draft.exists || draft.root == null) return true;
+        if (questions == null || questions.isEmpty()) return false;
+        Set<String> paperIds = new HashSet<>();
+        for (EveExamModels.TestQuestion q : questions) {
+            if (q != null && q.id != null && !q.id.trim().isEmpty()) {
+                paperIds.add(q.id.trim());
+            }
+        }
+        return checkObjectKeysInSet(draft.root.optJSONObject("picks"), paperIds)
+                && checkObjectKeysInSet(draft.root.optJSONObject("times"), paperIds)
+                && checkObjectKeysInSet(draft.root.optJSONObject("firstPicks"), paperIds)
+                && checkArrayValuesInSet(draft.root.optJSONArray("review"), paperIds)
+                && checkArrayValuesInSet(draft.root.optJSONArray("bookmarks"), paperIds)
+                && checkArrayValuesInSet(draft.root.optJSONArray("visited"), paperIds);
+    }
+
+    private static boolean checkObjectKeysInSet(@Nullable JSONObject obj, @NonNull Set<String> allowed) {
+        if (obj == null) return true;
+        JSONArray names = obj.names();
+        if (names == null) return true;
+        for (int i = 0; i < names.length(); i++) {
+            String k = names.optString(i, "").trim();
+            if (!k.isEmpty() && !allowed.contains(k)) return false;
+        }
+        return true;
+    }
+
+    private static boolean checkArrayValuesInSet(@Nullable JSONArray arr, @NonNull Set<String> allowed) {
+        if (arr == null) return true;
+        for (int i = 0; i < arr.length(); i++) {
+            String v = arr.optString(i, "").trim();
+            if (!v.isEmpty() && !"null".equalsIgnoreCase(v) && !allowed.contains(v)) return false;
+        }
+        return true;
+    }
+
+    private void showPendingRecordChooser(@NonNull List<EveExamModels.PendingSubmitRecord> records) {
+        Activity act = getParentActivity();
+        if (act == null) {
+            return;
+        }
+        loadingBar.setVisibility(View.GONE);
+        statusMessageView.setVisibility(View.VISIBLE);
+        statusMessageView.setText("Multiple saved submissions found. Choose which attempt to recover.");
+        BottomSheet.Builder builder = new BottomSheet.Builder(act, false, getResourceProvider());
+        builder.setTitle("Choose Saved Submission", true);
+        CharSequence[] items = new CharSequence[records.size()];
+        for (int i = 0; i < records.size(); i++) {
+            EveExamModels.PendingSubmitRecord rec = records.get(i);
+            String shortId = rec.clientAttemptId.length() > 8
+                    ? rec.clientAttemptId.substring(0, 8)
+                    : rec.clientAttemptId;
+            String dateStr = new java.text.SimpleDateFormat("dd MMM HH:mm", Locale.US)
+                    .format(new java.util.Date(rec.updatedAtMs > 0L ? rec.updatedAtMs : rec.createdAtMs));
+            items[i] = "Attempt " + shortId + " \u2022 " + dateStr + " (" + rec.state.name() + ")";
+        }
+        builder.setItems(items, (d, which) -> {
+            if (which >= 0 && which < records.size()) {
+                EveExamModels.PendingSubmitRecord chosen = records.get(which);
+                pendingOfflineSubmit = true;
+                pendingSavedDurably = true;
+                attemptFinalized = true;
+                submitState = chosen.state;
+                clientAttemptId = chosen.clientAttemptId;
+                boolean online = true;
+                try {
+                    online = ApplicationLoader.isNetworkOnline();
+                } catch (Throwable ignored) {
+                }
+                if (online) {
+                    attemptPendingRecoverySubmit(chosen);
+                } else {
+                    showPendingRecoveryDialog(chosen);
+                }
+            }
+        });
+        showDialog(builder.create());
+    }
+
+    private void continueStartAfterPendingCheck(
+            long capturedStartSeq,
+            @NonNull String sourceExamId,
+            @NonNull String testId,
+            @NonNull LoadedDraftInfo loadedDraft,
+            @Nullable EveExamModels.StartAttemptResult preloadedOffline,
+            int nowBootCount) {
+        if (destroyed || getParentActivity() == null || capturedStartSeq != startRequestSeq.get()) {
+            return;
+        }
+        final String draftAttemptId = loadedDraft.clientAttemptId;
+        final int capSlot = capturedAccountSlot;
+        final String capOwner = capturedOwnerUid;
+        final long capGen = capturedAccountGeneration;
+        if (!isNetworkOnlineSafe() && preloadedOffline != null && !preloadedOffline.questions.isEmpty()) {
+            offlineAttemptMode = true;
+            tutorMode = false;
+            applyOfflineOrOnlineStart(preloadedOffline, true, loadedDraft, nowBootCount);
+            return;
         }
 
         EveExamRepository.getInstance().startOrResumeAttempt(attemptKey, sourceExamId, testId, draftAttemptId, (res, err) -> {
-            if (destroyed || getParentActivity() == null) {
+            if (destroyed || getParentActivity() == null || capturedStartSeq != startRequestSeq.get()) {
+                return;
+            }
+            if (capSlot != capturedAccountSlot
+                    || !capOwner.equals(capturedOwnerUid)
+                    || capGen != capturedAccountGeneration
+                    || !EveExamRepository.getInstance().resolveOwnerUidForAccount(capSlot).equals(capOwner)
+                    || EveExamRepository.getInstance().resolveAccountGeneration(capSlot) != capGen) {
+                showErrorCard("Account Changed", "Please reopen the test for the current account.", false);
                 return;
             }
             try {
                 updateOfflineBannerVisibility();
                 String guard = validateStartupSession(attemptKey, res, err);
                 if ("ALREADY_SUBMITTED".equals(guard)) {
-                    clearSavedDraft();
+                    if (!draftAttemptId.isEmpty()) {
+                        clearSavedDraftIfMatchingAsync(capOwner, attemptKey, draftAttemptId);
+                    }
                     openExistingSubmittedAttempt(res.completedAttemptId);
                     return;
                 }
                 if (!guard.isEmpty()) {
-                    if (res == null && EveExamRepository.getInstance().hasOfflineTest(attemptKey)) {
-                        EveExamModels.StartAttemptResult offlineRes = EveExamRepository.getInstance().loadOfflineStartResult(attemptKey, sourceExamId, testId);
-                        if (offlineRes != null && !offlineRes.questions.isEmpty()) {
-                            offlineAttemptMode = true;
-                            tutorMode = false;
-                            applyOfflineOrOnlineStart(offlineRes, true);
-                            return;
-                        }
+                    if (res == null && preloadedOffline != null && !preloadedOffline.questions.isEmpty() && !loadedDraft.exists) {
+                        offlineAttemptMode = true;
+                        tutorMode = false;
+                        applyOfflineOrOnlineStart(preloadedOffline, true, loadedDraft, nowBootCount);
+                        return;
                     }
                     boolean canRetry = res == null || !res.alreadySubmitted;
                     String title = (res != null && res.questions != null && res.questions.isEmpty())
@@ -1076,7 +1471,16 @@ public class EveTestPlayerFragment extends BaseFragment {
                     return;
                 }
 
-                clientAttemptId = res.clientAttemptId != null ? res.clientAttemptId : "";
+                String serverCid = res.clientAttemptId != null ? res.clientAttemptId.trim() : "";
+                // R2: If an unfinished local draft exists for a DIFFERENT server session ID,
+                // never silently overwrite or discard it!
+                if (loadedDraft.exists && !draftAttemptId.isEmpty() && !serverCid.isEmpty() && !draftAttemptId.equals(serverCid)) {
+                    showSessionConflictDialog(loadedDraft, res, cleanQuestions, nowBootCount);
+                    return;
+                }
+
+                clientAttemptId = serverCid;
+                startedAtWallMs = res.startedAtMs > 0L ? res.startedAtMs : System.currentTimeMillis();
                 allQuestions = cleanQuestions;
                 omrFifthOptionEnabled = res.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
                 disqualifyBlankPct = res.disqualifyBlankPct > 0.0
@@ -1087,57 +1491,193 @@ public class EveTestPlayerFragment extends BaseFragment {
                         : (exam != null ? exam.blankPenaltyText : "0");
                 activePlayerInstance = this;
                 timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
-                remainingSeconds = res.remainingSeconds > 0 ? res.remainingSeconds : timeLimitSeconds;
+                remainingSeconds = resolveInitialRemainingSeconds(
+                        timeLimitSeconds, res.remainingSeconds, res.hasRemainingSeconds);
                 timerAnchorElapsedMs = SystemClock.elapsedRealtime();
 
-                restoreDraftAnswers();
-                buildSections();
-                applySectionFilter("");
-                if (questionPagerAdapter != null) {
-                    questionPagerAdapter.notifyDataSetChanged();
-                }
-
-                boolean anyHindi = false;
-                for (EveExamModels.TestQuestion q : allQuestions) {
-                    if (q.hasHindiVariant()) {
-                        anyHindi = true;
-                        break;
-                    }
-                }
-                boolean showBilingualToggle = anyHindi || (exam != null && exam.isBilingual());
-                if (anyHindi && exam == null) {
-                    try {
-                        if (EveExamRepository.getInstance().getAttemptLanguage(attemptKey) == null) {
-                            preferHindi = true;
-                        }
-                    } catch (Throwable ignored) {
-                        FileLog.e("EveTestPlayer: failed to read saved attempt language", ignored);
-                    }
-                }
-                if (langMenuItem != null) {
-                    langMenuItem.setVisibility(showBilingualToggle ? View.VISIBLE : View.GONE);
-                    langMenuItem.setText(preferHindi ? "HI" : "EN");
-                }
-
-                loadingBar.setVisibility(View.GONE);
-                statusMessageView.setVisibility(View.GONE);
-                if (errorCard != null) errorCard.setVisibility(View.GONE);
-                contentContainer.setVisibility(View.VISIBLE);
-
-                EveExamModels.TestQuestion initialQ = currentQuestion();
-                if (initialQ != null) {
-                    visitedIds.add(initialQ.id);
-                }
-                questionShownElapsedMs = SystemClock.elapsedRealtime();
-                syncPagerAndUiAfterJump(true);
-                updateTimerPill(remainingSeconds);
-                timerHandler.removeCallbacks(timerRunnable);
-                timerHandler.postDelayed(timerRunnable, 1000L);
+                applyLoadedDraft(loadedDraft, nowBootCount);
+                revealStartedPaper(false);
             } catch (Throwable callbackErr) {
                 FileLog.e("EveTestPlayerFragment start callback crash guarded", callbackErr);
                 showErrorCard("Could Not Start Test", "Malformed question data received. Please retry or go back.", true);
             }
         });
+    }
+
+    private void showSessionConflictDialog(
+            @NonNull LoadedDraftInfo oldDraft,
+            @NonNull EveExamModels.StartAttemptResult newServerRes,
+            @NonNull List<EveExamModels.TestQuestion> cleanQuestions,
+            int nowBootCount) {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        dismissActiveSubmitDialog();
+        AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+        dlg.setTitle("Previous Draft Preserved");
+        dlg.setMessage("Your device has saved answers from an earlier session that no longer matches the live server session.\n\nYour earlier draft will NOT be merged or deleted automatically.");
+        dlg.setPositiveButton("Back (Keep Draft)", (d, w) -> finishFragment());
+        dlg.setNegativeButton("Archive & Start New", (d, w) -> {
+            final int capSlot = capturedAccountSlot;
+            final String capOwner = capturedOwnerUid;
+            final long capGen = capturedAccountGeneration;
+            final org.telegram.ui.eve.storage.EveStorage qStorage = capturedStorage;
+            if (qStorage == null || capOwner.isEmpty()) {
+                return;
+            }
+            qStorage.runOnStorageQueue(() -> {
+                archiveConflictingDraftOffMain(capOwner, attemptKey, oldDraft);
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                    if (destroyed || getParentActivity() == null
+                            || capSlot != capturedAccountSlot
+                            || !capOwner.equals(capturedOwnerUid)
+                            || capGen != capturedAccountGeneration) {
+                        return;
+                    }
+                    clientAttemptId = newServerRes.clientAttemptId != null ? newServerRes.clientAttemptId.trim() : "";
+                    startedAtWallMs = newServerRes.startedAtMs > 0L ? newServerRes.startedAtMs : System.currentTimeMillis();
+                    allQuestions = cleanQuestions;
+                    omrFifthOptionEnabled = newServerRes.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
+                    disqualifyBlankPct = newServerRes.disqualifyBlankPct > 0.0
+                            ? newServerRes.disqualifyBlankPct
+                            : (exam != null ? exam.disqualifyBlankPct : 10.0);
+                    blankPenaltyText = !TextUtils.isEmpty(newServerRes.blankPenaltyText) && !"0".equals(newServerRes.blankPenaltyText)
+                            ? newServerRes.blankPenaltyText
+                            : (exam != null ? exam.blankPenaltyText : "0");
+                    activePlayerInstance = this;
+                    timeLimitSeconds = Math.max(0, newServerRes.timeLimitSeconds);
+                    remainingSeconds = resolveInitialRemainingSeconds(
+                            timeLimitSeconds, newServerRes.remainingSeconds, newServerRes.hasRemainingSeconds);
+                    timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+                    revealStartedPaper(false);
+                });
+            });
+        });
+        activeSubmitDialog = dlg.create();
+        showDialog(activeSubmitDialog);
+    }
+
+    private static void archiveConflictingDraftOffMain(
+            @NonNull String ownerUid,
+            @NonNull String attemptKey,
+            @NonNull LoadedDraftInfo draft) {
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx == null || draft.rawJson == null || draft.rawJson.isEmpty()) return;
+            String origKey = EveExamRepository.buildDraftPrefsKey(ownerUid, attemptKey);
+            if (origKey.isEmpty()) return;
+            String cidTag = !draft.clientAttemptId.isEmpty() ? draft.clientAttemptId : String.valueOf(System.currentTimeMillis());
+            String archiveKey = origKey + "__archived_" + cidTag;
+            ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(archiveKey, draft.rawJson)
+                    .remove(origKey)
+                    .commit();
+        } catch (Throwable t) {
+            FileLog.e("EveTestPlayer: archiveConflictingDraftOffMain failed", t);
+        }
+    }
+
+    private void attemptPendingRecoverySubmit(@NonNull EveExamModels.PendingSubmitRecord rec) {
+        statusMessageView.setText("Recovering your saved submission...");
+        loadingBar.setVisibility(View.VISIBLE);
+        updateOfflineBannerVisibility();
+        EveExamRepository.getInstance().recoverSinglePendingSubmit(
+                capturedAccountSlot,
+                rec.ownerUid,
+                capturedAccountGeneration,
+                capturedStorage,
+                rec.attemptKey,
+                rec.clientAttemptId,
+                true,
+                outcome -> {
+                    if (destroyed || getParentActivity() == null) return;
+                    loadingBar.setVisibility(View.GONE);
+                    if (outcome != null && outcome.isCompleted()) {
+                        pendingOfflineSubmit = false;
+                        pendingSavedDurably = true;
+                        submitState = EveExamModels.PendingSubmitState.COMPLETED;
+                        finishedAttempt = true;
+                        if (activePlayerInstance == this) {
+                            activePlayerInstance = null;
+                        }
+                        updateOfflineBannerVisibility();
+                        openResultSafely(outcome.result);
+                        return;
+                    }
+                    EveExamRepository.RecoveryStatus status =
+                            outcome != null ? outcome.status : EveExamRepository.RecoveryStatus.PENDING_STILL_PRESENT;
+                    String msg = (outcome != null && !TextUtils.isEmpty(outcome.message))
+                            ? outcome.message
+                            : "Your submission could not be confirmed yet.";
+                    if (status == EveExamRepository.RecoveryStatus.NOT_FOUND
+                            || status == EveExamRepository.RecoveryStatus.STORAGE_ERROR
+                            || status == EveExamRepository.RecoveryStatus.ACCOUNT_CHANGED) {
+                        // Never infer completion from missing row, read error, or account switch.
+                        if (status == EveExamRepository.RecoveryStatus.ACCOUNT_CHANGED) {
+                            submitState = EveExamModels.PendingSubmitState.AUTH_REQUIRED;
+                        }
+                        updateOfflineBannerVisibility();
+                        statusMessageView.setVisibility(View.VISIBLE);
+                        statusMessageView.setText(msg);
+                        showErrorCard(
+                                status == EveExamRepository.RecoveryStatus.ACCOUNT_CHANGED
+                                        ? "Account Changed"
+                                        : "Could Not Verify Submission",
+                                msg,
+                                status != EveExamRepository.RecoveryStatus.ACCOUNT_CHANGED);
+                        return;
+                    }
+                    EveExamModels.PendingSubmitRecord after = (outcome != null && outcome.record != null) ? outcome.record : rec;
+                    if (status == EveExamRepository.RecoveryStatus.AUTH_REQUIRED) {
+                        submitState = EveExamModels.PendingSubmitState.AUTH_REQUIRED;
+                    } else if (status == EveExamRepository.RecoveryStatus.REJECTED) {
+                        submitState = EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED;
+                    } else {
+                        submitState = after.state;
+                    }
+                    updateOfflineBannerVisibility();
+                    showPendingRecoveryDialog(after.withState(
+                            submitState, after.retryCount, after.nextRetryAtMs,
+                            outcome != null ? outcome.httpStatus : after.lastHttpStatus,
+                            msg, after.updatedAtMs));
+                });
+    }
+
+    private void showPendingRecoveryDialog(@NonNull EveExamModels.PendingSubmitRecord rec) {
+        Activity act = getParentActivity();
+        if (act == null || destroyed) return;
+        dismissActiveSubmitDialog();
+        AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+        if (rec.state == EveExamModels.PendingSubmitState.AUTH_REQUIRED) {
+            dlg.setTitle("Sign In Required");
+            dlg.setMessage("Your answers are finalized and saved on this device. Sign in again with the same account to submit.");
+            dlg.setPositiveButton("Close", (d, w) -> finishFragment());
+        } else if (rec.state == EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED) {
+            dlg.setTitle("Submission Rejected");
+            String reason = !rec.lastError.isEmpty() ? rec.lastError : "The server rejected this submission.";
+            dlg.setMessage(reason + "\n\nYour finalized answers remain preserved on this device.");
+            dlg.setPositiveButton("Back", (d, w) -> finishFragment());
+        } else {
+            dlg.setTitle("Submission Pending");
+            String reason = !rec.lastError.isEmpty() ? rec.lastError + "\n\n" : "";
+            dlg.setMessage(reason + "Your answers are finalized and saved on this device. Tap Retry Submit when back online.");
+            dlg.setPositiveButton("Retry Submit", (d, w) -> attemptPendingRecoverySubmit(rec));
+            dlg.setNegativeButton("Close", (d, w) -> finishFragment());
+        }
+        activeSubmitDialog = dlg.create();
+        showDialog(activeSubmitDialog);
+    }
+
+    private void dismissActiveSubmitDialog() {
+        if (activeSubmitDialog != null) {
+            try {
+                if (activeSubmitDialog.isShowing()) {
+                    activeSubmitDialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+            activeSubmitDialog = null;
+        }
     }
 
     private void openExistingSubmittedAttempt(String attemptId) {
@@ -1158,8 +1698,15 @@ public class EveTestPlayerFragment extends BaseFragment {
         });
     }
 
-    private void applyOfflineOrOnlineStart(@NonNull EveExamModels.StartAttemptResult res, boolean fromOffline) {
-        clientAttemptId = res.clientAttemptId != null ? res.clientAttemptId : "";
+    private void applyOfflineOrOnlineStart(
+            @NonNull EveExamModels.StartAttemptResult res,
+            boolean fromOffline,
+            @Nullable LoadedDraftInfo preloadedDraft,
+            int nowBootCount) {
+        clientAttemptId = (res.clientAttemptId != null && !res.clientAttemptId.trim().isEmpty())
+                ? res.clientAttemptId.trim()
+                : java.util.UUID.randomUUID().toString();
+        startedAtWallMs = res.startedAtMs > 0L ? res.startedAtMs : System.currentTimeMillis();
         allQuestions = new ArrayList<>(res.questions);
         omrFifthOptionEnabled = res.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
         disqualifyBlankPct = res.disqualifyBlankPct > 0.0
@@ -1170,9 +1717,57 @@ public class EveTestPlayerFragment extends BaseFragment {
                 : (exam != null ? exam.blankPenaltyText : "0");
         activePlayerInstance = this;
         timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
-        remainingSeconds = res.remainingSeconds > 0 ? res.remainingSeconds : timeLimitSeconds;
+        remainingSeconds = resolveInitialRemainingSeconds(
+                timeLimitSeconds, res.remainingSeconds, res.hasRemainingSeconds);
         timerAnchorElapsedMs = SystemClock.elapsedRealtime();
-        restoreDraftAnswers();
+        applyLoadedDraft(preloadedDraft, nowBootCount);
+        if (fromOffline) {
+            // Persist stable offline attempt ID, timer, and boot count off-main and confirm
+            // durability BEFORE revealing editable questions. On failure, keep questions hidden
+            // and offer Retry Save & Start with the exact same clientAttemptId and timer.
+            contentContainer.setVisibility(View.GONE);
+            loadingBar.setVisibility(View.VISIBLE);
+            statusMessageView.setVisibility(View.VISIBLE);
+            statusMessageView.setText("Saving offline test session...");
+            final EveExamModels.StartAttemptResult stableRes = res;
+            DraftSnapshot offlineSnap = buildDraftSnapshot(true);
+            if (offlineSnap == null) {
+                showOfflineSaveFailedCard(stableRes, preloadedDraft, nowBootCount);
+                return;
+            }
+            writeDraftSnapshotOffMain(offlineSnap, true, saved -> {
+                if (destroyed || getParentActivity() == null) {
+                    return;
+                }
+                if (!Boolean.TRUE.equals(saved)) {
+                    showOfflineSaveFailedCard(stableRes, preloadedDraft, nowBootCount);
+                    return;
+                }
+                revealStartedPaper(true);
+            });
+            return;
+        }
+        revealStartedPaper(false);
+    }
+
+    private void showOfflineSaveFailedCard(
+            @NonNull EveExamModels.StartAttemptResult stableRes,
+            @Nullable LoadedDraftInfo preloadedDraft,
+            int nowBootCount) {
+        if (loadingBar != null) loadingBar.setVisibility(View.GONE);
+        if (statusMessageView != null) statusMessageView.setVisibility(View.GONE);
+        if (contentContainer != null) contentContainer.setVisibility(View.GONE);
+        if (errorCard != null) {
+            errorCard.setVisibility(View.VISIBLE);
+            errorTitleView.setText("Could Not Save Offline Session");
+            errorBodyView.setText("Your offline test could not be saved safely on this device. Free storage space and retry. Your timer and attempt ID are preserved.");
+            errorRetryBtn.setVisibility(View.VISIBLE);
+            errorRetryBtn.setText("Retry Save & Start");
+            errorRetryBtn.setOnClickListener(v -> applyOfflineOrOnlineStart(stableRes, true, preloadedDraft, nowBootCount));
+        }
+    }
+
+    private void revealStartedPaper(boolean fromOffline) {
         buildSections();
         applySectionFilter("");
         if (questionPagerAdapter != null) {
@@ -1192,15 +1787,28 @@ public class EveTestPlayerFragment extends BaseFragment {
         loadingBar.setVisibility(View.GONE);
         statusMessageView.setVisibility(View.GONE);
         if (errorCard != null) errorCard.setVisibility(View.GONE);
+        if (attemptFinalized) {
+            // Never reveal editable questions for an already finalized offline attempt.
+            contentContainer.setVisibility(View.GONE);
+            updateOfflineBannerVisibility();
+            performSubmit(true);
+            return;
+        }
         contentContainer.setVisibility(View.VISIBLE);
         if (fromOffline && offlineBanner != null) {
-            offlineBanner.setText("Offline Mode • Answers will auto-submit when online");
+            offlineBanner.setText("Offline download \u2022 No live server session; saved locally until submitted");
             offlineBanner.setVisibility(View.VISIBLE);
         }
         EveExamModels.TestQuestion firstQ = currentQuestion();
         if (firstQ != null) visitedIds.add(firstQ.id);
         questionShownElapsedMs = SystemClock.elapsedRealtime();
         syncPagerAndUiAfterJump(true);
+        updateTimerPill(remainingSeconds);
+        updateOfflineBannerVisibility();
+        if (timeLimitSeconds > 0 && remainingSeconds <= 0) {
+            performSubmit(true);
+            return;
+        }
         if (timeLimitSeconds > 0) {
             timerHandler.removeCallbacks(timerRunnable);
             timerHandler.postDelayed(timerRunnable, 1000L);
@@ -1215,8 +1823,12 @@ public class EveTestPlayerFragment extends BaseFragment {
             return;
         }
         if (!firstSelectedAnswers.isEmpty()) {
-            EveExamRepository.getInstance().saveFirstAnswerPicks(attemptResult.attemptId, firstSelectedAnswers);
-            EveExamRepository.getInstance().saveFirstAnswerPicks(attemptKey, firstSelectedAnswers);
+            EveExamRepository.getInstance().saveFirstAnswerPicksForIdentity(
+                    capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage,
+                    attemptResult.attemptId, firstSelectedAnswers);
+            EveExamRepository.getInstance().saveFirstAnswerPicksForIdentity(
+                    capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage,
+                    attemptKey, firstSelectedAnswers);
         }
         try {
             org.telegram.ui.eve.admin.EveAdminUiChrome.safePresentFragment(
@@ -1656,6 +2268,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void selectOptionForQuestion(String questionId, String letter) {
+        if (attemptFinalized || submitting) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
         if (!firstSelectedAnswers.containsKey(questionId) && !"E".equals(upper)) {
@@ -1676,6 +2289,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void toggleEliminateOption(String questionId, String letter, @Nullable View view) {
+        if (attemptFinalized || submitting) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
         if ("E".equals(upper)) return;
@@ -1714,6 +2328,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void toggleReviewForCurrent() {
+        if (attemptFinalized || submitting) return;
         EveExamModels.TestQuestion q = currentQuestion();
         if (q == null) return;
         if (markedForReview.contains(q.id)) {
@@ -1726,6 +2341,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void toggleBookmarkForQuestion(String questionId) {
+        if (attemptFinalized || submitting) return;
         if (TextUtils.isEmpty(questionId)) return;
         boolean next;
         if (bookmarkedIds.contains(questionId)) {
@@ -1744,6 +2360,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void clearCurrentAnswer() {
+        if (attemptFinalized || submitting) return;
         EveExamModels.TestQuestion q = currentQuestion();
         if (q == null) return;
         selectedAnswers.remove(q.id);
@@ -2186,74 +2803,186 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         if (submitting || finishedAttempt) return;
         submitting = true;
-        recordCurrentQuestionTime();
+        if (!attemptFinalized) {
+            recordCurrentQuestionTime();
+        }
         timerHandler.removeCallbacks(timerRunnable);
 
-        if (actionBar != null) {
-            actionBar.setSubtitle(autoSubmitted ? "Time up \u2014 submitting..." : "Submitting answers...");
+        if (clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
+            clientAttemptId = java.util.UUID.randomUUID().toString();
         }
 
-        JSONArray answersArr = new JSONArray();
-        for (int i = 0; i < allQuestions.size(); i++) {
-            EveExamModels.TestQuestion q = allQuestions.get(i);
-            try {
-                JSONObject obj = new JSONObject();
-                obj.put("questionId", q.id);
-                obj.put("number", q.number);
-                obj.put("selected", selectedAnswers.containsKey(q.id) ? selectedAnswers.get(q.id) : "");
-                obj.put("isBookmarked", bookmarkedIds.contains(q.id));
-                obj.put("markedForReview", markedForReview.contains(q.id));
-                Integer recorded = perQuestionSeconds.get(q.id);
-                obj.put("timeTakenSeconds", recorded != null ? recorded : 0);
-                answersArr.put(obj);
-            } catch (Exception ignored) {
-                FileLog.e("EveTestPlayer: failed to serialize answer for submit", ignored);
+        if (finalizedAnswersSnapshot == null) {
+            JSONArray answersArr = new JSONArray();
+            for (int i = 0; i < allQuestions.size(); i++) {
+                EveExamModels.TestQuestion q = allQuestions.get(i);
+                try {
+                    if (q == null || TextUtils.isEmpty(q.id)) {
+                        throw new IllegalStateException("Missing question identifier at index " + i);
+                    }
+                    JSONObject obj = new JSONObject();
+                    obj.put("questionId", q.id);
+                    obj.put("number", q.number);
+                    obj.put("selected", selectedAnswers.containsKey(q.id) ? selectedAnswers.get(q.id) : "");
+                    obj.put("isBookmarked", bookmarkedIds.contains(q.id));
+                    obj.put("markedForReview", markedForReview.contains(q.id));
+                    Integer recorded = perQuestionSeconds.get(q.id);
+                    obj.put("timeTakenSeconds", recorded != null ? recorded : 0);
+                    answersArr.put(obj);
+                } catch (Exception err) {
+                    submitting = false;
+                    FileLog.e("EveTestPlayer: failed to serialize answer for submit", err);
+                    Activity act = getParentActivity();
+                    if (act != null) {
+                        dismissActiveSubmitDialog();
+                        AlertDialog.Builder errDlg = new AlertDialog.Builder(act, getResourceProvider());
+                        errDlg.setTitle("Could Not Prepare Submission");
+                        errDlg.setMessage("One or more answers could not be prepared for saving. Please retry submitting.");
+                        errDlg.setPositiveButton("Retry Submit", (d, w) -> performSubmit(autoSubmitted));
+                        errDlg.setNegativeButton("Close", null);
+                        activeSubmitDialog = errDlg.create();
+                        showDialog(activeSubmitDialog);
+                    }
+                    return;
+                }
             }
+            finalizedAnswersSnapshot = answersArr;
+            finalizedExamName = exam != null && !exam.examName.isEmpty() ? exam.examName : (test != null ? test.getDisplayTitle() : "Test");
+            finalizedCategory = exam != null ? exam.category : "General";
         }
 
-        String examName = exam != null && !exam.examName.isEmpty() ? exam.examName : (test != null ? test.getDisplayTitle() : "Test");
-        String category = exam != null ? exam.category : "General";
+        attemptFinalized = true;
+        pendingSavedDurably = false;
+        remainingSeconds = timeLimitSeconds > 0 ? Math.max(0, computeSecondsLeft()) : 0;
+        submitState = EveExamModels.PendingSubmitState.SUBMITTING;
+        saveDraftAnswers(true);
+        updateOfflineBannerVisibility();
+
+        if (actionBar != null) {
+            actionBar.setSubtitle(autoSubmitted ? "Time up \u2014 saving & submitting..." : "Saving & submitting answers...");
+        }
 
         if (!firstSelectedAnswers.isEmpty()) {
-            EveExamRepository.getInstance().saveFirstAnswerPicks(attemptKey, firstSelectedAnswers);
+            EveExamRepository.getInstance().saveFirstAnswerPicksForIdentity(
+                    capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage,
+                    attemptKey, firstSelectedAnswers);
         }
-        EveExamRepository.getInstance().submitAttempt(attemptKey, examName, category, clientAttemptId, answersArr, (result, err) -> {
+        final int submitSlot = capturedAccountSlot;
+        final String submitOwner = capturedOwnerUid;
+        final long submitGen = capturedAccountGeneration;
+        final org.telegram.ui.eve.storage.EveStorage submitStorage = capturedStorage;
+        if (submitSlot < 0 || submitOwner == null || submitOwner.trim().isEmpty()) {
             submitting = false;
-            if (destroyed || getParentActivity() == null) return;
-            if (result == null || !TextUtils.isEmpty(err)) {
-                pendingOfflineSubmit = true;
-                updateOfflineBannerVisibility();
-                String msg = !TextUtils.isEmpty(err)
-                        ? err
-                        : "Network issue while submitting. Your answers are safely saved offline.";
-                if (actionBar != null) {
-                    actionBar.setSubtitle("Saved offline \u2014 retry submit");
-                }
-                Activity act = getParentActivity();
-                if (act != null) {
-                    AlertDialog.Builder retryDlg = new AlertDialog.Builder(act, getResourceProvider());
-                    retryDlg.setTitle("Answers Saved Offline");
-                    retryDlg.setMessage(msg + "\n\nYour complete test answers are saved locally and will auto-retry when back online.");
-                    retryDlg.setPositiveButton("Retry Submit", (d, w) -> performSubmit(false));
-                    retryDlg.setNegativeButton("Stay on Test", null);
-                    showDialog(retryDlg.create());
-                } else {
-                    BulletinFactory.of(this).createErrorBulletin("Answers Saved Offline \u2014 Tap to Retry Submit").show();
-                }
-                questionShownElapsedMs = SystemClock.elapsedRealtime();
-                timerHandler.postDelayed(timerRunnable, 1000L);
-                return;
-            }
-            pendingOfflineSubmit = false;
+            pendingSavedDurably = false;
             updateOfflineBannerVisibility();
-            finishedAttempt = true;
-            if (activePlayerInstance == this) {
-                activePlayerInstance = null;
+            if (actionBar != null) {
+                actionBar.setSubtitle("Sign in required \u2014 not saved");
             }
-            clearSavedDraft();
-            openResultSafely(result);
-            org.telegram.ui.eve.auth.EveMaintenanceFragment.applyPendingMaintenanceIfNeeded(getParentLayout());
-        });
+            return;
+        }
+        EveExamRepository.getInstance().submitAttemptWithStatus(
+                submitSlot,
+                submitOwner,
+                submitGen,
+                submitStorage,
+                attemptKey,
+                finalizedExamName,
+                finalizedCategory,
+                clientAttemptId,
+                finalizedAnswersSnapshot,
+                outcome -> {
+                    submitting = false;
+                    if (destroyed || getParentActivity() == null) return;
+                    if (outcome != null && outcome.isCompleted()) {
+                        pendingOfflineSubmit = false;
+                        pendingSavedDurably = true;
+                        submitState = EveExamModels.PendingSubmitState.COMPLETED;
+                        finishedAttempt = true;
+                        if (activePlayerInstance == this) {
+                            activePlayerInstance = null;
+                        }
+                        updateOfflineBannerVisibility();
+                        clearSavedDraft();
+                        openResultSafely(outcome.result);
+                        org.telegram.ui.eve.auth.EveMaintenanceFragment.applyPendingMaintenanceIfNeeded(getParentLayout());
+                        return;
+                    }
+
+                    boolean savedLocally = outcome != null && outcome.savedLocally;
+                    submitState = outcome != null ? outcome.state : EveExamModels.PendingSubmitState.RETRYABLE_FAILURE;
+                    pendingSavedDurably = savedLocally;
+                    pendingOfflineSubmit = savedLocally;
+                    saveDraftAnswers(true);
+                    updateOfflineBannerVisibility();
+
+                    String errMsg = (outcome != null && !TextUtils.isEmpty(outcome.errorMessage))
+                            ? outcome.errorMessage
+                            : "Unable to complete submission right now.";
+                    Activity act = getParentActivity();
+                    dismissActiveSubmitDialog();
+
+                    if (!savedLocally) {
+                        if (actionBar != null) {
+                            actionBar.setSubtitle("Not saved \u2014 retry saving");
+                        }
+                        if (act != null) {
+                            AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+                            dlg.setTitle("Could Not Save Answers");
+                            dlg.setMessage(errMsg + "\n\nDo not close this screen until your answers are saved.");
+                            dlg.setPositiveButton("Retry Save & Submit", (d, w) -> performSubmit(false));
+                            dlg.setNegativeButton("Stay on Screen", null);
+                            activeSubmitDialog = dlg.create();
+                            showDialog(activeSubmitDialog);
+                        }
+                        return;
+                    }
+
+                    if (submitState == EveExamModels.PendingSubmitState.AUTH_REQUIRED) {
+                        if (actionBar != null) {
+                            actionBar.setSubtitle("Saved \u2014 sign in to submit");
+                        }
+                        if (act != null) {
+                            AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+                            dlg.setTitle("Sign In Required");
+                            dlg.setMessage(errMsg + "\n\nYour finalized answers are saved on this device for your original account.");
+                            dlg.setPositiveButton("OK", null);
+                            activeSubmitDialog = dlg.create();
+                            showDialog(activeSubmitDialog);
+                        }
+                        return;
+                    }
+
+                    if (submitState == EveExamModels.PendingSubmitState.NON_RETRYABLE_REJECTED) {
+                        if (actionBar != null) {
+                            actionBar.setSubtitle("Submission rejected");
+                        }
+                        if (act != null) {
+                            AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+                            dlg.setTitle("Submission Rejected");
+                            dlg.setMessage(errMsg + "\n\nYour finalized answers remain preserved on this device.");
+                            dlg.setPositiveButton("Back", (d, w) -> finishFragment());
+                            dlg.setNegativeButton("Stay", null);
+                            activeSubmitDialog = dlg.create();
+                            showDialog(activeSubmitDialog);
+                        }
+                        return;
+                    }
+
+                    if (actionBar != null) {
+                        actionBar.setSubtitle("Saved locally \u2014 pending submit");
+                    }
+                    if (act != null) {
+                        AlertDialog.Builder retryDlg = new AlertDialog.Builder(act, getResourceProvider());
+                        retryDlg.setTitle("Answers Saved on Device");
+                        retryDlg.setMessage(errMsg + "\n\nYour answers are finalized and saved on this device. Retry when your connection stabilizes.");
+                        retryDlg.setPositiveButton("Retry Submit", (d, w) -> performSubmit(false));
+                        retryDlg.setNegativeButton("Stay on Test", null);
+                        activeSubmitDialog = retryDlg.create();
+                        showDialog(activeSubmitDialog);
+                    } else {
+                        BulletinFactory.of(this).createErrorBulletin("Answers Saved on Device \u2014 Retry Submit").show();
+                    }
+                });
     }
 
     @Override
@@ -2263,6 +2992,24 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         if (finishedAttempt || allQuestions.isEmpty() || mistakeDrillMode) {
             return super.onBackPressed(true);
+        }
+        if (attemptFinalized) {
+            if (pendingSavedDurably) {
+                return super.onBackPressed(true);
+            }
+            Activity act = getParentActivity();
+            if (act == null) {
+                return super.onBackPressed(true);
+            }
+            dismissActiveSubmitDialog();
+            AlertDialog.Builder warn = new AlertDialog.Builder(act, getResourceProvider());
+            warn.setTitle("Answers Not Saved Yet");
+            warn.setMessage("Your finalized answers have not been saved on this device yet. Leaving now may lose them.");
+            warn.setPositiveButton("Retry Save & Submit", (d, w) -> performSubmit(false));
+            warn.setNegativeButton("Leave Without Saving", (d, w) -> finishFragment());
+            activeSubmitDialog = warn.create();
+            showDialog(activeSubmitDialog);
+            return false;
         }
         Activity activity = getParentActivity();
         if (activity == null) {
@@ -2285,7 +3032,11 @@ public class EveTestPlayerFragment extends BaseFragment {
             if (which == 0) {
                 recordCurrentQuestionTime();
                 saveDraftAnswers();
-                EveExamRepository.getInstance().pauseAttempt(attemptKey);
+                // R5: Offline attempts have no live server session — never pause a live session!
+                if (!offlineAttemptMode) {
+                    EveExamRepository.getInstance().pauseAttemptForIdentity(
+                            capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey);
+                }
                 finishedAttempt = true;
                 if (activePlayerInstance == this) {
                     activePlayerInstance = null;
@@ -2303,7 +3054,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     public void onResume() {
         super.onResume();
         updateOfflineBannerVisibility();
-        if (!destroyed && !finishedAttempt && !submitting && !allQuestions.isEmpty()) {
+        if (!destroyed && !finishedAttempt && !submitting && !attemptFinalized && !allQuestions.isEmpty()) {
             if (timerAnchorElapsedMs <= 0L) {
                 timerAnchorElapsedMs = SystemClock.elapsedRealtime();
             }
@@ -2317,10 +3068,12 @@ public class EveTestPlayerFragment extends BaseFragment {
     public void onPause() {
         timerHandler.removeCallbacks(timerRunnable);
         if (!finishedAttempt && !allQuestions.isEmpty()) {
-            remainingSeconds = computeSecondsLeft();
-            timerAnchorElapsedMs = SystemClock.elapsedRealtime();
-            recordCurrentQuestionTime();
-            questionShownElapsedMs = 0L;
+            if (!attemptFinalized) {
+                remainingSeconds = computeSecondsLeft();
+                timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+                recordCurrentQuestionTime();
+                questionShownElapsedMs = 0L;
+            }
             saveDraftAnswers();
         }
         super.onPause();
@@ -2330,15 +3083,23 @@ public class EveTestPlayerFragment extends BaseFragment {
     public void onFragmentDestroy() {
         org.telegram.ui.ActionBar.INavigationLayout layout = getParentLayout();
         destroyed = true;
+        startRequestSeq.incrementAndGet();
+        dismissActiveSubmitDialog();
         if (activePlayerInstance == this) {
             activePlayerInstance = null;
         }
         timerHandler.removeCallbacks(timerRunnable);
         if (!finishedAttempt && !allQuestions.isEmpty()) {
-            recordCurrentQuestionTime();
-            questionShownElapsedMs = 0L;
+            if (!attemptFinalized) {
+                remainingSeconds = computeSecondsLeft();
+                recordCurrentQuestionTime();
+                questionShownElapsedMs = 0L;
+            }
             saveDraftAnswers();
-            EveExamRepository.getInstance().pauseAttempt(attemptKey);
+            if (!attemptFinalized && !offlineAttemptMode) {
+                EveExamRepository.getInstance().pauseAttemptForIdentity(
+                        capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey);
+            }
         }
         super.onFragmentDestroy();
         if (layout != null && !hasActiveAttemptInProgress()) {
@@ -2346,90 +3107,327 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
     }
 
-    private String draftKey() {
-        return "draft_" + attemptKey;
+    public static final class LoadedDraftInfo {
+        public final boolean exists;
+        public final boolean corrupt;
+        @NonNull public final String ownerUid;
+        @NonNull public final String clientAttemptId;
+        public final boolean offlineAttemptMode;
+        public final boolean attemptFinalized;
+        @Nullable public final JSONObject root;
+        @Nullable public final String rawJson;
+
+        LoadedDraftInfo(
+                boolean exists,
+                boolean corrupt,
+                @NonNull String ownerUid,
+                @NonNull String clientAttemptId,
+                boolean offlineAttemptMode,
+                boolean attemptFinalized,
+                @Nullable JSONObject root,
+                @Nullable String rawJson) {
+            this.exists = exists;
+            this.corrupt = corrupt;
+            this.ownerUid = ownerUid;
+            this.clientAttemptId = clientAttemptId;
+            this.offlineAttemptMode = offlineAttemptMode;
+            this.attemptFinalized = attemptFinalized;
+            this.root = root;
+            this.rawJson = rawJson;
+        }
     }
 
-    private String loadSavedClientAttemptId() {
+    @NonNull
+    private LoadedDraftInfo loadDraftInfoOffMain(@NonNull String ownerUid) {
         try {
-            if (ApplicationLoader.applicationContext == null) return "";
+            if (ApplicationLoader.applicationContext == null) {
+                return new LoadedDraftInfo(false, false, "", "", false, false, null, null);
+            }
+            String key = EveExamRepository.buildDraftPrefsKey(ownerUid, attemptKey);
+            if (key.isEmpty()) {
+                return new LoadedDraftInfo(false, false, "", "", false, false, null, null);
+            }
             SharedPreferences prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
-            String raw = prefs.getString(draftKey(), "");
-            if (raw.isEmpty()) return "";
+            String raw = prefs.getString(key, "");
+            if (raw == null || raw.trim().isEmpty()) {
+                return new LoadedDraftInfo(false, false, "", "", false, false, null, null);
+            }
             JSONObject obj = new JSONObject(raw);
-            return obj.optString("clientAttemptId", "");
-        } catch (Throwable ignored) {
-            return "";
+            String savedOwner = obj.optString("ownerUid", "").trim();
+            if (!savedOwner.isEmpty() && !ownerUid.equals(savedOwner)) {
+                return new LoadedDraftInfo(false, false, "", "", false, false, null, null);
+            }
+            String cid = obj.optString("clientAttemptId", "").trim();
+            boolean isOff = obj.optBoolean("offlineAttemptMode", false);
+            boolean isFin = obj.optBoolean("attemptFinalized", false);
+            return new LoadedDraftInfo(true, false, savedOwner, cid, isOff, isFin, obj, raw);
+        } catch (Throwable t) {
+            FileLog.e("EveTestPlayer: loadDraftInfoOffMain failed (corrupt draft preserved)", t);
+            return new LoadedDraftInfo(true, true, "", "", false, false, null, null);
         }
+    }
+
+    private void clearSavedDraftIfMatchingAsync(
+            @NonNull String ownerUid,
+            @NonNull String key,
+            @NonNull String expectedCid) {
+        final org.telegram.ui.eve.storage.EveStorage qStorage = capturedStorage;
+        if (qStorage != null) {
+            qStorage.runOnStorageQueue(() -> EveExamRepository.getInstance().clearLocalDraftIfMatching(ownerUid, key, expectedCid));
+        }
+    }
+
+    private static final class DraftSnapshot {
+        final long writeSeq;
+        final String key;
+        final String ownerUid;
+        final int accountSlot;
+        final long accountGeneration;
+        final String clientAttemptId;
+        final int currentQuestionIdx;
+        final int furthestRevealedGlobalIdx;
+        final int timeLimitSeconds;
+        final int remainingSeconds;
+        final long startedAtWallMs;
+        final long savedAtElapsedMs;
+        final long savedAtWallMs;
+        final boolean attemptFinalized;
+        final boolean pendingSavedDurably;
+        final String submitStateName;
+        final boolean offlineAttemptMode;
+        final Map<String, String> picks;
+        final List<String> review;
+        final List<String> bookmarks;
+        final List<String> visited;
+        final Map<String, Integer> times;
+        final Map<String, String> firstPicks;
+        final Map<String, List<String>> eliminated;
+
+        DraftSnapshot(
+                long writeSeq,
+                String key,
+                String ownerUid,
+                int accountSlot,
+                long accountGeneration,
+                String clientAttemptId,
+                int currentQuestionIdx,
+                int furthestRevealedGlobalIdx,
+                int timeLimitSeconds,
+                int remainingSeconds,
+                long startedAtWallMs,
+                long savedAtElapsedMs,
+                long savedAtWallMs,
+                boolean attemptFinalized,
+                boolean pendingSavedDurably,
+                String submitStateName,
+                boolean offlineAttemptMode,
+                Map<String, String> picks,
+                List<String> review,
+                List<String> bookmarks,
+                List<String> visited,
+                Map<String, Integer> times,
+                Map<String, String> firstPicks,
+                Map<String, List<String>> eliminated) {
+            this.writeSeq = writeSeq;
+            this.key = key;
+            this.ownerUid = ownerUid;
+            this.accountSlot = accountSlot;
+            this.accountGeneration = accountGeneration;
+            this.clientAttemptId = clientAttemptId;
+            this.currentQuestionIdx = currentQuestionIdx;
+            this.furthestRevealedGlobalIdx = furthestRevealedGlobalIdx;
+            this.timeLimitSeconds = timeLimitSeconds;
+            this.remainingSeconds = remainingSeconds;
+            this.startedAtWallMs = startedAtWallMs;
+            this.savedAtElapsedMs = savedAtElapsedMs;
+            this.savedAtWallMs = savedAtWallMs;
+            this.attemptFinalized = attemptFinalized;
+            this.pendingSavedDurably = pendingSavedDurably;
+            this.submitStateName = submitStateName;
+            this.offlineAttemptMode = offlineAttemptMode;
+            this.picks = picks;
+            this.review = review;
+            this.bookmarks = bookmarks;
+            this.visited = visited;
+            this.times = times;
+            this.firstPicks = firstPicks;
+            this.eliminated = eliminated;
+        }
+    }
+
+    @Nullable
+    private DraftSnapshot buildDraftSnapshot(boolean requireBoundIdentity) {
+        if (mistakeDrillMode || ApplicationLoader.applicationContext == null) return null;
+        if (requireBoundIdentity && (capturedAccountSlot < 0 || capturedOwnerUid == null || capturedOwnerUid.trim().isEmpty())) {
+            return null;
+        }
+        String owner = capturedOwnerUid != null ? capturedOwnerUid.trim() : "";
+        if (owner.isEmpty()) return null;
+        String key = EveExamRepository.buildDraftPrefsKey(owner, attemptKey);
+        if (key.isEmpty()) return null;
+        Map<String, List<String>> elimCopy = new HashMap<>();
+        for (Map.Entry<String, Set<String>> entry : eliminatedOptions.entrySet()) {
+            if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                elimCopy.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
+        }
+        return new DraftSnapshot(
+                draftWriteSeq.incrementAndGet(),
+                key,
+                owner,
+                capturedAccountSlot,
+                capturedAccountGeneration,
+                clientAttemptId,
+                currentQuestionIdx,
+                Math.max(savedFurthestGlobalIdx, currentQuestionIdx),
+                Math.max(0, timeLimitSeconds),
+                timeLimitSeconds > 0 ? Math.max(0, attemptFinalized ? remainingSeconds : computeSecondsLeft()) : 0,
+                startedAtWallMs > 0L ? startedAtWallMs : System.currentTimeMillis(),
+                SystemClock.elapsedRealtime(),
+                System.currentTimeMillis(),
+                attemptFinalized,
+                pendingSavedDurably,
+                submitState.name(),
+                offlineAttemptMode,
+                new HashMap<>(selectedAnswers),
+                new ArrayList<>(markedForReview),
+                new ArrayList<>(bookmarkedIds),
+                new ArrayList<>(visitedIds),
+                new HashMap<>(perQuestionSeconds),
+                new HashMap<>(firstSelectedAnswers),
+                elimCopy);
+    }
+
+    private void writeDraftSnapshotOffMain(
+            @NonNull DraftSnapshot snap,
+            boolean commitSync,
+            @Nullable java.util.function.Consumer<Boolean> onMainDone) {
+        final org.telegram.ui.eve.storage.EveStorage queueStorage = capturedStorage != null
+                ? capturedStorage
+                : org.telegram.ui.eve.storage.EveStorage.getInstance(Math.max(0, snap.accountSlot));
+        queueStorage.runOnStorageQueue(() -> {
+            boolean ok = false;
+            try {
+                Context ctx = ApplicationLoader.applicationContext;
+                if (ctx != null
+                        && !draftClearedForSession
+                        && snap.writeSeq >= lastCommittedDraftSeq.get()
+                        && EveExamRepository.getInstance().resolveOwnerUidForAccount(snap.accountSlot).equals(snap.ownerUid)
+                        && EveExamRepository.getInstance().resolveAccountGeneration(snap.accountSlot) == snap.accountGeneration) {
+                    JSONObject root = new JSONObject();
+                    root.put("ownerUid", snap.ownerUid);
+                    root.put("clientAttemptId", snap.clientAttemptId);
+                    root.put("currentQuestionIdx", snap.currentQuestionIdx);
+                    root.put("furthestRevealedGlobalIdx", snap.furthestRevealedGlobalIdx);
+                    root.put("timeLimitSeconds", snap.timeLimitSeconds);
+                    root.put("remainingSeconds", snap.remainingSeconds);
+                    root.put("startedAtWallMs", snap.startedAtWallMs);
+                    root.put("savedAtElapsedMs", snap.savedAtElapsedMs);
+                    root.put("savedAtWallMs", snap.savedAtWallMs);
+                    root.put("savedBootCount", readDeviceBootCountOffMain());
+                    root.put("attemptFinalized", snap.attemptFinalized);
+                    root.put("pendingSavedDurably", snap.pendingSavedDurably);
+                    root.put("submitState", snap.submitStateName);
+                    root.put("offlineAttemptMode", snap.offlineAttemptMode);
+                    JSONObject picks = new JSONObject();
+                    for (Map.Entry<String, String> entry : snap.picks.entrySet()) {
+                        picks.put(entry.getKey(), entry.getValue());
+                    }
+                    root.put("picks", picks);
+                    JSONArray reviewArr = new JSONArray();
+                    for (String qId : snap.review) reviewArr.put(qId);
+                    root.put("review", reviewArr);
+                    JSONArray bookmarkArr = new JSONArray();
+                    for (String qId : snap.bookmarks) bookmarkArr.put(qId);
+                    root.put("bookmarks", bookmarkArr);
+                    JSONArray visitedArr = new JSONArray();
+                    for (String qId : snap.visited) visitedArr.put(qId);
+                    root.put("visited", visitedArr);
+                    JSONObject times = new JSONObject();
+                    for (Map.Entry<String, Integer> entry : snap.times.entrySet()) {
+                        times.put(entry.getKey(), entry.getValue());
+                    }
+                    root.put("times", times);
+                    JSONObject firstPicksJson = new JSONObject();
+                    for (Map.Entry<String, String> entry : snap.firstPicks.entrySet()) {
+                        firstPicksJson.put(entry.getKey(), entry.getValue());
+                    }
+                    root.put("firstPicks", firstPicksJson);
+                    JSONObject elimJson = new JSONObject();
+                    for (Map.Entry<String, List<String>> entry : snap.eliminated.entrySet()) {
+                        JSONArray ea = new JSONArray();
+                        for (String l : entry.getValue()) ea.put(l);
+                        elimJson.put(entry.getKey(), ea);
+                    }
+                    root.put("eliminated", elimJson);
+
+                    SharedPreferences.Editor editor = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(snap.key, root.toString());
+                    ok = commitSync ? editor.commit() : true;
+                    if (!commitSync) {
+                        editor.apply();
+                    }
+                    if (ok) {
+                        lastCommittedDraftSeq.set(snap.writeSeq);
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e("EveTestPlayer: failed to save attempt draft off-main", t);
+                ok = false;
+            }
+            if (onMainDone != null) {
+                final boolean result = ok;
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> onMainDone.accept(result));
+            }
+        });
     }
 
     private void saveDraftAnswers() {
-        if (mistakeDrillMode) return;
-        try {
-            if (ApplicationLoader.applicationContext == null) return;
-            JSONObject root = new JSONObject();
-            root.put("clientAttemptId", clientAttemptId);
-            root.put("currentQuestionIdx", currentQuestionIdx);
-            root.put("furthestRevealedGlobalIdx", Math.max(savedFurthestGlobalIdx, currentQuestionIdx));
-            JSONObject picks = new JSONObject();
-            for (Map.Entry<String, String> entry : selectedAnswers.entrySet()) {
-                picks.put(entry.getKey(), entry.getValue());
-            }
-            root.put("picks", picks);
-            JSONArray reviewArr = new JSONArray();
-            for (String qId : markedForReview) {
-                reviewArr.put(qId);
-            }
-            root.put("review", reviewArr);
-            JSONArray bookmarkArr = new JSONArray();
-            for (String qId : bookmarkedIds) {
-                bookmarkArr.put(qId);
-            }
-            root.put("bookmarks", bookmarkArr);
-            JSONArray visitedArr = new JSONArray();
-            for (String qId : visitedIds) {
-                visitedArr.put(qId);
-            }
-            root.put("visited", visitedArr);
-            JSONObject times = new JSONObject();
-            for (Map.Entry<String, Integer> entry : perQuestionSeconds.entrySet()) {
-                times.put(entry.getKey(), entry.getValue());
-            }
-            root.put("times", times);
-            JSONObject firstPicksJson = new JSONObject();
-            for (Map.Entry<String, String> entry : firstSelectedAnswers.entrySet()) {
-                firstPicksJson.put(entry.getKey(), entry.getValue());
-            }
-            root.put("firstPicks", firstPicksJson);
-            JSONObject elimJson = new JSONObject();
-            for (Map.Entry<String, Set<String>> entry : eliminatedOptions.entrySet()) {
-                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
-                    JSONArray ea = new JSONArray();
-                    for (String l : entry.getValue()) ea.put(l);
-                    elimJson.put(entry.getKey(), ea);
-                }
-            }
-            root.put("eliminated", elimJson);
-
-            ApplicationLoader.applicationContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(draftKey(), root.toString())
-                    .apply();
-        } catch (Throwable ignored) {
-            FileLog.e("EveTestPlayer: failed to save attempt draft", ignored);
-        }
+        saveDraftAnswers(false);
     }
 
-    private void restoreDraftAnswers() {
+    private boolean saveDraftAnswers(boolean commitSync) {
+        DraftSnapshot snap = buildDraftSnapshot(true);
+        if (snap == null) {
+            return false;
+        }
+        writeDraftSnapshotOffMain(snap, commitSync, null);
+        return true;
+    }
+
+    private void applyLoadedDraft(@Nullable LoadedDraftInfo info, int nowBootCount) {
+        if (info == null || !info.exists || info.corrupt || info.root == null) return;
         try {
-            if (ApplicationLoader.applicationContext == null) return;
-            String raw = ApplicationLoader.applicationContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
-                    .getString(draftKey(), "");
-            if (raw.isEmpty()) return;
-            JSONObject root = new JSONObject(raw);
-            String savedAttemptId = root.optString("clientAttemptId", "");
+            JSONObject root = info.root;
+            String savedOwner = info.ownerUid;
+            if (!savedOwner.isEmpty() && !capturedOwnerUid.isEmpty() && !capturedOwnerUid.equals(savedOwner)) {
+                return;
+            }
+            String savedAttemptId = info.clientAttemptId;
             if (!clientAttemptId.isEmpty() && !savedAttemptId.isEmpty() && !clientAttemptId.equals(savedAttemptId)) {
                 return;
+            }
+            if (root.optBoolean("attemptFinalized", false)) {
+                attemptFinalized = true;
+                pendingSavedDurably = root.optBoolean("pendingSavedDurably", false);
+                submitState = EveExamModels.PendingSubmitState.fromWire(root.optString("submitState", ""));
+                if (submitState == EveExamModels.PendingSubmitState.IN_PROGRESS
+                        || submitState == EveExamModels.PendingSubmitState.SUBMITTING) {
+                    submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
+                }
+            }
+            if (offlineAttemptMode && timeLimitSeconds > 0 && root.has("remainingSeconds")) {
+                int restored = computeConservativeRestoredRemainingSeconds(
+                        timeLimitSeconds,
+                        root.optInt("remainingSeconds", remainingSeconds),
+                        root.optLong("savedAtElapsedMs", 0L),
+                        SystemClock.elapsedRealtime(),
+                        root.optLong("savedAtWallMs", 0L),
+                        System.currentTimeMillis(),
+                        root.optInt("savedBootCount", -1),
+                        nowBootCount);
+                remainingSeconds = Math.min(remainingSeconds, restored);
             }
             JSONObject picks = root.optJSONObject("picks");
             if (picks != null && picks.names() != null) {
@@ -2520,20 +3518,17 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void clearSavedDraft() {
+        draftClearedForSession = true;
         try {
             EveExamRepository.getInstance().clearAttemptLanguage(attemptKey);
         } catch (Throwable ignored) {
             FileLog.e("EveTestPlayer: failed to clear attempt language", ignored);
         }
-        try {
-            if (ApplicationLoader.applicationContext == null) return;
-            ApplicationLoader.applicationContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
-                    .edit()
-                    .remove(draftKey())
-                    .apply();
-        } catch (Throwable ignored) {
-            FileLog.e("EveTestPlayer: failed to remove attempt draft", ignored);
+        String owner = capturedOwnerUid != null ? capturedOwnerUid.trim() : "";
+        if (owner.isEmpty() || clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
+            return;
         }
+        clearSavedDraftIfMatchingAsync(owner, attemptKey, clientAttemptId);
     }
 
     private final class QuestionPagerAdapter extends RecyclerView.Adapter<QuestionPagerAdapter.PageHolder> {

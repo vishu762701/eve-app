@@ -483,14 +483,36 @@ export function normalizeDiscoveredTopics(rawTopics: unknown, maxCount: number =
   return out;
 }
 
-function clampMinutes(raw: unknown, fallback: number = 120): number {
-  const n = Math.round(Number(raw));
-  return Number.isFinite(n) && n >= 1 && n <= 600 ? n : fallback;
+export const EXAM_MIN_QUESTIONS = 1;
+export const EXAM_MAX_QUESTIONS = 500;
+export const EXAM_MIN_MINUTES = 1;
+export const EXAM_MAX_MINUTES = 600;
+
+/**
+ * Parses an exam/blueprint question count strictly:
+ * - When absent (undefined, null, or blank string), returns the provided fallback.
+ * - When explicitly provided, must be a finite integer in [EXAM_MIN_QUESTIONS, EXAM_MAX_QUESTIONS].
+ *   Never coerces invalid, fractional, negative, zero, or >500 values into a fallback.
+ */
+export function parseExplicitQuestionCount(raw: unknown, fallback: number): number | null {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === "boolean" || typeof raw === "object") return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return fallback;
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= EXAM_MIN_QUESTIONS && n <= EXAM_MAX_QUESTIONS ? n : null;
+  }
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= EXAM_MIN_QUESTIONS && raw <= EXAM_MAX_QUESTIONS ? raw : null;
+  }
+  return null;
 }
 
-function clampQuestions(raw: unknown, fallback: number = 100): number {
+function clampMinutes(raw: unknown, fallback: number = 120): number {
   const n = Math.round(Number(raw));
-  return Number.isFinite(n) && n >= 1 && n <= 250 ? n : fallback;
+  return Number.isFinite(n) && n >= EXAM_MIN_MINUTES && n <= EXAM_MAX_MINUTES ? n : fallback;
 }
 
 function safeNegText(raw: unknown, fallback: string = "1/3"): string {
@@ -505,7 +527,8 @@ export function normalizeExamBlueprint(raw: any): DiscoveredExamBlueprint | null
   if (!examName) return null;
   const category = String(raw.category || "Competitive").trim().slice(0, 80) || "Competitive";
   const timeLimitMinutes = clampMinutes(raw.timeLimitMinutes ?? raw.time_limit_minutes, 120);
-  const questionCount = clampQuestions(raw.questionCount ?? raw.question_count, 100);
+  const questionCount = parseExplicitQuestionCount(raw.questionCount ?? raw.question_count, 100);
+  if (questionCount === null) return null;
   const negativeMarkingText = safeNegText(raw.negativeMarkingText ?? raw.negative_marking_text, "1/3");
   const syllabusOutline = String(raw.syllabusOutline ?? raw.syllabus_outline ?? "").trim().slice(0, 4000);
   const topics = normalizeDiscoveredTopics(raw.topics, 24);
@@ -517,10 +540,12 @@ export function normalizeExamBlueprint(raw: any): DiscoveredExamBlueprint | null
     const subName = String(s.examName || s.exam_name || s.name || "").trim().slice(0, 140);
     if (!subName || seenSub.has(subName.toLowerCase())) continue;
     seenSub.add(subName.toLowerCase());
+    const subQuestionCount = parseExplicitQuestionCount(s.questionCount ?? s.question_count, questionCount);
+    if (subQuestionCount === null) return null;
     subExams.push({
       examName: subName,
       timeLimitMinutes: clampMinutes(s.timeLimitMinutes ?? s.time_limit_minutes, timeLimitMinutes),
-      questionCount: clampQuestions(s.questionCount ?? s.question_count, questionCount),
+      questionCount: subQuestionCount,
       negativeMarkingText: safeNegText(s.negativeMarkingText ?? s.negative_marking_text, negativeMarkingText),
       syllabusOutline: String(s.syllabusOutline ?? s.syllabus_outline ?? "").trim().slice(0, 4000),
       topics: normalizeDiscoveredTopics(s.topics, 20),

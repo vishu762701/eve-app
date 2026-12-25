@@ -24,7 +24,15 @@ import { getReadDb } from "../util/d1Session";
 import { getActiveEmojiPlacements } from "./emoji";
 import { hasCustomLeaderboardTheme, normalizeLeaderboardTheme, serializeLeaderboardTheme } from "../util/appConfig";
 import { getAdminPermissions } from "../auth";
-import { normalizeDiscoveredTopics, normalizeTestKind, parseAndValidateQuestions, parseNegativeMarking } from "../util/questionValidation";
+import {
+  EXAM_MAX_QUESTIONS,
+  EXAM_MIN_QUESTIONS,
+  normalizeDiscoveredTopics,
+  normalizeTestKind,
+  parseAndValidateQuestions,
+  parseExplicitQuestionCount,
+  parseNegativeMarking,
+} from "../util/questionValidation";
 import { GeneratedTestRow } from "../types";
 import { extractTextFromPdfBytes } from "../util/pdfText";
 import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../util/publishMode";
@@ -731,7 +739,14 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const minutes = body.timeLimitMinutes !== undefined ? Number(body.timeLimitMinutes) : 30;
   const category = String(body.category || "Other").trim();
   const testNumber = String(body.testNumber || "Test 1").trim();
-  const questionCount = Number(body.questionCount) || 20;
+  const parsedQuestionCount = parseExplicitQuestionCount(body.questionCount, 20);
+  if (parsedQuestionCount === null) {
+    return c.json(
+      { success: false, error: `questionCount must be an integer between ${EXAM_MIN_QUESTIONS} and ${EXAM_MAX_QUESTIONS}` },
+      400
+    );
+  }
+  const questionCount = parsedQuestionCount;
   const autoGenEnabled = body.autoGenEnabled !== false && body.autoGenerationEnabled !== false ? 1 : 0;
   const autoGenTime = String(body.autoGenTime || "00:00").trim();
   const parsedAutoGenCount = parseAutoGenCount(body.autoGenCount ?? body.auto_gen_count);
@@ -1024,9 +1039,12 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       if (!Number.isInteger(sMins) || sMins < 1 || sMins > 600) {
         return c.json({ success: false, error: `Sub-exam '${sName}' minutes must be 1..600` }, 400);
       }
-      const sQs = sObj.questionCount !== undefined ? Number(sObj.questionCount) : questionCount;
-      if (!Number.isInteger(sQs) || sQs < 1 || sQs > 500) {
-        return c.json({ success: false, error: `Sub-exam '${sName}' questionCount must be 1..500` }, 400);
+      const sQs = parseExplicitQuestionCount(sObj.questionCount, questionCount);
+      if (sQs === null) {
+        return c.json(
+          { success: false, error: `Sub-exam '${sName}' questionCount must be ${EXAM_MIN_QUESTIONS}..${EXAM_MAX_QUESTIONS}` },
+          400
+        );
       }
       let sNegText = negText;
       let sNegVal = negValue;
@@ -1481,9 +1499,12 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   }
 
   const testNumber = body.testNumber !== undefined ? String(body.testNumber).trim() : existing.test_number;
-  const questionCount = body.questionCount !== undefined ? Number(body.questionCount) : existing.question_count;
-  if (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 500) {
-    return c.json({ success: false, error: "questionCount must be an integer between 1 and 500" }, 400);
+  const questionCount = parseExplicitQuestionCount(body.questionCount, existing.question_count);
+  if (questionCount === null) {
+    return c.json(
+      { success: false, error: `questionCount must be an integer between ${EXAM_MIN_QUESTIONS} and ${EXAM_MAX_QUESTIONS}` },
+      400
+    );
   }
   const hasMarkingRulesUpdate = body.markingRules !== undefined;
   let markingRulesJson = String(existing.marking_rules_json || "{}");

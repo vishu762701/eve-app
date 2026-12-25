@@ -71,6 +71,7 @@ public final class EveBackendClient {
         NETWORK_TIMEOUT,
         TLS_ERROR,
         D1_OR_SERVER_ERROR,
+        RATE_LIMITED,
         CLIENT_BAD_REQUEST,
         INVALID_RESPONSE
     }
@@ -840,11 +841,46 @@ public final class EveBackendClient {
     public static final class HttpResponse {
         public final int statusCode;
         public final String body;
+        public final long retryAfterMs;
 
         public HttpResponse(int statusCode, String body) {
+            this(statusCode, body, 0L);
+        }
+
+        public HttpResponse(int statusCode, String body, long retryAfterMs) {
             this.statusCode = statusCode;
             this.body = body != null ? body : "";
+            this.retryAfterMs = Math.max(0L, retryAfterMs);
         }
+    }
+
+    public static long parseRetryAfterMs(String rawHeader) {
+        if (rawHeader == null) {
+            return 0L;
+        }
+        String trimmed = rawHeader.trim();
+        if (trimmed.isEmpty()) {
+            return 0L;
+        }
+        try {
+            long seconds = Long.parseLong(trimmed);
+            if (seconds <= 0L) {
+                return 0L;
+            }
+            return Math.min(3_600_000L, seconds * 1_000L);
+        } catch (NumberFormatException ignored) {
+        }
+        try {
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US);
+            fmt.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+            java.util.Date parsed = fmt.parse(trimmed);
+            if (parsed != null) {
+                long delta = parsed.getTime() - System.currentTimeMillis();
+                return Math.max(0L, Math.min(3_600_000L, delta));
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
     }
 
     public static final class BackendException extends Exception {
@@ -858,6 +894,7 @@ public final class EveBackendClient {
         public final String maintenanceMessage;
         public final boolean networkError;
         public final String rawErrorBody;
+        public final long retryAfterMs;
 
         public BackendException(
                 int httpStatus,
@@ -865,7 +902,7 @@ public final class EveBackendClient {
                 String serverCode,
                 ErrorKind kind,
                 String message) {
-            this(httpStatus, endpoint, serverCode, kind, message, "", "");
+            this(httpStatus, endpoint, serverCode, kind, message, "", "", 0L);
         }
 
         public BackendException(
@@ -875,7 +912,7 @@ public final class EveBackendClient {
                 ErrorKind kind,
                 String message,
                 String maintenanceMessage) {
-            this(httpStatus, endpoint, serverCode, kind, message, maintenanceMessage, "");
+            this(httpStatus, endpoint, serverCode, kind, message, maintenanceMessage, "", 0L);
         }
 
         public BackendException(
@@ -886,6 +923,18 @@ public final class EveBackendClient {
                 String message,
                 String maintenanceMessage,
                 String rawErrorBody) {
+            this(httpStatus, endpoint, serverCode, kind, message, maintenanceMessage, rawErrorBody, 0L);
+        }
+
+        public BackendException(
+                int httpStatus,
+                String endpoint,
+                String serverCode,
+                ErrorKind kind,
+                String message,
+                String maintenanceMessage,
+                String rawErrorBody,
+                long retryAfterMs) {
             super(message);
             this.httpStatus = httpStatus;
             this.endpoint = endpoint != null ? endpoint : "";
@@ -903,6 +952,24 @@ public final class EveBackendClient {
                     || this.kind == ErrorKind.NETWORK_TIMEOUT
                     || this.kind == ErrorKind.TLS_ERROR;
             this.rawErrorBody = rawErrorBody != null ? rawErrorBody : "";
+            this.retryAfterMs = Math.max(0L, retryAfterMs);
+        }
+
+        public boolean isRetryableSubmissionError() {
+            if (httpStatus == 429 || kind == ErrorKind.RATE_LIMITED) {
+                return true;
+            }
+            if (httpStatus == 401 || httpStatus == 403 || accountDisabled) {
+                return false;
+            }
+            if (httpStatus >= 400 && httpStatus < 500) {
+                return false;
+            }
+            return networkError
+                    || kind == ErrorKind.D1_OR_SERVER_ERROR
+                    || kind == ErrorKind.MAINTENANCE_MODE
+                    || kind == ErrorKind.INVALID_RESPONSE
+                    || httpStatus >= 500;
         }
 
         public String toSafeDiagnosticSummary() {
@@ -1876,21 +1943,30 @@ public final class EveBackendClient {
             throw new BackendException(403, path, serverCode.isEmpty() ? "FORBIDDEN" : serverCode,
                     disabled ? ErrorKind.ACCOUNT_DISABLED : ErrorKind.UNAUTHORIZED, err, null, response.body);
         }
+        if (response.statusCode == 429) {
+            String err = parsed != null
+                    ? optCleanString(parsed, "error", "Too many requests. Please wait before retrying.")
+                    : "Too many requests. Please wait before retrying.";
+            throw new BackendException(429, path, serverCode.isEmpty() ? "RATE_LIMITED" : serverCode,
+                    ErrorKind.RATE_LIMITED, err, null, response.body, response.retryAfterMs);
+        }
         if (response.statusCode >= 400 && response.statusCode < 500) {
             String err = parsed != null
                     ? optCleanString(parsed, "error", "Request rejected (" + response.statusCode + ").")
                     : "Request rejected (" + response.statusCode + ").";
-            throw new BackendException(response.statusCode, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, err, null, response.body);
+            throw new BackendException(response.statusCode, path, serverCode, ErrorKind.CLIENT_BAD_REQUEST, err, null, response.body, response.retryAfterMs);
         }
         if (response.statusCode == 503 && isMaintenance503Code(serverCode)) {
-            throw handleMaintenance503(path, serverCode, parsed);
+            BackendException mx = handleMaintenance503(path, serverCode, parsed);
+            throw new BackendException(mx.httpStatus, mx.endpoint, mx.serverCode, mx.kind,
+                    mx.getMessage(), mx.maintenanceMessage, mx.rawErrorBody, response.retryAfterMs);
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
             String err = parsed != null
                     ? optCleanString(parsed, "error", "EVE Cloud server error (" + response.statusCode + ").")
                     : "EVE Cloud server error (" + response.statusCode + ").";
             throw new BackendException(response.statusCode, path, serverCode.isEmpty() ? "SERVER_ERROR" : serverCode,
-                    ErrorKind.D1_OR_SERVER_ERROR, err);
+                    ErrorKind.D1_OR_SERVER_ERROR, err, null, response.body, response.retryAfterMs);
         }
         if (parsed == null || !parsed.optBoolean("success", false)) {
             String err = parsed != null
@@ -1971,9 +2047,10 @@ public final class EveBackendClient {
                     }
                 }
                 int code = conn.getResponseCode();
+                long retryAfterMs = parseRetryAfterMs(conn.getHeaderField("Retry-After"));
                 InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
                 String body = readStream(conn, stream);
-                return new HttpResponse(code, body);
+                return new HttpResponse(code, body, retryAfterMs);
             } catch (IOException e) {
                 if (conn != null) {
                     conn.disconnect();

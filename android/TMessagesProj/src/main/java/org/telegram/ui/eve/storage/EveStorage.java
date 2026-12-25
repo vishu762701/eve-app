@@ -57,8 +57,102 @@ public class EveStorage extends BaseController {
     public static final String KV_BANNER_CAP_STATE = "banner_cap_state_v1";
     public static final String KV_EXAM_EDITOR_DRAFT_PREFIX = "exam_editor_draft_v1_";
     public static final String KV_PENDING_SUBMIT_PREFIX = "pending_submit_v1_";
+    public static final String KV_PENDING_SUBMIT_V2_PREFIX = "pending_submit_v2_";
+    public static final String KV_PENDING_SUBMIT_V3_PREFIX = "pending_submit_v3_";
     public static final String KV_OFFLINE_TEST_PREFIX = "offline_test_v1_";
     public static final String KV_ANSWER_CHANGES_PREFIX = "answer_changes_v1_";
+
+    public interface OwnerStillMatchesCheck {
+        boolean stillMatches();
+    }
+
+    public static final int NATIVE_STEP_ROW = 0;
+    public static final int NATIVE_STEP_DONE = 1;
+    public static final int NATIVE_STEP_BUSY = -1;
+    private static final int NATIVE_BUSY_MAX_RETRIES = 5;
+
+    /**
+     * Minimal checked-status seam over {@link SQLitePreparedStatement} so native
+     * step return codes ({@code ROW=0}, {@code DONE=1}, {@code BUSY=-1}) can be
+     * verified deterministically in JVM tests without modifying upstream SQLite classes.
+     */
+    public interface NativeStmt {
+        void bindNull(int index) throws Exception;
+        void bindInteger(int index, int value) throws Exception;
+        void bindLong(int index, long value) throws Exception;
+        void bindDouble(int index, double value) throws Exception;
+        void bindString(int index, String value) throws Exception;
+        int step() throws Exception;
+        void dispose();
+    }
+
+    public interface NativeDbAdapter {
+        NativeStmt prepare(String sql) throws Exception;
+        int queryInt(String sql, Object... args) throws Exception;
+        @Nullable String queryString(String sql, Object... args) throws Exception;
+        <T> List<T> queryRows(String sql, @Nullable Object[] args, RowMapper<T> mapper) throws Exception;
+        void close();
+    }
+
+    public static final class PendingReadResult {
+        public final boolean ok;
+        @NonNull public final List<EveExamModels.PendingSubmitRecord> records;
+        @Nullable public final Throwable error;
+
+        public PendingReadResult(boolean ok, @NonNull List<EveExamModels.PendingSubmitRecord> records, @Nullable Throwable error) {
+            this.ok = ok;
+            this.records = records;
+            this.error = error;
+        }
+    }
+
+    @NonNull
+    public static String buildOwnerScopeToken(@Nullable String ownerUid) {
+        String clean = ownerUid != null ? ownerUid.trim() : "";
+        if (clean.isEmpty()) {
+            return "";
+        }
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(clean.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(32);
+            for (int i = 0; i < Math.min(16, digest.length); i++) {
+                int v = digest[i] & 0xFF;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return Integer.toHexString(clean.hashCode());
+        }
+    }
+
+    @NonNull
+    public static String buildOwnerPendingKey(@NonNull String ownerUid, @NonNull String attemptKey) {
+        String token = buildOwnerScopeToken(ownerUid);
+        if (token.isEmpty()) {
+            return "";
+        }
+        return KV_PENDING_SUBMIT_V2_PREFIX + token + "__" + attemptKey.trim();
+    }
+
+    /**
+     * Exact non-destructive pending key bound to (ownerUid, attemptKey, clientAttemptId)
+     * so two distinct attempts for the same exam never overwrite each other.
+     */
+    @NonNull
+    public static String buildOwnerAttemptPendingKey(
+            @NonNull String ownerUid,
+            @NonNull String attemptKey,
+            @NonNull String clientAttemptId) {
+        String ownerToken = buildOwnerScopeToken(ownerUid);
+        String cidToken = buildOwnerScopeToken(clientAttemptId);
+        String cleanAttempt = attemptKey.trim();
+        if (ownerToken.isEmpty() || cidToken.isEmpty() || cleanAttempt.isEmpty()) {
+            return "";
+        }
+        return KV_PENDING_SUBMIT_V3_PREFIX + ownerToken + "__" + cleanAttempt + "__" + cidToken;
+    }
 
     /**
      * Persists a sanitized mock test payload for offline attempts in eve_cache4.db.
@@ -150,14 +244,638 @@ public class EveStorage extends BaseController {
         return loadKvCache(KV_ANSWER_CHANGES_PREFIX + idOrKey.trim());
     }
 
-    public void savePendingSubmit(@Nullable String attemptKey, @Nullable String jsonPayload) {
-        if (attemptKey == null || attemptKey.trim().isEmpty()) return;
+    private static boolean recordsMatchForCas(
+            @NonNull EveExamModels.PendingSubmitRecord existing,
+            @NonNull EveExamModels.PendingSubmitRecord expected) {
+        return existing.ownerUid.equals(expected.ownerUid)
+                && existing.attemptKey.equals(expected.attemptKey)
+                && existing.clientAttemptId.equals(expected.clientAttemptId)
+                && existing.state == expected.state
+                && existing.retryCount == expected.retryCount
+                && existing.updatedAtMs == expected.updatedAtMs
+                && existing.payloadJson.equals(expected.payloadJson);
+    }
+
+    public boolean savePendingSubmitRecord(@NonNull EveExamModels.PendingSubmitRecord record) {
+        String cleanOwner = record.ownerUid.trim();
+        String cleanAttemptKey = record.attemptKey.trim();
+        String cleanCid = record.clientAttemptId.trim();
+        if (cleanOwner.isEmpty() || cleanAttemptKey.isEmpty() || cleanCid.isEmpty() || record.payloadJson.trim().isEmpty()) {
+            return false;
+        }
+        String storageKey = buildOwnerAttemptPendingKey(cleanOwner, cleanAttemptKey, cleanCid);
+        if (storageKey.isEmpty()) {
+            return false;
+        }
+        try {
+            String encoded = record.toEnvelopeJson().toString();
+            // user_scoped = 0 so account switching (clearUserData) preserves pending records
+            // for their rightful owner; explicit full sign-out (clearAll) still removes them.
+            return saveKvCacheChecked(storageKey, encoded, false);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveStorage", "savePendingSubmitRecord failed", t);
+            return false;
+        }
+    }
+
+    /**
+     * Saves a pending submit record only if no record already exists for the exact
+     * (ownerUid, attemptKey, clientAttemptId) key. Returns true if inserted, or if the
+     * exact same immutable payload already exists for that key.
+     */
+    public boolean savePendingSubmitRecordIfAbsent(@NonNull EveExamModels.PendingSubmitRecord record) {
+        String cleanOwner = record.ownerUid.trim();
+        String cleanAttemptKey = record.attemptKey.trim();
+        String cleanCid = record.clientAttemptId.trim();
+        if (cleanOwner.isEmpty() || cleanAttemptKey.isEmpty() || cleanCid.isEmpty() || record.payloadJson.trim().isEmpty()) {
+            return false;
+        }
+        String v3Key = buildOwnerAttemptPendingKey(cleanOwner, cleanAttemptKey, cleanCid);
+        if (v3Key.isEmpty()) {
+            return false;
+        }
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return false;
+            try {
+                String existingRaw = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v3Key);
+                if (existingRaw != null && !existingRaw.trim().isEmpty()) {
+                    EveExamModels.PendingSubmitRecord existing = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, existingRaw);
+                    return existing != null
+                            && cleanOwner.equals(existing.ownerUid)
+                            && cleanCid.equals(existing.clientAttemptId)
+                            && existing.payloadJson.equals(record.payloadJson);
+                }
+                String encoded = record.toEnvelopeJson().toString();
+                saveKvCacheLocked(v3Key, encoded, false, System.currentTimeMillis());
+                return true;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "savePendingSubmitRecordIfAbsent failed", t);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Atomically updates a pending submit record only when the currently stored row matches
+     * the expected snapshot (owner, attemptKey, clientAttemptId, state, retryCount, updatedAtMs, payloadJson).
+     * Supports proven-owner v3, v2, and legacy v1 rows; when updating a proven-owner v1/v2 row,
+     * atomically promotes it to the canonical v3 key inside a single checked transaction.
+     * Never updates unbound legacy v1 rows.
+     */
+    public boolean updatePendingSubmitRecordIfMatching(
+            @NonNull EveExamModels.PendingSubmitRecord expected,
+            @NonNull EveExamModels.PendingSubmitRecord next) {
+        if (!expected.ownerUid.equals(next.ownerUid)
+                || !expected.attemptKey.equals(next.attemptKey)
+                || !expected.clientAttemptId.equals(next.clientAttemptId)
+                || expected.ownerUid.isEmpty()
+                || expected.attemptKey.isEmpty()
+                || expected.clientAttemptId.isEmpty()
+                || next.payloadJson.trim().isEmpty()) {
+            return false;
+        }
+        String v3Key = buildOwnerAttemptPendingKey(expected.ownerUid, expected.attemptKey, expected.clientAttemptId);
+        if (v3Key.isEmpty()) {
+            return false;
+        }
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return false;
+            boolean txActive = false;
+            try {
+                driver.beginTransaction();
+                txActive = true;
+                String matchedLegacyKey = null;
+                String raw = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v3Key);
+                if (raw == null || raw.trim().isEmpty()) {
+                    String v2Key = buildOwnerPendingKey(expected.ownerUid, expected.attemptKey);
+                    String rawV2 = !v2Key.isEmpty()
+                            ? driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v2Key)
+                            : null;
+                    if (rawV2 != null && !rawV2.trim().isEmpty()) {
+                        raw = rawV2;
+                        matchedLegacyKey = v2Key;
+                    }
+                }
+                if (raw == null || raw.trim().isEmpty()) {
+                    String v1Key = KV_PENDING_SUBMIT_PREFIX + expected.attemptKey;
+                    String rawV1 = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v1Key);
+                    if (rawV1 != null && !rawV1.trim().isEmpty()) {
+                        raw = rawV1;
+                        matchedLegacyKey = v1Key;
+                    }
+                }
+                if (raw == null || raw.trim().isEmpty()) {
+                    txActive = false;
+                    driver.endTransaction(false);
+                    return false;
+                }
+                EveExamModels.PendingSubmitRecord existing = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(expected.attemptKey, raw);
+                if (existing == null || !recordsMatchForCas(existing, expected)) {
+                    txActive = false;
+                    driver.endTransaction(false);
+                    return false;
+                }
+                String encoded = next.toEnvelopeJson().toString();
+                saveKvCacheLocked(v3Key, encoded, false, System.currentTimeMillis());
+                if (matchedLegacyKey != null) {
+                    driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", matchedLegacyKey);
+                }
+                txActive = false;
+                commitTransactionCheckedLocked();
+                return true;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "updatePendingSubmitRecordIfMatching failed", t);
+                if (txActive) {
+                    try {
+                        driver.endTransaction(false);
+                    } catch (Throwable rollbackErr) {
+                        EveErrorReporter.report("EveStorage", "updatePendingSubmitRecordIfMatching rollback failed", rollbackErr);
+                    }
+                }
+                return false;
+            }
+        }
+    }
+
+    @Nullable
+    public EveExamModels.PendingSubmitRecord loadPendingSubmitRecord(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey,
+            @Nullable String clientAttemptId) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()
+                || attemptKey == null || attemptKey.trim().isEmpty()
+                || clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
+            return null;
+        }
+        String cleanOwner = ownerUid.trim();
+        String cleanAttemptKey = attemptKey.trim();
+        String cleanCid = clientAttemptId.trim();
+        String v3Raw = loadKvCache(buildOwnerAttemptPendingKey(cleanOwner, cleanAttemptKey, cleanCid));
+        if (!v3Raw.trim().isEmpty()) {
+            EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, v3Raw);
+            if (rec != null && cleanOwner.equals(rec.ownerUid) && cleanCid.equals(rec.clientAttemptId)) {
+                return rec;
+            }
+            return null;
+        }
+        String v2Raw = loadKvCache(buildOwnerPendingKey(cleanOwner, cleanAttemptKey));
+        if (!v2Raw.trim().isEmpty()) {
+            EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, v2Raw);
+            if (rec != null && cleanOwner.equals(rec.ownerUid) && cleanCid.equals(rec.clientAttemptId)) {
+                return rec;
+            }
+        }
+        String legacyRaw = loadKvCache(KV_PENDING_SUBMIT_PREFIX + cleanAttemptKey);
+        if (!legacyRaw.trim().isEmpty()) {
+            EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, legacyRaw);
+            if (rec != null && cleanOwner.equals(rec.ownerUid) && cleanCid.equals(rec.clientAttemptId)) {
+                return rec;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    public EveExamModels.PendingSubmitRecord loadPendingSubmitRecord(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey) {
+        if (ownerUid == null || ownerUid.trim().isEmpty() || attemptKey == null || attemptKey.trim().isEmpty()) {
+            return null;
+        }
+        String cleanOwner = ownerUid.trim();
+        String cleanAttemptKey = attemptKey.trim();
+        List<EveExamModels.PendingSubmitRecord> matches = listPendingSubmitRecordsForOwnerAndAttempt(cleanOwner, cleanAttemptKey);
+        if (matches.isEmpty()) {
+            return null;
+        }
+        if (matches.size() == 1) {
+            return matches.get(0);
+        }
+        // Multiple distinct pending attempts exist for the same exam: return the most recently updated one.
+        EveExamModels.PendingSubmitRecord best = matches.get(0);
+        for (int i = 1; i < matches.size(); i++) {
+            EveExamModels.PendingSubmitRecord candidate = matches.get(i);
+            if (candidate.updatedAtMs > best.updatedAtMs
+                    || (candidate.updatedAtMs == best.updatedAtMs && candidate.createdAtMs > best.createdAtMs)) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    @NonNull
+    public List<EveExamModels.PendingSubmitRecord> listPendingSubmitRecordsForOwnerAndAttempt(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey) {
+        PendingReadResult res = listPendingSubmitRecordsForOwnerAndAttemptChecked(ownerUid, attemptKey);
+        return res.ok ? res.records : Collections.emptyList();
+    }
+
+    /**
+     * Checked owner+attempt pending read that distinguishes storage read failure from
+     * an empty result set so recovery never mistakes an unreadable database for missing work.
+     */
+    @NonNull
+    public PendingReadResult listPendingSubmitRecordsForOwnerAndAttemptChecked(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey) {
+        if (ownerUid == null || ownerUid.trim().isEmpty() || attemptKey == null || attemptKey.trim().isEmpty()) {
+            return new PendingReadResult(true, Collections.emptyList(), null);
+        }
+        final String cleanOwner = ownerUid.trim();
+        final String cleanAttemptKey = attemptKey.trim();
+        final String ownerToken = buildOwnerScopeToken(cleanOwner);
+        final String v3Prefix = KV_PENDING_SUBMIT_V3_PREFIX + ownerToken + "__" + cleanAttemptKey + "__";
+        final String v2Key = KV_PENDING_SUBMIT_V2_PREFIX + ownerToken + "__" + cleanAttemptKey;
+        final String v1Key = KV_PENDING_SUBMIT_PREFIX + cleanAttemptKey;
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) {
+                return new PendingReadResult(false, Collections.emptyList(), new IllegalStateException("EveStorage is not open"));
+            }
+            try {
+                List<EveExamModels.PendingSubmitRecord> out = new ArrayList<>();
+                Set<String> seenCids = new HashSet<>();
+                List<String[]> v3Rows = driver.queryRows(
+                        "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { v3Prefix + "%" },
+                        c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                for (String[] row : v3Rows) {
+                    if (row == null || row.length != 2 || row[1] == null) continue;
+                    EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, row[1]);
+                    if (rec != null && cleanOwner.equals(rec.ownerUid) && !rec.clientAttemptId.isEmpty() && seenCids.add(rec.clientAttemptId)) {
+                        out.add(rec);
+                    }
+                }
+                String rawV2 = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v2Key);
+                if (rawV2 != null && !rawV2.trim().isEmpty()) {
+                    EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, rawV2);
+                    if (rec != null && cleanOwner.equals(rec.ownerUid) && !rec.clientAttemptId.isEmpty() && seenCids.add(rec.clientAttemptId)) {
+                        out.add(rec);
+                    }
+                }
+                String rawV1 = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v1Key);
+                if (rawV1 != null && !rawV1.trim().isEmpty()) {
+                    EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(cleanAttemptKey, rawV1);
+                    if (rec != null && cleanOwner.equals(rec.ownerUid) && !rec.clientAttemptId.isEmpty() && seenCids.add(rec.clientAttemptId)) {
+                        out.add(rec);
+                    }
+                }
+                return new PendingReadResult(true, out, null);
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "listPendingSubmitRecordsForOwnerAndAttemptChecked failed", t);
+                return new PendingReadResult(false, Collections.emptyList(), t);
+            }
+        }
+    }
+
+    /**
+     * Erases pending submissions proven to belong strictly to {@code ownerUid}.
+     * Never deletes another owner's preserved records or unbound legacy v1 rows.
+     */
+    public int clearPendingSubmitsForOwner(@Nullable String ownerUid) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()) return 0;
+        final String cleanOwner = ownerUid.trim();
+        final String ownerToken = buildOwnerScopeToken(cleanOwner);
+        final String v3Prefix = KV_PENDING_SUBMIT_V3_PREFIX + ownerToken + "__";
+        final String v2Prefix = KV_PENDING_SUBMIT_V2_PREFIX + ownerToken + "__";
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return 0;
+            boolean txActive = false;
+            int deleted = 0;
+            try {
+                driver.beginTransaction();
+                txActive = true;
+                for (String prefix : new String[] { v3Prefix, v2Prefix, KV_PENDING_SUBMIT_PREFIX }) {
+                    List<String[]> rows = driver.queryRows(
+                            "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                            new Object[] { prefix + "%" },
+                            c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                    for (String[] row : rows) {
+                        if (row == null || row.length != 2 || row[0] == null || row[1] == null) continue;
+                        String aKey = row[0].startsWith(v3Prefix)
+                                ? row[0].substring(v3Prefix.length())
+                                : (row[0].startsWith(v2Prefix)
+                                        ? row[0].substring(v2Prefix.length())
+                                        : (row[0].startsWith(KV_PENDING_SUBMIT_PREFIX)
+                                                ? row[0].substring(KV_PENDING_SUBMIT_PREFIX.length())
+                                                : ""));
+                        if (prefix.equals(v3Prefix)) {
+                            int split = aKey.lastIndexOf("__");
+                            aKey = split > 0 ? aKey.substring(0, split) : "";
+                        }
+                        if (aKey.isEmpty()) continue;
+                        EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(aKey, row[1]);
+                        if (rec != null && cleanOwner.equals(rec.ownerUid)) {
+                            driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", row[0]);
+                            deleted++;
+                        }
+                    }
+                }
+                txActive = false;
+                commitTransactionCheckedLocked();
+                return deleted;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "clearPendingSubmitsForOwner failed", t);
+                if (txActive) {
+                    try {
+                        driver.endTransaction(false);
+                    } catch (Throwable rollbackErr) {
+                        EveErrorReporter.report("EveStorage", "clearPendingSubmitsForOwner rollback failed", rollbackErr);
+                    }
+                }
+                return 0;
+            }
+        }
+    }
+
+    @NonNull
+    public List<EveExamModels.PendingSubmitRecord> listPendingSubmitRecordsForOwner(@Nullable String ownerUid) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        final String cleanOwner = ownerUid.trim();
+        final String ownerToken = buildOwnerScopeToken(cleanOwner);
+        final String v3OwnerPrefix = KV_PENDING_SUBMIT_V3_PREFIX + ownerToken + "__";
+        final String v2OwnerPrefix = KV_PENDING_SUBMIT_V2_PREFIX + ownerToken + "__";
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return Collections.emptyList();
+            List<EveExamModels.PendingSubmitRecord> out = new ArrayList<>();
+            Set<String> seenPairs = new HashSet<>();
+            try {
+                List<String[]> v3Rows = driver.queryRows(
+                        "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { v3OwnerPrefix + "%" },
+                        c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                for (String[] row : v3Rows) {
+                    if (row == null || row.length != 2 || row[0] == null || row[1] == null) continue;
+                    String remainder = row[0].startsWith(v3OwnerPrefix) ? row[0].substring(v3OwnerPrefix.length()) : "";
+                    int splitIdx = remainder.lastIndexOf("__");
+                    String aKey = splitIdx > 0 ? remainder.substring(0, splitIdx) : "";
+                    if (aKey.isEmpty()) continue;
+                    EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(aKey, row[1]);
+                    if (rec != null && cleanOwner.equals(rec.ownerUid) && !rec.clientAttemptId.isEmpty()) {
+                        String pairKey = rec.attemptKey + "\0" + rec.clientAttemptId;
+                        if (seenPairs.add(pairKey)) {
+                            out.add(rec);
+                        }
+                    }
+                }
+                List<String[]> v2Rows = driver.queryRows(
+                        "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { v2OwnerPrefix + "%" },
+                        c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                for (String[] row : v2Rows) {
+                    if (row == null || row.length != 2 || row[0] == null || row[1] == null) continue;
+                    String aKey = row[0].startsWith(v2OwnerPrefix) ? row[0].substring(v2OwnerPrefix.length()) : "";
+                    EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(aKey, row[1]);
+                    if (rec != null && cleanOwner.equals(rec.ownerUid)) {
+                        String pairKey = rec.attemptKey + "\0" + rec.clientAttemptId;
+                        if (seenPairs.add(pairKey)) {
+                            out.add(rec);
+                        }
+                    }
+                }
+                // Check legacy v1 entries ONLY where explicit expectedUid proves ownership.
+                List<String[]> v1Rows = driver.queryRows(
+                        "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { KV_PENDING_SUBMIT_PREFIX + "%" },
+                        c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                for (String[] row : v1Rows) {
+                    if (row == null || row.length != 2 || row[0] == null || row[1] == null) continue;
+                    String aKey = row[0].startsWith(KV_PENDING_SUBMIT_PREFIX)
+                            ? row[0].substring(KV_PENDING_SUBMIT_PREFIX.length())
+                            : row[0];
+                    EveExamModels.PendingSubmitRecord rec = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(aKey, row[1]);
+                    if (rec != null && cleanOwner.equals(rec.ownerUid)) {
+                        String pairKey = rec.attemptKey + "\0" + rec.clientAttemptId;
+                        if (seenPairs.add(pairKey)) {
+                            out.add(rec);
+                        }
+                    }
+                }
+                return out;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "listPendingSubmitRecordsForOwner failed", t);
+                return Collections.emptyList();
+            }
+        }
+    }
+
+    @NonNull
+    public Map<String, String> listLegacyUnboundPendingSubmits() {
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return Collections.emptyMap();
+            Map<String, String> out = new LinkedHashMap<>();
+            try {
+                List<String[]> rows = driver.queryRows(
+                        "SELECT cache_key, cache_value FROM eve_kv_cache WHERE cache_key LIKE ?",
+                        new Object[] { KV_PENDING_SUBMIT_PREFIX + "%" },
+                        c -> new String[] { c.stringValue(0), c.stringValue(1) });
+                for (String[] row : rows) {
+                    if (row == null || row.length != 2 || row[0] == null || row[1] == null || row[1].trim().isEmpty()) {
+                        continue;
+                    }
+                    String aKey = row[0].startsWith(KV_PENDING_SUBMIT_PREFIX)
+                            ? row[0].substring(KV_PENDING_SUBMIT_PREFIX.length())
+                            : row[0];
+                    // Include only entries that do NOT carry a verifiable owner expectedUid.
+                    if (EveExamModels.PendingSubmitRecord.fromEnvelopeJson(aKey, row[1]) == null) {
+                        out.put(aKey, row[1]);
+                    }
+                }
+                return out;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "listLegacyUnboundPendingSubmits failed", t);
+                return Collections.emptyMap();
+            }
+        }
+    }
+
+    public boolean deletePendingSubmitIfMatching(
+            @Nullable String ownerUid,
+            @Nullable String attemptKey,
+            @Nullable String expectedClientAttemptId) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()
+                || attemptKey == null || attemptKey.trim().isEmpty()
+                || expectedClientAttemptId == null || expectedClientAttemptId.trim().isEmpty()) {
+            return false;
+        }
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return false;
+            try {
+                return deleteMatchingPendingLocked(ownerUid.trim(), attemptKey.trim(), expectedClientAttemptId.trim()) > 0;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "deletePendingSubmitIfMatching failed", t);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Deletes pending rows ONLY when ownerUid, attemptKey, and expectedClientAttemptId are all
+     * non-empty and match the parsed stored record exactly. Never deletes malformed or ambiguous rows.
+     */
+    private int deleteMatchingPendingLocked(
+            @NonNull String ownerUid,
+            @NonNull String attemptKey,
+            @NonNull String expectedClientAttemptId) throws Exception {
+        if (ownerUid.isEmpty() || attemptKey.isEmpty() || expectedClientAttemptId.isEmpty()) {
+            return 0;
+        }
+        int deleted = 0;
+        String v3Key = buildOwnerAttemptPendingKey(ownerUid, attemptKey, expectedClientAttemptId);
+        if (!v3Key.isEmpty()) {
+            String rawV3 = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v3Key);
+            if (rawV3 != null && !rawV3.trim().isEmpty()) {
+                EveExamModels.PendingSubmitRecord existing = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(attemptKey, rawV3);
+                if (existing != null
+                        && ownerUid.equals(existing.ownerUid)
+                        && !existing.clientAttemptId.isEmpty()
+                        && expectedClientAttemptId.equals(existing.clientAttemptId)) {
+                    driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", v3Key);
+                    deleted++;
+                }
+            }
+        }
+        String v2Key = buildOwnerPendingKey(ownerUid, attemptKey);
+        if (!v2Key.isEmpty()) {
+            String rawV2 = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", v2Key);
+            if (rawV2 != null && !rawV2.trim().isEmpty()) {
+                EveExamModels.PendingSubmitRecord existing = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(attemptKey, rawV2);
+                if (existing != null
+                        && ownerUid.equals(existing.ownerUid)
+                        && !existing.clientAttemptId.isEmpty()
+                        && expectedClientAttemptId.equals(existing.clientAttemptId)) {
+                    driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", v2Key);
+                    deleted++;
+                }
+            }
+        }
+        String legacyKey = KV_PENDING_SUBMIT_PREFIX + attemptKey;
+        String rawV1 = driver.queryString("SELECT cache_value FROM eve_kv_cache WHERE cache_key = ?", legacyKey);
+        if (rawV1 != null && !rawV1.trim().isEmpty()) {
+            EveExamModels.PendingSubmitRecord existing = EveExamModels.PendingSubmitRecord.fromEnvelopeJson(attemptKey, rawV1);
+            if (existing != null
+                    && ownerUid.equals(existing.ownerUid)
+                    && !existing.clientAttemptId.isEmpty()
+                    && expectedClientAttemptId.equals(existing.clientAttemptId)) {
+                driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", legacyKey);
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    /**
+     * Atomically commits the authoritative attempt result AND clears only the matching
+     * pending submit record and matching active session row inside a single SQLite transaction.
+     * Returns {@code true} ONLY after the underlying driver COMMIT completes without throwing.
+     */
+    public boolean commitAttemptResultAndClearPending(
+            @NonNull EveExamModels.AttemptResult result,
+            @Nullable JSONObject rawDataObj,
+            @NonNull String ownerUid,
+            @NonNull String attemptKey,
+            @Nullable String expectedClientAttemptId) {
+        return commitAttemptResultAndClearPending(result, rawDataObj, ownerUid, attemptKey, expectedClientAttemptId, null);
+    }
+
+    public boolean commitAttemptResultAndClearPending(
+            @NonNull EveExamModels.AttemptResult result,
+            @Nullable JSONObject rawDataObj,
+            @NonNull String ownerUid,
+            @NonNull String attemptKey,
+            @Nullable String expectedClientAttemptId,
+            @Nullable OwnerStillMatchesCheck ownerCheck) {
+        String cleanOwner = ownerUid.trim();
+        String cleanAttemptKey = attemptKey.trim();
+        String safeExpectedCid = expectedClientAttemptId != null ? expectedClientAttemptId.trim() : "";
+        if (cleanOwner.isEmpty() || cleanAttemptKey.isEmpty() || safeExpectedCid.isEmpty()) {
+            return false;
+        }
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return false;
+            if (ownerCheck != null && !ownerCheck.stillMatches()) {
+                return false;
+            }
+            boolean txActive = false;
+            try {
+                driver.beginTransaction();
+                txActive = true;
+                if (rawDataObj != null) {
+                    JSONObject persistObj = new JSONObject(rawDataObj.toString());
+                    if (!persistObj.has("id") && !persistObj.has("attemptId")) {
+                        persistObj.put("id", result.attemptId);
+                    }
+                    if (!persistObj.has("examId") || persistObj.optString("examId", "").trim().isEmpty()) {
+                        persistObj.put("examId", result.examId);
+                    }
+                    if (!persistObj.has("examName") || persistObj.optString("examName", "").trim().isEmpty()) {
+                        persistObj.put("examName", result.examName);
+                    }
+                    if (!persistObj.has("category") || persistObj.optString("category", "").trim().isEmpty()) {
+                        persistObj.put("category", result.category);
+                    }
+                    if (!persistObj.has("displayName") || persistObj.optString("displayName", "").trim().isEmpty()) {
+                        persistObj.put("displayName", result.displayName);
+                    }
+                    if (!persistObj.has("timestamp") || persistObj.optLong("timestamp", 0L) <= 0L) {
+                        persistObj.put("timestamp", result.timestampMs);
+                    }
+                    upsertAttemptObjectLocked(persistObj);
+                } else {
+                    JSONObject obj = buildAttemptJsonFromModel(result);
+                    upsertAttemptObjectLocked(obj);
+                }
+                deleteMatchingPendingLocked(cleanOwner, cleanAttemptKey, safeExpectedCid);
+                driver.executeSql(
+                        "DELETE FROM eve_sessions WHERE exam_key = ? AND client_attempt_id = ?",
+                        cleanAttemptKey,
+                        safeExpectedCid);
+                Runnable hook = beforeTxCommitHookForTest;
+                if (hook != null) {
+                    hook.run();
+                }
+                if (ownerCheck != null && !ownerCheck.stillMatches()) {
+                    txActive = false;
+                    driver.endTransaction(false);
+                    return false;
+                }
+                txActive = false;
+                commitTransactionCheckedLocked();
+                return true;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "commitAttemptResultAndClearPending failed", t);
+                if (txActive) {
+                    try {
+                        driver.endTransaction(false);
+                    } catch (Throwable rollbackErr) {
+                        EveErrorReporter.report("EveStorage", "commitAttemptResultAndClearPending rollback failed", rollbackErr);
+                    }
+                }
+                return false;
+            }
+        }
+    }
+
+    public boolean savePendingSubmit(@Nullable String attemptKey, @Nullable String jsonPayload) {
+        if (attemptKey == null || attemptKey.trim().isEmpty()) return false;
         String cleanKey = KV_PENDING_SUBMIT_PREFIX + attemptKey.trim();
         if (jsonPayload == null || jsonPayload.trim().isEmpty()) {
             deleteKvCache(cleanKey);
+            return true;
         } else {
             // Never stores answer keys; only student's selected picks, timings, and idempotency key.
-            saveKvCache(cleanKey, jsonPayload, true);
+            // Preserve across account switches (user_scoped = 0) so switching slots cannot silently discard work.
+            return saveKvCacheChecked(cleanKey, jsonPayload, false);
         }
     }
 
@@ -240,6 +958,25 @@ public class EveStorage extends BaseController {
     private File cacheFile;
     private DbDriver driver;
     private boolean usingJvmFallback;
+    @Nullable private volatile Runnable beforeTxCommitHookForTest;
+    @Nullable private volatile RuntimeException injectedCommitFailureForTest;
+
+    /** Test-only hook to simulate mid-transaction owner switches or driver COMMIT failures. */
+    public void setCommitHooksForTest(@Nullable Runnable beforeCommitHook, @Nullable RuntimeException commitFailure) {
+        this.beforeTxCommitHookForTest = beforeCommitHook;
+        this.injectedCommitFailureForTest = commitFailure;
+    }
+
+    private void commitTransactionCheckedLocked() throws Exception {
+        RuntimeException fail = injectedCommitFailureForTest;
+        if (fail != null) {
+            // Roll back cleanly without marking successful so Android SQLiteDatabase truly aborts.
+            driver.endTransaction(false);
+            throw fail;
+        }
+        driver.setTransactionSuccessful();
+        driver.endTransaction(true);
+    }
 
     private static boolean isJvmUnitTestEnv() {
         try {
@@ -1158,44 +1895,57 @@ public class EveStorage extends BaseController {
         }
     }
 
-    public void upsertAttempt(@Nullable EveExamModels.AttemptResult result, @Nullable JSONObject rawDataObj) {
-        if (result == null && rawDataObj == null) return;
+    private static JSONObject buildAttemptJsonFromModel(@NonNull EveExamModels.AttemptResult result) throws Exception {
+        JSONObject obj = new JSONObject();
+        obj.put("id", result.attemptId);
+        obj.put("examId", result.examId);
+        obj.put("examName", result.examName);
+        obj.put("category", result.category);
+        obj.put("displayName", result.displayName);
+        obj.put("score", result.score);
+        obj.put("total", result.total);
+        obj.put("correct", result.correct);
+        obj.put("wrong", result.wrong);
+        obj.put("unattempted", result.unattempted);
+        obj.put("timestamp", result.timestampMs);
+        obj.put("timeTakenSeconds", result.timeTakenSeconds);
+        obj.put("counted", result.counted);
+        return obj;
+    }
+
+    public boolean upsertAttemptChecked(@Nullable EveExamModels.AttemptResult result, @Nullable JSONObject rawDataObj) {
+        if (result == null && rawDataObj == null) return false;
         ensureOpened();
         synchronized (dbLock) {
-            if (driver == null) return;
-            boolean committed = false;
+            if (driver == null) return false;
+            boolean txActive = false;
             try {
                 driver.beginTransaction();
+                txActive = true;
                 if (rawDataObj != null) {
                     upsertAttemptObjectLocked(rawDataObj);
                 } else {
-                    JSONObject obj = new JSONObject();
-                    obj.put("id", result.attemptId);
-                    obj.put("examId", result.examId);
-                    obj.put("examName", result.examName);
-                    obj.put("category", result.category);
-                    obj.put("displayName", result.displayName);
-                    obj.put("score", result.score);
-                    obj.put("total", result.total);
-                    obj.put("correct", result.correct);
-                    obj.put("wrong", result.wrong);
-                    obj.put("unattempted", result.unattempted);
-                    obj.put("timestamp", result.timestampMs);
-                    obj.put("timeTakenSeconds", result.timeTakenSeconds);
-                    obj.put("counted", result.counted);
-                    upsertAttemptObjectLocked(obj);
+                    upsertAttemptObjectLocked(buildAttemptJsonFromModel(result));
                 }
-                driver.setTransactionSuccessful();
-                committed = true;
+                txActive = false;
+                commitTransactionCheckedLocked();
+                return true;
             } catch (Throwable t) {
                 EveErrorReporter.report("EveStorage", "upsertAttempt failed", t);
-            } finally {
-                try {
-                    driver.endTransaction(committed);
-                } catch (Throwable ignored) {
+                if (txActive) {
+                    try {
+                        driver.endTransaction(false);
+                    } catch (Throwable rollbackErr) {
+                        EveErrorReporter.report("EveStorage", "upsertAttempt rollback failed", rollbackErr);
+                    }
                 }
+                return false;
             }
         }
+    }
+
+    public void upsertAttempt(@Nullable EveExamModels.AttemptResult result, @Nullable JSONObject rawDataObj) {
+        upsertAttemptChecked(result, rawDataObj);
     }
 
     @NonNull
@@ -1286,6 +2036,30 @@ public class EveStorage extends BaseController {
                 driver.executeSql("DELETE FROM eve_sessions WHERE exam_key = ?", examKey.trim());
             } catch (Throwable t) {
                 EveErrorReporter.report("EveStorage", "deleteSession failed", t);
+            }
+        }
+    }
+
+    /**
+     * Deletes a local session row ONLY when both examKey and clientAttemptId match exactly
+     * so closing/clearing one attempt can never remove a newer session for the same exam.
+     */
+    public boolean deleteSessionIfMatching(@Nullable String examKey, @Nullable String expectedClientAttemptId) {
+        String cleanKey = examKey != null ? examKey.trim() : "";
+        String cleanCid = expectedClientAttemptId != null ? expectedClientAttemptId.trim() : "";
+        if (cleanKey.isEmpty() || cleanCid.isEmpty()) return false;
+        ensureOpened();
+        synchronized (dbLock) {
+            if (driver == null) return false;
+            try {
+                driver.executeSql(
+                        "DELETE FROM eve_sessions WHERE exam_key = ? AND client_attempt_id = ?",
+                        cleanKey,
+                        cleanCid);
+                return true;
+            } catch (Throwable t) {
+                EveErrorReporter.report("EveStorage", "deleteSessionIfMatching failed", t);
+                return false;
             }
         }
     }
@@ -1578,17 +2352,23 @@ public class EveStorage extends BaseController {
         }
     }
 
-    public void saveKvCache(@Nullable String key, @Nullable String value, boolean userScoped) {
-        if (key == null || key.trim().isEmpty() || value == null) return;
+    public boolean saveKvCacheChecked(@Nullable String key, @Nullable String value, boolean userScoped) {
+        if (key == null || key.trim().isEmpty() || value == null) return false;
         ensureOpened();
         synchronized (dbLock) {
-            if (driver == null) return;
+            if (driver == null) return false;
             try {
                 saveKvCacheLocked(key.trim(), value, userScoped, System.currentTimeMillis());
+                return true;
             } catch (Throwable t) {
                 EveErrorReporter.report("EveStorage", "saveKvCache failed for " + key, t);
+                return false;
             }
         }
+    }
+
+    public void saveKvCache(@Nullable String key, @Nullable String value, boolean userScoped) {
+        saveKvCacheChecked(key, value, userScoped);
     }
 
     @NonNull
@@ -1794,7 +2574,7 @@ public class EveStorage extends BaseController {
                 driver.executeSql("DELETE FROM eve_sync_meta");
                 driver.executeSql("DELETE FROM eve_bookmarks");
                 driver.executeSql("DELETE FROM eve_polls");
-                driver.executeSql("DELETE FROM eve_kv_cache WHERE user_scoped != 0");
+                driver.executeSql("DELETE FROM eve_kv_cache WHERE user_scoped != 0 AND cache_key NOT LIKE 'pending_submit_%'");
                 driver.setTransactionSuccessful();
                 committed = true;
             } catch (Throwable t) {
@@ -1859,13 +2639,13 @@ public class EveStorage extends BaseController {
         }
     }
 
-    private interface RowCursor {
+    public interface RowCursor {
         int intValue(int col) throws Exception;
         long longValue(int col) throws Exception;
         String stringValue(int col) throws Exception;
     }
 
-    private interface RowMapper<T> {
+    public interface RowMapper<T> {
         T map(RowCursor cursor) throws Exception;
     }
 
@@ -1882,21 +2662,95 @@ public class EveStorage extends BaseController {
         void close();
     }
 
+    /**
+     * Reuses this storage instance's existing serial {@link DispatchQueue} for off-main
+     * persistence, JSON serialization, and draft/recovery reads without creating duplicate executors.
+     */
+    public void runOnStorageQueue(@NonNull Runnable task) {
+        if (storageQueue != null && storageQueue.isReady()) {
+            storageQueue.postRunnable(task);
+        } else {
+            Thread fallback = new Thread(task, "eve_storage_serial_fallback");
+            fallback.start();
+        }
+    }
+
+    /** Test-only factory that wires {@link TelegramNativeDriver} directly over a fake {@link NativeDbAdapter}. */
+    @NonNull
+    public static EveStorage createForNativeAdapterTest(int account, @NonNull NativeDbAdapter adapter) {
+        EveStorage s = new EveStorage(account, null, adapter);
+        return s;
+    }
+
+    private EveStorage(int account, @Nullable File explicitDbFile, @NonNull NativeDbAdapter testAdapter) {
+        super(account);
+        this.explicitDbFile = explicitDbFile;
+        this.storageQueue = new DispatchQueue("eve_storage_native_test_" + account);
+        this.storageQueue.setPriority(Thread.NORM_PRIORITY);
+        this.driver = new TelegramNativeDriver(testAdapter);
+        this.usingJvmFallback = false;
+        this.openSync.countDown();
+    }
+
     private static final class TelegramNativeDriver implements DbDriver {
-        private final SQLiteDatabase db;
+        private final NativeDbAdapter adapter;
+        private boolean txActive;
+        private boolean txSuccessful;
+        private boolean txOutcomeUncertain;
 
-        TelegramNativeDriver(SQLiteDatabase db) {
-            this.db = db;
+        TelegramNativeDriver(@NonNull SQLiteDatabase db) {
+            this(new RealTelegramNativeAdapter(db));
         }
 
-        @Override
-        public void executePragma(String sql) throws Exception {
-            db.executeFast(sql).stepThis().dispose();
+        TelegramNativeDriver(@NonNull NativeDbAdapter adapter) {
+            this.adapter = adapter;
         }
 
-        @Override
-        public void executeSql(String sql, Object... args) throws Exception {
-            SQLitePreparedStatement stmt = db.executeFast(sql);
+        private void assertNotUncertain() throws SQLiteException {
+            if (txOutcomeUncertain) {
+                throw new SQLiteException("Previous native SQLite transaction outcome is uncertain; failing closed");
+            }
+        }
+
+        private void stepChecked(@NonNull NativeStmt stmt, @NonNull String opLabel, boolean allowRow) throws Exception {
+            for (int attempt = 0; ; attempt++) {
+                int status = stmt.step();
+                if (status == NATIVE_STEP_DONE) {
+                    return;
+                }
+                if (status == NATIVE_STEP_ROW) {
+                    if (allowRow) {
+                        return;
+                    }
+                    throw new SQLiteException("Unexpected SQLITE_ROW (" + status + ") from " + opLabel);
+                }
+                if (status == NATIVE_STEP_BUSY) {
+                    if (attempt >= NATIVE_BUSY_MAX_RETRIES || isOnAndroidMainThread()) {
+                        throw new SQLiteException("SQLITE_BUSY (" + status + ") executing " + opLabel);
+                    }
+                    try {
+                        Thread.sleep(Math.min(160L, 10L << attempt));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new SQLiteException("Interrupted while retrying SQLITE_BUSY on " + opLabel);
+                    }
+                    continue;
+                }
+                throw new SQLiteException("Unexpected SQLite step status (" + status + ") from " + opLabel);
+            }
+        }
+
+        private static boolean isOnAndroidMainThread() {
+            try {
+                android.os.Looper main = android.os.Looper.getMainLooper();
+                return main != null && android.os.Looper.myLooper() == main;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        private void execChecked(@NonNull String sql, @Nullable Object[] args, @NonNull String opLabel, boolean allowRow) throws Exception {
+            NativeStmt stmt = adapter.prepare(sql);
             try {
                 if (args != null && args.length > 0) {
                     for (int i = 0; i < args.length; i++) {
@@ -1915,10 +2769,121 @@ public class EveStorage extends BaseController {
                         }
                     }
                 }
-                stmt.stepThis();
+                stepChecked(stmt, opLabel, allowRow);
             } finally {
                 stmt.dispose();
             }
+        }
+
+        @Override
+        public void executePragma(String sql) throws Exception {
+            assertNotUncertain();
+            execChecked(sql, null, "PRAGMA", true);
+        }
+
+        @Override
+        public void executeSql(String sql, Object... args) throws Exception {
+            assertNotUncertain();
+            execChecked(sql, args, "DML", false);
+        }
+
+        @Override
+        public int queryInt(String sql, Object... args) throws Exception {
+            return adapter.queryInt(sql, args != null ? args : new Object[0]);
+        }
+
+        @Nullable
+        @Override
+        public String queryString(String sql, Object... args) throws Exception {
+            return adapter.queryString(sql, args != null ? args : new Object[0]);
+        }
+
+        @Override
+        public <T> List<T> queryRows(String sql, @Nullable Object[] args, RowMapper<T> mapper) throws Exception {
+            return adapter.queryRows(sql, args != null ? args : new Object[0], mapper);
+        }
+
+        @NonNull
+        @Override
+        public List<String> queryStrings(String sql, Object... args) throws Exception {
+            return queryRows(sql, args, c -> c.stringValue(0));
+        }
+
+        @Override
+        public void beginTransaction() throws Exception {
+            assertNotUncertain();
+            if (txActive) {
+                throw new IllegalStateException("Transaction already active on TelegramNativeDriver");
+            }
+            // Manage SQLite transaction statements directly so we never mix raw ROLLBACK
+            // with upstream SQLiteDatabase's internal inTransaction flag, and verify DONE=1.
+            execChecked("BEGIN IMMEDIATE", null, "BEGIN IMMEDIATE", false);
+            txActive = true;
+            txSuccessful = false;
+        }
+
+        @Override
+        public void setTransactionSuccessful() {
+            if (txActive && !txOutcomeUncertain) {
+                txSuccessful = true;
+            }
+        }
+
+        @Override
+        public void endTransaction(boolean committed) throws Exception {
+            if (!txActive) {
+                return;
+            }
+            boolean shouldCommit = committed && txSuccessful;
+            txActive = false;
+            txSuccessful = false;
+            if (shouldCommit) {
+                try {
+                    execChecked("COMMIT", null, "COMMIT", false);
+                } catch (Exception commitErr) {
+                    try {
+                        execChecked("ROLLBACK", null, "ROLLBACK", false);
+                    } catch (Throwable rollbackErr) {
+                        txOutcomeUncertain = true;
+                        commitErr.addSuppressed(rollbackErr);
+                    }
+                    throw commitErr;
+                }
+            } else {
+                try {
+                    execChecked("ROLLBACK", null, "ROLLBACK", false);
+                } catch (Exception rollbackErr) {
+                    txOutcomeUncertain = true;
+                    throw rollbackErr;
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            adapter.close();
+        }
+    }
+
+    private static final class RealTelegramNativeAdapter implements NativeDbAdapter {
+        private final SQLiteDatabase db;
+
+        RealTelegramNativeAdapter(@NonNull SQLiteDatabase db) {
+            this.db = db;
+        }
+
+        @Override
+        public NativeStmt prepare(String sql) throws Exception {
+            final SQLitePreparedStatement stmt = db.executeFast(sql);
+            return new NativeStmt() {
+                @Override public void bindNull(int index) throws Exception { stmt.bindNull(index); }
+                @Override public void bindInteger(int index, int value) throws Exception { stmt.bindInteger(index, value); }
+                @Override public void bindLong(int index, long value) throws Exception { stmt.bindLong(index, value); }
+                @Override public void bindDouble(int index, double value) throws Exception { stmt.bindDouble(index, value); }
+                @Override public void bindString(int index, String value) throws Exception { stmt.bindString(index, value); }
+                @Override public int step() throws Exception { return stmt.step(); }
+                @Override public void dispose() { stmt.dispose(); }
+            };
         }
 
         @Override
@@ -1962,36 +2927,6 @@ public class EveStorage extends BaseController {
             return out;
         }
 
-        @NonNull
-        @Override
-        public List<String> queryStrings(String sql, Object... args) throws Exception {
-            return queryRows(sql, args, c -> c.stringValue(0));
-        }
-
-        @Override
-        public void beginTransaction() throws Exception {
-            db.beginTransaction();
-        }
-
-        @Override
-        public void setTransactionSuccessful() {
-            // Handled via endTransaction -> commitTransaction on Telegram native SQLiteDatabase.
-        }
-
-        @Override
-        public void endTransaction(boolean committed) {
-            if (!committed) {
-                try {
-                    db.executeFast("ROLLBACK").stepThis().dispose();
-                } catch (Throwable ignored) {
-                }
-            }
-            try {
-                db.commitTransaction();
-            } catch (Throwable ignored) {
-            }
-        }
-
         @Override
         public void close() {
             db.close();
@@ -2000,6 +2935,8 @@ public class EveStorage extends BaseController {
 
     private static final class JvmSqliteFallbackDriver implements DbDriver {
         private final android.database.sqlite.SQLiteDatabase db;
+        private boolean txActive;
+        private boolean txSuccessful;
 
         JvmSqliteFallbackDriver(android.database.sqlite.SQLiteDatabase db) {
             this.db = db;
@@ -2080,17 +3017,32 @@ public class EveStorage extends BaseController {
         }
 
         @Override
-        public void beginTransaction() {
+        public void beginTransaction() throws Exception {
+            if (txActive) {
+                throw new IllegalStateException("Transaction already active on JvmSqliteFallbackDriver");
+            }
             db.beginTransaction();
+            txActive = true;
+            txSuccessful = false;
         }
 
         @Override
         public void setTransactionSuccessful() {
-            db.setTransactionSuccessful();
+            if (txActive) {
+                txSuccessful = true;
+                db.setTransactionSuccessful();
+            }
         }
 
         @Override
-        public void endTransaction(boolean committed) {
+        public void endTransaction(boolean committed) throws Exception {
+            if (!txActive) {
+                return;
+            }
+            txActive = false;
+            txSuccessful = false;
+            // Android SQLiteDatabase.endTransaction() commits if setTransactionSuccessful() was called,
+            // otherwise rolls back, and propagates SQLiteException on commit failure.
             db.endTransaction();
         }
 

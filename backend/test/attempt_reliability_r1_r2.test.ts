@@ -1,0 +1,1177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { Hono } from 'hono';
+import {
+  EXAM_MIN_QUESTIONS,
+  EXAM_MAX_QUESTIONS,
+  normalizeExamBlueprint,
+  parseExplicitQuestionCount,
+} from '../src/util/questionValidation';
+import {
+  attemptRoutes,
+  buildChunkedJsonPayloads,
+  MAX_D1_BOUND_UTF8_BYTES,
+  measureWorstCaseSubmitBoundBytes,
+  utf8ByteLength,
+} from '../src/routes/attempts';
+import { examRoutes } from '../src/routes/exams';
+import { operationMonitor } from '../src/middleware/operationMonitor';
+
+class LocalD1 {
+  sqlite = new DatabaseSync(':memory:');
+  failPattern = '';
+  batchTail: Promise<void> = Promise.resolve();
+
+  constructor() {
+    this.sqlite.exec('PRAGMA foreign_keys = ON');
+    for (const name of readdirSync(new URL('../migrations/', import.meta.url))
+      .filter((x) => x.endsWith('.sql'))
+      .sort()) {
+      this.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+    }
+    this.sqlite.exec(
+      "INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('uid_a', 'a@eve.test', 'Alice', 1, 1)"
+    );
+    this.sqlite.exec(
+      "INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('uid_b', 'b@eve.test', 'Bob', 1, 1)"
+    );
+    this.sqlite.exec(
+      "INSERT INTO admins (email, created_at) VALUES ('admin@eve.test', 1)"
+    );
+  }
+
+  prepare(sql: string) {
+    const db = this;
+    return {
+      params: [] as any[],
+      bind(...args: any[]) {
+        this.params = args;
+        return this;
+      },
+      async first() {
+        await db.batchTail;
+        return db.sqlite.prepare(sql).get(...this.params) ?? null;
+      },
+      async all() {
+        await db.batchTail;
+        return { results: db.sqlite.prepare(sql).all(...this.params), success: true };
+      },
+      async run() {
+        await db.batchTail;
+        return this.execute();
+      },
+      execute() {
+        if (db.failPattern && sql.includes(db.failPattern)) {
+          throw new Error('Injected D1 failure');
+        }
+        const res = db.sqlite.prepare(sql).run(...this.params);
+        return { success: true, meta: { changes: Number(res.changes) } };
+      },
+    };
+  }
+
+  async batch(statements: any[]) {
+    const prev = this.batchTail;
+    let unlock!: () => void;
+    this.batchTail = new Promise<void>((r) => {
+      unlock = r;
+    });
+    await prev;
+    this.sqlite.exec('BEGIN');
+    try {
+      const out = [];
+      for (const s of statements) out.push(s.execute());
+      this.sqlite.exec('COMMIT');
+      return out;
+    } catch (e) {
+      this.sqlite.exec('ROLLBACK');
+      throw e;
+    } finally {
+      unlock();
+    }
+  }
+
+  count(table: string): number {
+    return Number((this.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as any).n);
+  }
+}
+
+function makeHarness(db: LocalD1) {
+  const app = new Hono();
+  app.use('*', operationMonitor);
+  app.use('*', async (c, next) => {
+    const uid = c.req.header('X-Test-Uid') || 'uid_a';
+    const isAdmin = c.req.header('X-Test-Admin') === '1';
+    c.set('user' as any, {
+      uid,
+      email: isAdmin ? 'admin@eve.test' : uid === 'uid_b' ? 'b@eve.test' : 'a@eve.test',
+      displayName: uid === 'uid_b' ? 'Bob' : 'Alice',
+      isAdmin,
+      role: isAdmin ? 'owner' : 'student',
+      permissions: isAdmin ? ['manage_exams'] : [],
+    });
+    await next();
+  });
+  app.route('/api/attempts', attemptRoutes as any);
+  app.route('/api/exams', examRoutes as any);
+  app.onError((_e, c) => c.json({ success: false, error: 'Database operation failed' }, 500));
+
+  return async (
+    path: string,
+    body?: any,
+    opts?: { uid?: string; admin?: boolean; clientVersion?: string; method?: string }
+  ) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Test-Uid': opts?.uid || 'uid_a',
+    };
+    if (opts?.admin) headers['X-Test-Admin'] = '1';
+    if (opts?.clientVersion !== '') headers['X-Eve-Client'] = opts?.clientVersion || '2';
+    return app.request(
+      path,
+      { method: opts?.method || (body !== undefined ? 'POST' : 'GET'), headers, body: body !== undefined ? JSON.stringify(body) : undefined },
+      { DB: db, FIREBASE_PROJECT_ID: 'test-project', OWNER_EMAILS: 'admin@eve.test' } as any
+    );
+  };
+}
+
+function makeBilingualQuestion(i: number) {
+  return {
+    questionText: `English question number ${i}: What is the capital value for item ${i}?`,
+    questionTextHi: `हिंदी प्रश्न संख्या ${i}: मद ${i} के लिए सही उत्तर क्या है?`,
+    optionA: `Alpha ${i}`,
+    optionB: `Beta ${i}`,
+    optionC: `Gamma ${i}`,
+    optionD: `Delta ${i}`,
+    optionAHi: `अल्फा ${i}`,
+    optionBHi: `बीटा ${i}`,
+    optionCHi: `गामा ${i}`,
+    optionDHi: `डेल्टा ${i}`,
+    correctAnswer: 'B',
+    explanation: `Because Beta ${i} is the verified answer.`,
+    explanationHi: `क्योंकि बीटा ${i} सही उत्तर है।`,
+    topic: `Topic ${i % 5}`,
+  };
+}
+
+function seedGeneratedExam(
+  db: LocalD1,
+  examId: string,
+  testId: string,
+  count: number,
+  options?: { timeLimitMinutes?: number; negText?: string; negVal?: number; markingRules?: any }
+) {
+  const markingJson = options?.markingRules ? JSON.stringify(options.markingRules) : '{}';
+  db.sqlite
+    .prepare(
+      `INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, negative_marking_text, negative_marking_value, marking_rules_json)
+       VALUES (?, ?, 'General', ?, ?, ?, ?, ?)`
+    )
+    .run(
+      examId,
+      `Exam ${examId}`,
+      options?.timeLimitMinutes ?? 120,
+      count,
+      options?.negText ?? '0',
+      options?.negVal ?? 0,
+      markingJson
+    );
+  const questions = Array.from({ length: count }, (_, i) => makeBilingualQuestion(i));
+  const qJson = JSON.stringify(questions);
+  db.sqlite
+    .prepare(
+      `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, marking_rules_json)
+       VALUES (?, ?, ?, 'Test 1', 'Mock Test', ?, 'published', ?, ?, ?)`
+    )
+    .run(testId, examId, `Exam ${examId}`, Date.now(), count, qJson, markingJson);
+  return { attemptKey: `${examId}__${testId}`, payloadBytes: Buffer.byteLength(qJson, 'utf8') };
+}
+
+test('R1a: central 1..500 bounds and strict blueprint validation reject invalid explicit counts', () => {
+  assert.equal(EXAM_MIN_QUESTIONS, 1);
+  assert.equal(EXAM_MAX_QUESTIONS, 500);
+
+  // Absent defaults use fallback
+  assert.equal(parseExplicitQuestionCount(undefined, 100), 100);
+  assert.equal(parseExplicitQuestionCount(null, 100), 100);
+  assert.equal(parseExplicitQuestionCount('', 100), 100);
+
+  // Valid boundary values (including 199/200/201, 249/250/251, 299/300/301, 499/500)
+  for (const n of [1, 199, 200, 201, 249, 250, 251, 299, 300, 301, 499, 500]) {
+    assert.equal(parseExplicitQuestionCount(n, 100), n);
+    const bp = normalizeExamBlueprint({ examName: `Exam ${n}`, questionCount: n });
+    assert.ok(bp, `blueprint must accept ${n}`);
+    assert.equal(bp.questionCount, n);
+  }
+
+  // Invalid explicit values must NEVER silently fall back to 100
+  for (const bad of [0, -1, 1.5, '100.5', '50abc', 501, 1000, Number.NaN, Number.POSITIVE_INFINITY, true, {}, []]) {
+    assert.equal(parseExplicitQuestionCount(bad, 100), null, `must reject ${String(bad)}`);
+    assert.equal(
+      normalizeExamBlueprint({ examName: 'Bad Exam', questionCount: bad }),
+      null,
+      `blueprint must reject explicit invalid ${String(bad)}`
+    );
+  }
+
+  // Invalid sub-exam explicit count rejects whole blueprint
+  assert.equal(
+    normalizeExamBlueprint({
+      examName: 'Parent',
+      questionCount: 100,
+      subExams: [{ examName: 'Sub Too Large', questionCount: 501 }],
+    }),
+    null
+  );
+  assert.ok(
+    normalizeExamBlueprint({
+      examName: 'Parent',
+      questionCount: 250,
+      subExams: [{ examName: 'Sub Inherit' }],
+    })?.subExams[0].questionCount === 250
+  );
+});
+
+test('R1a: eligible 1, 299, 300, 301, 499, 500 bilingual papers start and submit cleanly within D1 limits', async () => {
+  for (const count of [1, 299, 300, 301, 499, 500]) {
+    const db = new LocalD1();
+    const req = makeHarness(db);
+    const { attemptKey, payloadBytes } = seedGeneratedExam(db, `ex_${count}`, `gt_${count}`, count);
+    // D1 official row/string max is 2,000,000 bytes (https://developers.cloudflare.com/d1/platform/limits/)
+    assert.ok(payloadBytes < 2_000_000, `bilingual ${count}q payload (${payloadBytes}B) must stay below D1 2MB limit`);
+
+    const startRes = await req('/api/attempts/start', { examId: attemptKey });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as any;
+    assert.equal(startJson.data.questions.length, count);
+    assert.equal(startJson.data.questions[0].correctAnswer, '');
+
+    const answers = startJson.data.questions.map((q: any, idx: number) => ({
+      questionId: q.id,
+      number: idx + 1,
+      selected: idx % 2 === 0 ? 'B' : '',
+      timeTakenSeconds: 1,
+    }));
+    const submitBodyBytes = Buffer.byteLength(JSON.stringify(answers), 'utf8');
+    assert.ok(submitBodyBytes < 2_000_000, `submit payload for ${count}q must stay below D1 2MB limit`);
+
+    const submitRes = await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: startJson.data.clientAttemptId,
+      expectedUid: 'uid_a',
+      answers,
+    });
+    assert.equal(submitRes.status, 200, `submit must succeed for ${count}q`);
+    const submitJson = (await submitRes.json()) as any;
+    assert.equal(submitJson.data.total, count);
+    const expectedCorrect = Math.ceil(count / 2);
+    assert.equal(submitJson.data.correct, expectedCorrect);
+    assert.equal(submitJson.data.wrong, 0);
+    assert.equal(submitJson.data.unattempted, count - expectedCorrect);
+    assert.equal(submitJson.data.score, expectedCorrect);
+  }
+});
+
+test('R1a: 501 answers rejected; 500 loaded with 200 answered scores against 500; invalid/duplicate/foreign/option rejected', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_500', 'gt_500', 500);
+  const start = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+  assert.equal(start.questions.length, 500);
+
+  // 501 answers -> 400
+  const tooMany = Array.from({ length: 501 }, (_, i) => ({ questionId: `gt_500_${i}`, selected: 'B' }));
+  assert.equal(
+    (await req('/api/attempts/submit', { examId: attemptKey, clientAttemptId: start.clientAttemptId, answers: tooMany })).status,
+    400
+  );
+
+  // Duplicate ID -> 400
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      answers: [
+        { questionId: 'gt_500_0', selected: 'B' },
+        { questionId: 'gt_500_0', selected: 'A' },
+      ],
+    })).status,
+    400
+  );
+
+  // Foreign ID -> 400
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      answers: [{ questionId: 'foreign_999', selected: 'B' }],
+    })).status,
+    400
+  );
+
+  // Malformed entry & non-string option -> 400
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      answers: [null],
+    })).status,
+    400
+  );
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      answers: [{ questionId: 'gt_500_0', selected: ['B'] }],
+    })).status,
+    400
+  );
+
+  // Option E when OMR disabled -> 400
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      answers: [{ questionId: 'gt_500_0', selected: 'E' }],
+    })).status,
+    400
+  );
+
+  // 500 loaded, 200 answered -> total MUST be 500 (NOT 200)
+  const partial200 = start.questions.slice(0, 200).map((q: any) => ({ questionId: q.id, selected: 'B' }));
+  const res200 = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    answers: partial200,
+  });
+  assert.equal(res200.status, 200);
+  const d200 = ((await res200.json()) as any).data;
+  assert.equal(d200.total, 500);
+  assert.equal(d200.correct, 200);
+  assert.equal(d200.unattempted, 300);
+  assert.equal(d200.score, 200);
+});
+
+test('R1a: ordinary bank enforces configured question_count limit and rejects undersized banks without mutating active snapshots', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+
+  // Oversized bank: 250 questions in bank, configured 100
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_bank', 'Bank Exam', 'General', 60, 100)")
+    .run();
+  const insQ = db.sqlite.prepare(
+    `INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, explanation, topic, is_pyq)
+     VALUES (?, ?, ?, 'a', 'b', 'c', 'd', 'B', 'exp', 'topic', 0)`
+  );
+  for (let i = 0; i < 250; i++) {
+    insQ.run(`bq_${i}`, 'ex_bank', `Bank Q ${i}`);
+  }
+  const s1 = ((await (await req('/api/attempts/start', { examId: 'ex_bank' })).json()) as any).data;
+  assert.equal(s1.questions.length, 100);
+
+  // Delete all bank questions AFTER start -> frozen snapshot MUST remain intact!
+  db.sqlite.prepare("DELETE FROM questions WHERE exam_id = 'ex_bank'").run();
+  const resumed = ((await (await req('/api/attempts/start', { examId: 'ex_bank' })).json()) as any).data;
+  assert.equal(resumed.questions.length, 100);
+  const submitRes = await req('/api/attempts/submit', {
+    examId: 'ex_bank',
+    clientAttemptId: s1.clientAttemptId,
+    answers: [{ questionId: s1.questions[0].id, selected: 'B' }],
+  });
+  assert.equal(submitRes.status, 200);
+  assert.equal(((await submitRes.json()) as any).data.total, 100);
+
+  // Undersized bank: 5 questions in bank, configured 20 -> explicit 409
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_small', 'Small Bank', 'General', 30, 20)")
+    .run();
+  for (let i = 0; i < 5; i++) {
+    insQ.run(`sq_${i}`, 'ex_small', `Small Q ${i}`);
+  }
+  const smallRes = await req('/api/attempts/start', { examId: 'ex_small' });
+  assert.equal(smallRes.status, 409);
+  assert.equal(((await smallRes.json()) as any).code, 'INSUFFICIENT_BANK_QUESTIONS');
+});
+
+test('R1a: OMR option E, negative marking, zero score, and atomic rollback on D1 failure', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_omr', 'gt_omr', 4, {
+    negText: '1/4',
+    negVal: 0.25,
+    markingRules: {
+      totalMarks: 4,
+      questionCount: 4,
+      marksPerQuestionNum: 1,
+      marksPerQuestionDen: 1,
+      wrongPenaltyNum: 1,
+      wrongPenaltyDen: 4,
+      wrongPenaltyText: '1/4',
+      omrFifthOptionEnabled: true,
+      explicitEPenaltyNum: 0,
+      explicitEPenaltyDen: 1,
+      explicitEPenaltyText: '0',
+      blankPenaltyNum: 0,
+      blankPenaltyDen: 1,
+      blankPenaltyText: '0',
+      disqualifyBlankPct: 100,
+      extraMinutesForE: 10,
+    },
+  });
+  const s = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+  assert.equal(s.omrFifthOptionEnabled, true);
+
+  // Inject mid-batch failure -> zero partial write
+  db.failPattern = 'INSERT INTO overall_leaderboard';
+  const failRes = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: s.clientAttemptId,
+    answers: [{ questionId: 'gt_omr_0', selected: 'E' }],
+  });
+  assert.equal(failRes.status, 500);
+  assert.equal(db.count('attempts'), 0);
+  assert.equal(db.count('attempt_answers'), 0);
+  assert.equal(db.count('leaderboard'), 0);
+  db.failPattern = '';
+
+  // Clear failure: submit all E (score === 0, valid!)
+  const okRes = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: s.clientAttemptId,
+    answers: [
+      { questionId: 'gt_omr_0', selected: 'E' },
+      { questionId: 'gt_omr_1', selected: 'E' },
+      { questionId: 'gt_omr_2', selected: 'E' },
+      { questionId: 'gt_omr_3', selected: 'E' },
+    ],
+  });
+  assert.equal(okRes.status, 200);
+  const okData = ((await okRes.json()) as any).data;
+  assert.equal(okData.score, 0);
+  assert.equal(okData.explicitECount, 4);
+  assert.equal(okData.wrong, 0);
+  assert.equal(okData.unattempted, 4);
+});
+
+test('R1b/R1c: expectedUid check, idempotent replay returns authoritative result, reused ID conflict returns 409', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_idem', 'gt_idem', 3);
+  const s = ((await (await req('/api/attempts/start', { examId: attemptKey }, { uid: 'uid_a' })).json()) as any).data;
+
+  // Non-string expectedUid -> 400
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: s.clientAttemptId,
+      expectedUid: 123,
+      answers: [{ questionId: 'gt_idem_0', selected: 'B' }],
+    }, { uid: 'uid_a' })).status,
+    400
+  );
+
+  // Wrong expectedUid -> 403
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: s.clientAttemptId,
+      expectedUid: 'uid_a',
+      answers: [{ questionId: 'gt_idem_0', selected: 'B' }],
+    }, { uid: 'uid_b' })).status,
+    403
+  );
+
+  // Missing clientAttemptId with X-Eve-Client: 2 -> 400
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      answers: [{ questionId: 'gt_idem_0', selected: 'B' }],
+    }, { uid: 'uid_a' })).status,
+    400
+  );
+
+  // First valid submit by A
+  const payload = {
+    examId: attemptKey,
+    clientAttemptId: s.clientAttemptId,
+    expectedUid: 'uid_a',
+    answers: [
+      { questionId: 'gt_idem_0', selected: 'B' },
+      { questionId: 'gt_idem_1', selected: 'A' },
+      { questionId: 'gt_idem_2', selected: '' },
+    ],
+  };
+  const first = ((await (await req('/api/attempts/submit', payload, { uid: 'uid_a' })).json()) as any).data;
+  assert.equal(first.score, 1);
+
+  // User B replaying A's clientAttemptId WITHOUT expectedUid -> 409 (no cross-account leak!)
+  const bReplay = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: s.clientAttemptId,
+    answers: [{ questionId: 'gt_idem_0', selected: 'B' }],
+  }, { uid: 'uid_b' });
+  assert.equal(bReplay.status, 409);
+
+  // Exact replay by A (lost response recovery) -> 200 with full authoritative breakdown, still 1 attempt!
+  const replayRes = await req('/api/attempts/submit', payload, { uid: 'uid_a' });
+  assert.equal(replayRes.status, 200);
+  const replay = ((await replayRes.json()) as any).data;
+  assert.equal(replay.attemptId, first.attemptId);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.score, 1);
+  assert.equal(replay.maxScore, 3);
+  assert.equal(replay.positiveTotal, 1);
+  assert.equal(db.count('attempts'), 1);
+  assert.equal((db.sqlite.prepare('SELECT tests_taken FROM overall_leaderboard WHERE user_id = ?').get('uid_a') as any).tests_taken, 1);
+
+  // Conflicting payload under reused clientAttemptId -> 409, original authoritative result preserved!
+  const conflictRes = await req('/api/attempts/submit', {
+    ...payload,
+    answers: [
+      { questionId: 'gt_idem_0', selected: 'B' },
+      { questionId: 'gt_idem_1', selected: 'B' },
+      { questionId: 'gt_idem_2', selected: 'B' },
+    ],
+  }, { uid: 'uid_a' });
+  assert.equal(conflictRes.status, 409);
+  assert.equal(((await conflictRes.json()) as any).code, 'ATTEMPT_PAYLOAD_CONFLICT');
+  assert.equal((db.sqlite.prepare('SELECT score FROM attempts WHERE id = ?').get(first.attemptId) as any).score, 1);
+});
+
+test('R2: server enforces explicit zero remaining and +59/+60/+61s grace boundaries', async () => {
+  for (const [overSec, expectedCounted] of [
+    [59, 1],
+    [60, 1],
+    [61, 0],
+  ] as const) {
+    const db = new LocalD1();
+    const req = makeHarness(db);
+    const { attemptKey } = seedGeneratedExam(db, `ex_t_${overSec}`, `gt_t_${overSec}`, 2, { timeLimitMinutes: 1 });
+    const start = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+
+    // Move session start back to limit + overSec seconds ago
+    const expiredAnchor = Date.now() - (60 + overSec) * 1000;
+    db.sqlite
+      .prepare('UPDATE attempt_sessions SET started_at = ?, last_resumed_at = ?, accumulated_active_seconds = 0 WHERE user_id = ? AND exam_key = ?')
+      .run(expiredAnchor, expiredAnchor, 'uid_a', attemptKey);
+
+    // /start must report explicit remainingSeconds === 0
+    const checkStart = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+    assert.equal(checkStart.remainingSeconds, 0);
+
+    const sub = ((await (await req('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      answers: [{ questionId: `gt_t_${overSec}_0`, selected: 'B' }],
+    })).json()) as any).data;
+    assert.equal(sub.correct, 1);
+    assert.equal(sub.counted, expectedCounted, `elapsed limit+${overSec}s must have counted=${expectedCounted}`);
+    assert.equal(db.count('leaderboard'), expectedCounted);
+  }
+});
+
+test('Dot D: exams.ts create, sub-exam, and update reject invalid explicit questionCount and preserve absent defaults', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+
+  // Invalid explicit counts must return 400 (never silently coerced to 20 or 1!)
+  for (const bad of [0, -5, 1.5, 501, true, false, [10], '50abc']) {
+    const res = await req('/api/exams', {
+      examName: 'Bad Create Exam',
+      timeLimitMinutes: 30,
+      questionCount: bad,
+    }, { admin: true });
+    assert.equal(res.status, 400, `POST /api/exams must reject questionCount=${JSON.stringify(bad)}`);
+  }
+
+  // Absent questionCount (and empty string) defaults cleanly to 20
+  const createdRes = await req('/api/exams', {
+    examName: 'Default Count Exam',
+    timeLimitMinutes: 30,
+  }, { admin: true });
+  assert.equal(createdRes.status, 201);
+  const created = ((await createdRes.json()) as any).data;
+  assert.equal(created.questionCount, 20);
+
+  // Sub-exam invalid explicit count rejected
+  const badSubRes = await req('/api/exams', {
+    examName: 'Bundle Parent',
+    timeLimitMinutes: 60,
+    questionCount: 50,
+    subExams: [{ examName: 'Sub Bad', questionCount: true }],
+  }, { admin: true });
+  assert.equal(badSubRes.status, 400);
+
+  // Update rejects invalid explicit questionCount
+  for (const bad of [0, -1, 2.5, 501, true, [25]]) {
+    const updRes = await req(`/api/exams/${created.id}`, {
+      questionCount: bad,
+    }, { admin: true, method: 'PUT' });
+    assert.equal(updRes.status, 400, `PUT /api/exams/:id must reject questionCount=${JSON.stringify(bad)}`);
+  }
+
+  // Valid update to 500 succeeds
+  const okUpd = await req(`/api/exams/${created.id}`, { questionCount: 500 }, { admin: true, method: 'PUT' });
+  assert.equal(okUpd.status, 200);
+  const row = db.sqlite.prepare('SELECT question_count FROM exams WHERE id = ?').get(created.id) as any;
+  assert.equal(row.question_count, 500);
+});
+
+test('Dot D: /start rejects generated 501 and invalid exam question_count instead of falling back to 500', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+
+  // Generated test with 501 questions -> 409
+  const { attemptKey } = seedGeneratedExam(db, 'ex_gen501', 'gt_gen501', 501);
+  const res501 = await req('/api/attempts/start', { examId: attemptKey });
+  assert.equal(res501.status, 409);
+
+  // Ordinary exam with corrupted question_count=0 -> 409 INVALID_EXAM_QUESTION_COUNT (NOT silent LIMIT 500)
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_badcnt', 'Bad Count', 'General', 30, 0)")
+    .run();
+  db.sqlite
+    .prepare("INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, is_pyq) VALUES ('q_bc_0', 'ex_badcnt', 'Q', 'A', 'B', 'C', 'D', 'B', 0)")
+    .run();
+  const badCfgRes = await req('/api/attempts/start', { examId: 'ex_badcnt' });
+  assert.equal(badCfgRes.status, 409);
+  assert.equal(((await badCfgRes.json()) as any).code, 'INVALID_EXAM_QUESTION_COUNT');
+});
+
+test('Dot D: snapshot-less legacy session with ambiguous oversized bank fails explicitly with 409 SESSION_SNAPSHOT_MISSING', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_legacy_snap', 'Legacy Bank', 'General', 30, 2)")
+    .run();
+  const insQ = db.sqlite.prepare(
+    "INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, is_pyq) VALUES (?, 'ex_legacy_snap', ?, 'A', 'B', 'C', 'D', 'B', 0)"
+  );
+  for (let i = 0; i < 5; i++) insQ.run(`lq_${i}`, `Legacy Q ${i}`);
+
+  const now = Date.now();
+  db.sqlite
+    .prepare(
+      "INSERT INTO attempt_sessions (id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id) VALUES ('uid_a_ex_legacy_snap', 'uid_a', 'ex_legacy_snap', ?, 1800, 0, 'RUNNING', ?, '[]', 0, 'inst_legacy')"
+    )
+    .run(now, now);
+
+  const res = await req('/api/attempts/submit', {
+    examId: 'ex_legacy_snap',
+    clientAttemptId: 'inst_legacy',
+    sessionInstanceId: 'inst_legacy',
+    answers: [{ questionId: 'lq_0', selected: 'B' }],
+  });
+  assert.equal(res.status, 409);
+  assert.equal(((await res.json()) as any).code, 'SESSION_SNAPSHOT_MISSING');
+  assert.equal(db.count('attempts'), 0);
+});
+
+test('Dot D: empty replay after non-blank stored answers returns 409; omitted blank matches; stale session instance rejected', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_strict_idem', 'gt_strict_idem', 2);
+  const start = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+
+  // Submit Q0='B', Q1='' (blank)
+  const firstRes = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    sessionInstanceId: start.clientAttemptId,
+    answers: [
+      { questionId: 'gt_strict_idem_0', selected: 'B' },
+      { questionId: 'gt_strict_idem_1', selected: '' },
+    ],
+  });
+  assert.equal(firstRes.status, 200);
+  const first = ((await firstRes.json()) as any).data;
+
+  // Empty answers replay after non-blank stored answers -> 409 ATTEMPT_PAYLOAD_CONFLICT
+  const emptyConflict = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    answers: [],
+  });
+  assert.equal(emptyConflict.status, 409);
+  assert.equal(((await emptyConflict.json()) as any).code, 'ATTEMPT_PAYLOAD_CONFLICT');
+
+  // Omitting blank Q1 while keeping non-blank Q0='B' -> 200 idempotent replay
+  const omittedBlankOk = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    answers: [{ questionId: 'gt_strict_idem_0', selected: 'B' }],
+  });
+  assert.equal(omittedBlankOk.status, 200);
+  assert.equal(((await omittedBlankOk.json()) as any).data.attemptId, first.attemptId);
+
+  // Delayed old submission arriving when a NEWER session_instance_id is active -> 409 SESSION_INSTANCE_MISMATCH
+  const { attemptKey: key2 } = seedGeneratedExam(db, 'ex_inst_guard', 'gt_inst_guard', 2);
+  const sNew = ((await (await req('/api/attempts/start', { examId: key2 })).json()) as any).data;
+  const staleRes = await req('/api/attempts/submit', {
+    examId: key2,
+    clientAttemptId: 'old_cid_never_saved',
+    sessionInstanceId: 'old_superseded_instance',
+    answers: [{ questionId: 'gt_inst_guard_0', selected: 'B' }],
+  });
+  assert.equal(staleRes.status, 409);
+  assert.equal(((await staleRes.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+  const activeAfter = db.sqlite
+    .prepare('SELECT session_instance_id FROM attempt_sessions WHERE user_id = ? AND exam_key = ?')
+    .get('uid_a', key2) as any;
+  assert.equal(activeAfter.session_instance_id, sNew.clientAttemptId, 'newer session MUST remain untouched');
+});
+
+test('Dot D: true simultaneous duplicate submits yield exactly 1 attempt, 1 leaderboard, and 1 analytics increment', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_race', 'gt_race', 3);
+  const start = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+  const payload = {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    sessionInstanceId: start.clientAttemptId,
+    answers: [
+      { questionId: 'gt_race_0', selected: 'B' },
+      { questionId: 'gt_race_1', selected: 'B' },
+      { questionId: 'gt_race_2', selected: 'B' },
+    ],
+  };
+
+  const [r1, r2, r3] = await Promise.all([
+    req('/api/attempts/submit', payload),
+    req('/api/attempts/submit', payload),
+    req('/api/attempts/submit', payload),
+  ]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(r3.status, 200);
+  const [j1, j2, j3] = (await Promise.all([r1.json(), r2.json(), r3.json()])) as any[];
+  assert.equal(j1.data.attemptId, j2.data.attemptId);
+  assert.equal(j2.data.attemptId, j3.data.attemptId);
+  assert.equal(db.count('attempts'), 1);
+  assert.equal(db.count('leaderboard'), 1);
+  const overall = db.sqlite.prepare('SELECT tests_taken FROM overall_leaderboard WHERE user_id = ?').get('uid_a') as any;
+  assert.equal(overall.tests_taken, 1);
+  const examStats = db.sqlite.prepare('SELECT attempt_count FROM admin_analytics_exams WHERE exam_id = ?').get(attemptKey) as any;
+  assert.equal(examStats.attempt_count, 1);
+});
+
+test('Dot E: realistic maximal bilingual 500-question expanded D1 bound values stay under official 2MB ceiling and oversized paper rejected cleanly', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+
+  // Measure realistic heavy bilingual 500-Q paper (Devanagari UTF-8 is 3 bytes/char!)
+  const heavyQuestions = Array.from({ length: 500 }, (_, i) => ({
+    questionText: `English Q${i}: Evaluate the constitutional, historical, and economic implications of policy ${i} across federal states with quantitative comparisons.`,
+    questionTextHi: `हिंदी प्रश्न ${i}: नीति ${i} के संवैधानिक, ऐतिहासिक और आर्थिक प्रभावों का विश्लेषण कीजिए।`,
+    optionA: `Option Alpha detailed text ${i}`,
+    optionB: `Option Beta detailed text ${i}`,
+    optionC: `Option Gamma detailed text ${i}`,
+    optionD: `Option Delta detailed text ${i}`,
+    optionAHi: `विकल्प अल्फा विस्तृत उत्तर ${i}`,
+    optionBHi: `विकल्प बीटा विस्तृत उत्तर ${i}`,
+    optionCHi: `विकल्प गामा विस्तृत उत्तर ${i}`,
+    optionDHi: `विकल्प डेल्टा विस्तृत उत्तर ${i}`,
+    correctAnswer: 'B',
+    explanation: `Detailed authoritative explanation for question ${i} covering reasoning and key references.`,
+    explanationHi: `प्रश्न ${i} के लिए विस्तृत हिंदी व्याख्या और महत्वपूर्ण संदर्भ।`,
+    topic: `Topic ${i % 10}`,
+  }));
+  const heavyQJson = JSON.stringify(heavyQuestions);
+  const qBytes = utf8ByteLength(heavyQJson);
+
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_heavy500', 'Heavy Bilingual 500', 'General', 180, 500)")
+    .run();
+  db.sqlite
+    .prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, marking_rules_json) VALUES ('gt_heavy500', 'ex_heavy500', 'Heavy Bilingual 500', 'Test 1', 'Heavy 500', ?, 'published', 500, ?, '{}')")
+    .run(Date.now(), heavyQJson);
+
+  const startRes = await req('/api/attempts/start', { examId: 'ex_heavy500__gt_heavy500' });
+  assert.equal(startRes.status, 200);
+  const startRaw = await startRes.text();
+  const startJson = JSON.parse(startRaw) as any;
+
+  const answers = startJson.data.questions.map((q: any, idx: number) => ({
+    questionId: q.id,
+    number: idx + 1,
+    selected: 'B',
+    timeTakenSeconds: 3,
+  }));
+  const submitRes = await req('/api/attempts/submit', {
+    examId: 'ex_heavy500__gt_heavy500',
+    clientAttemptId: startJson.data.clientAttemptId,
+    answers,
+  });
+  assert.equal(submitRes.status, 200);
+  const submitRaw = await submitRes.text();
+  const submitBytes = utf8ByteLength(submitRaw);
+
+  const sessionRow = db.sqlite
+    .prepare('SELECT 1 FROM attempt_sessions WHERE user_id = ?')
+    .get('uid_a');
+  assert.equal(sessionRow, undefined);
+
+  // Measure actual trimmed analytics questionStats JSON byte count for comparison
+  const trimmedStats = JSON.stringify(
+    answers.map((a: any, i: number) => ({
+      key: `ex_heavy500__gt_heavy500_${a.questionId}`,
+      questionId: a.questionId,
+      number: a.number,
+      questionText: heavyQuestions[i].questionText,
+      topic: heavyQuestions[i].topic,
+      isCorrect: 1,
+      isWrong: 0,
+      isUnattempted: 0,
+      timeTakenSeconds: 3,
+    }))
+  );
+  const statsBytes = utf8ByteLength(trimmedStats);
+  assert.ok(qBytes < MAX_D1_BOUND_UTF8_BYTES, `heavy 500q JSON (${qBytes}B) under D1 safety cap`);
+  assert.ok(statsBytes < MAX_D1_BOUND_UTF8_BYTES, `trimmed questionStats (${statsBytes}B) under D1 safety cap`);
+  assert.ok(submitBytes < 2_000_000, `submit HTTP response (${submitBytes}B) under 2MB`);
+  console.log(
+    `[D1-MEASURE] heavy500: questions_json=${qBytes}B, start_resp=${utf8ByteLength(startRaw)}B, submit_resp=${submitBytes}B, trimmed_questionStats=${statsBytes}B (limit=${MAX_D1_BOUND_UTF8_BYTES}B, cf_max=2000000B)`
+  );
+
+  // Oversized paper (> 1.8MB UTF-8) fails cleanly with 409 PAPER_TOO_LARGE before session insert!
+  const hugePadding = 'क'.repeat(1300); // 3,900 UTF-8 bytes per question -> ~1.95MB+ for 500 Qs
+  const hugeQuestions = heavyQuestions.map((q) => ({ ...q, explanationHi: hugePadding }));
+  const hugeJson = JSON.stringify(hugeQuestions);
+  assert.ok(utf8ByteLength(hugeJson) > MAX_D1_BOUND_UTF8_BYTES);
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_oversize', 'Oversize', 'General', 180, 500)")
+    .run();
+  db.sqlite
+    .prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, marking_rules_json) VALUES ('gt_oversize', 'ex_oversize', 'Oversize', 'Test 1', 'Oversize', ?, 'published', 500, ?, '{}')")
+    .run(Date.now(), hugeJson);
+  const oversizeRes = await req('/api/attempts/start', { examId: 'ex_oversize__gt_oversize' });
+  assert.equal(oversizeRes.status, 409);
+  assert.equal(((await oversizeRes.json()) as any).code, 'PAPER_TOO_LARGE');
+  assert.equal(db.count('attempt_sessions'), 0);
+});
+
+test('R1 final gate: fresh and replayed /submit responses share complete contract including examId, counts, Option E, zero/negative score', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_r1_contract', 'gt_r1_contract', 4);
+  db.sqlite
+    .prepare("UPDATE exams SET negative_marking_value = 0.5, marking_rules_json = ? WHERE id = 'ex_r1_contract'")
+    .run(JSON.stringify({ omrFifthOptionEnabled: true, negativeMarkingText: '1/2' }));
+  const start = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+  assert.ok(start.clientAttemptId);
+
+  const payload = {
+    examId: attemptKey,
+    examName: 'R1 Contract Exam',
+    category: 'General',
+    clientAttemptId: start.clientAttemptId,
+    sessionInstanceId: start.clientAttemptId,
+    answers: [
+      { questionId: 'gt_r1_contract_0', number: 1, selected: 'A', timeTakenSeconds: 2 }, // wrong (-0.5)
+      { questionId: 'gt_r1_contract_1', number: 2, selected: 'A', timeTakenSeconds: 2 }, // wrong (-0.5)
+      { questionId: 'gt_r1_contract_2', number: 3, selected: 'E', timeTakenSeconds: 1 }, // explicit E
+      { questionId: 'gt_r1_contract_3', number: 4, selected: '', timeTakenSeconds: 0 },  // blank
+    ],
+  };
+  const freshRes = await req('/api/attempts/submit', payload);
+  assert.equal(freshRes.status, 200);
+  const fresh = ((await freshRes.json()) as any).data;
+
+  const replayRes = await req('/api/attempts/submit', payload);
+  assert.equal(replayRes.status, 200);
+  const replay = ((await replayRes.json()) as any).data;
+
+  // Verify required contract keys exist on BOTH fresh and replay (matches Android validateAuthoritativeSubmitData)
+  for (const [label, body] of [['fresh', fresh], ['replay', replay]] as const) {
+    assert.equal(body.examId, attemptKey, `${label} must include matching examId`);
+    assert.ok(typeof body.attemptId === 'string' && body.attemptId.length > 0, `${label} attemptId`);
+    assert.ok(typeof body.score === 'number' && Number.isFinite(body.score), `${label} finite score`);
+    assert.equal(Number.isInteger(body.total) && body.total, 4, `${label} integer total`);
+    assert.equal(Number.isInteger(body.correct) && body.correct, 0, `${label} integer correct`);
+    assert.equal(Number.isInteger(body.wrong) && body.wrong, 2, `${label} integer wrong`);
+    assert.equal(Number.isInteger(body.unattempted) && body.unattempted, 2, `${label} integer unattempted`);
+    assert.equal(body.correct + body.wrong + body.unattempted, body.total, `${label} breakdown sum`);
+    assert.equal(body.explicitECount, 1, `${label} explicitECount`);
+    assert.ok(Array.isArray(body.answers) && body.answers.length === body.total, `${label} answers length`);
+    assert.ok(typeof body.timestamp === 'number' && body.timestamp > 0, `${label} timestamp`);
+    assert.equal(body.clientAttemptId, start.clientAttemptId, `${label} clientAttemptId`);
+    assert.equal(body.serverSessionId, start.clientAttemptId, `${label} serverSessionId`);
+  }
+  assert.equal(fresh.replayed, false);
+  assert.equal(replay.replayed, true);
+  assert.equal(fresh.attemptId, replay.attemptId);
+  assert.ok(fresh.score < 0, 'negative score must be preserved');
+  assert.equal(fresh.score, replay.score);
+  assert.equal(fresh.examName, replay.examName);
+});
+
+test('R5 final gate: read->reset/new session->batch barrier prevents scoring against or deleting newer session', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const { attemptKey } = seedGeneratedExam(db, 'ex_r5_barrier', 'gt_r5_barrier', 3);
+  const s1 = ((await (await req('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+
+  // Deterministic barrier: replace attempt_sessions row with a brand-new session_instance_id right before db.batch executes.
+  const origBatch = db.batch.bind(db);
+  let replacedOnce = false;
+  db.batch = async (stmts: any[]) => {
+    if (!replacedOnce) {
+      replacedOnce = true;
+      db.sqlite
+        .prepare("UPDATE attempt_sessions SET session_instance_id = 'sess_new_after_reset' WHERE user_id = ? AND exam_key = ?")
+        .run('uid_a', attemptKey);
+    }
+    return origBatch(stmts);
+  };
+
+  const staleSubmit = await req('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: s1.clientAttemptId,
+    sessionInstanceId: s1.clientAttemptId,
+    answers: [
+      { questionId: 'gt_r5_barrier_0', selected: 'B' },
+      { questionId: 'gt_r5_barrier_1', selected: 'B' },
+      { questionId: 'gt_r5_barrier_2', selected: 'B' },
+    ],
+  });
+  assert.equal(staleSubmit.status, 409);
+  assert.equal(((await staleSubmit.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+  assert.equal(db.count('attempts'), 0, 'stale batch must insert 0 attempts');
+  assert.equal(db.count('attempt_answers'), 0, 'stale batch must insert 0 answers');
+  assert.equal(db.count('leaderboard'), 0, 'stale batch must insert 0 leaderboard rows');
+  assert.equal(db.count('admin_analytics_exams'), 0, 'stale batch must not increment exam analytics');
+  assert.equal(db.count('admin_analytics_questions'), 0, 'stale batch must not increment question analytics');
+  const surviving = db.sqlite
+    .prepare('SELECT session_instance_id FROM attempt_sessions WHERE user_id = ? AND exam_key = ?')
+    .get('uid_a', attemptKey) as any;
+  assert.equal(surviving.session_instance_id, 'sess_new_after_reset', 'newer session MUST survive untouched');
+});
+
+test('R5 final gate: snapshot-less plain exam rejects same-count bank and caller-supplied generated ID fallback', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_r5_snap', 'R5 Legacy', 'General', 30, 2)")
+    .run();
+  for (let i = 0; i < 2; i++) {
+    db.sqlite
+      .prepare("INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer) VALUES (?, 'ex_r5_snap', ?, 'A', 'B', 'C', 'D', 'B')")
+      .run(`q_r5_${i}`, `Q ${i}`);
+  }
+  db.sqlite
+    .prepare("INSERT INTO attempt_sessions (id, user_id, exam_key, started_at, time_limit_seconds, questions_json, session_instance_id) VALUES ('uid_a_ex_r5_snap', 'uid_a', 'ex_r5_snap', ?, 1800, '[]', 'legacy_inst_1')")
+    .run(Date.now());
+
+  // Same cardinality (2 == 2) MUST NOT be trusted as proof of membership identity.
+  const sameCountRes = await req('/api/attempts/submit', {
+    examId: 'ex_r5_snap',
+    clientAttemptId: 'legacy_inst_1',
+    sessionInstanceId: 'legacy_inst_1',
+    answers: [{ questionId: 'q_r5_0', selected: 'B' }],
+  });
+  assert.equal(sameCountRes.status, 409);
+  assert.equal(((await sameCountRes.json()) as any).code, 'SESSION_SNAPSHOT_MISSING');
+
+  // Caller-supplied generated question ID (e.g. gt_other_0) MUST NOT select a generated test either.
+  const twoValidQs = [0, 1].map((i) => ({
+    questionText: `Gen Q${i}`,
+    optionA: 'Opt A',
+    optionB: 'Opt B',
+    optionC: 'Opt C',
+    optionD: 'Opt D',
+    correctAnswer: 'B',
+  }));
+  db.sqlite
+    .prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES ('gt_other', 'ex_r5_snap', 'R5 Legacy', 'Test 1', 'Other', ?, 'published', 2, ?)")
+    .run(Date.now(), JSON.stringify(twoValidQs));
+  const callerIdRes = await req('/api/attempts/submit', {
+    examId: 'ex_r5_snap',
+    clientAttemptId: 'legacy_inst_1',
+    sessionInstanceId: 'legacy_inst_1',
+    answers: [{ questionId: 'gt_other_0', selected: 'B' }],
+  });
+  assert.equal(callerIdRes.status, 409);
+  assert.equal(((await callerIdRes.json()) as any).code, 'SESSION_SNAPSHOT_MISSING');
+  assert.equal(db.count('attempts'), 0);
+});
+
+test('R6 final gate: /start rejects paper whose expanded worst-case storedAnswers cross 1.8MB; chunked active recovery stays atomic', async () => {
+  // Chunk helper unit assertions
+  const singleHuge = [{ text: 'x'.repeat(MAX_D1_BOUND_UTF8_BYTES + 10) }];
+  assert.equal(buildChunkedJsonPayloads(singleHuge, MAX_D1_BOUND_UTF8_BYTES), null);
+  const multiItems = Array.from({ length: 10 }, (_, i) => ({ id: i, text: 'a'.repeat(300_000) }));
+  const chunks = buildChunkedJsonPayloads(multiItems, MAX_D1_BOUND_UTF8_BYTES);
+  assert.ok(chunks && chunks.length >= 2);
+  for (const ch of chunks!) {
+    assert.ok(utf8ByteLength(ch) <= MAX_D1_BOUND_UTF8_BYTES);
+  }
+  assert.equal(chunks!.flatMap((c) => JSON.parse(c)).length, 10);
+
+  // Expanded worst-case check: questions_json < 1.8MB, but duplicating longest Hindi option into selectedTextHi + correctTextHi > 1.8MB!
+  const db = new LocalD1();
+  const req = makeHarness(db);
+  const longOptHi = 'क'.repeat(700); // 2,100 UTF-8 bytes -> source < 1.8MB, duplicated selected+correct > 2.2MB!
+  const expandedQuestions = Array.from({ length: 500 }, (_, i) => ({
+    questionText: `Q${i}`,
+    questionTextHi: `प्र${i}`,
+    optionA: `A${i}`,
+    optionB: `B${i}`,
+    optionC: `C${i}`,
+    optionD: `D${i}`,
+    optionAHi: 'अ',
+    optionBHi: longOptHi,
+    optionCHi: 'स',
+    optionDHi: 'द',
+    correctAnswer: 'B',
+    explanation: `E${i}`,
+    explanationHi: `व${i}`,
+    topic: `T${i % 5}`,
+  }));
+  const rawQJson = JSON.stringify(expandedQuestions);
+  const rawBytes = utf8ByteLength(rawQJson);
+  const worst = measureWorstCaseSubmitBoundBytes(expandedQuestions, { omrFifthOptionEnabled: false }, 'ex_r6__gt_r6', 'gt_r6');
+  assert.ok(rawBytes < MAX_D1_BOUND_UTF8_BYTES, `source JSON ${rawBytes}B must be < 1.8MB`);
+  assert.ok(worst.worstAnswersBytes > MAX_D1_BOUND_UTF8_BYTES, `worst-case expanded answers ${worst.worstAnswersBytes}B must cross 1.8MB`);
+
+  db.sqlite
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES ('ex_r6', 'R6 Expanded', 'General', 180, 500)")
+    .run();
+  db.sqlite
+    .prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, marking_rules_json) VALUES ('gt_r6', 'ex_r6', 'R6 Expanded', 'Test 1', 'R6', ?, 'published', 500, ?, '{}')")
+    .run(Date.now(), rawQJson);
+
+  // New admission MUST be rejected at /start before session creation
+  const startRes = await req('/api/attempts/start', { examId: 'ex_r6__gt_r6' });
+  assert.equal(startRes.status, 409);
+  assert.equal(((await startRes.json()) as any).code, 'PAPER_TOO_LARGE');
+  assert.equal(db.count('attempt_sessions'), 0);
+
+  // Recoverable historical active session already in D1 submits atomically via chunked json_each inside same batch!
+  const snapshotWithIds = expandedQuestions.map((qq, idx) => ({ ...qq, id: `gt_r6_${idx}` }));
+  db.sqlite
+    .prepare("INSERT INTO attempt_sessions (id, user_id, exam_key, started_at, time_limit_seconds, status, last_resumed_at, questions_json, session_instance_id) VALUES ('uid_a_ex_r6__gt_r6', 'uid_a', 'ex_r6__gt_r6', ?, 10800, 'RUNNING', ?, ?, 'hist_sess_r6')")
+    .run(Date.now(), Date.now(), JSON.stringify(snapshotWithIds));
+  const submitRes = await req('/api/attempts/submit', {
+    examId: 'ex_r6__gt_r6',
+    clientAttemptId: 'hist_sess_r6',
+    sessionInstanceId: 'hist_sess_r6',
+    answers: snapshotWithIds.map((qq, idx) => ({ questionId: qq.id, number: idx + 1, selected: 'B', timeTakenSeconds: 1 })),
+  });
+  assert.equal(submitRes.status, 200);
+  const subJson = ((await submitRes.json()) as any).data;
+  assert.equal(subJson.total, 500);
+  assert.equal(subJson.correct, 500);
+  assert.equal(db.count('attempt_answers'), 500, 'all 500 expanded answers must be stored atomically');
+  assert.equal(db.count('attempt_sessions'), 0);
+});
+
+test('R4 closure: strict session identity, conflicting body/header, legacy echo, replay integrity, zero mutations on reject', async () => {
+  const db = new LocalD1();
+  const app = new Hono();
+  app.use('*', operationMonitor);
+  app.use('*', async (c, next) => {
+    c.set('user' as any, {
+      uid: 'uid_a',
+      email: 'a@eve.test',
+      displayName: 'Alice',
+      isAdmin: false,
+      role: 'student',
+      permissions: [],
+    });
+    await next();
+  });
+  app.route('/api/attempts', attemptRoutes as any);
+  const rawReq = (path: string, body: any, extraHeaders?: Record<string, string>) =>
+    app.request(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '2', ...(extraHeaders || {}) },
+        body: JSON.stringify(body),
+      },
+      { DB: db, FIREBASE_PROJECT_ID: 'test-project', OWNER_EMAILS: 'admin@eve.test' } as any
+    );
+
+  const { attemptKey } = seedGeneratedExam(db, 'ex_r4_strict', 'gt_r4_strict', 3);
+  const start = ((await (await rawReq('/api/attempts/start', { examId: attemptKey })).json()) as any).data;
+  const ans = [
+    { questionId: 'gt_r4_strict_0', selected: 'B' },
+    { questionId: 'gt_r4_strict_1', selected: 'B' },
+    { questionId: 'gt_r4_strict_2', selected: 'B' },
+  ];
+
+  // 1. Conflicting body.sessionInstanceId and X-Eve-Session-Instance header -> 409, zero mutations
+  const conflictHdrRes = await rawReq(
+    '/api/attempts/submit',
+    {
+      examId: attemptKey,
+      clientAttemptId: start.clientAttemptId,
+      sessionInstanceId: start.clientAttemptId,
+      answers: ans,
+    },
+    { 'X-Eve-Session-Instance': 'different_header_session' }
+  );
+  assert.equal(conflictHdrRes.status, 409);
+  assert.equal(((await conflictHdrRes.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+  assert.equal(db.count('attempts'), 0);
+
+  // 2. Same clientAttemptId with WRONG sessionInstanceId -> 409, zero mutations
+  const wrongSessRes = await rawReq('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    sessionInstanceId: 'wrong_session_id',
+    answers: ans,
+  });
+  assert.equal(wrongSessRes.status, 409);
+  assert.equal(((await wrongSessRes.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+  assert.equal(db.count('attempts'), 0);
+
+  // 3. Competing submissions for one session: wrong sessionInstanceId rejected, valid echo succeeds!
+  const [compWrongSession, compLegacyEcho] = await Promise.all([
+    rawReq('/api/attempts/submit', {
+      examId: attemptKey,
+      clientAttemptId: 'competing_wrong',
+      sessionInstanceId: 'competing_wrong_instance',
+      answers: ans,
+    }),
+    rawReq('/api/attempts/submit', { examId: attemptKey, clientAttemptId: start.clientAttemptId, answers: ans }),
+  ]);
+  assert.equal(compWrongSession.status, 409);
+  assert.equal(((await compWrongSession.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+  assert.equal(compLegacyEcho.status, 200);
+  const firstData = ((await compLegacyEcho.json()) as any).data;
+  assert.equal(firstData.clientAttemptId, start.clientAttemptId);
+  assert.equal(firstData.serverSessionId, start.clientAttemptId);
+  assert.equal(db.count('attempts'), 1);
+  assert.equal(db.count('leaderboard'), 1);
+
+  // 4. Replay with wrong sessionInstanceId MUST be rejected (cannot return unrelated attempt!)
+  const badReplay = await rawReq('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    sessionInstanceId: 'other_session_instance',
+    answers: ans,
+  });
+  assert.equal(badReplay.status, 409);
+  assert.equal(((await badReplay.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+
+  // 5. Exact replay after success returns authoritative result with replayed: true
+  const okReplay = await rawReq('/api/attempts/submit', {
+    examId: attemptKey,
+    clientAttemptId: start.clientAttemptId,
+    sessionInstanceId: start.clientAttemptId,
+    answers: ans,
+  });
+  assert.equal(okReplay.status, 200);
+  const replayData = ((await okReplay.json()) as any).data;
+  assert.equal(replayData.replayed, true);
+  assert.equal(replayData.attemptId, firstData.attemptId);
+  assert.equal(replayData.clientAttemptId, start.clientAttemptId);
+  assert.equal(replayData.serverSessionId, start.clientAttemptId);
+  assert.equal(db.count('attempts'), 1);
+  assert.equal(db.count('leaderboard'), 1);
+});
