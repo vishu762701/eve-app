@@ -2655,4 +2655,226 @@ public class EveAttemptReliabilityTest {
         JSONObject badSubmit = new JSONObject(validSubmit.toString()).put("explicitEPenaltyTotal", -0.5);
         assertNotNull(EveExamRepository.validateAuthoritativeSubmitData(badSubmit, "ex1"));
     }
+
+    @Test
+    public void w21bFinal_exactDeadlineExpiryAndUntimedAndIncompatibleOptionEFreeze() throws Exception {
+        // 4, 7: Before deadline (14_999ms < 15_000ms) -> editable (allows valid pre-expiry Option E correction)
+        assertFalse(EveTestPlayerFragment.isTimedExamExpired(60, 5, 10_000L, 14_999L));
+        // Exact deadline (15_000ms) and after deadline but before next 1000ms tick (15_250ms) -> EXPIRED immediately
+        assertTrue(EveTestPlayerFragment.isTimedExamExpired(60, 5, 10_000L, 15_000L));
+        assertTrue(EveTestPlayerFragment.isTimedExamExpired(60, 5, 10_000L, 15_250L));
+        // 8: Untimed exam NEVER expires regardless of elapsed time or remaining=0
+        assertFalse(EveTestPlayerFragment.isTimedExamExpired(0, 0, 10_000L, 999_999_999L));
+        assertFalse(EveTestPlayerFragment.isTimedExamExpired(0, 0, 0L, 100_000L));
+        // 9: Process restart with timed draft at remainingSeconds == 0 -> immediately expired on restore
+        assertTrue(EveTestPlayerFragment.isTimedExamExpired(1800, 0, 500_000L, 500_001L));
+
+        // 1, 18: Expired draft with disabled restored Option E freezes verbatim without dropping E
+        List<EveExamModels.TestQuestion> qs = java.util.Arrays.asList(
+                new EveExamModels.TestQuestion("gt_1_0", "ex_1", 1, "Q1", "प्र1", "A", "B", "C", "D", "", "", "", "", "T", ""),
+                new EveExamModels.TestQuestion("gt_1_1", "ex_1", 2, "Q2", "प्र2", "A", "B", "C", "D", "", "", "", "", "T", ""));
+        Map<String, String> mutablePicks = new java.util.LinkedHashMap<>();
+        mutablePicks.put("gt_1_0", "E");
+        mutablePicks.put("gt_1_1", "B");
+        Set<String> mutableBookmarks = new java.util.LinkedHashSet<>();
+        mutableBookmarks.add("gt_1_1");
+        Set<String> mutableReview = new java.util.LinkedHashSet<>();
+        mutableReview.add("gt_1_0");
+        Map<String, Integer> mutableTimes = new java.util.HashMap<>();
+        mutableTimes.put("gt_1_0", 42);
+        Map<String, String> mutableFirst = new java.util.HashMap<>();
+        mutableFirst.put("gt_1_1", "B");
+        Set<String> incompat = EveTestPlayerFragment.findIncompatibleOptionEQuestionIds(mutablePicks, false);
+        assertEquals(1, incompat.size());
+
+        EveTestPlayerFragment.FinalizationCoordinator coord = new EveTestPlayerFragment.FinalizationCoordinator();
+        EveTestPlayerFragment.FinalizationSnapshot frozen = coord.freezeOnce(
+                new EveTestPlayerFragment.FinalizationSnapshot(
+                        "ex_1__gt_1", "cid_exp_e", "Exam 1", "General",
+                        0, "uid_alice", 7L, 1234L, 0, true, true, false,
+                        qs, mutablePicks, mutableBookmarks, mutableReview, mutableTimes, mutableFirst, incompat));
+
+        // 2, 3, 18: Later mutations (selection/clear/bookmark/review/time) MUST NOT alter frozen snapshot
+        mutablePicks.put("gt_1_0", "A");
+        mutablePicks.remove("gt_1_1");
+        mutableBookmarks.clear();
+        mutableReview.clear();
+        mutableTimes.put("gt_1_0", 999);
+        assertTrue(coord.isFinalized());
+        assertTrue(frozen.hasIncompatibleOptionE);
+        assertTrue(frozen.expiredAtFreeze);
+        assertEquals(0, frozen.remainingSecondsAtFreeze);
+        assertEquals("cid_exp_e", frozen.clientAttemptId);
+        assertEquals("uid_alice", frozen.ownerUid);
+        assertEquals("E", frozen.selectedAnswers.get("gt_1_0"));
+        assertEquals("B", frozen.selectedAnswers.get("gt_1_1"));
+        assertTrue(frozen.bookmarkedIds.contains("gt_1_1"));
+        assertTrue(frozen.markedForReview.contains("gt_1_0"));
+        assertEquals(Integer.valueOf(42), frozen.perQuestionSeconds.get("gt_1_0"));
+        assertEquals(1, frozen.incompatibleOptionEIds.size());
+    }
+
+    @Test
+    public void w21bFinal_concurrentManualAndExpiryRaceFreezeAndSerializeExactlyOnce() throws Exception {
+        // 5, 6, 10, 17: Simultaneous manual submit and timer expiry race with CountDownLatch barrier
+        EveTestPlayerFragment.FinalizationCoordinator coord = new EveTestPlayerFragment.FinalizationCoordinator();
+        List<EveExamModels.TestQuestion> qs = java.util.Collections.singletonList(
+                new EveExamModels.TestQuestion("q_r_0", "ex_r", 1, "Q", "", "A", "B", "C", "D", "", "", "", "", "", ""));
+        Map<String, String> p1 = java.util.Collections.singletonMap("q_r_0", "A");
+        Map<String, String> p2 = java.util.Collections.singletonMap("q_r_0", "C");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(2);
+        AtomicInteger serWinners = new AtomicInteger(0);
+        AtomicReference<EveTestPlayerFragment.FinalizationSnapshot> snap1 = new AtomicReference<>();
+        AtomicReference<EveTestPlayerFragment.FinalizationSnapshot> snap2 = new AtomicReference<>();
+
+        Thread tManual = new Thread(() -> {
+            ready.countDown();
+            try { go.await(); } catch (InterruptedException ignored) {}
+            snap1.set(coord.freezeOnce(new EveTestPlayerFragment.FinalizationSnapshot(
+                    "ex_r__t1", "cid_race_1", "Race", "General",
+                    0, "uid_alice", 1L, 100L, 2, false, false, false,
+                    qs, p1, null, null, null, null, null)));
+            if (coord.tryBeginSerialization()) serWinners.incrementAndGet();
+            done.countDown();
+        }, "manual_submit");
+
+        Thread tExpiry = new Thread(() -> {
+            ready.countDown();
+            try { go.await(); } catch (InterruptedException ignored) {}
+            snap2.set(coord.freezeOnce(new EveTestPlayerFragment.FinalizationSnapshot(
+                    "ex_r__t1", "cid_race_2", "Race", "General",
+                    0, "uid_alice", 1L, 100L, 0, true, true, false,
+                    qs, p2, null, null, null, null, null)));
+            if (coord.tryBeginSerialization()) serWinners.incrementAndGet();
+            done.countDown();
+        }, "timer_expiry");
+
+        tManual.start();
+        tExpiry.start();
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        go.countDown();
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+
+        // Exact-once winner: both threads receive the exact same immutable snapshot & only 1 begins serialization
+        assertTrue(snap1.get() == snap2.get());
+        assertEquals(1, serWinners.get());
+        assertTrue(coord.isFinalized());
+    }
+
+    @Test
+    public void w21bFinal_serializationFailurePreservesFinalizedSnapshotAndAllowsCleanRetry() throws Exception {
+        // 13, 14: Bad question ID causes serialization failure; finalized state & snapshot remain intact for retry
+        EveTestPlayerFragment.FinalizationCoordinator coord = new EveTestPlayerFragment.FinalizationCoordinator();
+        List<EveExamModels.TestQuestion> badQs = java.util.Collections.singletonList(
+                new EveExamModels.TestQuestion("", "ex_s", 1, "Broken", "", "A", "B", "C", "D", "", "", "", "", "", ""));
+        coord.freezeOnce(new EveTestPlayerFragment.FinalizationSnapshot(
+                "ex_s__t1", "cid_fail_ser", "SerFail", "General",
+                0, "uid_alice", 1L, 100L, 0, true, true, false,
+                badQs, java.util.Collections.emptyMap(), null, null, null, null, null));
+
+        assertTrue(coord.tryBeginSerialization());
+        boolean threw = false;
+        try {
+            EveTestPlayerFragment.serializeFinalizationSnapshot(coord.getSnapshot());
+        } catch (IllegalStateException expected) {
+            threw = true;
+            coord.markSerializationFailed(expected.getMessage());
+        }
+        assertTrue(threw);
+        assertTrue("finalized attempt must NEVER reopen after serialization failure", coord.isFinalized());
+        assertFalse(coord.isSerializationInFlight());
+        assertEquals("cid_fail_ser", coord.getSnapshot().clientAttemptId);
+        // Retry allowed cleanly without discarding snapshot
+        assertTrue(coord.tryBeginSerialization());
+        assertFalse("second concurrent retry rejected while in flight", coord.tryBeginSerialization());
+    }
+
+    @Test
+    public void w21bFinal_500QuestionBilingualSnapshotSerializesOffMainThreadWithoutMutationsOrAccountLeak() throws Exception {
+        // 12, 15, 16, 17, 18: 500 bilingual questions serialized off-main on EveStorage serial queue
+        final int N = 500;
+        List<EveExamModels.TestQuestion> qs = new ArrayList<>(N);
+        Map<String, String> picks = new java.util.LinkedHashMap<>();
+        Set<String> bookmarks = new java.util.LinkedHashSet<>();
+        Set<String> review = new java.util.LinkedHashSet<>();
+        Map<String, Integer> times = new java.util.HashMap<>();
+        for (int i = 0; i < N; i++) {
+            String qid = "gt_500_" + i;
+            qs.add(new EveExamModels.TestQuestion(
+                    qid, "ex_500", i + 1,
+                    "English question " + i,
+                    "हिन्दी प्रश्न " + i,
+                    "Opt A", "Opt B", "Opt C", "Opt D",
+                    "विकल्प क", "विकल्प ख", "विकल्प ग", "विकल्प घ",
+                    "Polity", ""));
+            picks.put(qid, (i % 4 == 0) ? "A" : (i % 4 == 1 ? "B" : (i % 4 == 2 ? "C" : "")));
+            if (i % 5 == 0) bookmarks.add(qid);
+            if (i % 7 == 0) review.add(qid);
+            times.put(qid, i % 30);
+        }
+
+        EveTestPlayerFragment.FinalizationCoordinator coord = new EveTestPlayerFragment.FinalizationCoordinator();
+        EveTestPlayerFragment.FinalizationSnapshot snap = coord.freezeOnce(
+                new EveTestPlayerFragment.FinalizationSnapshot(
+                        "ex_500__gt_500", "cid_500_offmain", "Heavy 500", "General",
+                        0, "uid_alice", 3L, 5000L, 0, true, true, false,
+                        qs, picks, bookmarks, review, times, null, null));
+
+        // Mutate every source collection immediately after freeze
+        picks.clear();
+        bookmarks.clear();
+        review.clear();
+        times.clear();
+        qs.clear();
+
+        final long mainThreadId = Thread.currentThread().getId();
+        final AtomicReference<Long> workerThreadId = new AtomicReference<>(-1L);
+        final AtomicReference<JSONArray> serializedRef = new AtomicReference<>();
+        final AtomicReference<Throwable> errorRef = new AtomicReference<>();
+        final CountDownLatch latch = new CountDownLatch(1);
+
+        assertTrue(coord.tryBeginSerialization());
+        storage.runOnStorageQueue(() -> {
+            workerThreadId.set(Thread.currentThread().getId());
+            try {
+                JSONArray arr = EveTestPlayerFragment.serializeFinalizationSnapshot(snap);
+                coord.markSerializationSucceeded(arr);
+                serializedRef.set(arr);
+            } catch (Throwable t) {
+                coord.markSerializationFailed(t.getMessage());
+                errorRef.set(t);
+            } finally {
+                latch.countDown();
+            }
+        });
+
+        assertTrue(latch.await(10, TimeUnit.SECONDS));
+        assertNull(errorRef.get());
+        assertNotNull(serializedRef.get());
+        assertNotEquals("JSON serialization MUST execute off the main thread", mainThreadId, workerThreadId.get().longValue());
+        assertEquals(N, serializedRef.get().length());
+        JSONObject first = serializedRef.get().getJSONObject(0);
+        JSONObject last = serializedRef.get().getJSONObject(N - 1);
+        assertEquals("gt_500_0", first.getString("questionId"));
+        assertEquals("A", first.getString("selected"));
+        assertTrue(first.getBoolean("isBookmarked"));
+        assertTrue(first.getBoolean("markedForReview"));
+        assertEquals("gt_500_499", last.getString("questionId"));
+        assertEquals("", last.getString("selected"));
+
+        // Duplicate serialize attempt after success is rejected (exact-once)
+        assertFalse(coord.tryBeginSerialization());
+
+        // 12: Account switch check aborts before pending/POST when owner or generation changed
+        EveBackendClient dummy = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+            throw new IOException("must not POST on switched account");
+        });
+        EveExamRepository repo = new EveExamRepository(dummy, null, false, cb -> cb.onComplete("tok", ""), storage);
+        repo.setOwnerUidProviderForTest(acc -> "uid_bob");
+        assertNotEquals(snap.ownerUid, repo.resolveOwnerUidForAccount(snap.accountSlot));
+        assertEquals(0, storage.listPendingSubmitRecordsForOwnerAndAttemptChecked("uid_bob", snap.attemptKey).records.size());
+    }
 }

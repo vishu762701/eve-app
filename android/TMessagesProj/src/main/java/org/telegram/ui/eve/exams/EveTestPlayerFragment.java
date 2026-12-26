@@ -539,11 +539,262 @@ public class EveTestPlayerFragment extends BaseFragment {
         return true;
     }
 
+    /**
+     * Exact deadline check independent of periodic timer callback scheduling.
+     * Untimed exams (timeLimitSeconds <= 0) never expire.
+     */
+    public static boolean isTimedExamExpired(
+            int timeLimitSeconds,
+            int remainingSecondsAtAnchor,
+            long anchorElapsedMs,
+            long nowElapsedMs) {
+        if (timeLimitSeconds <= 0) {
+            return false;
+        }
+        if (remainingSecondsAtAnchor <= 0) {
+            return true;
+        }
+        if (anchorElapsedMs <= 0L) {
+            return false;
+        }
+        long elapsedMs = nowElapsedMs - anchorElapsedMs;
+        if (elapsedMs < 0L) {
+            return false;
+        }
+        return elapsedMs >= ((long) remainingSecondsAtAnchor) * 1000L;
+    }
+
+    public static final class ImmutableQuestionRef {
+        public final String id;
+        public final int number;
+
+        public ImmutableQuestionRef(@Nullable String id, int number) {
+            this.id = id != null ? id : "";
+            this.number = number;
+        }
+    }
+
+    /**
+     * Deeply immutable snapshot captured once at the instant of finalization so
+     * asynchronous off-main JSON serialization can never observe later mutations.
+     */
+    public static final class FinalizationSnapshot {
+        public final String attemptKey;
+        public final String clientAttemptId;
+        public final String examName;
+        public final String category;
+        public final int accountSlot;
+        public final String ownerUid;
+        public final long accountGeneration;
+        public final long startedAtWallMs;
+        public final int remainingSecondsAtFreeze;
+        public final boolean autoSubmitted;
+        public final boolean expiredAtFreeze;
+        public final boolean omrFifthOptionEnabled;
+        public final boolean hasIncompatibleOptionE;
+        public final List<ImmutableQuestionRef> questions;
+        public final Map<String, String> selectedAnswers;
+        public final Set<String> bookmarkedIds;
+        public final Set<String> markedForReview;
+        public final Map<String, Integer> perQuestionSeconds;
+        public final Map<String, String> firstSelectedAnswers;
+        public final Set<String> incompatibleOptionEIds;
+
+        public FinalizationSnapshot(
+                String attemptKey,
+                String clientAttemptId,
+                String examName,
+                String category,
+                int accountSlot,
+                String ownerUid,
+                long accountGeneration,
+                long startedAtWallMs,
+                int remainingSecondsAtFreeze,
+                boolean autoSubmitted,
+                boolean expiredAtFreeze,
+                boolean omrFifthOptionEnabled,
+                @Nullable List<EveExamModels.TestQuestion> rawQuestions,
+                @Nullable Map<String, String> rawSelected,
+                @Nullable Set<String> rawBookmarks,
+                @Nullable Set<String> rawReview,
+                @Nullable Map<String, Integer> rawTimes,
+                @Nullable Map<String, String> rawFirstPicks,
+                @Nullable Set<String> rawIncompatibleEIds) {
+            this.attemptKey = attemptKey != null ? attemptKey : "";
+            this.clientAttemptId = clientAttemptId != null ? clientAttemptId : "";
+            this.examName = examName != null ? examName : "Test";
+            this.category = category != null ? category : "General";
+            this.accountSlot = accountSlot;
+            this.ownerUid = ownerUid != null ? ownerUid : "";
+            this.accountGeneration = accountGeneration;
+            this.startedAtWallMs = startedAtWallMs;
+            this.remainingSecondsAtFreeze = Math.max(0, remainingSecondsAtFreeze);
+            this.autoSubmitted = autoSubmitted;
+            this.expiredAtFreeze = expiredAtFreeze;
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            List<ImmutableQuestionRef> qCopy = new ArrayList<>();
+            if (rawQuestions != null) {
+                for (EveExamModels.TestQuestion q : rawQuestions) {
+                    if (q == null) {
+                        qCopy.add(new ImmutableQuestionRef("", 0));
+                    } else {
+                        qCopy.add(new ImmutableQuestionRef(q.id, q.number));
+                    }
+                }
+            }
+            this.questions = java.util.Collections.unmodifiableList(qCopy);
+            this.selectedAnswers = rawSelected != null
+                    ? java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(rawSelected))
+                    : java.util.Collections.emptyMap();
+            this.bookmarkedIds = rawBookmarks != null
+                    ? java.util.Collections.unmodifiableSet(new LinkedHashSet<>(rawBookmarks))
+                    : java.util.Collections.emptySet();
+            this.markedForReview = rawReview != null
+                    ? java.util.Collections.unmodifiableSet(new LinkedHashSet<>(rawReview))
+                    : java.util.Collections.emptySet();
+            this.perQuestionSeconds = rawTimes != null
+                    ? java.util.Collections.unmodifiableMap(new HashMap<>(rawTimes))
+                    : java.util.Collections.emptyMap();
+            this.firstSelectedAnswers = rawFirstPicks != null
+                    ? java.util.Collections.unmodifiableMap(new HashMap<>(rawFirstPicks))
+                    : java.util.Collections.emptyMap();
+            this.incompatibleOptionEIds = rawIncompatibleEIds != null
+                    ? java.util.Collections.unmodifiableSet(new LinkedHashSet<>(rawIncompatibleEIds))
+                    : java.util.Collections.emptySet();
+            this.hasIncompatibleOptionE = !this.omrFifthOptionEnabled && !this.incompatibleOptionEIds.isEmpty();
+        }
+    }
+
+    /**
+     * Pure serializer safe to invoke on the EveStorage background serial queue.
+     * Reads solely from the immutable FinalizationSnapshot.
+     */
+    public static JSONArray serializeFinalizationSnapshot(@NonNull FinalizationSnapshot snap) throws org.json.JSONException {
+        JSONArray answersArr = new JSONArray();
+        for (int i = 0; i < snap.questions.size(); i++) {
+            ImmutableQuestionRef q = snap.questions.get(i);
+            if (q == null || q.id == null || q.id.trim().isEmpty()) {
+                throw new IllegalStateException("Missing question identifier at index " + i);
+            }
+            JSONObject obj = new JSONObject();
+            obj.put("questionId", q.id);
+            obj.put("number", q.number);
+            String picked = snap.selectedAnswers.get(q.id);
+            obj.put("selected", picked != null ? picked : "");
+            obj.put("isBookmarked", snap.bookmarkedIds.contains(q.id));
+            obj.put("markedForReview", snap.markedForReview.contains(q.id));
+            Integer recorded = snap.perQuestionSeconds.get(q.id);
+            obj.put("timeTakenSeconds", recorded != null ? recorded : 0);
+            answersArr.put(obj);
+        }
+        return answersArr;
+    }
+
+    /**
+     * Exact-once finalization state machine shared by manual submit, timer expiry,
+     * retry after serialization failure, and race-condition regression tests.
+     */
+    public static final class FinalizationCoordinator {
+        private boolean finalized = false;
+        private boolean serializationInFlight = false;
+        @Nullable private FinalizationSnapshot snapshot;
+        @Nullable private JSONArray serializedAnswers;
+        private String lastError = "";
+
+        public synchronized boolean isFinalized() {
+            return finalized;
+        }
+
+        public synchronized boolean isSerializationInFlight() {
+            return serializationInFlight;
+        }
+
+        @Nullable
+        public synchronized FinalizationSnapshot getSnapshot() {
+            return snapshot;
+        }
+
+        @Nullable
+        public synchronized JSONArray getSerializedAnswers() {
+            return serializedAnswers;
+        }
+
+        public synchronized String getLastError() {
+            return lastError;
+        }
+
+        /** Freezes the snapshot exactly once; subsequent calls return the original frozen snapshot. */
+        public synchronized FinalizationSnapshot freezeOnce(@NonNull FinalizationSnapshot candidate) {
+            if (!finalized || snapshot == null) {
+                finalized = true;
+                snapshot = candidate;
+            }
+            return snapshot;
+        }
+
+        public synchronized boolean tryBeginSerialization() {
+            if (!finalized || snapshot == null || serializedAnswers != null || serializationInFlight) {
+                return false;
+            }
+            serializationInFlight = true;
+            lastError = "";
+            return true;
+        }
+
+        public synchronized void markSerializationSucceeded(@NonNull JSONArray answers) {
+            serializationInFlight = false;
+            serializedAnswers = answers;
+            lastError = "";
+        }
+
+        public synchronized void markSerializationFailed(@Nullable String error) {
+            // Never reopen finalized state or discard snapshot on serialization/storage failure.
+            serializationInFlight = false;
+            lastError = error != null ? error : "Serialization failed";
+        }
+    }
+
+    private boolean isExamExpiredNow() {
+        return isTimedExamExpired(timeLimitSeconds, remainingSeconds, timerAnchorElapsedMs, SystemClock.elapsedRealtime());
+    }
+
+    /**
+     * Mutation boundary guard independent of periodic timer ticks.
+     * Immediately freezes an expired attempt before returning false.
+     */
+    private boolean guardAttemptEditable() {
+        if (destroyed || finishedAttempt || attemptFinalized || submitting || finalizationCoordinator.isFinalized()) {
+            return false;
+        }
+        if (isExamExpiredNow()) {
+            performSubmit(true);
+            return false;
+        }
+        return true;
+    }
+
     private void showIncompatibleOptionEDialog() {
+        showIncompatibleOptionEDialog(isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized());
+    }
+
+    private void showIncompatibleOptionEDialog(boolean readOnlyExpired) {
         Activity act = getParentActivity();
         if (act == null || destroyed || incompatibleOptionEQuestionIds.isEmpty()) return;
         dismissActiveSubmitDialog();
         int count = incompatibleOptionEQuestionIds.size();
+        AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+        if (readOnlyExpired) {
+            dlg.setTitle("Time Up \u2014 Reconciliation Required");
+            dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
+                    + "The exam has ended and all answers are locked read-only. Your original draft (owner, attempt ID, question IDs, answers including Option E, and timing) is preserved on this device. "
+                    + "Option E was NOT removed, converted to blank, or submitted. Authoritative backend reconciliation policy is required to finalize this attempt.");
+            dlg.setPositiveButton("Back (Keep Saved Draft)", (d, w) -> finishFragment());
+            AlertDialog dialog = dlg.create();
+            dialog.setCancelable(false);
+            activeSubmitDialog = dialog;
+            showDialog(dialog);
+            return;
+        }
         String firstId = incompatibleOptionEQuestionIds.iterator().next();
         int targetIdx = -1;
         for (int i = 0; i < allQuestions.size(); i++) {
@@ -554,12 +805,17 @@ public class EveTestPlayerFragment extends BaseFragment {
             }
         }
         final int jumpIdx = targetIdx;
-        AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
         dlg.setTitle("Review Saved Option E Answer" + (count > 1 ? "s" : ""));
         dlg.setMessage(count + " question(s) in your saved draft have Option E selected, but Option E is disabled for this test.\n\n"
                 + "Your saved answers have been preserved and were NOT removed or submitted. Please clear or choose A\u2013D before submitting.");
         if (jumpIdx >= 0) {
-            dlg.setPositiveButton("Review Question", (d, w) -> jumpToFilteredQuestion(jumpIdx, false));
+            dlg.setPositiveButton("Review Question", (d, w) -> {
+                if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
+                    performSubmit(true);
+                    return;
+                }
+                jumpToFilteredQuestion(jumpIdx, false);
+            });
         }
         dlg.setNegativeButton("Back", (d, w) -> finishFragment());
         activeSubmitDialog = dlg.create();
@@ -591,13 +847,11 @@ public class EveTestPlayerFragment extends BaseFragment {
         return !destroyed && !finishedAttempt && !allQuestions.isEmpty();
     }
 
+    private final FinalizationCoordinator finalizationCoordinator = new FinalizationCoordinator();
     private boolean submitting = false;
     private boolean attemptFinalized = false;
     private boolean pendingSavedDurably = false;
     private EveExamModels.PendingSubmitState submitState = EveExamModels.PendingSubmitState.IN_PROGRESS;
-    @Nullable private JSONArray finalizedAnswersSnapshot;
-    private String finalizedExamName = "";
-    private String finalizedCategory = "";
     @Nullable private AlertDialog activeSubmitDialog;
     private boolean pendingOfflineSubmit = false;
     private boolean mistakeDrillMode = false;
@@ -652,14 +906,14 @@ public class EveTestPlayerFragment extends BaseFragment {
     private final Runnable timerRunnable = new Runnable() {
         @Override
         public void run() {
-            if (destroyed) {
+            if (destroyed || finishedAttempt || attemptFinalized || finalizationCoordinator.isFinalized()) {
                 return;
             }
-            if (!finishedAttempt && !submitting && !attemptFinalized) {
+            if (!submitting) {
                 if (timeLimitSeconds > 0 && timerAnchorElapsedMs > 0L) {
                     int left = computeSecondsLeft();
                     updateTimerPill(left);
-                    if (left <= 0) {
+                    if (isExamExpiredNow()) {
                         performSubmit(true);
                         return;
                     }
@@ -1166,6 +1420,11 @@ public class EveTestPlayerFragment extends BaseFragment {
     private void updateOfflineBannerVisibility() {
         if (offlineBanner == null) return;
         if (attemptFinalized) {
+            if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
+                offlineBanner.setText("Time up \u2022 Frozen draft preserved (reconciliation required)");
+                offlineBanner.setVisibility(View.VISIBLE);
+                return;
+            }
             if (!pendingSavedDurably) {
                 offlineBanner.setText("Answers finalized \u2014 NOT YET SAVED on this device. Tap Retry.");
                 offlineBanner.setVisibility(View.VISIBLE);
@@ -1972,8 +2231,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         loadingBar.setVisibility(View.GONE);
         statusMessageView.setVisibility(View.GONE);
         if (errorCard != null) errorCard.setVisibility(View.GONE);
-        if (attemptFinalized) {
-            // Never reveal editable questions for an already finalized offline attempt.
+        if (attemptFinalized || isExamExpiredNow()) {
+            // Never reveal editable questions for an already finalized or expired attempt.
             contentContainer.setVisibility(View.GONE);
             updateOfflineBannerVisibility();
             performSubmit(true);
@@ -2494,7 +2753,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void selectOptionForQuestion(String questionId, String letter) {
-        if (attemptFinalized || submitting) return;
+        if (!guardAttemptEditable()) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
         if ("E".equals(upper) && !omrFifthOptionEnabled) {
@@ -2519,7 +2778,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void toggleEliminateOption(String questionId, String letter, @Nullable View view) {
-        if (attemptFinalized || submitting) return;
+        if (!guardAttemptEditable()) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
         if ("E".equals(upper)) return;
@@ -2541,6 +2800,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void triggerTutorCheck(@NonNull String questionId, @NonNull String selectedLetter) {
+        if (!guardAttemptEditable()) return;
         if (test == null || tutorInFlight.contains(questionId)) return;
         final String capturedAttemptId = clientAttemptId;
         final int accountSlot = capturedAccountSlot;
@@ -2553,6 +2813,10 @@ public class EveTestPlayerFragment extends BaseFragment {
                 attemptKey, test.id, capturedAttemptId, questionId, selectedLetter, (res, err) -> {
                     tutorInFlight.remove(questionId);
                     if (destroyed
+                            || attemptFinalized
+                            || submitting
+                            || finalizationCoordinator.isFinalized()
+                            || isExamExpiredNow()
                             || !TextUtils.equals(capturedAttemptId, clientAttemptId)
                             || accountSlot != capturedAccountSlot
                             || !TextUtils.equals(ownerUid, capturedOwnerUid)
@@ -2569,7 +2833,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void toggleReviewForCurrent() {
-        if (attemptFinalized || submitting) return;
+        if (!guardAttemptEditable()) return;
         EveExamModels.TestQuestion q = currentQuestion();
         if (q == null) return;
         if (markedForReview.contains(q.id)) {
@@ -2582,7 +2846,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void toggleBookmarkForQuestion(String questionId) {
-        if (attemptFinalized || submitting) return;
+        if (!guardAttemptEditable()) return;
         if (TextUtils.isEmpty(questionId)) return;
         boolean next;
         if (bookmarkedIds.contains(questionId)) {
@@ -2601,7 +2865,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void clearCurrentAnswer() {
-        if (attemptFinalized || submitting) return;
+        if (!guardAttemptEditable()) return;
         EveExamModels.TestQuestion q = currentQuestion();
         if (q == null) return;
         selectedAnswers.remove(q.id);
@@ -2743,9 +3007,13 @@ public class EveTestPlayerFragment extends BaseFragment {
             finishMistakeDrill();
             return;
         }
+        if (attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow()) {
+            performSubmit(true);
+            return;
+        }
         recordCurrentQuestionTime();
         if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
-            showIncompatibleOptionEDialog();
+            showIncompatibleOptionEDialog(false);
             return;
         }
         int answered = selectedAnswers.size();
@@ -2761,12 +3029,24 @@ public class EveTestPlayerFragment extends BaseFragment {
                 disqualifyBlankPct,
                 blankPenaltyText,
                 explicitEPenaltyText);
+        dismissActiveSubmitDialog();
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle(LocaleController.getString(R.string.EveSubmitConfirmTitle));
         builder.setMessage(body);
-        builder.setPositiveButton(LocaleController.getString(R.string.EveSubmitTest), (d, w) -> performSubmit(false));
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        showDialog(builder.create());
+        builder.setPositiveButton(LocaleController.getString(R.string.EveSubmitTest), (d, w) -> {
+            if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
+                performSubmit(true);
+                return;
+            }
+            performSubmit(false);
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), (d, w) -> {
+            if (isExamExpiredNow() && !attemptFinalized && !finalizationCoordinator.isFinalized()) {
+                performSubmit(true);
+            }
+        });
+        activeSubmitDialog = builder.create();
+        showDialog(activeSubmitDialog);
     }
 
     private void finishMistakeDrill() {
@@ -3043,100 +3323,222 @@ public class EveTestPlayerFragment extends BaseFragment {
             finishMistakeDrill();
             return;
         }
-        if (submitting || finishedAttempt) return;
-        if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
-            timerHandler.removeCallbacks(timerRunnable);
-            showIncompatibleOptionEDialog();
+        if (finishedAttempt) return;
+        final boolean expiredNow = autoSubmitted || isExamExpiredNow();
+
+        // Pre-expiry only: allow legitimate review/correction before finalizing.
+        if (!finalizationCoordinator.isFinalized()
+                && !attemptFinalized
+                && !expiredNow
+                && !omrFifthOptionEnabled
+                && !incompatibleOptionEQuestionIds.isEmpty()) {
+            showIncompatibleOptionEDialog(false);
             return;
         }
-        submitting = true;
-        if (!attemptFinalized) {
-            recordCurrentQuestionTime();
-        }
+
+        // Exact-once synchronous freeze before any async work or early return.
         timerHandler.removeCallbacks(timerRunnable);
-
-        if (clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
-            clientAttemptId = java.util.UUID.randomUUID().toString();
-        }
-
-        if (finalizedAnswersSnapshot == null) {
-            JSONArray answersArr = new JSONArray();
-            for (int i = 0; i < allQuestions.size(); i++) {
-                EveExamModels.TestQuestion q = allQuestions.get(i);
-                try {
-                    if (q == null || TextUtils.isEmpty(q.id)) {
-                        throw new IllegalStateException("Missing question identifier at index " + i);
-                    }
-                    JSONObject obj = new JSONObject();
-                    obj.put("questionId", q.id);
-                    obj.put("number", q.number);
-                    obj.put("selected", selectedAnswers.containsKey(q.id) ? selectedAnswers.get(q.id) : "");
-                    obj.put("isBookmarked", bookmarkedIds.contains(q.id));
-                    obj.put("markedForReview", markedForReview.contains(q.id));
-                    Integer recorded = perQuestionSeconds.get(q.id);
-                    obj.put("timeTakenSeconds", recorded != null ? recorded : 0);
-                    answersArr.put(obj);
-                } catch (Exception err) {
-                    submitting = false;
-                    FileLog.e("EveTestPlayer: failed to serialize answer for submit", err);
-                    Activity act = getParentActivity();
-                    if (act != null) {
-                        dismissActiveSubmitDialog();
-                        AlertDialog.Builder errDlg = new AlertDialog.Builder(act, getResourceProvider());
-                        errDlg.setTitle("Could Not Prepare Submission");
-                        errDlg.setMessage("One or more answers could not be prepared for saving. Please retry submitting.");
-                        errDlg.setPositiveButton("Retry Submit", (d, w) -> performSubmit(autoSubmitted));
-                        errDlg.setNegativeButton("Close", null);
-                        activeSubmitDialog = errDlg.create();
-                        showDialog(activeSubmitDialog);
-                    }
-                    return;
-                }
+        dismissActiveSubmitDialog();
+        FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
+        if (frozen == null) {
+            recordCurrentQuestionTime();
+            if (clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
+                clientAttemptId = java.util.UUID.randomUUID().toString();
             }
-            finalizedAnswersSnapshot = answersArr;
-            finalizedExamName = exam != null && !exam.examName.isEmpty() ? exam.examName : (test != null ? test.getDisplayTitle() : "Test");
-            finalizedCategory = exam != null ? exam.category : "General";
+            int frozenRemaining = timeLimitSeconds > 0
+                    ? (expiredNow ? 0 : Math.max(0, computeSecondsLeft()))
+                    : 0;
+            String frozenExamName = exam != null && !exam.examName.isEmpty()
+                    ? exam.examName
+                    : (test != null ? test.getDisplayTitle() : "Test");
+            String frozenCategory = exam != null ? exam.category : "General";
+            FinalizationSnapshot candidate = new FinalizationSnapshot(
+                    attemptKey,
+                    clientAttemptId,
+                    frozenExamName,
+                    frozenCategory,
+                    capturedAccountSlot,
+                    capturedOwnerUid,
+                    capturedAccountGeneration,
+                    startedAtWallMs,
+                    frozenRemaining,
+                    autoSubmitted,
+                    expiredNow,
+                    omrFifthOptionEnabled,
+                    allQuestions,
+                    selectedAnswers,
+                    bookmarkedIds,
+                    markedForReview,
+                    perQuestionSeconds,
+                    firstSelectedAnswers,
+                    incompatibleOptionEQuestionIds);
+            frozen = finalizationCoordinator.freezeOnce(candidate);
+            remainingSeconds = frozen.remainingSecondsAtFreeze;
+            attemptFinalized = true;
+            pendingSavedDurably = false;
+            submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
+            // Persist frozen draft snapshot off-main immediately (never drops Option E, never restarts timer).
+            saveDraftAnswers(true);
+            if (contentContainer != null && (expiredNow || frozen.hasIncompatibleOptionE)) {
+                contentContainer.setVisibility(View.GONE);
+            }
+        } else {
+            attemptFinalized = true;
+            remainingSeconds = frozen.remainingSecondsAtFreeze;
         }
 
-        attemptFinalized = true;
-        pendingSavedDurably = false;
-        remainingSeconds = timeLimitSeconds > 0 ? Math.max(0, computeSecondsLeft()) : 0;
-        submitState = EveExamModels.PendingSubmitState.SUBMITTING;
-        saveDraftAnswers(true);
-        updateOfflineBannerVisibility();
-
-        if (actionBar != null) {
-            actionBar.setSubtitle(autoSubmitted ? "Time up \u2014 saving & submitting..." : "Saving & submitting answers...");
+        // Post-expiry incompatible Option E draft: lock read-only, preserve verbatim, never POST invalid Option E.
+        if (!omrFifthOptionEnabled && frozen.hasIncompatibleOptionE) {
+            submitting = false;
+            submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
+            updateOfflineBannerVisibility();
+            if (actionBar != null) {
+                actionBar.setSubtitle("Time up \u2014 reconciliation required");
+            }
+            showIncompatibleOptionEDialog(true);
+            return;
         }
 
-        if (!firstSelectedAnswers.isEmpty()) {
-            EveExamRepository.getInstance().saveFirstAnswerPicksForIdentity(
-                    capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage,
-                    attemptKey, firstSelectedAnswers);
+        if (submitting) {
+            return;
         }
-        final int submitSlot = capturedAccountSlot;
-        final String submitOwner = capturedOwnerUid;
-        final long submitGen = capturedAccountGeneration;
-        final org.telegram.ui.eve.storage.EveStorage submitStorage = capturedStorage;
-        if (submitSlot < 0 || submitOwner == null || submitOwner.trim().isEmpty()) {
+
+        // Guard missing/invalid bound identity without reopening the finalized attempt.
+        if (frozen.accountSlot < 0 || frozen.ownerUid.trim().isEmpty()) {
             submitting = false;
             pendingSavedDurably = false;
+            submitState = EveExamModels.PendingSubmitState.AUTH_REQUIRED;
             updateOfflineBannerVisibility();
             if (actionBar != null) {
                 actionBar.setSubtitle("Sign in required \u2014 not saved");
             }
             return;
         }
+
+        // Fast retry path when immutable snapshot was already serialized off-main.
+        JSONArray alreadySerialized = finalizationCoordinator.getSerializedAnswers();
+        if (alreadySerialized != null) {
+            submitting = true;
+            submitState = EveExamModels.PendingSubmitState.SUBMITTING;
+            updateOfflineBannerVisibility();
+            if (actionBar != null) {
+                actionBar.setSubtitle(frozen.expiredAtFreeze ? "Time up \u2014 saving & submitting..." : "Saving & submitting answers...");
+            }
+            dispatchSerializedSubmit(frozen, alreadySerialized);
+            return;
+        }
+
+        if (!finalizationCoordinator.tryBeginSerialization()) {
+            return;
+        }
+        submitting = true;
+        submitState = EveExamModels.PendingSubmitState.SUBMITTING;
+        updateOfflineBannerVisibility();
+        if (actionBar != null) {
+            actionBar.setSubtitle(frozen.expiredAtFreeze ? "Time up \u2014 preparing & saving..." : "Preparing & saving answers...");
+        }
+
+        final FinalizationSnapshot snapToSerialize = frozen;
+        final org.telegram.ui.eve.storage.EveStorage submitStorage = capturedStorage != null
+                ? capturedStorage
+                : org.telegram.ui.eve.storage.EveStorage.getInstance(Math.max(0, snapToSerialize.accountSlot));
+
+        // Reuse existing EveStorage serial queue for off-main JSON serialization (zero UI-thread JSON work).
+        submitStorage.runOnStorageQueue(() -> {
+            final EveExamRepository repo = EveExamRepository.getInstance();
+            final boolean identityMatches =
+                    repo.resolveOwnerUidForAccount(snapToSerialize.accountSlot).equals(snapToSerialize.ownerUid)
+                            && repo.resolveAccountGeneration(snapToSerialize.accountSlot) == snapToSerialize.accountGeneration;
+            if (!identityMatches) {
+                finalizationCoordinator.markSerializationFailed("Account changed during submission preparation.");
+                AndroidUtilities.runOnUIThread(() -> {
+                    submitting = false;
+                    pendingSavedDurably = false;
+                    submitState = EveExamModels.PendingSubmitState.AUTH_REQUIRED;
+                    updateOfflineBannerVisibility();
+                    if (destroyed || getParentActivity() == null) return;
+                    if (actionBar != null) {
+                        actionBar.setSubtitle("Account changed \u2014 draft preserved");
+                    }
+                    dismissActiveSubmitDialog();
+                    AlertDialog.Builder dlg = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+                    dlg.setTitle("Account Changed");
+                    dlg.setMessage("Your active account changed while preparing your submission. Your frozen answers remain preserved for your original account and were NOT submitted.");
+                    dlg.setPositiveButton("Back", (d, w) -> finishFragment());
+                    activeSubmitDialog = dlg.create();
+                    showDialog(activeSubmitDialog);
+                });
+                return;
+            }
+            JSONArray serialized;
+            try {
+                serialized = serializeFinalizationSnapshot(snapToSerialize);
+            } catch (Throwable err) {
+                finalizationCoordinator.markSerializationFailed(err.getMessage());
+                FileLog.e("EveTestPlayer: failed to serialize finalized answer snapshot off-main", err);
+                AndroidUtilities.runOnUIThread(() -> {
+                    submitting = false;
+                    pendingSavedDurably = false;
+                    submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
+                    updateOfflineBannerVisibility();
+                    if (destroyed || getParentActivity() == null) return;
+                    if (actionBar != null) {
+                        actionBar.setSubtitle("Could not prepare submission \u2014 retry");
+                    }
+                    dismissActiveSubmitDialog();
+                    AlertDialog.Builder errDlg = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+                    errDlg.setTitle("Could Not Prepare Submission");
+                    errDlg.setMessage("Your exam remains finalized and your frozen answers are preserved. Please retry submitting.");
+                    errDlg.setPositiveButton("Retry Submit", (d, w) -> performSubmit(snapToSerialize.expiredAtFreeze));
+                    errDlg.setNegativeButton("Close", null);
+                    activeSubmitDialog = errDlg.create();
+                    showDialog(activeSubmitDialog);
+                });
+                return;
+            }
+
+            finalizationCoordinator.markSerializationSucceeded(serialized);
+            if (!snapToSerialize.firstSelectedAnswers.isEmpty()) {
+                repo.saveFirstAnswerPicksForIdentity(
+                        snapToSerialize.accountSlot,
+                        snapToSerialize.ownerUid,
+                        snapToSerialize.accountGeneration,
+                        submitStorage,
+                        snapToSerialize.attemptKey,
+                        snapToSerialize.firstSelectedAnswers);
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                if (destroyed || getParentActivity() == null) {
+                    submitting = false;
+                    return;
+                }
+                if (!repo.resolveOwnerUidForAccount(snapToSerialize.accountSlot).equals(snapToSerialize.ownerUid)
+                        || repo.resolveAccountGeneration(snapToSerialize.accountSlot) != snapToSerialize.accountGeneration) {
+                    submitting = false;
+                    pendingSavedDurably = false;
+                    submitState = EveExamModels.PendingSubmitState.AUTH_REQUIRED;
+                    updateOfflineBannerVisibility();
+                    return;
+                }
+                dispatchSerializedSubmit(snapToSerialize, serialized);
+            });
+        });
+    }
+
+    private void dispatchSerializedSubmit(
+            @NonNull FinalizationSnapshot frozen,
+            @NonNull JSONArray serializedAnswers) {
+        final org.telegram.ui.eve.storage.EveStorage submitStorage = capturedStorage;
         EveExamRepository.getInstance().submitAttemptWithStatus(
-                submitSlot,
-                submitOwner,
-                submitGen,
+                frozen.accountSlot,
+                frozen.ownerUid,
+                frozen.accountGeneration,
                 submitStorage,
-                attemptKey,
-                finalizedExamName,
-                finalizedCategory,
-                clientAttemptId,
-                finalizedAnswersSnapshot,
+                frozen.attemptKey,
+                frozen.examName,
+                frozen.category,
+                frozen.clientAttemptId,
+                serializedAnswers,
                 outcome -> {
                     submitting = false;
                     if (destroyed || getParentActivity() == null) return;
@@ -3277,6 +3679,10 @@ public class EveTestPlayerFragment extends BaseFragment {
         };
         builder.setItems(items, icons, (d, which) -> {
             if (which == 0) {
+                if (attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow()) {
+                    performSubmit(true);
+                    return;
+                }
                 recordCurrentQuestionTime();
                 saveDraftAnswers();
                 // R5: Offline attempts have no live server session — never pause a live session!
@@ -3290,10 +3696,12 @@ public class EveTestPlayerFragment extends BaseFragment {
                 }
                 finishFragment();
             } else if (which == 1) {
-                performSubmit(false);
+                performSubmit(isExamExpiredNow());
             }
         });
-        showDialog(builder.create());
+        dismissActiveSubmitDialog();
+        activeSubmitDialog = builder.create();
+        showDialog(activeSubmitDialog);
         return false;
     }
 
@@ -3301,7 +3709,12 @@ public class EveTestPlayerFragment extends BaseFragment {
     public void onResume() {
         super.onResume();
         updateOfflineBannerVisibility();
-        if (!destroyed && !finishedAttempt && !submitting && !attemptFinalized && !allQuestions.isEmpty()) {
+        if (!destroyed && !finishedAttempt && !submitting && !allQuestions.isEmpty()) {
+            if (attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow()) {
+                timerHandler.removeCallbacks(timerRunnable);
+                performSubmit(true);
+                return;
+            }
             if (timerAnchorElapsedMs <= 0L) {
                 timerAnchorElapsedMs = SystemClock.elapsedRealtime();
             }
@@ -3315,7 +3728,15 @@ public class EveTestPlayerFragment extends BaseFragment {
     public void onPause() {
         timerHandler.removeCallbacks(timerRunnable);
         if (!finishedAttempt && !allQuestions.isEmpty()) {
-            if (!attemptFinalized) {
+            if (!attemptFinalized && !finalizationCoordinator.isFinalized()) {
+                if (isExamExpiredNow()) {
+                    remainingSeconds = 0;
+                    recordCurrentQuestionTime();
+                    questionShownElapsedMs = 0L;
+                    performSubmit(true);
+                    super.onPause();
+                    return;
+                }
                 remainingSeconds = computeSecondsLeft();
                 timerAnchorElapsedMs = SystemClock.elapsedRealtime();
                 recordCurrentQuestionTime();
@@ -3339,13 +3760,18 @@ public class EveTestPlayerFragment extends BaseFragment {
         draftDebounceHandler.removeCallbacksAndMessages(null);
         draftSaveScheduled = false;
         if (!finishedAttempt && !allQuestions.isEmpty()) {
-            if (!attemptFinalized) {
-                remainingSeconds = computeSecondsLeft();
+            if (!attemptFinalized && !finalizationCoordinator.isFinalized()) {
+                boolean expiredOnDestroy = isExamExpiredNow();
+                remainingSeconds = expiredOnDestroy ? 0 : computeSecondsLeft();
                 recordCurrentQuestionTime();
                 questionShownElapsedMs = 0L;
+                if (expiredOnDestroy) {
+                    attemptFinalized = true;
+                    submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
+                }
             }
             saveDraftAnswers(true);
-            if (!attemptFinalized && !offlineAttemptMode) {
+            if (!attemptFinalized && !finalizationCoordinator.isFinalized() && !offlineAttemptMode) {
                 EveExamRepository.getInstance().pauseAttemptForIdentity(
                         capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey, clientAttemptId);
             }
