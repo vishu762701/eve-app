@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.google.zxing.BarcodeFormat;
@@ -20,17 +21,24 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.eve.admin.EveAdminConfig;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Repository for EVE-controlled Premium plans, multi-grant student entitlements,
@@ -372,16 +380,210 @@ public final class EvePremiumRepository {
         void onResult(T data, String error);
     }
 
-    private static final String CACHE_KEY_SNAPSHOT = "eve_premium_snapshot_v1";
+    public static final class PremiumIdentity {
+        public final int account;
+        @NonNull public final String scopeKey;
+        @NonNull public final String uid;
+        public final long generation;
+        public final boolean adminOrOwner;
+
+        public PremiumIdentity(int account, @Nullable String scopeKey, @Nullable String uid, long generation, boolean adminOrOwner) {
+            this.account = account;
+            this.scopeKey = scopeKey != null ? scopeKey.trim() : "";
+            this.uid = uid != null ? uid.trim() : "";
+            this.generation = generation;
+            this.adminOrOwner = adminOrOwner;
+        }
+
+        public boolean isValidForPrivateData() {
+            return account >= 0 && !scopeKey.isEmpty() && !uid.isEmpty();
+        }
+
+        @NonNull
+        public String cacheKey() {
+            if (!isValidForPrivateData()) return "";
+            return scopeKey + "|" + uid + "|" + (adminOrOwner ? "A" : "S");
+        }
+
+        @NonNull
+        public String diskScopeKey() {
+            if (!isValidForPrivateData()) return "";
+            return scopeKey + "|" + uid;
+        }
+
+        public boolean matchesIdentityOnly(@Nullable PremiumIdentity other) {
+            return other != null
+                    && this.account == other.account
+                    && this.scopeKey.equals(other.scopeKey)
+                    && this.uid.equals(other.uid)
+                    && this.adminOrOwner == other.adminOrOwner;
+        }
+
+        public boolean matchesStrictly(@Nullable PremiumIdentity other) {
+            return matchesIdentityOnly(other) && this.generation == other.generation;
+        }
+
+        public static PremiumIdentity empty(int account, long generation) {
+            return new PremiumIdentity(account, "", "", generation, false);
+        }
+    }
+
+    public interface IdentitySource {
+        @NonNull PremiumIdentity captureCurrent();
+        @NonNull PremiumIdentity captureForAccount(int account);
+    }
+
+    public interface StoragePort {
+        void runAsync(int account, @NonNull Runnable task);
+        @NonNull String loadKv(int account, @NonNull String key);
+        boolean saveKvChecked(int account, @NonNull String key, @NonNull String value, boolean userScoped);
+        void deleteKv(int account, @NonNull String key);
+    }
+
+    public interface NetworkPort {
+        @NonNull JSONObject getJsonRoot(@NonNull String path, @NonNull String token) throws Exception;
+        @NonNull JSONObject postJsonRoot(@NonNull String path, @NonNull String token, @NonNull JSONObject body) throws Exception;
+    }
+
+    public interface TokenProvider {
+        void ensureToken(int account, boolean forceRefresh, @NonNull EveAuthManager.TokenCallback callback);
+    }
+
+    public interface Clock {
+        long nowMs();
+    }
+
+    public interface MainPoster {
+        void post(@NonNull Runnable r);
+    }
+
+    static final String LEGACY_CACHE_KEY_SNAPSHOT = "eve_premium_snapshot_v1";
+    static final String CACHE_KEY_PUBLIC_PLAN_V2 = "eve_premium_public_plan_v2";
+    static final String CACHE_KEY_ENTITLEMENT_V2_PREFIX = "eve_premium_entitlement_v2_";
+    private static final int ENTITLEMENT_CACHE_SCHEMA_V2 = 2;
+
     private static volatile EvePremiumRepository instance;
 
-    private final EveBackendClient client = new EveBackendClient();
-    private final ExecutorService executor = Executors.newCachedThreadPool();
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile PremiumSnapshot cachedSnapshot;
+    private final IdentitySource identitySource;
+    private final StoragePort storagePort;
+    private final NetworkPort networkPort;
+    private final TokenProvider tokenProvider;
+    private final ExecutorService executor;
+    private final Clock clock;
+    private final MainPoster mainPoster;
+
+    private final AtomicLong invalidationEpoch = new AtomicLong(0L);
+    private final AtomicLong publicPlanVersion = new AtomicLong(0L);
+    private final ConcurrentHashMap<String, AtomicLong> serverVersionByKey = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, EntitlementStatus> privateStatusByKey = new ConcurrentHashMap<>();
+    private final Set<String> hydratingEntitlementKeys = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<Integer> hydratingPublicAccounts = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    @Nullable private volatile PlanDetails cachedPublicPlan;
 
     private EvePremiumRepository() {
-        hydrateFromDiskCache();
+        final EveBackendClient defaultClient = new EveBackendClient();
+        this.identitySource = new IdentitySource() {
+            @NonNull
+            @Override
+            public PremiumIdentity captureCurrent() {
+                return captureForAccount(UserConfig.selectedAccount);
+            }
+
+            @NonNull
+            @Override
+            public PremiumIdentity captureForAccount(int account) {
+                if (account < 0) return PremiumIdentity.empty(account, 0L);
+                EveAuthManager auth = EveAuthManager.getInstance();
+                long gen = auth.getAccountGeneration(account);
+                String scope = EveAuthManager.resolveAccountScopeKey(account);
+                String uid = auth.getUidForAccountSync(account);
+                boolean adminOrOwner = (account == UserConfig.selectedAccount) && EveAdminConfig.hasEvePremiumAccess();
+                return new PremiumIdentity(account, scope, uid, gen, adminOrOwner);
+            }
+        };
+        this.storagePort = new StoragePort() {
+            @Override
+            public void runAsync(int account, @NonNull Runnable task) {
+                EveStorage.getInstance(account).runOnStorageQueue(task);
+            }
+
+            @NonNull
+            @Override
+            public String loadKv(int account, @NonNull String key) {
+                return EveStorage.getInstance(account).loadKvCache(key);
+            }
+
+            @Override
+            public boolean saveKvChecked(int account, @NonNull String key, @NonNull String value, boolean userScoped) {
+                return EveStorage.getInstance(account).saveKvCacheChecked(key, value, userScoped);
+            }
+
+            @Override
+            public void deleteKv(int account, @NonNull String key) {
+                EveStorage.getInstance(account).deleteKvCache(key);
+            }
+        };
+        this.networkPort = new NetworkPort() {
+            @NonNull
+            @Override
+            public JSONObject getJsonRoot(@NonNull String path, @NonNull String token) throws Exception {
+                return defaultClient.getJsonRoot(path, token);
+            }
+
+            @NonNull
+            @Override
+            public JSONObject postJsonRoot(@NonNull String path, @NonNull String token, @NonNull JSONObject body) throws Exception {
+                return defaultClient.postJsonRoot(path, token, body);
+            }
+        };
+        this.tokenProvider = (account, forceRefresh, callback) ->
+                EveAuthManager.getInstance().ensureStudentToken(account, forceRefresh, callback);
+        final AtomicInteger threadIdx = new AtomicInteger(1);
+        this.executor = Executors.newFixedThreadPool(2, new ThreadFactory() {
+            @Override
+            public Thread newThread(@NonNull Runnable r) {
+                Thread t = new Thread(r, "eve-premium-io-" + threadIdx.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        this.clock = System::currentTimeMillis;
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        this.mainPoster = mainHandler::post;
+    }
+
+    private EvePremiumRepository(
+            @NonNull IdentitySource identitySource,
+            @NonNull StoragePort storagePort,
+            @NonNull NetworkPort networkPort,
+            @NonNull TokenProvider tokenProvider,
+            @NonNull ExecutorService executor,
+            @NonNull Clock clock,
+            @NonNull MainPoster mainPoster) {
+        this.identitySource = identitySource;
+        this.storagePort = storagePort;
+        this.networkPort = networkPort;
+        this.tokenProvider = tokenProvider;
+        this.executor = executor;
+        this.clock = clock;
+        this.mainPoster = mainPoster;
+    }
+
+    public static EvePremiumRepository createForTest(
+            @NonNull IdentitySource identitySource,
+            @NonNull StoragePort storagePort,
+            @NonNull NetworkPort networkPort,
+            @NonNull TokenProvider tokenProvider,
+            @NonNull ExecutorService executor,
+            @NonNull Clock clock,
+            @NonNull MainPoster mainPoster) {
+        return new EvePremiumRepository(identitySource, storagePort, networkPort, tokenProvider, executor, clock, mainPoster);
+    }
+
+    public static void setInstanceForTest(@Nullable EvePremiumRepository override) {
+        synchronized (EvePremiumRepository.class) {
+            instance = override;
+        }
     }
 
     public static EvePremiumRepository getInstance() {
@@ -398,17 +600,84 @@ public final class EvePremiumRepository {
         return local;
     }
 
-    public PremiumSnapshot getCachedSnapshot() {
-        if (cachedSnapshot == null) {
-            hydrateFromDiskCache();
-        }
-        return cachedSnapshot;
+    @NonNull
+    public PremiumIdentity captureCurrentIdentity() {
+        return identitySource.captureCurrent();
     }
 
+    public boolean isIdentityCurrent(@Nullable PremiumIdentity captured) {
+        if (captured == null || !captured.isValidForPrivateData()) {
+            return false;
+        }
+        PremiumIdentity current = identitySource.captureCurrent();
+        return captured.matchesStrictly(current);
+    }
+
+    private static String buildEntitlementCacheKey(@NonNull String scopeKey, @NonNull String uid) {
+        String token = EveStorage.buildOwnerScopeToken(scopeKey.trim() + "|" + uid.trim());
+        if (token.isEmpty()) return "";
+        return CACHE_KEY_ENTITLEMENT_V2_PREFIX + token;
+    }
+
+    private long getServerVersion(@NonNull String key) {
+        AtomicLong val = serverVersionByKey.get(key);
+        return val != null ? val.get() : 0L;
+    }
+
+    private void bumpServerVersion(@NonNull String key) {
+        serverVersionByKey.computeIfAbsent(key, k -> new AtomicLong(0L)).incrementAndGet();
+    }
+
+    /**
+     * Pure in-memory read. Never performs SQLite I/O or JSON parsing on the caller thread.
+     * Schedules at most one deduplicated background disk hydration when missing.
+     */
+    @Nullable
+    public PremiumSnapshot getCachedSnapshot() {
+        return getCachedSnapshotForIdentity(captureCurrentIdentity());
+    }
+
+    @Nullable
+    public PremiumSnapshot getCachedSnapshotForIdentity(@Nullable PremiumIdentity identity) {
+        if (identity == null || !identity.isValidForPrivateData()) {
+            PlanDetails publicPlan = cachedPublicPlan;
+            if (identity != null && identity.account >= 0) {
+                schedulePublicPlanHydration(identity.account);
+            }
+            if (publicPlan != null) {
+                return new PremiumSnapshot(
+                        publicPlan,
+                        new EntitlementStatus(false, "SIGNED_OUT", "", 0L, null, false, "", false, Collections.emptyList())
+                );
+            }
+            return null;
+        }
+        if (!isIdentityCurrent(identity)) {
+            return null;
+        }
+        PlanDetails publicPlan = cachedPublicPlan;
+        if (publicPlan == null) {
+            schedulePublicPlanHydration(identity.account);
+        }
+        String key = identity.cacheKey();
+        EntitlementStatus rawServerStatus = privateStatusByKey.get(key);
+        if (rawServerStatus == null) {
+            scheduleEntitlementHydration(identity);
+            return null;
+        }
+        EntitlementStatus sanitized = sanitizeEntitlementForNow(rawServerStatus, clock.nowMs());
+        EntitlementStatus effective = resolveEffectiveEntitlement(sanitized, identity.adminOrOwner);
+        return new PremiumSnapshot(publicPlan != null ? publicPlan : defaultPlan(), effective);
+    }
+
+    /**
+     * Updates only the shared public plan catalog in memory and off-main KV storage.
+     * Never merges or persists any user's private entitlement status.
+     */
     public void cachePlanFromAdminConfig(org.telegram.ui.eve.admin.EveAdminModels.PremiumConfigModel cfg) {
         if (cfg == null) return;
-        PlanDetails prevPlan = cachedSnapshot != null ? cachedSnapshot.plan : null;
-        PlanDetails plan = new PlanDetails(
+        PlanDetails prevPlan = cachedPublicPlan;
+        final PlanDetails plan = new PlanDetails(
                 cfg.isEnabled,
                 "default",
                 cfg.planName,
@@ -425,118 +694,333 @@ public final class EvePremiumRepository {
                 prevPlan != null ? prevPlan.plans : Collections.emptyList(),
                 prevPlan != null ? prevPlan.gates : PremiumGates.defaults()
         );
-        EntitlementStatus status = cachedSnapshot != null
-                ? cachedSnapshot.status
-                : resolveEffectiveEntitlement(null, isOwnerOrAdminUnlocked());
-        cacheSnapshot(new PremiumSnapshot(plan, status));
-    }
-
-    private void hydrateFromDiskCache() {
-        try {
-            String raw = org.telegram.ui.eve.storage.EveStorage.getInstance(
-                    org.telegram.messenger.UserConfig.selectedAccount).loadKvCache(CACHE_KEY_SNAPSHOT);
-            if (!raw.trim().isEmpty()) {
-                JSONObject root = new JSONObject(raw);
-                PlanDetails plan = parsePlan(root.optJSONObject("plan"));
-                EntitlementStatus status = resolveEffectiveEntitlement(
-                        parseStatus(root.optJSONObject("status")),
-                        isOwnerOrAdminUnlocked());
-                cachedSnapshot = new PremiumSnapshot(plan, status);
-            }
-        } catch (Throwable ignored) {
+        final int account = captureCurrentIdentity().account;
+        cachedPublicPlan = plan;
+        final long writtenVersion = publicPlanVersion.incrementAndGet();
+        if (account >= 0) {
+            persistPublicPlanAsync(account, plan, writtenVersion);
         }
     }
 
-    private void cacheSnapshot(PremiumSnapshot snapshot) {
-        if (snapshot == null || snapshot.plan == null) return;
-        cachedSnapshot = snapshot;
-        try {
-            JSONObject root = new JSONObject();
-            JSONObject planObj = new JSONObject();
-            planObj.put("isEnabled", snapshot.plan.isEnabled);
-            planObj.put("planId", snapshot.plan.planId);
-            planObj.put("planName", snapshot.plan.planName);
-            planObj.put("priceInr", snapshot.plan.priceInr);
-            planObj.put("currency", snapshot.plan.currency);
-            planObj.put("durationDays", snapshot.plan.durationDays);
-            planObj.put("isLifetime", snapshot.plan.isLifetime);
-            planObj.put("description", snapshot.plan.description);
-            planObj.put("checkoutMode", snapshot.plan.checkoutMode);
-            JSONArray benefitsArr = new JSONArray();
-            if (snapshot.plan.benefits != null) {
-                for (String b : snapshot.plan.benefits) {
-                    if (b != null && !b.trim().isEmpty()) benefitsArr.put(b.trim());
-                }
-            }
-            planObj.put("benefits", benefitsArr);
-            JSONArray catalogArr = new JSONArray();
-            for (CatalogPlan cp : snapshot.plan.plans) {
-                JSONObject cpo = new JSONObject();
-                cpo.put("id", cp.id);
-                cpo.put("slug", cp.slug);
-                cpo.put("name", cp.name);
-                cpo.put("description", cp.description);
-                cpo.put("pricePaise", cp.pricePaise);
-                cpo.put("compareAtPricePaise", cp.compareAtPricePaise != null ? cp.compareAtPricePaise : JSONObject.NULL);
-                cpo.put("priceInr", cp.priceInr);
-                cpo.put("discountPct", cp.discountPct);
-                cpo.put("currency", cp.currency);
-                cpo.put("durationDays", cp.durationDays);
-                cpo.put("isLifetime", cp.isLifetime);
-                cpo.put("scopeType", cp.scopeType);
-                cpo.put("scopeExamId", cp.scopeExamId);
-                cpo.put("googlePlayProductId", cp.googlePlayProductId);
-                cpo.put("googlePlayBasePlanId", cp.googlePlayBasePlanId);
-                cpo.put("badgeText", cp.badgeText);
-                cpo.put("sortOrder", cp.sortOrder);
-                JSONArray cpBenefits = new JSONArray();
-                for (String s : cp.benefits) cpBenefits.put(s);
-                cpo.put("benefits", cpBenefits);
-                catalogArr.put(cpo);
-            }
-            planObj.put("plans", catalogArr);
-            planObj.put("qrEnabled", snapshot.plan.qrEnabled);
-            planObj.put("upiEnabled", snapshot.plan.upiEnabled);
-            planObj.put("sessionExpiryMinutes", snapshot.plan.sessionExpiryMinutes);
-            root.put("plan", planObj);
+    public void onAccountChanged() {
+        invalidationEpoch.incrementAndGet();
+        privateStatusByKey.clear();
+        hydratingEntitlementKeys.clear();
+        serverVersionByKey.clear();
+    }
 
-            JSONObject statusObj = new JSONObject();
-            if (snapshot.status != null) {
-                statusObj.put("isPremium", snapshot.status.isPremium);
-                statusObj.put("globalActive", snapshot.status.globalActive);
-                statusObj.put("status", snapshot.status.status);
-                statusObj.put("planName", snapshot.status.planName);
-                statusObj.put("activatedAt", snapshot.status.activatedAt);
-                statusObj.put("expiresAt", snapshot.status.expiresAt != null ? snapshot.status.expiresAt.longValue() : JSONObject.NULL);
-                statusObj.put("isLifetime", snapshot.status.isLifetime);
-                statusObj.put("source", snapshot.status.source);
-                JSONArray grantsArr = new JSONArray();
-                for (GrantItem g : snapshot.status.grants) {
-                    JSONObject go = new JSONObject();
-                    go.put("id", g.id);
-                    go.put("planId", g.planId);
-                    go.put("planName", g.planName);
-                    go.put("scopeType", g.scopeType);
-                    go.put("scopeExamId", g.scopeExamId);
-                    go.put("startsAt", g.startsAt);
-                    go.put("expiresAt", g.expiresAt != null ? g.expiresAt.longValue() : JSONObject.NULL);
-                    go.put("isLifetime", g.isLifetime);
-                    go.put("status", g.status);
-                    go.put("effectiveStatus", g.effectiveStatus);
-                    go.put("source", g.source);
-                    grantsArr.put(go);
+    public void clearOnSignOut() {
+        invalidationEpoch.incrementAndGet();
+        privateStatusByKey.clear();
+        hydratingEntitlementKeys.clear();
+        serverVersionByKey.clear();
+        final int account = UserConfig.selectedAccount;
+        if (account >= 0) {
+            storagePort.runAsync(account, () -> {
+                try {
+                    storagePort.deleteKv(account, LEGACY_CACHE_KEY_SNAPSHOT);
+                } catch (Throwable ignored) {
                 }
-                statusObj.put("grants", grantsArr);
-            }
-            root.put("status", statusObj);
-            org.telegram.ui.eve.storage.EveStorage.getInstance(
-                    org.telegram.messenger.UserConfig.selectedAccount).saveKvCache(CACHE_KEY_SNAPSHOT, root.toString(), true);
-        } catch (Throwable ignored) {
+            });
         }
+    }
+
+    public void clearForOwner(int account, @Nullable String scopeKey, @Nullable String uid) {
+        invalidationEpoch.incrementAndGet();
+        String cleanScope = scopeKey != null ? scopeKey.trim() : "";
+        String cleanUid = uid != null ? uid.trim() : "";
+        if (!cleanScope.isEmpty() && !cleanUid.isEmpty()) {
+            String studentKey = cleanScope + "|" + cleanUid + "|S";
+            String adminKey = cleanScope + "|" + cleanUid + "|A";
+            privateStatusByKey.remove(studentKey);
+            privateStatusByKey.remove(adminKey);
+            hydratingEntitlementKeys.remove(studentKey);
+            hydratingEntitlementKeys.remove(adminKey);
+            serverVersionByKey.remove(studentKey);
+            serverVersionByKey.remove(adminKey);
+            final String diskKey = buildEntitlementCacheKey(cleanScope, cleanUid);
+            if (account >= 0 && !diskKey.isEmpty()) {
+                storagePort.runAsync(account, () -> {
+                    try {
+                        storagePort.deleteKv(account, diskKey);
+                        storagePort.deleteKv(account, LEGACY_CACHE_KEY_SNAPSHOT);
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }
+        } else {
+            privateStatusByKey.clear();
+            hydratingEntitlementKeys.clear();
+            serverVersionByKey.clear();
+        }
+    }
+
+    public void clearForDeletedOwner(int account, @Nullable String scopeKey, @Nullable String uid) {
+        clearForOwner(account, scopeKey, uid);
+    }
+
+    private void schedulePublicPlanHydration(final int account) {
+        if (account < 0 || !hydratingPublicAccounts.add(account)) {
+            return;
+        }
+        final long startVersion = publicPlanVersion.get();
+        storagePort.runAsync(account, () -> {
+            try {
+                // Clean up obsolete legacy unbound snapshot without adopting it.
+                String legacy = storagePort.loadKv(account, LEGACY_CACHE_KEY_SNAPSHOT);
+                if (!legacy.trim().isEmpty()) {
+                    storagePort.deleteKv(account, LEGACY_CACHE_KEY_SNAPSHOT);
+                }
+                String raw = storagePort.loadKv(account, CACHE_KEY_PUBLIC_PLAN_V2);
+                if (!raw.trim().isEmpty()) {
+                    PlanDetails parsed = parsePlan(new JSONObject(raw));
+                    if (publicPlanVersion.get() == startVersion && cachedPublicPlan == null) {
+                        cachedPublicPlan = parsed;
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                hydratingPublicAccounts.remove(account);
+            }
+        });
+    }
+
+    private void scheduleEntitlementHydration(@NonNull final PremiumIdentity captured) {
+        final String key = captured.cacheKey();
+        if (key.isEmpty() || !hydratingEntitlementKeys.add(key)) {
+            return;
+        }
+        final String diskKey = buildEntitlementCacheKey(captured.scopeKey, captured.uid);
+        if (diskKey.isEmpty()) {
+            hydratingEntitlementKeys.remove(key);
+            return;
+        }
+        final long startEpoch = invalidationEpoch.get();
+        final long startServerVersion = getServerVersion(key);
+        storagePort.runAsync(captured.account, () -> {
+            try {
+                String legacy = storagePort.loadKv(captured.account, LEGACY_CACHE_KEY_SNAPSHOT);
+                if (!legacy.trim().isEmpty()) {
+                    storagePort.deleteKv(captured.account, LEGACY_CACHE_KEY_SNAPSHOT);
+                }
+                String raw = storagePort.loadKv(captured.account, diskKey);
+                if (raw.trim().isEmpty()) {
+                    return;
+                }
+                JSONObject envelope = new JSONObject(raw);
+                int schema = envelope.optInt("schema", 0);
+                String storedScope = envelope.optString("scopeKey", "").trim();
+                String storedUid = envelope.optString("uid", "").trim();
+                JSONObject statusObj = envelope.optJSONObject("status");
+                if (schema != ENTITLEMENT_CACHE_SCHEMA_V2
+                        || !captured.scopeKey.equals(storedScope)
+                        || !captured.uid.equals(storedUid)
+                        || statusObj == null) {
+                    storagePort.deleteKv(captured.account, diskKey);
+                    return;
+                }
+                EntitlementStatus parsed = parseStatus(statusObj);
+                // Never restore synthetic Owner/Admin override from disk as a student entitlement.
+                if ("OWNER".equalsIgnoreCase(parsed.source)) {
+                    storagePort.deleteKv(captured.account, diskKey);
+                    return;
+                }
+                EntitlementStatus sanitized = sanitizeEntitlementForNow(parsed, clock.nowMs());
+                if (invalidationEpoch.get() != startEpoch
+                        || getServerVersion(key) != startServerVersion
+                        || !isIdentityCurrent(captured)) {
+                    return;
+                }
+                privateStatusByKey.put(key, sanitized);
+            } catch (Throwable ignored) {
+            } finally {
+                hydratingEntitlementKeys.remove(key);
+            }
+        });
+    }
+
+    private void persistPublicPlanAsync(final int account, @NonNull final PlanDetails plan, final long version) {
+        if (account < 0) return;
+        storagePort.runAsync(account, () -> {
+            try {
+                if (publicPlanVersion.get() != version) {
+                    return;
+                }
+                storagePort.saveKvChecked(account, CACHE_KEY_PUBLIC_PLAN_V2, serializePlan(plan).toString(), false);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void persistEntitlementAsync(
+            @NonNull final PremiumIdentity captured,
+            @NonNull final EntitlementStatus rawServerStatus,
+            final long writeEpoch,
+            final long writeServerVersion) {
+        if (!captured.isValidForPrivateData() || "OWNER".equalsIgnoreCase(rawServerStatus.source)) {
+            return;
+        }
+        final String key = captured.cacheKey();
+        final String diskKey = buildEntitlementCacheKey(captured.scopeKey, captured.uid);
+        if (diskKey.isEmpty()) return;
+        storagePort.runAsync(captured.account, () -> {
+            try {
+                if (invalidationEpoch.get() != writeEpoch
+                        || getServerVersion(key) != writeServerVersion
+                        || !isIdentityCurrent(captured)) {
+                    return;
+                }
+                JSONObject envelope = new JSONObject();
+                envelope.put("schema", ENTITLEMENT_CACHE_SCHEMA_V2);
+                envelope.put("scopeKey", captured.scopeKey);
+                envelope.put("uid", captured.uid);
+                envelope.put("savedAtMs", clock.nowMs());
+                envelope.put("status", serializeStatus(rawServerStatus));
+                storagePort.saveKvChecked(captured.account, diskKey, envelope.toString(), true);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static JSONObject serializePlan(@NonNull PlanDetails plan) throws Exception {
+        JSONObject planObj = new JSONObject();
+        planObj.put("isEnabled", plan.isEnabled);
+        planObj.put("planId", plan.planId);
+        planObj.put("planName", plan.planName);
+        planObj.put("priceInr", plan.priceInr);
+        planObj.put("currency", plan.currency);
+        planObj.put("durationDays", plan.durationDays);
+        planObj.put("isLifetime", plan.isLifetime);
+        planObj.put("description", plan.description);
+        planObj.put("checkoutMode", plan.checkoutMode);
+        JSONArray benefitsArr = new JSONArray();
+        if (plan.benefits != null) {
+            for (String b : plan.benefits) {
+                if (b != null && !b.trim().isEmpty()) benefitsArr.put(b.trim());
+            }
+        }
+        planObj.put("benefits", benefitsArr);
+        JSONArray catalogArr = new JSONArray();
+        for (CatalogPlan cp : plan.plans) {
+            JSONObject cpo = new JSONObject();
+            cpo.put("id", cp.id);
+            cpo.put("slug", cp.slug);
+            cpo.put("name", cp.name);
+            cpo.put("description", cp.description);
+            cpo.put("pricePaise", cp.pricePaise);
+            cpo.put("compareAtPricePaise", cp.compareAtPricePaise != null ? cp.compareAtPricePaise : JSONObject.NULL);
+            cpo.put("priceInr", cp.priceInr);
+            cpo.put("discountPct", cp.discountPct);
+            cpo.put("currency", cp.currency);
+            cpo.put("durationDays", cp.durationDays);
+            cpo.put("isLifetime", cp.isLifetime);
+            cpo.put("scopeType", cp.scopeType);
+            cpo.put("scopeExamId", cp.scopeExamId);
+            cpo.put("googlePlayProductId", cp.googlePlayProductId);
+            cpo.put("googlePlayBasePlanId", cp.googlePlayBasePlanId);
+            cpo.put("badgeText", cp.badgeText);
+            cpo.put("sortOrder", cp.sortOrder);
+            JSONArray cpBenefits = new JSONArray();
+            for (String s : cp.benefits) cpBenefits.put(s);
+            cpo.put("benefits", cpBenefits);
+            catalogArr.put(cpo);
+        }
+        planObj.put("plans", catalogArr);
+        planObj.put("qrEnabled", plan.qrEnabled);
+        planObj.put("upiEnabled", plan.upiEnabled);
+        planObj.put("sessionExpiryMinutes", plan.sessionExpiryMinutes);
+        if (plan.gates != null) {
+            JSONObject gatesObj = new JSONObject();
+            gatesObj.put("freeAttemptsPerTest", plan.gates.freeAttemptsPerTest);
+            gatesObj.put("lockTopicTests", plan.gates.lockTopicTests);
+            gatesObj.put("lockPyqTests", plan.gates.lockPyqTests);
+            gatesObj.put("lockExplanations", plan.gates.lockExplanations);
+            gatesObj.put("lockRankAnalytics", plan.gates.lockRankAnalytics);
+            gatesObj.put("lockCutoffAnalytics", plan.gates.lockCutoffAnalytics);
+            planObj.put("gates", gatesObj);
+        }
+        return planObj;
+    }
+
+    private static JSONObject serializeStatus(@NonNull EntitlementStatus status) throws Exception {
+        JSONObject statusObj = new JSONObject();
+        statusObj.put("isPremium", status.isPremium);
+        statusObj.put("globalActive", status.globalActive);
+        statusObj.put("status", status.status);
+        statusObj.put("planName", status.planName);
+        statusObj.put("activatedAt", status.activatedAt);
+        statusObj.put("expiresAt", status.expiresAt != null ? status.expiresAt.longValue() : JSONObject.NULL);
+        statusObj.put("isLifetime", status.isLifetime);
+        statusObj.put("source", status.source);
+        JSONArray grantsArr = new JSONArray();
+        for (GrantItem g : status.grants) {
+            JSONObject go = new JSONObject();
+            go.put("id", g.id);
+            go.put("planId", g.planId);
+            go.put("planName", g.planName);
+            go.put("scopeType", g.scopeType);
+            go.put("scopeExamId", g.scopeExamId);
+            go.put("startsAt", g.startsAt);
+            go.put("expiresAt", g.expiresAt != null ? g.expiresAt.longValue() : JSONObject.NULL);
+            go.put("isLifetime", g.isLifetime);
+            go.put("status", g.status);
+            go.put("effectiveStatus", g.effectiveStatus);
+            go.put("source", g.source);
+            grantsArr.put(go);
+        }
+        statusObj.put("grants", grantsArr);
+        return statusObj;
     }
 
     public boolean isOwnerOrAdminUnlocked() {
         return EveAdminConfig.hasEvePremiumAccess();
+    }
+
+    @NonNull
+    public static EntitlementStatus sanitizeEntitlementForNow(@Nullable EntitlementStatus status, long nowMs) {
+        if (status == null) {
+            return new EntitlementStatus(false, "NONE", "", 0L, null, false, "", false, Collections.emptyList());
+        }
+        boolean hasActiveGrant = false;
+        boolean hasAnyGrant = status.grants != null && !status.grants.isEmpty();
+        List<GrantItem> cleanedGrants = new ArrayList<>();
+        if (hasAnyGrant) {
+            for (GrantItem g : status.grants) {
+                if (g == null) continue;
+                boolean revoked = "REVOKED".equalsIgnoreCase(g.status) || "REVOKED".equalsIgnoreCase(g.effectiveStatus);
+                boolean markedExpired = "EXPIRED".equalsIgnoreCase(g.status) || "EXPIRED".equalsIgnoreCase(g.effectiveStatus);
+                boolean timedExpired = !g.isLifetime && g.expiresAt != null && g.expiresAt.longValue() > 0L && g.expiresAt.longValue() <= nowMs;
+                String effective = revoked ? "REVOKED" : ((markedExpired || timedExpired) ? "EXPIRED" : g.effectiveStatus);
+                if (!revoked && !markedExpired && !timedExpired
+                        && ("ACTIVE".equalsIgnoreCase(effective) || "QUEUED".equalsIgnoreCase(effective))) {
+                    if ("ACTIVE".equalsIgnoreCase(effective)) {
+                        hasActiveGrant = true;
+                    }
+                }
+                cleanedGrants.add(new GrantItem(
+                        g.id, g.planId, g.planName, g.scopeType, g.scopeExamId,
+                        g.startsAt, g.expiresAt, g.isLifetime, g.status, effective, g.source
+                ));
+            }
+        }
+        boolean topRevoked = "REVOKED".equalsIgnoreCase(status.status);
+        boolean topMarkedExpired = "EXPIRED".equalsIgnoreCase(status.status);
+        boolean topTimedExpired = !status.isLifetime
+                && status.expiresAt != null
+                && status.expiresAt.longValue() > 0L
+                && status.expiresAt.longValue() <= nowMs;
+        if (topRevoked) {
+            return new EntitlementStatus(false, "REVOKED", status.planName, status.activatedAt,
+                    status.expiresAt, false, status.source, false, cleanedGrants);
+        }
+        if (topMarkedExpired || topTimedExpired || (status.isPremium && !status.isLifetime && hasAnyGrant && !hasActiveGrant)) {
+            return new EntitlementStatus(false, "EXPIRED", status.planName, status.activatedAt,
+                    status.expiresAt, false, status.source, false, cleanedGrants);
+        }
+        return new EntitlementStatus(
+                status.isPremium, status.status, status.planName, status.activatedAt,
+                status.expiresAt, status.isLifetime, status.source, status.globalActive, cleanedGrants
+        );
     }
 
     public static EntitlementStatus resolveEffectiveEntitlement(EntitlementStatus serverStatus, boolean isAdminOrOwner) {
@@ -551,25 +1035,73 @@ public final class EvePremiumRepository {
                 : new EntitlementStatus(false, "NONE", "", 0L, null, false, "", false, Collections.emptyList());
     }
 
+    private void storeServerEntitlement(
+            @NonNull PremiumIdentity captured,
+            @Nullable PlanDetails updatedPlan,
+            @NonNull EntitlementStatus sanitizedServerStatus) {
+        if (!isIdentityCurrent(captured)) {
+            return;
+        }
+        long writeEpoch = invalidationEpoch.get();
+        if (updatedPlan != null) {
+            cachedPublicPlan = updatedPlan;
+            long planVer = publicPlanVersion.incrementAndGet();
+            persistPublicPlanAsync(captured.account, updatedPlan, planVer);
+        }
+        if (!"OWNER".equalsIgnoreCase(sanitizedServerStatus.source)) {
+            String key = captured.cacheKey();
+            privateStatusByKey.put(key, sanitizedServerStatus);
+            bumpServerVersion(key);
+            long serverVer = getServerVersion(key);
+            persistEntitlementAsync(captured, sanitizedServerStatus, writeEpoch, serverVer);
+        }
+    }
+
     public void loadSnapshot(Callback<PremiumSnapshot> callback) {
-        final boolean ownerUnlocked = isOwnerOrAdminUnlocked();
-        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
+        loadSnapshot(captureCurrentIdentity(), callback);
+    }
+
+    public void loadSnapshot(@Nullable PremiumIdentity capturedIdentity, Callback<PremiumSnapshot> callback) {
+        final PremiumIdentity captured = capturedIdentity != null ? capturedIdentity : captureCurrentIdentity();
+        if (!captured.isValidForPrivateData()) {
+            loadPublicPlanOnly(captured, callback);
+            return;
+        }
+        if (!isIdentityCurrent(captured)) {
+            return;
+        }
+        tokenProvider.ensureToken(captured.account, false, (token, errorMessage) -> {
+            if (!isIdentityCurrent(captured)) {
+                return;
+            }
             if (token == null || token.trim().isEmpty()) {
-                loadPublicPlanOnly(callback, ownerUnlocked);
+                loadPublicPlanOnly(captured, callback);
                 return;
             }
             executor.execute(() -> {
+                if (!isIdentityCurrent(captured)) {
+                    return;
+                }
                 try {
-                    PlanDetails plan = parsePlan(client.getJsonRoot("/api/premium/plan", token).optJSONObject("data"));
-                    EntitlementStatus serverStatus = parseStatus(client.getJsonRoot("/api/premium/status", token).optJSONObject("data"));
-                    EntitlementStatus effective = resolveEffectiveEntitlement(serverStatus, isOwnerOrAdminUnlocked());
-                    PremiumSnapshot snapshot = new PremiumSnapshot(plan, effective);
-                    cacheSnapshot(snapshot);
-                    post(callback, snapshot, null);
+                    PlanDetails plan = parsePlan(networkPort.getJsonRoot("/api/premium/plan", token).optJSONObject("data"));
+                    if (!isIdentityCurrent(captured)) {
+                        return;
+                    }
+                    EntitlementStatus rawServerStatus = parseStatus(networkPort.getJsonRoot("/api/premium/status", token).optJSONObject("data"));
+                    if (!isIdentityCurrent(captured)) {
+                        return;
+                    }
+                    EntitlementStatus sanitized = sanitizeEntitlementForNow(rawServerStatus, clock.nowMs());
+                    storeServerEntitlement(captured, plan, sanitized);
+                    EntitlementStatus effective = resolveEffectiveEntitlement(sanitized, captured.adminOrOwner);
+                    postIfCurrent(captured, callback, new PremiumSnapshot(plan, effective), null);
                 } catch (Throwable t) {
                     FileLog.e("EvePremiumRepository: loadSnapshot failed", t);
-                    if (isOwnerOrAdminUnlocked()) {
-                        post(callback, new PremiumSnapshot(
+                    if (!isIdentityCurrent(captured)) {
+                        return;
+                    }
+                    if (captured.adminOrOwner) {
+                        postIfCurrent(captured, callback, new PremiumSnapshot(
                                 new PlanDetails(false, "default", "EVE Owner Access", 0, "INR", 0, true,
                                         "All EVE Premium exam and analytics features are unlocked for this Owner/Admin account.",
                                         Collections.singletonList("Unlimited eligible mock test reattempts & full Owner access"),
@@ -578,7 +1110,7 @@ public final class EvePremiumRepository {
                         ), null);
                         return;
                     }
-                    post(callback, null, t.getMessage() != null ? t.getMessage() : "Unable to load EVE Premium details.");
+                    postIfCurrent(captured, callback, null, t.getMessage() != null ? t.getMessage() : "Unable to load EVE Premium details.");
                 }
             });
         });
@@ -592,12 +1124,35 @@ public final class EvePremiumRepository {
             String kind,
             @Nullable String packageName,
             Callback<PlayVerifyResult> callback) {
-        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, err) -> {
+        verifyPlayPurchase(captureCurrentIdentity(), productId, purchaseToken, basePlanId, planId, kind, packageName, callback);
+    }
+
+    public void verifyPlayPurchase(
+            @Nullable PremiumIdentity capturedIdentity,
+            String productId,
+            String purchaseToken,
+            @Nullable String basePlanId,
+            @Nullable String planId,
+            String kind,
+            @Nullable String packageName,
+            Callback<PlayVerifyResult> callback) {
+        final PremiumIdentity captured = capturedIdentity;
+        if (captured == null || !captured.isValidForPrivateData() || !isIdentityCurrent(captured)) {
+            post(callback, null, "Sign in to verify your purchase for the active account.");
+            return;
+        }
+        tokenProvider.ensureToken(captured.account, false, (token, err) -> {
+            if (!isIdentityCurrent(captured)) {
+                return;
+            }
             if (token == null || token.trim().isEmpty()) {
-                post(callback, null, err != null && !err.isEmpty() ? err : "Sign in to verify your purchase.");
+                postIfCurrent(captured, callback, null, err != null && !err.isEmpty() ? err : "Sign in to verify your purchase.");
                 return;
             }
             executor.execute(() -> {
+                if (!isIdentityCurrent(captured)) {
+                    return;
+                }
                 try {
                     JSONObject body = new JSONObject();
                     body.put("productId", productId != null ? productId : "");
@@ -608,10 +1163,13 @@ public final class EvePremiumRepository {
                     if (kind != null && !kind.trim().isEmpty()) body.put("kind", kind.trim());
                     if (packageName != null && !packageName.trim().isEmpty()) body.put("packageName", packageName.trim());
 
-                    JSONObject root = client.postJsonRoot("/api/premium/play/verify", token, body);
+                    JSONObject root = networkPort.postJsonRoot("/api/premium/play/verify", token, body);
+                    if (!isIdentityCurrent(captured)) {
+                        return;
+                    }
                     JSONObject d = root.optJSONObject("data");
                     if (d == null) {
-                        post(callback, null, "Invalid verification response.");
+                        postIfCurrent(captured, callback, null, "Invalid verification response.");
                         return;
                     }
                     EntitlementStatus newStatus = parseStatus(d.optJSONObject("status"));
@@ -622,60 +1180,89 @@ public final class EvePremiumRepository {
                                 newStatus.source, newStatus.globalActive, parseGrants(d.optJSONArray("grants"))
                         );
                     }
-                    PlanDetails existingPlan = cachedSnapshot != null ? cachedSnapshot.plan : parsePlan(null);
-                    cacheSnapshot(new PremiumSnapshot(existingPlan, resolveEffectiveEntitlement(newStatus, isOwnerOrAdminUnlocked())));
-                    post(callback, new PlayVerifyResult(
+                    EntitlementStatus sanitized = sanitizeEntitlementForNow(newStatus, clock.nowMs());
+                    storeServerEntitlement(captured, null, sanitized);
+                    postIfCurrent(captured, callback, new PlayVerifyResult(
                             d.optString("orderId", ""),
                             d.optBoolean("deduplicated", false),
                             d.optBoolean("entitlementActivated", false),
-                            newStatus
+                            sanitized
                     ), null);
                 } catch (Throwable t) {
                     FileLog.e("EvePremiumRepository: Play verify failed (product=" + productId + ")");
-                    post(callback, null, t.getMessage() != null ? t.getMessage() : "Could not verify Google Play purchase.");
+                    postIfCurrent(captured, callback, null, t.getMessage() != null ? t.getMessage() : "Could not verify Google Play purchase.");
                 }
             });
         });
     }
 
-    private void loadPublicPlanOnly(Callback<PremiumSnapshot> callback, boolean ownerUnlocked) {
-        executor.execute(() -> post(callback, new PremiumSnapshot(
-                new PlanDetails(false, "default", ownerUnlocked ? "EVE Owner Access" : "EVE Premium", 99, "INR", 30, ownerUnlocked,
-                        ownerUnlocked
-                                ? "All EVE Premium features are unlocked for your Owner/Admin account."
-                                : "Sign in with EVE Cloud Account to view your plan & entitlement.",
-                        Collections.singletonList("Unlimited eligible mock test reattempts"),
-                        false, false, 10, "play_billing", Collections.emptyList(), PremiumGates.defaults()),
-                resolveEffectiveEntitlement(
-                        new EntitlementStatus(false, "SIGNED_OUT", "", 0L, null, false, ""),
-                        ownerUnlocked)
-        ), null));
+    private void loadPublicPlanOnly(@NonNull PremiumIdentity captured, Callback<PremiumSnapshot> callback) {
+        final boolean hasPrivateIdentity = captured.isValidForPrivateData();
+        final boolean ownerUnlocked = hasPrivateIdentity && isIdentityCurrent(captured) && captured.adminOrOwner;
+        executor.execute(() -> {
+            PremiumSnapshot snap = new PremiumSnapshot(
+                    new PlanDetails(false, "default", ownerUnlocked ? "EVE Owner Access" : "EVE Premium", 99, "INR", 30, ownerUnlocked,
+                            ownerUnlocked
+                                    ? "All EVE Premium features are unlocked for your Owner/Admin account."
+                                    : "Sign in with EVE Cloud Account to view your plan & entitlement.",
+                            Collections.singletonList("Unlimited eligible mock test reattempts"),
+                            false, false, 10, "play_billing", Collections.emptyList(), PremiumGates.defaults()),
+                    resolveEffectiveEntitlement(
+                            new EntitlementStatus(false, "SIGNED_OUT", "", 0L, null, false, ""),
+                            ownerUnlocked)
+            );
+            if (hasPrivateIdentity) {
+                postIfCurrent(captured, callback, snap, null);
+            } else {
+                post(callback, snap, null);
+            }
+        });
     }
 
     public void createOrder(String paymentMethod, Callback<PaymentOrder> callback) {
-        createOrderInternal(paymentMethod, true, callback);
+        final PremiumIdentity captured = captureCurrentIdentity();
+        if (!captured.isValidForPrivateData()) {
+            post(callback, null, "Sign in to start checkout.");
+            return;
+        }
+        createOrderInternal(captured, paymentMethod, true, callback);
     }
 
-    private void createOrderInternal(String paymentMethod, boolean allowRetryOn401, Callback<PaymentOrder> callback) {
-        EveAuthManager auth = EveAuthManager.getInstance();
-        auth.ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, !allowRetryOn401, (token, errorMessage) -> {
+    private void createOrderInternal(
+            @NonNull PremiumIdentity captured,
+            String paymentMethod,
+            boolean allowRetryOn401,
+            Callback<PaymentOrder> callback) {
+        if (!isIdentityCurrent(captured)) {
+            return;
+        }
+        tokenProvider.ensureToken(captured.account, !allowRetryOn401, (token, errorMessage) -> {
+            if (!isIdentityCurrent(captured)) {
+                return;
+            }
             if (token == null || token.trim().isEmpty()) {
-                post(callback, null, errorMessage != null && !errorMessage.isEmpty()
+                postIfCurrent(captured, callback, null, errorMessage != null && !errorMessage.isEmpty()
                         ? errorMessage
                         : "Authentication token unavailable.");
                 return;
             }
             executor.execute(() -> {
+                if (!isIdentityCurrent(captured)) {
+                    return;
+                }
                 try {
                     JSONObject body = new JSONObject();
                     body.put("paymentMethod", paymentMethod);
-                    JSONObject root = client.postJsonRoot("/api/premium/orders/create", token, body);
-                    JSONObject d = root.optJSONObject("data");
-                    if (d == null) {
-                        post(callback, null, "Invalid payment order response.");
+                    JSONObject root = networkPort.postJsonRoot("/api/premium/orders/create", token, body);
+                    if (!isIdentityCurrent(captured)) {
                         return;
                     }
-                    post(callback, new PaymentOrder(
+                    JSONObject d = root.optJSONObject("data");
+                    if (d == null) {
+                        postIfCurrent(captured, callback, null, "Invalid payment order response.");
+                        return;
+                    }
+                    postIfCurrent(captured, callback, new PaymentOrder(
                             d.optString("orderId", ""),
                             d.optString("planName", "EVE Premium"),
                             d.optInt("amount", 0),
@@ -686,44 +1273,63 @@ public final class EvePremiumRepository {
                             d.optString("qrData", "")
                     ), null);
                 } catch (EveBackendClient.BackendException be) {
-                    if (be.unauthorized && allowRetryOn401) {
-                        createOrderInternal(paymentMethod, false, callback);
+                    if (be.unauthorized && allowRetryOn401 && isIdentityCurrent(captured)) {
+                        createOrderInternal(captured, paymentMethod, false, callback);
                         return;
                     }
-                    post(callback, null, be.getMessage() != null ? be.getMessage() : "Unable to create payment order.");
+                    postIfCurrent(captured, callback, null, be.getMessage() != null ? be.getMessage() : "Unable to create payment order.");
                 } catch (Throwable t) {
-                    post(callback, null, t.getMessage() != null ? t.getMessage() : "Unable to create payment order.");
+                    postIfCurrent(captured, callback, null, t.getMessage() != null ? t.getMessage() : "Unable to create payment order.");
                 }
             });
         });
     }
 
     public void checkOrderStatus(String orderId, Callback<OrderStatusResult> callback) {
-        EveAuthManager.getInstance().ensureStudentToken(org.telegram.messenger.UserConfig.selectedAccount, false, (token, errorMessage) -> {
+        final PremiumIdentity captured = captureCurrentIdentity();
+        if (!captured.isValidForPrivateData()) {
+            post(callback, null, "Sign in to check payment status.");
+            return;
+        }
+        tokenProvider.ensureToken(captured.account, false, (token, errorMessage) -> {
+            if (!isIdentityCurrent(captured)) {
+                return;
+            }
             if (token == null || token.trim().isEmpty()) {
-                post(callback, null, errorMessage != null && !errorMessage.isEmpty()
+                postIfCurrent(captured, callback, null, errorMessage != null && !errorMessage.isEmpty()
                         ? errorMessage
                         : "Authentication token unavailable.");
                 return;
             }
             executor.execute(() -> {
+                if (!isIdentityCurrent(captured)) {
+                    return;
+                }
                 try {
-                    JSONObject root = client.getJsonRoot("/api/premium/orders/" + orderId + "/status", token);
-                    JSONObject d = root.optJSONObject("data");
-                    if (d == null) {
-                        post(callback, null, "Order status unavailable.");
+                    JSONObject root = networkPort.getJsonRoot("/api/premium/orders/" + orderId + "/status", token);
+                    if (!isIdentityCurrent(captured)) {
                         return;
                     }
-                    post(callback, new OrderStatusResult(
+                    JSONObject d = root.optJSONObject("data");
+                    if (d == null) {
+                        postIfCurrent(captured, callback, null, "Order status unavailable.");
+                        return;
+                    }
+                    postIfCurrent(captured, callback, new OrderStatusResult(
                             d.optString("orderId", orderId),
                             d.optString("status", "CREATED"),
                             d.optBoolean("isPremium", false)
                     ), null);
                 } catch (Throwable t) {
-                    post(callback, null, t.getMessage() != null ? t.getMessage() : "Unable to check payment status.");
+                    postIfCurrent(captured, callback, null, t.getMessage() != null ? t.getMessage() : "Unable to check payment status.");
                 }
             });
         });
+    }
+
+    private static PlanDetails defaultPlan() {
+        return new PlanDetails(false, "default", "EVE Premium", 99, "INR", 30, false, "",
+                Collections.emptyList(), false, false, 10, "play_billing", Collections.emptyList(), PremiumGates.defaults());
     }
 
     public static Bitmap generateQrBitmap(String content, int sizePx) {
@@ -934,7 +1540,17 @@ public final class EvePremiumRepository {
 
     private <T> void post(Callback<T> callback, T data, String error) {
         if (callback != null) {
-            mainHandler.post(() -> callback.onResult(data, error));
+            mainPoster.post(() -> callback.onResult(data, error));
+        }
+    }
+
+    private <T> void postIfCurrent(@NonNull PremiumIdentity captured, Callback<T> callback, T data, String error) {
+        if (callback != null) {
+            mainPoster.post(() -> {
+                if (isIdentityCurrent(captured)) {
+                    callback.onResult(data, error);
+                }
+            });
         }
     }
 }

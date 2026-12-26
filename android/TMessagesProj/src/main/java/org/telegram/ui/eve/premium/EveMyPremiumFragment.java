@@ -45,7 +45,7 @@ import java.util.Map;
  * Displays active Global and Exam-Specific grants and localized Google Play Billing plan cards
  * (prioritizing suggestedPlanIds when opened from a locked exam/feature).
  */
-public class EveMyPremiumFragment extends BaseFragment implements EvePlayBillingClient.Listener {
+public class EveMyPremiumFragment extends BaseFragment implements EvePlayBillingClient.Listener, EveAuthManager.SessionListener {
 
     private static final int ID_RETRY = 100;
     private static final int ID_STATUS_BANNER = 101;
@@ -60,6 +60,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
     private UniversalRecyclerView listView;
     private EveAdminUiChrome.Chrome chrome;
     @Nullable private EvePlayBillingClient billingClient;
+    @Nullable private EvePremiumRepository.PremiumIdentity activeIdentity;
     @Nullable private EvePremiumRepository.PremiumSnapshot snapshot;
     private final List<EvePremiumRepository.CatalogPlan> orderedPlans = new ArrayList<>();
     private final Map<String, String> localizedPrices = new HashMap<>();
@@ -101,10 +102,14 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
     public View createView(Context context) {
         destroyed = false;
         setHasOwnBackground(true);
-        snapshot = EvePremiumRepository.getInstance().getCachedSnapshot();
+        EvePremiumRepository repo = EvePremiumRepository.getInstance();
+        activeIdentity = repo.captureCurrentIdentity();
+        snapshot = repo.getCachedSnapshotForIdentity(activeIdentity);
         if (snapshot != null) reorderPlans(snapshot.plan);
 
         billingClient = new EvePlayBillingClient(context, this);
+        billingClient.updateIdentity(activeIdentity);
+        EveAuthManager.getInstance().addSessionListener(this);
         chrome = EveAdminUiChrome.setup(
                 this, context, simpleActionBar, getBaseSimpleGlass(), glassEngine, getResourceProvider(),
                 "My Premium",
@@ -123,10 +128,50 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
         return chrome.rootView;
     }
 
+    private void resetForIdentityChange(@Nullable EvePremiumRepository.PremiumIdentity nextIdentity) {
+        activeIdentity = nextIdentity;
+        snapshot = null;
+        orderedPlans.clear();
+        localizedPrices.clear();
+        verifyingPurchase = false;
+        statusMessage = "";
+        errorText = "";
+        loading = true;
+        if (billingClient != null) {
+            billingClient.updateIdentity(nextIdentity);
+        }
+        updateList();
+    }
+
+    private boolean isActiveIdentityCurrent() {
+        return !destroyed && activeIdentity != null && EvePremiumRepository.getInstance().isIdentityCurrent(activeIdentity);
+    }
+
+    @Override
+    public void onSessionChanged(
+            boolean authenticated,
+            @Nullable EveUserProfile profile,
+            @androidx.annotation.NonNull org.telegram.ui.eve.auth.EveAuthCoordinator.SyncState syncState,
+            @androidx.annotation.NonNull String diagnosticMessage) {
+        if (destroyed) return;
+        EvePremiumRepository.PremiumIdentity latest = EvePremiumRepository.getInstance().captureCurrentIdentity();
+        if (!latest.matchesStrictly(activeIdentity)) {
+            resetForIdentityChange(latest);
+            reload();
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
-        if (billingClient != null && snapshot != null && snapshot.plan != null && snapshot.plan.isPlayBillingMode()) {
+        if (destroyed) return;
+        EvePremiumRepository.PremiumIdentity latest = EvePremiumRepository.getInstance().captureCurrentIdentity();
+        if (!latest.matchesStrictly(activeIdentity)) {
+            resetForIdentityChange(latest);
+            reload();
+            return;
+        }
+        if (billingClient != null && snapshot != null && snapshot.plan != null && snapshot.plan.isPlayBillingMode() && isActiveIdentityCurrent()) {
             billingClient.recoverPendingPurchases();
         }
     }
@@ -134,6 +179,9 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        EveAuthManager.getInstance().removeSessionListener(this);
+        snapshot = null;
+        activeIdentity = null;
         if (billingClient != null) {
             billingClient.dispose();
             billingClient = null;
@@ -142,11 +190,26 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
     }
 
     private void reload() {
+        final EvePremiumRepository repo = EvePremiumRepository.getInstance();
+        final EvePremiumRepository.PremiumIdentity reqIdentity = repo.captureCurrentIdentity();
+        if (!reqIdentity.matchesStrictly(activeIdentity)) {
+            activeIdentity = reqIdentity;
+            snapshot = null;
+            orderedPlans.clear();
+            localizedPrices.clear();
+            verifyingPurchase = false;
+            statusMessage = "";
+            if (billingClient != null) {
+                billingClient.updateIdentity(reqIdentity);
+            }
+        }
         loading = snapshot == null;
         errorText = "";
         updateList();
-        EvePremiumRepository.getInstance().loadSnapshot((data, err) -> {
-            if (destroyed) return;
+        repo.loadSnapshot(reqIdentity, (data, err) -> {
+            if (destroyed || !reqIdentity.matchesStrictly(activeIdentity) || !repo.isIdentityCurrent(reqIdentity)) {
+                return;
+            }
             loading = false;
             if (err != null || data == null) {
                 errorText = err != null ? err : "Unable to load Premium plans.";
@@ -308,6 +371,11 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
             reload();
         } else if (item.id == ID_RESTORE_PURCHASES) {
             if (billingClient != null) {
+                if (!isActiveIdentityCurrent()) {
+                    resetForIdentityChange(EvePremiumRepository.getInstance().captureCurrentIdentity());
+                    reload();
+                    return;
+                }
                 statusMessage = "Checking Google Play for pending purchases...";
                 updateList();
                 billingClient.recoverPendingPurchases();
@@ -328,18 +396,24 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
     private void launchPlayPurchase(EvePremiumRepository.CatalogPlan plan) {
         Activity act = getParentActivity();
         if (act == null || billingClient == null) return;
-        EveUserProfile profile = EveAuthManager.getInstance().getCachedProfile();
-        String userId = profile != null && profile.uid != null ? profile.uid.trim() : "";
-        if (userId.isEmpty()) {
+        EvePremiumRepository repo = EvePremiumRepository.getInstance();
+        EvePremiumRepository.PremiumIdentity current = repo.captureCurrentIdentity();
+        if (!current.isValidForPrivateData()) {
             BulletinFactory.of(this).createErrorBulletin("Sign in to your EVE account before purchasing.").show();
             return;
         }
-        billingClient.launchPurchase(act, plan, userId);
+        if (!current.matchesStrictly(activeIdentity)) {
+            resetForIdentityChange(current);
+            reload();
+            BulletinFactory.of(this).createErrorBulletin("Account changed. Please review your active plan and try again.").show();
+            return;
+        }
+        billingClient.launchPurchase(act, plan, current);
     }
 
     @Override
     public void onProductsLoaded(Map<String, String> localizedPricesByProductId) {
-        if (destroyed) return;
+        if (!isActiveIdentityCurrent()) return;
         localizedPrices.clear();
         localizedPrices.putAll(localizedPricesByProductId);
         updateList();
@@ -347,7 +421,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
 
     @Override
     public void onVerificationStarted(String productId) {
-        if (destroyed) return;
+        if (!isActiveIdentityCurrent()) return;
         verifyingPurchase = true;
         statusMessage = "";
         updateList();
@@ -355,7 +429,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
 
     @Override
     public void onPurchaseVerified(EvePremiumRepository.PlayVerifyResult result) {
-        if (destroyed) return;
+        if (!isActiveIdentityCurrent()) return;
         verifyingPurchase = false;
         statusMessage = result.entitlementActivated ? "EVE Premium activated!" : "Membership synced.";
         BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, statusMessage).show();
@@ -364,7 +438,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
 
     @Override
     public void onBillingPending(String message) {
-        if (destroyed) return;
+        if (!isActiveIdentityCurrent()) return;
         verifyingPurchase = false;
         statusMessage = message;
         updateList();
@@ -372,7 +446,7 @@ public class EveMyPremiumFragment extends BaseFragment implements EvePlayBilling
 
     @Override
     public void onBillingError(String message) {
-        if (destroyed) return;
+        if (!isActiveIdentityCurrent()) return;
         verifyingPurchase = false;
         statusMessage = message;
         BulletinFactory.of(this).createErrorBulletin(message).show();

@@ -1053,4 +1053,506 @@ public class EveAuthSuiteTest {
         }
         return false;
     }
+
+    // -------------------------------------------------------------------------
+    // W1.1 PREMIUM ACCOUNT ISOLATION, CACHE SEPARATION & CONCURRENCY TESTS
+    // -------------------------------------------------------------------------
+
+    private static final class ManualQueueStorage implements org.telegram.ui.eve.premium.EvePremiumRepository.StoragePort {
+        final java.util.concurrent.ConcurrentHashMap<String, String> kv = new java.util.concurrent.ConcurrentHashMap<>();
+        final java.util.List<Runnable> pendingTasks = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        final java.util.concurrent.atomic.AtomicInteger syncCallsOnMain = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicInteger loadCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicInteger saveCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicInteger deleteCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        volatile boolean deferQueue = false;
+        volatile boolean failReads = false;
+        volatile boolean failWrites = false;
+        volatile Thread mainThread;
+
+        private String k(int account, String key) {
+            return account + "::" + key;
+        }
+
+        private void recordCaller() {
+            if (mainThread != null && Thread.currentThread() == mainThread) {
+                syncCallsOnMain.incrementAndGet();
+            }
+        }
+
+        @Override
+        public void runAsync(int account, @androidx.annotation.NonNull Runnable task) {
+            if (deferQueue) {
+                pendingTasks.add(task);
+            } else {
+                task.run();
+            }
+        }
+
+        void drainAll() {
+            while (true) {
+                Runnable next;
+                synchronized (pendingTasks) {
+                    if (pendingTasks.isEmpty()) break;
+                    next = pendingTasks.remove(0);
+                }
+                next.run();
+            }
+        }
+
+        @androidx.annotation.NonNull
+        @Override
+        public String loadKv(int account, @androidx.annotation.NonNull String key) {
+            recordCaller();
+            loadCalls.incrementAndGet();
+            if (failReads) throw new RuntimeException("simulated storage read failure");
+            String v = kv.get(k(account, key));
+            return v != null ? v : "";
+        }
+
+        @Override
+        public boolean saveKvChecked(int account, @androidx.annotation.NonNull String key, @androidx.annotation.NonNull String value, boolean userScoped) {
+            recordCaller();
+            saveCalls.incrementAndGet();
+            if (failWrites) return false;
+            kv.put(k(account, key), value);
+            return true;
+        }
+
+        @Override
+        public void deleteKv(int account, @androidx.annotation.NonNull String key) {
+            recordCaller();
+            deleteCalls.incrementAndGet();
+            kv.remove(k(account, key));
+        }
+    }
+
+    private static java.util.concurrent.ExecutorService directExecutor() {
+        return new java.util.concurrent.AbstractExecutorService() {
+            private volatile boolean shutdown = false;
+            @Override public void shutdown() { shutdown = true; }
+            @Override public java.util.List<Runnable> shutdownNow() { shutdown = true; return java.util.Collections.emptyList(); }
+            @Override public boolean isShutdown() { return shutdown; }
+            @Override public boolean isTerminated() { return shutdown; }
+            @Override public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+            @Override public void execute(Runnable command) { command.run(); }
+        };
+    }
+
+    private static JSONObject makePlanJson(String planName, String checkoutMode) throws JSONException {
+        JSONObject data = new JSONObject();
+        data.put("isEnabled", true);
+        data.put("planId", "pro");
+        data.put("planName", planName);
+        data.put("priceInr", 199);
+        data.put("currency", "INR");
+        data.put("durationDays", 30);
+        data.put("isLifetime", false);
+        data.put("checkoutMode", checkoutMode);
+        data.put("plans", new JSONArray());
+        JSONObject root = new JSONObject();
+        root.put("success", true);
+        root.put("data", data);
+        return root;
+    }
+
+    private static JSONObject makeStatusJson(boolean isPremium, String status, String planName, Long expiresAt, boolean isLifetime, String source) throws JSONException {
+        JSONObject data = new JSONObject();
+        data.put("isPremium", isPremium);
+        data.put("globalActive", isPremium);
+        data.put("status", status);
+        data.put("planName", planName);
+        data.put("activatedAt", isPremium ? 1700000000000L : 0L);
+        data.put("expiresAt", expiresAt != null ? expiresAt : JSONObject.NULL);
+        data.put("isLifetime", isLifetime);
+        data.put("source", source);
+        data.put("grants", new JSONArray());
+        JSONObject root = new JSONObject();
+        root.put("success", true);
+        root.put("data", data);
+        return root;
+    }
+
+    private static org.telegram.ui.eve.premium.EvePremiumRepository.IdentitySource mutableIdentity(
+            final AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> ref) {
+        return new org.telegram.ui.eve.premium.EvePremiumRepository.IdentitySource() {
+            @androidx.annotation.NonNull
+            @Override
+            public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureCurrent() {
+                return ref.get();
+            }
+
+            @androidx.annotation.NonNull
+            @Override
+            public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureForAccount(int account) {
+                org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity cur = ref.get();
+                return cur.account == account ? cur : org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity.empty(account, 0L);
+            }
+        };
+    }
+
+    @Test
+    public void w1_1_accountSwitchOwnerSwitchGenerationAndSlotReuseIsolation() throws Exception {
+        final long nowMs = 1_800_000_000_000L;
+        final long futureMs = nowMs + 86_400_000L * 30L;
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idA =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_1001", "tg:1001", 1L, false);
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idB =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(1, "tg_2002", "tg:2002", 2L, false);
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idA2 =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_1001", "tg:1001", 3L, false);
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity slotReused =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_3003", "tg:3003", 4L, false);
+
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> currentRef = new AtomicReference<>(idA);
+        ManualQueueStorage storage = new ManualQueueStorage();
+        java.util.List<Runnable> deferredNet = new java.util.ArrayList<>();
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort net = new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+            @androidx.annotation.NonNull @Override
+            public JSONObject getJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token) throws Exception {
+                if ("/api/premium/plan".equals(path)) return makePlanJson("Pro Plan", "play_billing");
+                if ("tok_a".equals(token)) return makeStatusJson(true, "ACTIVE", "Pro Plan", futureMs, false, "PLAY");
+                return makeStatusJson(false, "NONE", "", null, false, "");
+            }
+            @androidx.annotation.NonNull @Override
+            public JSONObject postJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token, @androidx.annotation.NonNull JSONObject body) {
+                return new JSONObject();
+            }
+        };
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.TokenProvider tokens = (account, force, cb) -> {
+            String tok = account == 0 ? "tok_a" : "tok_b";
+            if (!deferredNet.isEmpty() || currentRef.get() == idA2) {
+                cb.onToken(tok, null);
+            } else {
+                deferredNet.add(() -> cb.onToken(tok, null));
+            }
+        };
+
+        org.telegram.ui.eve.premium.EvePremiumRepository repo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, net, tokens, directExecutor(), () -> nowMs, Runnable::run);
+
+        // 1. Account A loads premium
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot> snapA = new AtomicReference<>();
+        repo.loadSnapshot(idA, (d, e) -> snapA.set(d));
+        deferredNet.remove(0).run();
+        assertNotNull(snapA.get());
+        assertTrue(snapA.get().status.isPremium);
+        assertTrue(repo.getCachedSnapshot().status.isPremium);
+
+        // Switch to free Account B -> MUST NOT see A's premium
+        currentRef.set(idB);
+        repo.onAccountChanged();
+        assertNull(repo.getCachedSnapshot());
+
+        // 2. Owner A switches to ordinary student B -> Owner override never leaks or persists
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity ownerA =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_9001", "admin:9001", 10L, true);
+        currentRef.set(ownerA);
+        repo.onAccountChanged();
+        org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort ownerFreeServer = new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+            @androidx.annotation.NonNull @Override
+            public JSONObject getJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token) throws Exception {
+                if ("/api/premium/plan".equals(path)) return makePlanJson("Pro Plan", "play_billing");
+                return makeStatusJson(false, "NONE", "", null, false, "");
+            }
+            @androidx.annotation.NonNull @Override
+            public JSONObject postJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token, @androidx.annotation.NonNull JSONObject body) {
+                return new JSONObject();
+            }
+        };
+        org.telegram.ui.eve.premium.EvePremiumRepository ownerRepo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, ownerFreeServer, (acc, f, cb) -> cb.onToken("tok_owner", null), directExecutor(), () -> nowMs, Runnable::run);
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot> ownerSnap = new AtomicReference<>();
+        ownerRepo.loadSnapshot(ownerA, (d, e) -> ownerSnap.set(d));
+        assertNotNull(ownerSnap.get());
+        assertEquals("OWNER", ownerSnap.get().status.source);
+        // Verify raw disk cache never persisted synthetic OWNER
+        for (String val : storage.kv.values()) {
+            assertFalse("Disk cache must never persist OWNER privilege", val.contains("\"OWNER\""));
+        }
+        // Admin lock removes owner access immediately
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity studentAfterLock =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_9001", "admin:9001", 11L, false);
+        currentRef.set(studentAfterLock);
+        ownerRepo.onAccountChanged();
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot afterLockSnap = ownerRepo.getCachedSnapshot();
+        assertTrue(afterLockSnap == null || !afterLockSnap.status.isPremium);
+
+        // 3. A -> B -> A rejects old-generation (gen=1) callback
+        currentRef.set(idA);
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot> staleCallback = new AtomicReference<>();
+        repo.loadSnapshot(idA, (d, e) -> staleCallback.set(d));
+        assertEquals(1, deferredNet.size());
+        currentRef.set(idB);
+        repo.onAccountChanged();
+        currentRef.set(idA2);
+        repo.onAccountChanged();
+        deferredNet.remove(0).run(); // delayed gen=1 token callback arrives on gen=3
+        assertNull("Old-generation callback must be discarded after A->B->A", staleCallback.get());
+
+        // 4. Slot 0 reused by tg:3003 -> must never read tg:1001's cached entitlement
+        currentRef.set(slotReused);
+        repo.onAccountChanged();
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot reusedSnap = repo.getCachedSnapshot();
+        assertTrue(reusedSnap == null || !reusedSnap.status.isPremium);
+    }
+
+    @Test
+    public void w1_1_coldRestartLegacyUnboundExpiryRevokedAndStorageFailure() throws Exception {
+        final long nowMs = 1_800_000_000_000L;
+        final long futureMs = nowMs + 86_400_000L * 10L;
+        final long pastMs = nowMs - 86_400_000L;
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idA =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_5001", "tg:5001", 1L, false);
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idB =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_5002", "tg:5002", 2L, false);
+
+        ManualQueueStorage storage = new ManualQueueStorage();
+        // Seed legacy unbound snapshot -> MUST NOT grant access and MUST be deleted
+        storage.kv.put("0::eve_premium_snapshot_v1",
+                new JSONObject().put("plan", makePlanJson("Old", "play_billing").getJSONObject("data"))
+                        .put("status", makeStatusJson(true, "ACTIVE", "Legacy Free Leak", futureMs, true, "PLAY").getJSONObject("data"))
+                        .toString());
+
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> currentRef = new AtomicReference<>(idB);
+        org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort net = new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+            @androidx.annotation.NonNull @Override
+            public JSONObject getJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token) throws Exception {
+                if ("/api/premium/plan".equals(path)) return makePlanJson("Pro Plan", "play_billing");
+                return makeStatusJson(true, "ACTIVE", "Lifetime Pro", null, true, "PLAY");
+            }
+            @androidx.annotation.NonNull @Override
+            public JSONObject postJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token, @androidx.annotation.NonNull JSONObject body) {
+                return new JSONObject();
+            }
+        };
+
+        // Main-thread zero DB/JSON check
+        storage.mainThread = Thread.currentThread();
+        org.telegram.ui.eve.premium.EvePremiumRepository coldRepo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, net, (a, f, cb) -> cb.onToken("tok", null), directExecutor(), () -> nowMs, Runnable::run);
+        storage.deferQueue = true;
+        assertNull(coldRepo.getCachedSnapshot());
+        assertEquals("Main-thread constructor + getCachedSnapshot must perform ZERO sync DB work", 0, storage.syncCallsOnMain.get());
+
+        // Drain hydration -> legacy key deleted and NEVER granted to B
+        storage.mainThread = null;
+        storage.deferQueue = false;
+        storage.drainAll();
+        assertFalse("Legacy unbound key must be removed", storage.kv.containsKey("0::eve_premium_snapshot_v1"));
+        assertNull(coldRepo.getCachedSnapshot());
+
+        // Valid owner A persists lifetime grant; cold restart restores ONLY for A, NOT for B
+        currentRef.set(idA);
+        coldRepo.onAccountChanged();
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot> loadedA = new AtomicReference<>();
+        coldRepo.loadSnapshot(idA, (d, e) -> loadedA.set(d));
+        assertNotNull(loadedA.get());
+        assertTrue(loadedA.get().status.isPremium);
+        assertTrue(loadedA.get().status.isLifetime);
+
+        org.telegram.ui.eve.premium.EvePremiumRepository restartedA = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, net, (a, f, cb) -> cb.onToken("tok", null), directExecutor(), () -> nowMs, Runnable::run);
+        restartedA.getCachedSnapshot(); // triggers off-main hydration
+        storage.drainAll();
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot restored = restartedA.getCachedSnapshot();
+        assertNotNull(restored);
+        assertTrue(restored.status.isPremium);
+        assertTrue(restored.status.isLifetime);
+
+        // Same owner with mismatched/missing UID fails closed
+        currentRef.set(org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity.empty(0, 9L));
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot emptySnap = restartedA.getCachedSnapshot();
+        assertTrue(emptySnap == null || !emptySnap.status.isPremium);
+
+        // Expired timed grant downgraded to EXPIRED; revoked grant stays inactive
+        org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus expired =
+                org.telegram.ui.eve.premium.EvePremiumRepository.sanitizeEntitlementForNow(
+                        new org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus(
+                                true, "ACTIVE", "Monthly", 1L, pastMs, false, "PLAY", true, java.util.Collections.emptyList()),
+                        nowMs);
+        assertFalse(expired.isPremium);
+        assertEquals("EXPIRED", expired.status);
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus revoked =
+                org.telegram.ui.eve.premium.EvePremiumRepository.sanitizeEntitlementForNow(
+                        new org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus(
+                                true, "REVOKED", "Monthly", 1L, futureMs, false, "PLAY", true, java.util.Collections.emptyList()),
+                        nowMs);
+        assertFalse(revoked.isPremium);
+        assertEquals("REVOKED", revoked.status);
+
+        // Storage failure does not publish false ownership or crash
+        ManualQueueStorage failingStorage = new ManualQueueStorage();
+        failingStorage.failReads = true;
+        failingStorage.failWrites = true;
+        currentRef.set(idA);
+        org.telegram.ui.eve.premium.EvePremiumRepository failRepo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), failingStorage, net, (a, f, cb) -> cb.onToken("", "no token"), directExecutor(), () -> nowMs, Runnable::run);
+        assertNull(failRepo.getCachedSnapshot());
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumSnapshot> noTokenSnap = new AtomicReference<>();
+        failRepo.loadSnapshot(idA, (d, e) -> noTokenSnap.set(d));
+        assertNotNull(noTokenSnap.get());
+        assertFalse(noTokenSnap.get().status.isPremium);
+        assertEquals("SIGNED_OUT", noTokenSnap.get().status.status);
+    }
+
+    @Test
+    public void w1_1_delayedHydrationLogoutWriteAndDeletionBarriers() throws Exception {
+        final long nowMs = 1_800_000_000_000L;
+        final long futureMs = nowMs + 86_400_000L * 7L;
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idA =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_7001", "tg:7001", 1L, false);
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> currentRef = new AtomicReference<>(idA);
+        ManualQueueStorage storage = new ManualQueueStorage();
+        String diskKey = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken("tg_7001|tg:7001");
+        storage.kv.put("0::" + diskKey,
+                new JSONObject().put("schema", 2).put("scopeKey", "tg_7001").put("uid", "tg:7001").put("savedAtMs", nowMs)
+                        .put("status", makeStatusJson(false, "NONE", "", null, false, "").getJSONObject("data"))
+                        .toString());
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort net = new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+            @androidx.annotation.NonNull @Override
+            public JSONObject getJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token) throws Exception {
+                if ("/api/premium/plan".equals(path)) return makePlanJson("Pro", "play_billing");
+                return makeStatusJson(true, "ACTIVE", "Pro", futureMs, false, "PLAY");
+            }
+            @androidx.annotation.NonNull @Override
+            public JSONObject postJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token, @androidx.annotation.NonNull JSONObject body) {
+                return new JSONObject();
+            }
+        };
+
+        // 7. Hold disk hydration (public plan + entitlement), complete fresh network load, then release delayed disk reads
+        storage.deferQueue = true;
+        org.telegram.ui.eve.premium.EvePremiumRepository repo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, net, (a, f, cb) -> cb.onToken("tok_a", null), directExecutor(), () -> nowMs, Runnable::run);
+        assertNull(repo.getCachedSnapshot());
+        assertEquals(2, storage.pendingTasks.size());
+        java.util.List<Runnable> delayedHydrations = new java.util.ArrayList<>(storage.pendingTasks);
+        storage.pendingTasks.clear();
+
+        repo.loadSnapshot(idA, (d, e) -> {}); // fresh authoritative network response sets isPremium=true and enqueues write
+        assertTrue(repo.getCachedSnapshot().status.isPremium);
+        for (Runnable delayed : delayedHydrations) {
+            delayed.run(); // MUST NOT overwrite fresh server data with old NONE
+        }
+        assertTrue("Delayed disk hydration must never overwrite newer server data", repo.getCachedSnapshot().status.isPremium);
+
+        // 8. Logout during queued cache persistence -> queued write MUST NOT resurrect disk cache
+        storage.kv.clear();
+        repo.clearOnSignOut();
+        storage.drainAll(); // flush previously queued write + delete
+        assertFalse("Queued write after logout must not resurrect private cache", storage.kv.containsKey("0::" + diskKey));
+
+        // 10. Account deletion cannot resurrect private cache
+        repo.loadSnapshot(idA, (d, e) -> {});
+        repo.clearForDeletedOwner(0, "tg_7001", "tg:7001");
+        storage.drainAll();
+        assertFalse("Queued write after deletion must not resurrect deleted owner cache", storage.kv.containsKey("0::" + diskKey));
+        assertNull(repo.getCachedSnapshot());
+    }
+
+    @Test
+    public void w1_1_billingCallbackAfterAccountSwitchAndFragmentDestroySafety() throws Exception {
+        final long nowMs = 1_800_000_000_000L;
+        final long futureMs = nowMs + 86_400_000L * 30L;
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idA =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_8001", "tg:8001", 1L, false);
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idB =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(1, "tg_8002", "tg:8002", 2L, false);
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> currentRef = new AtomicReference<>(idA);
+        ManualQueueStorage storage = new ManualQueueStorage();
+        java.util.concurrent.atomic.AtomicInteger verifyCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        AtomicReference<String> lastVerifyToken = new AtomicReference<>("");
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort net = new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+            @androidx.annotation.NonNull @Override
+            public JSONObject getJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token) throws Exception {
+                return makePlanJson("Pro", "play_billing");
+            }
+            @androidx.annotation.NonNull @Override
+            public JSONObject postJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token, @androidx.annotation.NonNull JSONObject body) throws Exception {
+                verifyCalls.incrementAndGet();
+                lastVerifyToken.set(token);
+                JSONObject data = new JSONObject();
+                data.put("orderId", "ord_1");
+                data.put("deduplicated", false);
+                data.put("entitlementActivated", true);
+                data.put("status", makeStatusJson(true, "ACTIVE", "Pro", futureMs, false, "PLAY").getJSONObject("data"));
+                return new JSONObject().put("success", true).put("data", data);
+            }
+        };
+
+        org.telegram.ui.eve.premium.EvePremiumRepository repo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, net,
+                (acc, f, cb) -> cb.onToken(acc == 0 ? "tok_a" : "tok_b", null),
+                directExecutor(), () -> nowMs, Runnable::run);
+
+        java.util.concurrent.atomic.AtomicInteger verifiedUiCallbacks = new java.util.concurrent.atomic.AtomicInteger(0);
+        org.telegram.ui.eve.premium.EvePlayBillingClient.Listener listener = new org.telegram.ui.eve.premium.EvePlayBillingClient.Listener() {
+            @Override public void onProductsLoaded(Map<String, String> prices) {}
+            @Override public void onVerificationStarted(String productId) {}
+            @Override public void onPurchaseVerified(org.telegram.ui.eve.premium.EvePremiumRepository.PlayVerifyResult result) {
+                verifiedUiCallbacks.incrementAndGet();
+            }
+            @Override public void onBillingPending(String message) {}
+            @Override public void onBillingError(String message) {}
+        };
+
+        android.content.Context ctx = ApplicationProvider.getApplicationContext();
+        org.telegram.ui.eve.premium.EvePlayBillingClient billing =
+                new org.telegram.ui.eve.premium.EvePlayBillingClient(ctx, listener, repo, false);
+
+        com.android.billingclient.api.BillingResult okResult = com.android.billingclient.api.BillingResult.newBuilder()
+                .setResponseCode(com.android.billingclient.api.BillingClient.BillingResponseCode.OK).build();
+        com.android.billingclient.api.Purchase purchaseA = new com.android.billingclient.api.Purchase(
+                new JSONObject()
+                        .put("orderId", "GPA.100")
+                        .put("packageName", "com.eve.app")
+                        .put("productIds", new JSONArray().put("pro_monthly"))
+                        .put("purchaseTime", nowMs)
+                        .put("purchaseState", 0)
+                        .put("purchaseToken", "synth_tok_for_unit_test_only")
+                        .put("obfuscatedAccountId", "tg:8001")
+                        .put("acknowledged", false)
+                        .toString(),
+                "sig");
+
+        // Switch from A -> B before purchase callback arrives -> MUST NOT verify under B
+        currentRef.set(idB);
+        repo.onAccountChanged();
+        billing.onPurchasesUpdated(okResult, java.util.Collections.singletonList(purchaseA));
+        assertEquals(0, verifyCalls.get());
+        assertEquals(0, verifiedUiCallbacks.get());
+
+        // Rebind to B, deliver A's purchase -> obfuscatedAccountId mismatch blocks cross-account verify
+        billing.updateIdentity(idB);
+        billing.onPurchasesUpdated(okResult, java.util.Collections.singletonList(purchaseA));
+        assertEquals(0, verifyCalls.get());
+        assertEquals(0, verifiedUiCallbacks.get());
+
+        // Rebind to matching owner A -> verifies cleanly with A's token
+        currentRef.set(idA);
+        billing.updateIdentity(idA);
+        billing.onPurchasesUpdated(okResult, java.util.Collections.singletonList(purchaseA));
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(1, verifyCalls.get());
+        assertEquals("tok_a", lastVerifyToken.get());
+        assertEquals(1, verifiedUiCallbacks.get());
+
+        // 13. Fragment destruction ignores late billing/session callbacks safely without throwing
+        org.telegram.ui.eve.premium.EveMyPremiumFragment fragment = new org.telegram.ui.eve.premium.EveMyPremiumFragment();
+        fragment.onFragmentDestroy();
+        fragment.onProductsLoaded(java.util.Collections.singletonMap("pro_monthly", "₹199"));
+        fragment.onVerificationStarted("pro_monthly");
+        fragment.onBillingPending("pending");
+        fragment.onBillingError("err");
+        fragment.onPurchaseVerified(new org.telegram.ui.eve.premium.EvePremiumRepository.PlayVerifyResult(
+                "ord_1", false, true,
+                new org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus(true, "ACTIVE", "Pro", nowMs, futureMs, false, "PLAY")));
+        fragment.onSessionChanged(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+    }
 }

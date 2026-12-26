@@ -1035,11 +1035,16 @@ public final class EveAuthManager {
     private void clearStudentSessionForAccount(int account) {
         bumpAccountGeneration(account);
         String scope = resolveAccountScopeKey(account);
+        String oldUid = getUidForAccountSync(account);
         studentTokenCache.remove(scope);
         studentAuthRetryAfterMs.remove(scope);
         accountProfileCache.remove(scope);
         if (account == UserConfig.selectedAccount) {
             cachedProfile = null;
+        }
+        try {
+            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().clearForOwner(account, scope, oldUid);
+        } catch (Throwable ignored) {
         }
         try {
             Context appContext = ApplicationLoader.applicationContext;
@@ -1101,6 +1106,10 @@ public final class EveAuthManager {
         unregisterConnectivityRetry();
         try {
             org.telegram.ui.eve.exams.EveExamRepository.getInstance().onAccountChanged();
+        } catch (Throwable ignored) {
+        }
+        try {
+            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().onAccountChanged();
         } catch (Throwable ignored) {
         }
 
@@ -2373,6 +2382,10 @@ public final class EveAuthManager {
         ensureInitialized();
         bumpAccountGeneration(account);
         org.telegram.ui.eve.admin.EveAdminConfig.clearAdminPortalUnlocked();
+        try {
+            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().onAccountChanged();
+        } catch (Throwable ignored) {
+        }
         EveTelegramSessionManager.getInstance().clearBoundEmailForAccount(account);
         lastSyncedStudentSignature = "";
         signOutInternal(context, true, () -> {
@@ -2801,6 +2814,10 @@ public final class EveAuthManager {
             org.telegram.ui.eve.admin.EveAdminRepository.getInstance().clearOnSignOut();
         } catch (Throwable ignored) {
         }
+        try {
+            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().clearOnSignOut();
+        } catch (Throwable ignored) {
+        }
         Context appContext = ApplicationLoader.applicationContext;
         if (appContext != null) {
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -2899,28 +2916,50 @@ public final class EveAuthManager {
             notifySimpleError(callback, "Please sign in to EVE for this account first.");
             return;
         }
+        final String capturedScope = resolveAccountScopeKey(targetAccount);
+        final String capturedUid = getUidForAccountSync(targetAccount);
+        final long capturedGeneration = getAccountGeneration(targetAccount);
         ensureStudentToken(targetAccount, true, (token, errorMessage) -> {
+            if (capturedGeneration != getAccountGeneration(targetAccount)
+                    || !capturedScope.equals(resolveAccountScopeKey(targetAccount))) {
+                notifySimpleError(callback, "Account changed during deletion.");
+                return;
+            }
             if (token == null || token.trim().isEmpty()) {
                 notifySimpleError(callback, !TextUtils.isEmpty(errorMessage) ? errorMessage : "Authentication token unavailable.");
                 return;
             }
             ioExecutor.execute(() -> {
+                if (capturedGeneration != getAccountGeneration(targetAccount)
+                        || !capturedScope.equals(resolveAccountScopeKey(targetAccount))) {
+                    notifySimpleError(callback, "Account changed during deletion.");
+                    return;
+                }
                 try {
                     backendClient.deleteAccount(token);
-                    clearStudentSessionForAccount(targetAccount);
-                    if (isFirebaseGoogleMatchedForAccount(targetAccount)) {
-                        signOut(activity, () -> {
-                            if (callback != null) {
-                                callback.onSuccess("EVE account deleted.");
-                            }
-                        });
-                    } else {
-                        mainHandler.post(() -> {
-                            if (callback != null) {
-                                callback.onSuccess("EVE account deleted.");
-                            }
-                        });
+                    try {
+                        org.telegram.ui.eve.premium.EvePremiumRepository.getInstance()
+                                .clearForDeletedOwner(targetAccount, capturedScope, capturedUid);
+                    } catch (Throwable ignored) {
                     }
+                    boolean stillSameAccount = capturedGeneration == getAccountGeneration(targetAccount)
+                            && capturedScope.equals(resolveAccountScopeKey(targetAccount));
+                    if (stillSameAccount) {
+                        clearStudentSessionForAccount(targetAccount);
+                        if (isFirebaseGoogleMatchedForAccount(targetAccount)) {
+                            signOut(activity, () -> {
+                                if (callback != null) {
+                                    callback.onSuccess("EVE account deleted.");
+                                }
+                            });
+                            return;
+                        }
+                    }
+                    mainHandler.post(() -> {
+                        if (callback != null) {
+                            callback.onSuccess("EVE account deleted.");
+                        }
+                    });
                 } catch (Throwable t) {
                     String msg = t.getMessage() != null ? t.getMessage() : "Could not delete EVE account.";
                     notifySimpleError(callback, msg);
