@@ -438,6 +438,10 @@ public final class EvePremiumRepository {
         @NonNull String loadKv(int account, @NonNull String key);
         boolean saveKvChecked(int account, @NonNull String key, @NonNull String value, boolean userScoped);
         void deleteKv(int account, @NonNull String key);
+        default boolean deleteKvChecked(int account, @NonNull String key) {
+            deleteKv(account, key);
+            return true;
+        }
     }
 
     public interface NetworkPort {
@@ -521,6 +525,11 @@ public final class EvePremiumRepository {
             @Override
             public void deleteKv(int account, @NonNull String key) {
                 EveStorage.getInstance(account).deleteKvCache(key);
+            }
+
+            @Override
+            public boolean deleteKvChecked(int account, @NonNull String key) {
+                return EveStorage.getInstance(account).deleteKvCacheChecked(key);
             }
         };
         this.networkPort = new NetworkPort() {
@@ -755,8 +764,42 @@ public final class EvePremiumRepository {
         }
     }
 
+    /**
+     * Synchronously removes in-memory and persisted private premium cache strictly for the
+     * confirmed deleted owner on {@code account}. Must be invoked off the main thread.
+     * Returns true only when required persistent deletions succeeded.
+     */
+    public boolean clearForDeletedOwnerChecked(int account, @Nullable String scopeKey, @Nullable String uid) {
+        invalidationEpoch.incrementAndGet();
+        String cleanScope = scopeKey != null ? scopeKey.trim() : "";
+        String cleanUid = uid != null ? uid.trim() : "";
+        if (account < 0 || cleanScope.isEmpty() || cleanUid.isEmpty()) {
+            return false;
+        }
+        String studentKey = cleanScope + "|" + cleanUid + "|S";
+        String adminKey = cleanScope + "|" + cleanUid + "|A";
+        privateStatusByKey.remove(studentKey);
+        privateStatusByKey.remove(adminKey);
+        hydratingEntitlementKeys.remove(studentKey);
+        hydratingEntitlementKeys.remove(adminKey);
+        serverVersionByKey.remove(studentKey);
+        serverVersionByKey.remove(adminKey);
+        final String diskKey = buildEntitlementCacheKey(cleanScope, cleanUid);
+        if (diskKey.isEmpty()) {
+            return false;
+        }
+        try {
+            boolean entDeleted = storagePort.deleteKvChecked(account, diskKey);
+            boolean legacyDeleted = storagePort.deleteKvChecked(account, LEGACY_CACHE_KEY_SNAPSHOT);
+            return entDeleted && legacyDeleted;
+        } catch (Throwable t) {
+            FileLog.e("EvePremiumRepository: clearForDeletedOwnerChecked failed", t);
+            return false;
+        }
+    }
+
     public void clearForDeletedOwner(int account, @Nullable String scopeKey, @Nullable String uid) {
-        clearForOwner(account, scopeKey, uid);
+        clearForDeletedOwnerChecked(account, scopeKey, uid);
     }
 
     private void schedulePublicPlanHydration(final int account) {

@@ -2427,17 +2427,23 @@ public class EveStorage extends BaseController {
         }
     }
 
-    public void deleteKvCache(@Nullable String key) {
-        if (key == null || key.trim().isEmpty()) return;
+    public boolean deleteKvCacheChecked(@Nullable String key) {
+        if (key == null || key.trim().isEmpty()) return false;
         ensureOpened();
         synchronized (dbLock) {
-            if (driver == null) return;
+            if (driver == null) return false;
             try {
                 driver.executeSql("DELETE FROM eve_kv_cache WHERE cache_key = ?", key.trim());
+                return true;
             } catch (Throwable t) {
-                EveErrorReporter.report("EveStorage", "deleteKvCache failed for " + key, t);
+                EveErrorReporter.report("EveStorage", "deleteKvCacheChecked failed for " + key, t);
+                return false;
             }
         }
+    }
+
+    public void deleteKvCache(@Nullable String key) {
+        deleteKvCacheChecked(key);
     }
 
     public void deleteKvCacheByPrefix(@Nullable String prefix) {

@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,10 +34,15 @@ import org.telegram.ui.eve.storage.EveStorage;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -1089,7 +1095,7 @@ public class EveAttemptReliabilityTest {
         assertNotNull(blankErr.error);
 
         // Account switch during deletion (clearActiveSessionCaches=false) erases ONLY Alice's pending + drafts
-        EveStorage.PendingClearResult aliceDel = repo.clearDeletedOwnerExamData("uid_alice", false);
+        EveStorage.PendingClearResult aliceDel = repo.clearDeletedOwnerExamData(0, "uid_alice", false);
         assertTrue(aliceDel.ok);
         assertEquals(3, aliceDel.deletedCount);
         assertNull(storage.loadPendingSubmitRecord("uid_alice", "ex__a3", "cid_a3"));
@@ -1122,10 +1128,11 @@ public class EveAttemptReliabilityTest {
         // Complete cleanup with stale generation against closed test storage leaves pending marker
         EveExamRepository repo = EveExamRepository.getInstance();
         storage.close();
-        repo.clearDeletedOwnerExamData("uid_del_rec", false);
+        assertFalse(repo.clearDeletedOwnerExamData(0, "uid_del_rec", false).ok);
         assertFalse(storage.clearPendingSubmitsForOwnerChecked("uid_del_rec").ok);
 
-        // Verify pending cleanup marker helper handles valid owner cleanly
+        // Legacy UID-only marker whose originating slot cannot be proven MUST stay quarantined
+        // rather than adopting mutable UserConfig.selectedAccount.
         String markerKey = "pending_delete_cleanup_v1_" + EveStorage.buildOwnerScopeToken("uid_del_rec");
         appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
                 .edit()
@@ -1133,9 +1140,752 @@ public class EveAttemptReliabilityTest {
                 .commit();
         assertTrue(auth.hasPendingDeletedOwnerCleanup("uid_del_rec"));
 
-        // Retry completes cleanup without re-authentication and removes marker
-        assertTrue(auth.retryPendingDeletedOwnerCleanups());
-        assertFalse(auth.hasPendingDeletedOwnerCleanup("uid_del_rec"));
+        assertFalse("Unresolvable legacy UID-only marker must not guess selectedAccount",
+                auth.retryPendingDeletedOwnerCleanups());
+        assertTrue("Unresolvable legacy UID-only marker must remain durable",
+                auth.hasPendingDeletedOwnerCleanup("uid_del_rec"));
+        appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
+                .edit()
+                .remove(markerKey)
+                .commit();
+    }
+
+    @Test
+    public void w15_final_crossAccountSwitchRestartSlotReuseAndIdempotency() throws Exception {
+        final File dbFileA = File.createTempFile("eve_w15f_slot0_", ".db");
+        final File dbFileB = File.createTempFile("eve_w15f_slot1_", ".db");
+        dbFileA.delete();
+        dbFileB.delete();
+        final EveStorage storageA = EveStorage.createIsolatedForTest(0, dbFileA);
+        final EveStorage storageB = EveStorage.createIsolatedForTest(1, dbFileB);
+        final org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        final SharedPreferences authPrefs = appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE);
+        final SharedPreferences drafts = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        final ExecutorService syncExec = directExecutorService();
+
+        final String uidA = "tg:1001";
+        final String scopeA = "tg_1001";
+        final String uidB = "tg:2002";
+        final String scopeB = "tg_2002";
+        final String uidC = "tg:3003";
+        final String scopeC = "tg_3003";
+        final String entKeyA = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken(scopeA + "|" + uidA);
+        final String entKeyB = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken(scopeB + "|" + uidB);
+        final String entKeyC = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken(scopeC + "|" + uidC);
+        final String publicPlanKey = "eve_premium_public_plan_v2";
+
+        try {
+            authPrefs.edit().clear().commit();
+            drafts.edit().clear().commit();
+
+            // Set up distinct real Telegram accounts in slot 0 (A) and slot 1 (B)
+            setTelegramSlotUser(0, 1001L, "Alice");
+            setTelegramSlotUser(1, 2002L, "Bob");
+            UserConfig.selectedAccount = 0;
+
+            EveBackendClient unusedClient = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+                throw new IOException("unused");
+            });
+            EveExamRepository multiRepo = new EveExamRepository(unusedClient, null, false, cb -> cb.onComplete("tok", ""), storageA);
+            multiRepo.setAccountStorageProviderForTest(acct -> acct == 0 ? storageA : (acct == 1 ? storageB : null));
+            EveExamRepository.setInstanceForTest(multiRepo);
+
+            final AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> identityRef =
+                    new AtomicReference<>(new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, scopeA, uidA, 1L, false));
+            org.telegram.ui.eve.premium.EvePremiumRepository premRepo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                    new org.telegram.ui.eve.premium.EvePremiumRepository.IdentitySource() {
+                        @Override
+                        public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureCurrent() {
+                            return identityRef.get();
+                        }
+
+                        @Override
+                        public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureForAccount(int account) {
+                            return identityRef.get();
+                        }
+                    },
+                    realKvStoragePort(storageA, storageB, new AtomicBoolean(false), null, null),
+                    new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+                        @Override
+                        public JSONObject getJsonRoot(String path, String token) throws Exception {
+                            throw new IOException("unused");
+                        }
+
+                        @Override
+                        public JSONObject postJsonRoot(String path, String token, JSONObject body) throws Exception {
+                            throw new IOException("unused");
+                        }
+                    },
+                    (account, forceRefresh, callback) -> callback.onToken("", "no-auth"),
+                    syncExec,
+                    () -> 1_800_000_000_000L,
+                    Runnable::run);
+            org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(premRepo);
+
+            // Seed real pending records with the SAME attemptKey in A's slot-0 DB and B's slot-1 DB
+            EveExamModels.PendingSubmitRecord recA = makePending(
+                    uidA, "ex__shared", "cid_a", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+            EveExamModels.PendingSubmitRecord recB = makePending(
+                    uidB, "ex__shared", "cid_b", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageB.savePendingSubmitRecordIfAbsent(recB));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            assertTrue(storageA.saveKvCacheChecked(publicPlanKey, "{\"isEnabled\":true}", false));
+            assertTrue(storageB.saveKvCacheChecked(entKeyB, "{\"schema\":2}", true));
+            drafts.edit()
+                    .putString(EveExamRepository.buildDraftPrefsKey(uidA, "ex__shared"), "{\"picks\":{}}")
+                    .putString(EveExamRepository.buildDraftPrefsKey(uidB, "ex__shared"), "{\"picks\":{}}")
+                    .commit();
+            authPrefs.edit()
+                    .putString("student_jwt_v2_" + scopeA, "jwt_a")
+                    .putLong("student_jwt_exp_v2_" + scopeA, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeA, uidA)
+                    .putString("account_profile_json_" + scopeA, "{\"uid\":\"" + uidA + "\"}")
+                    .putString("student_jwt_v2_" + scopeB, "jwt_b")
+                    .putLong("student_jwt_exp_v2_" + scopeB, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeB, uidB)
+                    .putString("account_profile_json_" + scopeB, "{\"uid\":\"" + uidB + "\"}")
+                    .putString("cached_profile_json", "{\"uid\":\"" + uidB + "\"}")
+                    .commit();
+
+            long genA = auth.getAccountGeneration(0);
+            // Switch selected account to B (slot 1) BEFORE A's confirmed deletion cleanup runs
+            UserConfig.selectedAccount = 1;
+            auth.onActiveTelegramAccountChanged(1);
+            identityRef.set(new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(1, scopeB, uidB, 2L, false));
+
+            // Scenarios 1, 2, 4: A cleanup while B selected with stale A generation (no bump to current slot)
+            assertTrue(auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "1001", uidA, genA));
+            assertNull("A pending in slot 0 must be deleted", storageA.loadPendingSubmitRecord(uidA, "ex__shared", "cid_a"));
+            assertNotNull("B pending in slot 1 must stay intact", storageB.loadPendingSubmitRecord(uidB, "ex__shared", "cid_b"));
+            assertEquals("A private premium cache must be deleted", "", storageA.loadKvCache(entKeyA));
+            assertFalse("Public plan cache must stay intact", storageA.loadKvCache(publicPlanKey).isEmpty());
+            assertFalse("B private premium cache must stay intact", storageB.loadKvCache(entKeyB).isEmpty());
+            assertFalse(drafts.contains(EveExamRepository.buildDraftPrefsKey(uidA, "ex__shared")));
+            assertTrue(drafts.contains(EveExamRepository.buildDraftPrefsKey(uidB, "ex__shared")));
+            assertFalse(authPrefs.contains("student_jwt_v2_" + scopeA));
+            assertTrue(authPrefs.contains("student_jwt_v2_" + scopeB));
+            assertTrue("B cached_profile_json must stay intact", authPrefs.contains("cached_profile_json"));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // Scenario 14: Repeated cleanup is idempotent
+            assertTrue(auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "1001", uidA, genA));
+            assertNotNull(storageB.loadPendingSubmitRecord(uidB, "ex__shared", "cid_b"));
+
+            // Scenario 3 & 10: Restart recovery with B selected and A v2 marker outstanding (without A auth!)
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            String markerKeyA = "pending_delete_cleanup_v1_" + EveStorage.buildOwnerScopeToken(uidA);
+            JSONObject v2Marker = new JSONObject()
+                    .put("v", 2)
+                    .put("uid", uidA)
+                    .put("account", 0)
+                    .put("scope", scopeA)
+                    .put("tgUserId", "1001")
+                    .put("examDone", false)
+                    .put("premiumDone", false)
+                    .put("sessionDone", false);
+            authPrefs.edit().putString(markerKeyA, v2Marker.toString()).commit();
+            UserConfig.selectedAccount = 1;
+            assertTrue("Startup retry with B selected must finish A cleanup without re-auth",
+                    auth.retryPendingDeletedOwnerCleanups());
+            assertNull(storageA.loadPendingSubmitRecord(uidA, "ex__shared", "cid_a"));
+            assertEquals("", storageA.loadKvCache(entKeyA));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+            assertNotNull("B pending must survive A startup recovery", storageB.loadPendingSubmitRecord(uidB, "ex__shared", "cid_b"));
+
+            // Scenario 5: Telegram slot 0 reused by owner C while delayed A cleanup runs
+            setTelegramSlotUser(0, 3003L, "Charlie");
+            EveExamModels.PendingSubmitRecord recC = makePending(
+                    uidC, "ex__shared", "cid_c", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 200L);
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recC));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            assertTrue(storageA.saveKvCacheChecked(entKeyC, "{\"schema\":2}", true));
+            drafts.edit()
+                    .putString(EveExamRepository.buildDraftPrefsKey(uidA, "ex__shared"), "{\"picks\":{}}")
+                    .putString(EveExamRepository.buildDraftPrefsKey(uidC, "ex__shared"), "{\"picks\":{}}")
+                    .commit();
+            authPrefs.edit()
+                    .putString("student_jwt_v2_" + scopeC, "jwt_c")
+                    .putLong("student_jwt_exp_v2_" + scopeC, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeC, uidC)
+                    .commit();
+            long genC = auth.getAccountGeneration(0);
+            assertTrue(auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "1001", uidA, genA));
+            assertNull(storageA.loadPendingSubmitRecord(uidA, "ex__shared", "cid_a"));
+            assertNotNull("New slot owner C pending must survive A cleanup",
+                    storageA.loadPendingSubmitRecord(uidC, "ex__shared", "cid_c"));
+            assertFalse("New slot owner C premium cache must survive A cleanup",
+                    storageA.loadKvCache(entKeyC).isEmpty());
+            assertTrue(drafts.contains(EveExamRepository.buildDraftPrefsKey(uidC, "ex__shared")));
+            assertTrue(authPrefs.contains("student_jwt_v2_" + scopeC));
+            assertEquals("Slot reuse cleanup must not bump C's generation", genC, auth.getAccountGeneration(0));
+
+            // Scenario 13b: Unambiguous legacy UID-only marker bound to slot 0 resolves to slot 0 while slot 1 is selected
+            setTelegramSlotUser(0, 1001L, "Alice");
+            UserConfig.selectedAccount = 1;
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            authPrefs.edit().putString(markerKeyA, uidA).commit();
+            assertTrue(auth.retryPendingDeletedOwnerCleanups());
+            assertNull(storageA.loadPendingSubmitRecord(uidA, "ex__shared", "cid_a"));
+            assertNotNull(storageB.loadPendingSubmitRecord(uidB, "ex__shared", "cid_b"));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // Scenario 13c: Ambiguous legacy UID-only marker matching two slots refuses to guess
+            setTelegramSlotUser(1, 1001L, "AliceDup");
+            authPrefs.edit().putString(markerKeyA, uidA).commit();
+            assertFalse("Ambiguous legacy marker matching two slots must stay quarantined",
+                    auth.retryPendingDeletedOwnerCleanups());
+            assertTrue(auth.hasPendingDeletedOwnerCleanup(uidA));
+        } finally {
+            ApplicationLoader.applicationContext = appContext;
+            EveExamRepository.setInstanceForTest(null);
+            org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(null);
+            UserConfig.getInstance(0).clearConfig();
+            UserConfig.getInstance(1).clearConfig();
+            UserConfig.selectedAccount = 0;
+            authPrefs.edit().clear().commit();
+            drafts.edit().clear().commit();
+            syncExec.shutdownNow();
+            storageA.close();
+            storageB.close();
+            dbFileA.delete();
+            dbFileB.delete();
+        }
+    }
+
+    @Test
+    public void w15_final_partialFailuresMarkerCommitFailuresDelayedWriteAndRemoteFailure() throws Exception {
+        final File dbFileA = File.createTempFile("eve_w15f_fail0_", ".db");
+        final File dbFileB = File.createTempFile("eve_w15f_fail1_", ".db");
+        dbFileA.delete();
+        dbFileB.delete();
+        final EveStorage storageA = EveStorage.createIsolatedForTest(0, dbFileA);
+        final EveStorage storageB = EveStorage.createIsolatedForTest(1, dbFileB);
+        final org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        final SharedPreferences realAuthPrefs = appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE);
+        final SharedPreferences drafts = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        final ExecutorService syncExec = directExecutorService();
+
+        final AtomicBoolean failMarkerPut = new AtomicBoolean(false);
+        final AtomicBoolean failMarkerRemove = new AtomicBoolean(false);
+        final AtomicBoolean failPremiumDelete = new AtomicBoolean(false);
+        final AtomicBoolean deferPremiumQueue = new AtomicBoolean(false);
+        final List<Runnable> deferredPremiumTasks = Collections.synchronizedList(new ArrayList<>());
+        final AtomicReference<Thread> lastPremiumDeleteThread = new AtomicReference<>();
+        final AtomicReference<Thread> lastExamResolveThread = new AtomicReference<>();
+
+        final String uidA = "tg:4001";
+        final String scopeA = "tg_4001";
+        final String entKeyA = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken(scopeA + "|" + uidA);
+        final String publicPlanKey = "eve_premium_public_plan_v2";
+        final String markerKeyA = "pending_delete_cleanup_v1_" + EveStorage.buildOwnerScopeToken(uidA);
+
+        try {
+            realAuthPrefs.edit().clear().commit();
+            drafts.edit().clear().commit();
+            ApplicationLoader.applicationContext = new ControllableAuthPrefsContext(
+                    appContext, "eve_auth_session", failMarkerPut, failMarkerRemove);
+
+            setTelegramSlotUser(0, 4001L, "AliceFail");
+            UserConfig.selectedAccount = 0;
+
+            final AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> identityRef =
+                    new AtomicReference<>(new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, scopeA, uidA, 1L, false));
+            org.telegram.ui.eve.premium.EvePremiumRepository premRepo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                    new org.telegram.ui.eve.premium.EvePremiumRepository.IdentitySource() {
+                        @Override
+                        public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureCurrent() {
+                            return identityRef.get();
+                        }
+
+                        @Override
+                        public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureForAccount(int account) {
+                            return identityRef.get();
+                        }
+                    },
+                    realKvStoragePort(storageA, storageB, failPremiumDelete, deferPremiumQueue, deferredPremiumTasks, lastPremiumDeleteThread),
+                    new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+                        @Override
+                        public JSONObject getJsonRoot(String path, String token) throws Exception {
+                            if (path.contains("/api/premium/plan")) {
+                                return new JSONObject("{\"success\":true,\"data\":{\"isEnabled\":true,\"planId\":\"p1\",\"planName\":\"Pro\",\"priceInr\":99}}");
+                            }
+                            return new JSONObject("{\"success\":true,\"data\":{\"isPremium\":true,\"status\":\"ACTIVE\",\"planName\":\"Pro\",\"activatedAt\":1700000000000,\"expiresAt\":1900000000000,\"isLifetime\":false,\"source\":\"PLAY\"}}");
+                        }
+
+                        @Override
+                        public JSONObject postJsonRoot(String path, String token, JSONObject body) throws Exception {
+                            throw new IOException("unused");
+                        }
+                    },
+                    (account, forceRefresh, callback) -> callback.onToken("tok_a", null),
+                    syncExec,
+                    () -> 1_800_000_000_000L,
+                    Runnable::run);
+            org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(premRepo);
+
+            final AtomicBoolean examUnavailable = new AtomicBoolean(false);
+            EveBackendClient unusedClient = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+                throw new IOException("unused");
+            });
+            EveExamRepository multiRepo = new EveExamRepository(unusedClient, null, false, cb -> cb.onComplete("tok", ""), storageA);
+            multiRepo.setAccountStorageProviderForTest(acct -> {
+                lastExamResolveThread.set(Thread.currentThread());
+                if (acct == 0) {
+                    return examUnavailable.get() ? null : storageA;
+                }
+                return acct == 1 ? storageB : null;
+            });
+            EveExamRepository.setInstanceForTest(multiRepo);
+
+            EveExamModels.PendingSubmitRecord recA = makePending(
+                    uidA, "ex__fail", "cid_f1", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+
+            // Scenario 6: Marker persistence failure -> MUST NOT claim complete cleanup
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            failMarkerPut.set(true);
+            assertFalse("Failed marker commit must never report complete cleanup",
+                    auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "4001", uidA, auth.getAccountGeneration(0)));
+            failMarkerPut.set(false);
+
+            // Scenario 7: Marker removal failure -> returns false & keeps durable marker until next retry
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            failMarkerRemove.set(true);
+            assertFalse("Failed marker removal must return false",
+                    auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "4001", uidA, auth.getAccountGeneration(0)));
+            assertTrue("Marker must stay persisted when removal failed", auth.hasPendingDeletedOwnerCleanup(uidA));
+            failMarkerRemove.set(false);
+            assertTrue("Subsequent retry removes completed marker cleanly", auth.retryPendingDeletedOwnerCleanups());
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // Scenario 8: Exam succeeds, premium fails -> persists examDone=true, premiumDone=false; retry finishes premium
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            failPremiumDelete.set(true);
+            assertFalse(auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "4001", uidA, auth.getAccountGeneration(0)));
+            assertNull("Exam step completed even though premium failed",
+                    storageA.loadPendingSubmitRecord(uidA, "ex__fail", "cid_f1"));
+            assertTrue(auth.hasPendingDeletedOwnerCleanup(uidA));
+            JSONObject afterPremFail = new JSONObject(realAuthPrefs.getString(markerKeyA, "{}"));
+            assertTrue(afterPremFail.optBoolean("examDone", false));
+            assertFalse(afterPremFail.optBoolean("premiumDone", true));
+            failPremiumDelete.set(false);
+            assertTrue(auth.retryPendingDeletedOwnerCleanups());
+            assertEquals("", storageA.loadKvCache(entKeyA));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // Scenario 9: Premium succeeds, exam fails -> persists premiumDone=true, examDone=false; retry finishes exam
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            examUnavailable.set(true);
+            assertFalse(auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "4001", uidA, auth.getAccountGeneration(0)));
+            assertEquals("", storageA.loadKvCache(entKeyA));
+            assertNotNull("Exam pending remains intact when exam storage unavailable",
+                    storageA.loadPendingSubmitRecord(uidA, "ex__fail", "cid_f1"));
+            assertTrue(auth.hasPendingDeletedOwnerCleanup(uidA));
+            JSONObject afterExamFail = new JSONObject(realAuthPrefs.getString(markerKeyA, "{}"));
+            assertTrue(afterExamFail.optBoolean("premiumDone", false));
+            assertFalse(afterExamFail.optBoolean("examDone", true));
+            examUnavailable.set(false);
+            assertTrue(auth.retryPendingDeletedOwnerCleanups());
+            assertNull(storageA.loadPendingSubmitRecord(uidA, "ex__fail", "cid_f1"));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // Scenario 11: Delayed private premium write cannot resurrect erased owner cache; public plan stays intact
+            deferPremiumQueue.set(true);
+            CountDownLatch snapLatch = new CountDownLatch(1);
+            premRepo.loadSnapshot(identityRef.get(), (snap, err) -> snapLatch.countDown());
+            assertTrue(snapLatch.await(3, TimeUnit.SECONDS));
+            assertFalse("Delayed premium persistence tasks should be queued", deferredPremiumTasks.isEmpty());
+            assertTrue(premRepo.clearForDeletedOwnerChecked(0, scopeA, uidA));
+            deferPremiumQueue.set(false);
+            synchronized (deferredPremiumTasks) {
+                for (Runnable r : deferredPremiumTasks) {
+                    r.run();
+                }
+                deferredPremiumTasks.clear();
+            }
+            assertEquals("Delayed write after deletion must not resurrect private entitlement cache",
+                    "", storageA.loadKvCache(entKeyA));
+            assertTrue(storageA.saveKvCacheChecked(publicPlanKey, "{\"isEnabled\":true}", false));
+            assertTrue(premRepo.clearForDeletedOwnerChecked(0, scopeA, uidA));
+            assertFalse("Public plan cache must remain intact after deleted owner premium clear",
+                    storageA.loadKvCache(publicPlanKey).isEmpty());
+
+            // Scenario 12: Failed/uncertain remote deletion preserves ALL local data and creates NO marker
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            drafts.edit().putString(EveExamRepository.buildDraftPrefsKey(uidA, "ex__fail"), "{\"picks\":{}}").commit();
+            realAuthPrefs.edit()
+                    .putString("student_jwt_v2_" + scopeA, "jwt_a")
+                    .putLong("student_jwt_exp_v2_" + scopeA, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeA, uidA)
+                    .commit();
+            auth.setTelegramProofProviderForTest((acct, tgId) -> "init_data_mock_" + tgId);
+            final AtomicBoolean failRemoteDelete = new AtomicBoolean(true);
+            auth.setBackendClientForTest(new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+                if (u.endsWith("/api/auth/telegram-student-session")) {
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"token\":\"hdr.4001.sig\",\"uid\":\"" + uidA
+                                    + "\",\"telegramUserId\":\"4001\",\"displayName\":\"AliceFail\",\"expiresAt\":"
+                                    + (System.currentTimeMillis() + 3600_000L) + ",\"expiresInSeconds\":3600}}");
+                }
+                if ("DELETE".equals(m) && u.endsWith("/api/users/account")) {
+                    if (failRemoteDelete.get()) {
+                        throw new IOException("simulated timeout");
+                    }
+                    return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
+                }
+                throw new IOException("unexpected " + m + " " + u);
+            }));
+
+            AtomicReference<String> deleteErr = new AtomicReference<>();
+            CountDownLatch failDelLatch = new CountDownLatch(1);
+            auth.deleteEveAccount(null, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
+                @Override
+                public void onSuccess(String message) {
+                    failDelLatch.countDown();
+                }
+
+                @Override
+                public void onError(String message) {
+                    deleteErr.set(message);
+                    failDelLatch.countDown();
+                }
+            });
+            awaitMainLooperLatch(failDelLatch);
+            assertNotNull("Remote failure must invoke onError", deleteErr.get());
+            assertNotNull("Remote failure must preserve pending record",
+                    storageA.loadPendingSubmitRecord(uidA, "ex__fail", "cid_f1"));
+            assertFalse("Remote failure must preserve private premium cache",
+                    storageA.loadKvCache(entKeyA).isEmpty());
+            assertTrue("Remote failure must preserve draft",
+                    drafts.contains(EveExamRepository.buildDraftPrefsKey(uidA, "ex__fail")));
+            assertFalse("Remote failure must not create cleanup marker",
+                    auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // Scenario 15: Confirmed remote deletion runs DB/disk cleanup strictly off the main thread
+            lastPremiumDeleteThread.set(null);
+            lastExamResolveThread.set(null);
+            failRemoteDelete.set(false);
+            AtomicReference<String> deleteOk = new AtomicReference<>();
+            CountDownLatch okDelLatch = new CountDownLatch(1);
+            auth.deleteEveAccount(null, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
+                @Override
+                public void onSuccess(String message) {
+                    deleteOk.set(message);
+                    okDelLatch.countDown();
+                }
+
+                @Override
+                public void onError(String message) {
+                    okDelLatch.countDown();
+                }
+            });
+            awaitMainLooperLatch(okDelLatch);
+            assertEquals("EVE account deleted.", deleteOk.get());
+            assertNotNull(lastPremiumDeleteThread.get());
+            assertNotEquals("Premium DB cleanup must not run on main thread",
+                    Looper.getMainLooper().getThread(), lastPremiumDeleteThread.get());
+            assertNotNull(lastExamResolveThread.get());
+            assertNotEquals("Exam DB cleanup must not run on main thread",
+                    Looper.getMainLooper().getThread(), lastExamResolveThread.get());
+            assertNull(storageA.loadPendingSubmitRecord(uidA, "ex__fail", "cid_f1"));
+            assertEquals("", storageA.loadKvCache(entKeyA));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+        } finally {
+            ApplicationLoader.applicationContext = appContext;
+            EveExamRepository.setInstanceForTest(null);
+            org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(null);
+            auth.setTelegramProofProviderForTest(null);
+            auth.setBackendClientForTest(new EveBackendClient());
+            UserConfig.getInstance(0).clearConfig();
+            UserConfig.getInstance(1).clearConfig();
+            UserConfig.selectedAccount = 0;
+            realAuthPrefs.edit().clear().commit();
+            drafts.edit().clear().commit();
+            syncExec.shutdownNow();
+            storageA.close();
+            storageB.close();
+            dbFileA.delete();
+            dbFileB.delete();
+        }
+    }
+
+    private static void setTelegramSlotUser(int account, long userId, String firstName) {
+        org.telegram.tgnet.TLRPC.TL_user user = new org.telegram.tgnet.TLRPC.TL_user();
+        user.id = userId;
+        user.first_name = firstName;
+        UserConfig.getInstance(account).setCurrentUser(user);
+    }
+
+    private static void awaitMainLooperLatch(CountDownLatch latch) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (latch.getCount() > 0 && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            Thread.sleep(10L);
+        }
+        assertEquals("async callback latch timed out", 0L, latch.getCount());
+    }
+
+    private static ExecutorService directExecutorService() {
+        return new AbstractExecutorService() {
+            private volatile boolean shutdown = false;
+
+            @Override
+            public void shutdown() {
+                shutdown = true;
+            }
+
+            @Override
+            public List<Runnable> shutdownNow() {
+                shutdown = true;
+                return Collections.emptyList();
+            }
+
+            @Override
+            public boolean isShutdown() {
+                return shutdown;
+            }
+
+            @Override
+            public boolean isTerminated() {
+                return shutdown;
+            }
+
+            @Override
+            public boolean awaitTermination(long timeout, TimeUnit unit) {
+                return true;
+            }
+
+            @Override
+            public void execute(Runnable command) {
+                command.run();
+            }
+        };
+    }
+
+    private static org.telegram.ui.eve.premium.EvePremiumRepository.StoragePort realKvStoragePort(
+            EveStorage storageA,
+            EveStorage storageB,
+            AtomicBoolean failDeletes,
+            AtomicBoolean deferQueue,
+            List<Runnable> deferredTasks) {
+        return realKvStoragePort(storageA, storageB, failDeletes, deferQueue, deferredTasks, null);
+    }
+
+    private static org.telegram.ui.eve.premium.EvePremiumRepository.StoragePort realKvStoragePort(
+            EveStorage storageA,
+            EveStorage storageB,
+            AtomicBoolean failDeletes,
+            AtomicBoolean deferQueue,
+            List<Runnable> deferredTasks,
+            AtomicReference<Thread> lastDeleteThread) {
+        return new org.telegram.ui.eve.premium.EvePremiumRepository.StoragePort() {
+            private EveStorage pick(int account) {
+                if (account == 0) return storageA;
+                if (account == 1) return storageB;
+                return null;
+            }
+
+            @Override
+            public void runAsync(int account, Runnable task) {
+                if (deferQueue != null && deferQueue.get() && deferredTasks != null) {
+                    deferredTasks.add(task);
+                } else {
+                    task.run();
+                }
+            }
+
+            @Override
+            public String loadKv(int account, String key) {
+                EveStorage s = pick(account);
+                return s != null ? s.loadKvCache(key) : "";
+            }
+
+            @Override
+            public boolean saveKvChecked(int account, String key, String value, boolean userScoped) {
+                EveStorage s = pick(account);
+                return s != null && s.saveKvCacheChecked(key, value, userScoped);
+            }
+
+            @Override
+            public void deleteKv(int account, String key) {
+                deleteKvChecked(account, key);
+            }
+
+            @Override
+            public boolean deleteKvChecked(int account, String key) {
+                if (lastDeleteThread != null) {
+                    lastDeleteThread.set(Thread.currentThread());
+                }
+                if (failDeletes != null && failDeletes.get()) {
+                    return false;
+                }
+                EveStorage s = pick(account);
+                return s != null && s.deleteKvCacheChecked(key);
+            }
+        };
+    }
+
+    private static final class ControllableAuthPrefsContext extends ContextWrapper {
+        private final String targetName;
+        private final AtomicBoolean failMarkerPut;
+        private final AtomicBoolean failMarkerRemove;
+
+        ControllableAuthPrefsContext(
+                Context base,
+                String targetName,
+                AtomicBoolean failMarkerPut,
+                AtomicBoolean failMarkerRemove) {
+            super(base);
+            this.targetName = targetName;
+            this.failMarkerPut = failMarkerPut;
+            this.failMarkerRemove = failMarkerRemove;
+        }
+
+        @Override
+        public SharedPreferences getSharedPreferences(String name, int mode) {
+            SharedPreferences delegate = super.getSharedPreferences(name, mode);
+            if (!targetName.equals(name)) {
+                return delegate;
+            }
+            return new SharedPreferences() {
+                @Override
+                public Map<String, ?> getAll() {
+                    return delegate.getAll();
+                }
+
+                @Override
+                public String getString(String key, String defValue) {
+                    return delegate.getString(key, defValue);
+                }
+
+                @Override
+                public Set<String> getStringSet(String key, Set<String> defValues) {
+                    return delegate.getStringSet(key, defValues);
+                }
+
+                @Override
+                public int getInt(String key, int defValue) {
+                    return delegate.getInt(key, defValue);
+                }
+
+                @Override
+                public long getLong(String key, long defValue) {
+                    return delegate.getLong(key, defValue);
+                }
+
+                @Override
+                public float getFloat(String key, float defValue) {
+                    return delegate.getFloat(key, defValue);
+                }
+
+                @Override
+                public boolean getBoolean(String key, boolean defValue) {
+                    return delegate.getBoolean(key, defValue);
+                }
+
+                @Override
+                public boolean contains(String key) {
+                    return delegate.contains(key);
+                }
+
+                @Override
+                public Editor edit() {
+                    final Editor real = delegate.edit();
+                    return new Editor() {
+                        private boolean writesMarker = false;
+                        private boolean removesMarker = false;
+
+                        @Override
+                        public Editor putString(String key, String value) {
+                            if (key != null && key.startsWith("pending_delete_cleanup_v1_")) {
+                                writesMarker = true;
+                            }
+                            real.putString(key, value);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor putStringSet(String key, Set<String> values) {
+                            real.putStringSet(key, values);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor putInt(String key, int value) {
+                            real.putInt(key, value);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor putLong(String key, long value) {
+                            real.putLong(key, value);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor putFloat(String key, float value) {
+                            real.putFloat(key, value);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor putBoolean(String key, boolean value) {
+                            real.putBoolean(key, value);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor remove(String key) {
+                            if (key != null && key.startsWith("pending_delete_cleanup_v1_")) {
+                                removesMarker = true;
+                            }
+                            real.remove(key);
+                            return this;
+                        }
+
+                        @Override
+                        public Editor clear() {
+                            real.clear();
+                            return this;
+                        }
+
+                        @Override
+                        public boolean commit() {
+                            if (writesMarker && failMarkerPut.get()) {
+                                return false;
+                            }
+                            if (removesMarker && failMarkerRemove.get()) {
+                                return false;
+                            }
+                            return real.commit();
+                        }
+
+                        @Override
+                        public void apply() {
+                            real.apply();
+                        }
+                    };
+                }
+
+                @Override
+                public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {
+                    delegate.registerOnSharedPreferenceChangeListener(listener);
+                }
+
+                @Override
+                public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {
+                    delegate.unregisterOnSharedPreferenceChangeListener(listener);
+                }
+            };
+        }
     }
 
     private static EveExamModels.PendingSubmitRecord makePending(

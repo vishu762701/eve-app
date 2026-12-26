@@ -83,6 +83,10 @@ public final class EveExamRepository {
         long resolveGeneration(int account);
     }
 
+    public interface AccountStorageProvider {
+        @Nullable EveStorage resolveStorage(int account);
+    }
+
     public enum RecoveryStatus {
         COMPLETED,
         PENDING_STILL_PRESENT,
@@ -255,6 +259,7 @@ public final class EveExamRepository {
     @Nullable
     private volatile OwnerUidProvider overrideOwnerUidProvider;
     private volatile AccountGenerationProvider overrideAccountGenerationProvider;
+    private volatile AccountStorageProvider overrideAccountStorageProvider;
 
     private final Object appConfigLock = new Object();
     private final Object hydrationLock = new Object();
@@ -451,12 +456,27 @@ public final class EveExamRepository {
         }
     }
 
+    public static void setInstanceForTest(@Nullable EveExamRepository testInstance) {
+        instance = testInstance;
+    }
+
     private EveStorage storage() {
         return storageForAccount(UserConfig.selectedAccount);
     }
 
     private EveStorage storageForAccount(int account) {
+        AccountStorageProvider provider = overrideAccountStorageProvider;
+        if (provider != null) {
+            EveStorage resolved = provider.resolveStorage(account);
+            if (resolved != null) {
+                return resolved;
+            }
+        }
         return overrideStorage != null ? overrideStorage : EveStorage.getInstance(account);
+    }
+
+    public void setAccountStorageProviderForTest(@Nullable AccountStorageProvider provider) {
+        this.overrideAccountStorageProvider = provider;
     }
 
     void setOwnerUidProviderForTest(@Nullable OwnerUidProvider provider) {
@@ -638,29 +658,48 @@ public final class EveExamRepository {
     }
 
     /**
-     * Removes only the proven deleted owner's pending submissions and drafts.
+     * Removes only the proven deleted owner's pending submissions and drafts strictly from
+     * {@code originatingAccount}'s database (never inferring target from mutable {@code UserConfig.selectedAccount}).
      * Clears active in-memory/user-scoped exam caches only when {@code clearActiveSessionCaches}
      * is true so a concurrent switch to another account is never disrupted.
      * Must be invoked off the main thread.
      */
     @NonNull
     public EveStorage.PendingClearResult clearDeletedOwnerExamData(
+            int originatingAccount,
             @Nullable String ownerUid,
             boolean clearActiveSessionCaches) {
+        if (originatingAccount < 0) {
+            return new EveStorage.PendingClearResult(false, 0, new IllegalArgumentException("originatingAccount must be >= 0"));
+        }
         if (ownerUid == null || ownerUid.trim().isEmpty()) {
             return new EveStorage.PendingClearResult(false, 0, new IllegalArgumentException("ownerUid is required"));
         }
         String cleanOwner = ownerUid.trim();
+        EveStorage targetStorage;
+        try {
+            AccountStorageProvider provider = overrideAccountStorageProvider;
+            targetStorage = provider != null ? provider.resolveStorage(originatingAccount) : storageForAccount(originatingAccount);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "clearDeletedOwnerExamData storage resolution failed", t);
+            return new EveStorage.PendingClearResult(false, 0, t);
+        }
+        if (targetStorage == null) {
+            return new EveStorage.PendingClearResult(
+                    false,
+                    0,
+                    new IllegalStateException("Originating EveStorage is unavailable for account " + originatingAccount));
+        }
         EveStorage.PendingClearResult pendingRes;
         try {
-            pendingRes = storage().clearPendingSubmitsForOwnerChecked(cleanOwner);
+            pendingRes = targetStorage.clearPendingSubmitsForOwnerChecked(cleanOwner);
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "clearDeletedOwnerExamData pending cleanup failed", t);
             pendingRes = new EveStorage.PendingClearResult(false, 0, t);
         }
         boolean draftsOk = clearDraftsForOwner(cleanOwner);
         if (clearActiveSessionCaches) {
-            clearCacheOnSignOut(true);
+            clearCacheOnSignOutForAccount(originatingAccount, true);
         }
         if (!pendingRes.ok) {
             return pendingRes;
@@ -705,6 +744,10 @@ public final class EveExamRepository {
     }
 
     public void clearCacheOnSignOut(boolean preservePendingSubmits) {
+        clearCacheOnSignOutForAccount(UserConfig.selectedAccount, preservePendingSubmits);
+    }
+
+    private void clearCacheOnSignOutForAccount(int account, boolean preservePendingSubmits) {
         for (String key : parsedMemoryCache.keySet()) {
             if (!"app_config".equals(key) && !"broadcasts_all".equals(key)) {
                 parsedMemoryCache.remove(key);
@@ -729,10 +772,11 @@ public final class EveExamRepository {
         cachedTestsJson = null;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
         try {
+            EveStorage db = storageForAccount(account);
             if (preservePendingSubmits) {
-                storage().clearUserData();
+                db.clearUserData();
             } else {
-                storage().clearAll();
+                db.clearAll();
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);

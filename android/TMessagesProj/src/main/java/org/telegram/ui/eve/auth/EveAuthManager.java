@@ -1042,25 +1042,28 @@ public final class EveAuthManager {
         clearStudentSessionForScope(account, scope, oldUid, account == UserConfig.selectedAccount);
     }
 
-    private void clearStudentSessionForScope(
+    private boolean clearStudentSessionForScope(
             int account,
             @NonNull String scope,
             @Nullable String ownerUid,
-            boolean clearActiveMemory) {
+            boolean clearActiveMemory,
+            boolean syncCommit) {
         studentTokenCache.remove(scope);
         studentAuthRetryAfterMs.remove(scope);
         accountProfileCache.remove(scope);
         if (clearActiveMemory && account == UserConfig.selectedAccount) {
             cachedProfile = null;
         }
-        try {
-            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().clearForOwner(account, scope, ownerUid);
-        } catch (Throwable ignored) {
+        if (!syncCommit) {
+            try {
+                org.telegram.ui.eve.premium.EvePremiumRepository.getInstance().clearForOwner(account, scope, ownerUid);
+            } catch (Throwable ignored) {
+            }
         }
         try {
             Context appContext = ApplicationLoader.applicationContext;
             if (appContext != null) {
-                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                SharedPreferences.Editor editor = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .edit()
                         .remove(KEY_STUDENT_JWT_PREFIX + scope)
                         .remove(KEY_STUDENT_JWT_EXP_PREFIX + scope)
@@ -1068,11 +1071,29 @@ public final class EveAuthManager {
                         .remove(LEGACY_KEY_STUDENT_JWT_PREFIX + scope)
                         .remove(LEGACY_KEY_STUDENT_JWT_EXP_PREFIX + scope)
                         .remove(LEGACY_KEY_STUDENT_JWT_UID_PREFIX + scope)
-                        .remove(KEY_ACCOUNT_PROFILE_PREFIX + scope)
-                        .apply();
+                        .remove(KEY_ACCOUNT_PROFILE_PREFIX + scope);
+                if (syncCommit && clearActiveMemory && account == UserConfig.selectedAccount) {
+                    editor.remove(KEY_CACHED_PROFILE);
+                }
+                if (syncCommit) {
+                    return editor.commit();
+                }
+                editor.apply();
+                return true;
             }
-        } catch (Throwable ignored) {
+            return !syncCommit;
+        } catch (Throwable t) {
+            FileLog.e("EveAuthManager: clearStudentSessionForScope failed", t);
+            return false;
         }
+    }
+
+    private void clearStudentSessionForScope(
+            int account,
+            @NonNull String scope,
+            @Nullable String ownerUid,
+            boolean clearActiveMemory) {
+        clearStudentSessionForScope(account, scope, ownerUid, clearActiveMemory, false);
     }
 
     public boolean isFirebaseGoogleMatchedForAccount(int account) {
@@ -2845,7 +2866,98 @@ public final class EveAuthManager {
         }
     }
 
-    private boolean persistPendingDeleteCleanup(@NonNull String ownerUid) {
+    private static final class DeleteCleanupObligation {
+        final String uid;
+        final int account;
+        final String scope;
+        final String tgUserId;
+        boolean examDone;
+        boolean premiumDone;
+        boolean sessionDone;
+
+        DeleteCleanupObligation(
+                String uid,
+                int account,
+                String scope,
+                String tgUserId,
+                boolean examDone,
+                boolean premiumDone,
+                boolean sessionDone) {
+            this.uid = uid;
+            this.account = account;
+            this.scope = scope;
+            this.tgUserId = tgUserId;
+            this.examDone = examDone;
+            this.premiumDone = premiumDone;
+            this.sessionDone = sessionDone;
+        }
+
+        String toJsonString() throws Exception {
+            JSONObject obj = new JSONObject();
+            obj.put("v", 2);
+            obj.put("uid", uid);
+            obj.put("account", account);
+            obj.put("scope", scope);
+            obj.put("tgUserId", tgUserId);
+            obj.put("examDone", examDone);
+            obj.put("premiumDone", premiumDone);
+            obj.put("sessionDone", sessionDone);
+            return obj.toString();
+        }
+
+        @Nullable
+        static DeleteCleanupObligation parse(@Nullable String raw) {
+            if (raw == null || raw.trim().isEmpty()) {
+                return null;
+            }
+            String trimmed = raw.trim();
+            if (!trimmed.startsWith("{")) {
+                return null;
+            }
+            try {
+                JSONObject obj = new JSONObject(trimmed);
+                if (obj.optInt("v", 0) != 2) {
+                    return null;
+                }
+                String uid = obj.optString("uid", "").trim();
+                int account = obj.optInt("account", -1);
+                String scope = obj.optString("scope", "").trim();
+                String tgUserId = obj.optString("tgUserId", "").trim();
+                if (uid.isEmpty() || account < 0 || scope.isEmpty()) {
+                    return null;
+                }
+                return new DeleteCleanupObligation(
+                        uid,
+                        account,
+                        scope,
+                        tgUserId,
+                        obj.optBoolean("examDone", false),
+                        obj.optBoolean("premiumDone", false),
+                        obj.optBoolean("sessionDone", false));
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    private boolean persistPendingDeleteCleanup(@NonNull DeleteCleanupObligation obligation) {
+        String token = org.telegram.ui.eve.storage.EveStorage.buildOwnerScopeToken(obligation.uid);
+        Context appContext = ApplicationLoader.applicationContext;
+        if (token.isEmpty() || appContext == null) {
+            return false;
+        }
+        try {
+            return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_PENDING_DELETE_CLEANUP_PREFIX + token, obligation.toJsonString())
+                    .commit();
+        } catch (Throwable t) {
+            FileLog.e("EveAuthManager: persistPendingDeleteCleanup failed", t);
+            return false;
+        }
+    }
+
+    private boolean removePendingDeleteCleanup(@NonNull String ownerUid) {
         String token = org.telegram.ui.eve.storage.EveStorage.buildOwnerScopeToken(ownerUid);
         Context appContext = ApplicationLoader.applicationContext;
         if (token.isEmpty() || appContext == null) {
@@ -2854,26 +2966,11 @@ public final class EveAuthManager {
         try {
             return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
-                    .putString(KEY_PENDING_DELETE_CLEANUP_PREFIX + token, ownerUid.trim())
-                    .commit();
-        } catch (Throwable t) {
-            FileLog.e("EveAuthManager: persistPendingDeleteCleanup failed", t);
-            return false;
-        }
-    }
-
-    private void removePendingDeleteCleanup(@NonNull String ownerUid) {
-        String token = org.telegram.ui.eve.storage.EveStorage.buildOwnerScopeToken(ownerUid);
-        Context appContext = ApplicationLoader.applicationContext;
-        if (token.isEmpty() || appContext == null) {
-            return;
-        }
-        try {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
                     .remove(KEY_PENDING_DELETE_CLEANUP_PREFIX + token)
                     .commit();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            FileLog.e("EveAuthManager: removePendingDeleteCleanup failed", t);
+            return false;
         }
     }
 
@@ -2893,9 +2990,109 @@ public final class EveAuthManager {
     }
 
     /**
+     * Resolves a legacy UID-only marker strictly without adopting mutable {@code UserConfig.selectedAccount}.
+     * Returns null when the originating account cannot be proven unambiguously.
+     */
+    @Nullable
+    private DeleteCleanupObligation resolveLegacyMarkerSafely(@NonNull String legacyUid) {
+        String clean = legacyUid.trim();
+        if (clean.isEmpty()) {
+            return null;
+        }
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        int matchedAccount = -1;
+        String matchedScope = "";
+        String matchedTgId = "";
+        for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
+            String tgId = safeTrim(tg.getLinkedTelegramUserId(i));
+            String scope = resolveAccountScopeKey(i);
+            String expectedUid = !tgId.isEmpty() ? ("tg:" + tgId) : "";
+            String storedUid = safeTrim(getUidForAccountSync(i));
+            if (clean.equals(expectedUid) || (!storedUid.isEmpty() && clean.equals(storedUid))) {
+                if (matchedAccount != -1) {
+                    // Ambiguous across multiple slots: refuse to guess.
+                    return null;
+                }
+                matchedAccount = i;
+                matchedScope = scope;
+                matchedTgId = tgId;
+            }
+        }
+        if (matchedAccount < 0 || matchedScope.isEmpty()) {
+            return null;
+        }
+        return new DeleteCleanupObligation(clean, matchedAccount, matchedScope, matchedTgId, false, false, false);
+    }
+
+    private boolean isObligationStillSameAccount(
+            @NonNull DeleteCleanupObligation obligation,
+            boolean allowActiveMemoryClear) {
+        if (!allowActiveMemoryClear) {
+            return false;
+        }
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        return obligation.scope.equals(resolveAccountScopeKey(obligation.account))
+                && obligation.tgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(obligation.account)));
+    }
+
+    private boolean executeObligationSteps(
+            @NonNull DeleteCleanupObligation obligation,
+            boolean allowActiveMemoryClear,
+            boolean markerAlreadyPersisted) {
+        boolean markerOk = markerAlreadyPersisted && persistPendingDeleteCleanup(obligation);
+
+        if (!obligation.premiumDone) {
+            boolean premiumOk;
+            try {
+                premiumOk = org.telegram.ui.eve.premium.EvePremiumRepository.getInstance()
+                        .clearForDeletedOwnerChecked(obligation.account, obligation.scope, obligation.uid);
+            } catch (Throwable t) {
+                premiumOk = false;
+                FileLog.e("EveAuthManager: premium clearForDeletedOwnerChecked failed", t);
+            }
+            if (premiumOk) {
+                obligation.premiumDone = true;
+                markerOk = persistPendingDeleteCleanup(obligation) && markerOk;
+            }
+        }
+
+        if (!obligation.examDone) {
+            boolean clearActiveExam = isObligationStillSameAccount(obligation, allowActiveMemoryClear);
+            org.telegram.ui.eve.storage.EveStorage.PendingClearResult examRes =
+                    org.telegram.ui.eve.exams.EveExamRepository.getInstance()
+                            .clearDeletedOwnerExamData(obligation.account, obligation.uid, clearActiveExam);
+            if (examRes.ok) {
+                obligation.examDone = true;
+                markerOk = persistPendingDeleteCleanup(obligation) && markerOk;
+            }
+        }
+
+        if (!obligation.sessionDone) {
+            boolean clearActiveSession = isObligationStillSameAccount(obligation, allowActiveMemoryClear);
+            boolean sessionOk = clearStudentSessionForScope(
+                    obligation.account, obligation.scope, obligation.uid, clearActiveSession, true);
+            if (sessionOk) {
+                obligation.sessionDone = true;
+                markerOk = persistPendingDeleteCleanup(obligation) && markerOk;
+            }
+        }
+
+        if (isObligationStillSameAccount(obligation, allowActiveMemoryClear)
+                && obligation.account == UserConfig.selectedAccount) {
+            notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+        }
+
+        boolean allStepsDone = obligation.examDone && obligation.premiumDone && obligation.sessionDone;
+        if (allStepsDone && markerOk) {
+            return removePendingDeleteCleanup(obligation.uid);
+        }
+        return false;
+    }
+
+    /**
      * Retries any durable post-deletion local cleanups recorded after confirmed server deletion.
-     * Safe to run on startup without requiring the deleted account to re-authenticate.
-     * Must be invoked off the main thread.
+     * Targets strictly each obligation's originating account database and never adopts
+     * mutable {@code UserConfig.selectedAccount}. Must be invoked off the main thread.
      */
     public boolean retryPendingDeletedOwnerCleanups() {
         Context appContext = ApplicationLoader.applicationContext;
@@ -2915,17 +3112,36 @@ public final class EveAuthManager {
                     continue;
                 }
                 Object v = entry.getValue();
-                String ownerUid = v instanceof String ? ((String) v).trim() : "";
-                if (ownerUid.isEmpty()) {
-                    prefs.edit().remove(k).commit();
+                String raw = v instanceof String ? ((String) v).trim() : "";
+                if (raw.isEmpty()) {
+                    if (!prefs.edit().remove(k).commit()) {
+                        allOk = false;
+                    }
                     continue;
                 }
-                org.telegram.ui.eve.storage.EveStorage.PendingClearResult examRes =
-                        org.telegram.ui.eve.exams.EveExamRepository.getInstance()
-                                .clearDeletedOwnerExamData(ownerUid, false);
-                if (examRes.ok) {
-                    prefs.edit().remove(k).commit();
+                DeleteCleanupObligation obligation = DeleteCleanupObligation.parse(raw);
+                if (obligation != null) {
+                    String expectedKey = KEY_PENDING_DELETE_CLEANUP_PREFIX
+                            + org.telegram.ui.eve.storage.EveStorage.buildOwnerScopeToken(obligation.uid);
+                    if (!k.equals(expectedKey)) {
+                        allOk = false;
+                        continue;
+                    }
                 } else {
+                    // Legacy UID-only marker: resolve strictly without guessing selectedAccount.
+                    obligation = resolveLegacyMarkerSafely(raw);
+                    if (obligation == null) {
+                        allOk = false;
+                        continue;
+                    }
+                    String expectedKey = KEY_PENDING_DELETE_CLEANUP_PREFIX
+                            + org.telegram.ui.eve.storage.EveStorage.buildOwnerScopeToken(obligation.uid);
+                    if (!k.equals(expectedKey)) {
+                        allOk = false;
+                        continue;
+                    }
+                }
+                if (!executeObligationSteps(obligation, false, true)) {
                     allOk = false;
                 }
             }
@@ -2948,37 +3164,19 @@ public final class EveAuthManager {
             @NonNull String capturedUid,
             long capturedGeneration) {
         String cleanUid = capturedUid.trim();
-        if (cleanUid.isEmpty()) {
+        if (targetAccount < 0 || cleanUid.isEmpty() || capturedScope.trim().isEmpty()) {
             return false;
         }
-        persistPendingDeleteCleanup(cleanUid);
+        DeleteCleanupObligation obligation = new DeleteCleanupObligation(
+                cleanUid, targetAccount, capturedScope.trim(), capturedTgUserId.trim(), false, false, false);
         EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
         boolean stillSameAccount = capturedGeneration == getAccountGeneration(targetAccount)
-                && capturedScope.equals(resolveAccountScopeKey(targetAccount))
-                && capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)));
+                && obligation.scope.equals(resolveAccountScopeKey(targetAccount))
+                && obligation.tgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)));
         if (stillSameAccount) {
             bumpAccountGeneration(targetAccount);
         }
-        boolean premiumOk = true;
-        try {
-            org.telegram.ui.eve.premium.EvePremiumRepository.getInstance()
-                    .clearForDeletedOwner(targetAccount, capturedScope, cleanUid);
-        } catch (Throwable t) {
-            premiumOk = false;
-            FileLog.e("EveAuthManager: premium clearForDeletedOwner failed", t);
-        }
-        org.telegram.ui.eve.storage.EveStorage.PendingClearResult examRes =
-                org.telegram.ui.eve.exams.EveExamRepository.getInstance()
-                        .clearDeletedOwnerExamData(cleanUid, stillSameAccount);
-        clearStudentSessionForScope(targetAccount, capturedScope, cleanUid, stillSameAccount);
-        if (stillSameAccount && targetAccount == UserConfig.selectedAccount) {
-            notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
-        }
-        boolean complete = examRes.ok && premiumOk;
-        if (complete) {
-            removePendingDeleteCleanup(cleanUid);
-        }
-        return complete;
+        return executeObligationSteps(obligation, stillSameAccount, true);
     }
 
     private static String mapFirebaseError(@Nullable Exception e) {
