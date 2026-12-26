@@ -11,7 +11,6 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -39,6 +38,7 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BulletinFactory;
@@ -68,11 +68,13 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -131,6 +133,8 @@ public class EveExamTestsFragment extends BaseFragment {
     private final List<TopicTestGroup> groupedTopicRows = new ArrayList<>();
     private final Map<String, EveExamModels.AttemptResult> latestAttemptsByKey = new HashMap<>();
     private final Map<String, EveExamModels.AttemptSessionSummary> activeSessionsByKey = new HashMap<>();
+    private final Set<String> downloadingOfflineKeys = new HashSet<>();
+    private final Map<String, String> failedOfflineErrors = new HashMap<>();
     private boolean loading = true;
     private boolean destroyed = false;
     private String errorMessage = "";
@@ -1458,21 +1462,37 @@ public class EveExamTestsFragment extends BaseFragment {
         EveExamRepository repo = EveExamRepository.getInstance();
         if (repo.hasOfflineTest(attemptKey)) {
             repo.removeOfflineTest(attemptKey);
+            failedOfflineErrors.remove(attemptKey);
             updateList();
             BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Offline copy removed").show();
             return;
         }
+        if (downloadingOfflineKeys.contains(attemptKey)) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Offline download already in progress…").show();
+            return;
+        }
         String srcExamId = exam != null ? exam.id : target.examId;
-        int fallbackMin = target.timeLimitMinutes > 0 ? target.timeLimitMinutes : (exam != null ? exam.timeLimitMinutes : 0);
-        boolean fallbackOmr = exam != null && exam.omrFifthOptionEnabled;
+        int fallbackMin = target.hasEffectiveDuration
+                ? target.baseTimeLimitMinutes
+                : (target.timeLimitMinutes > 0 ? target.timeLimitMinutes : (exam != null ? exam.timeLimitMinutes : 0));
+        boolean fallbackOmr = target.hasOmrFifthOptionOverride
+                ? target.omrFifthOptionEnabled
+                : (exam != null && exam.omrFifthOptionEnabled);
+        final String capturedUid = currentUid;
+        downloadingOfflineKeys.add(attemptKey);
+        failedOfflineErrors.remove(attemptKey);
         BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Downloading test for offline...").show();
         repo.downloadTestForOffline(attemptKey, srcExamId, target.id, fallbackMin, fallbackOmr, (qCount, err) -> {
-            if (destroyed) return;
+            downloadingOfflineKeys.remove(attemptKey);
+            if (destroyed || !TextUtils.equals(capturedUid, currentUid)) return;
             if (qCount == null || !TextUtils.isEmpty(err)) {
+                String msg = !TextUtils.isEmpty(err) ? err : "Offline download failed.";
+                failedOfflineErrors.put(attemptKey, msg);
                 BulletinFactory.of(EveExamTestsFragment.this)
-                        .createErrorBulletin(!TextUtils.isEmpty(err) ? err : "Offline download failed.").show();
+                        .createErrorBulletin(msg).show();
                 return;
             }
+            failedOfflineErrors.remove(attemptKey);
             updateList();
             BulletinFactory.of(EveExamTestsFragment.this)
                     .createSimpleBulletin(R.raw.contact_check, "Downloaded for offline (" + qCount + " Qs)").show();
@@ -1861,27 +1881,484 @@ public class EveExamTestsFragment extends BaseFragment {
         return java.util.Arrays.asList(primary, "Leaderboard", "Cancel");
     }
 
+    public static final class LaunchDialogSpec {
+        public final String title;
+        public final String subtitle;
+        public final String questionsText;
+        public final String maxMarksText;
+        public final String durationText;
+        public final String durationDetailText;
+        public final String markingShortText;
+        public final String wrongRuleDetailText;
+        public final boolean rulesUnavailable;
+        public final String rulesWarningText;
+        public final boolean omrEnabled;
+        public final String omrOptionEPenaltyText;
+        public final String omrBlankPenaltyText;
+        public final String omrDisqualificationText;
+        public final String omrExplanationText;
+        public final String statusLabel;
+        public final String activeSessionNote;
+        public final String primaryActionLabel;
+        public final boolean allowTutorMode;
+        public final boolean hasOfflineCopy;
+        public final boolean downloadInProgress;
+        public final String offlineStatusText;
+        public final String offlineActionLabel;
+        public final String compactMetadata;
+        public final boolean hasActiveSession;
+        public final boolean hasPastAttempt;
+
+        public LaunchDialogSpec(
+                String title,
+                String subtitle,
+                String questionsText,
+                String maxMarksText,
+                String durationText,
+                String durationDetailText,
+                String markingShortText,
+                String wrongRuleDetailText,
+                boolean rulesUnavailable,
+                String rulesWarningText,
+                boolean omrEnabled,
+                String omrOptionEPenaltyText,
+                String omrBlankPenaltyText,
+                String omrDisqualificationText,
+                String omrExplanationText,
+                String statusLabel,
+                String activeSessionNote,
+                String primaryActionLabel,
+                boolean allowTutorMode,
+                boolean hasOfflineCopy,
+                boolean downloadInProgress,
+                String offlineStatusText,
+                String offlineActionLabel,
+                String compactMetadata,
+                boolean hasActiveSession,
+                boolean hasPastAttempt) {
+            this.title = title;
+            this.subtitle = subtitle;
+            this.questionsText = questionsText;
+            this.maxMarksText = maxMarksText;
+            this.durationText = durationText;
+            this.durationDetailText = durationDetailText;
+            this.markingShortText = markingShortText;
+            this.wrongRuleDetailText = wrongRuleDetailText;
+            this.rulesUnavailable = rulesUnavailable;
+            this.rulesWarningText = rulesWarningText;
+            this.omrEnabled = omrEnabled;
+            this.omrOptionEPenaltyText = omrOptionEPenaltyText;
+            this.omrBlankPenaltyText = omrBlankPenaltyText;
+            this.omrDisqualificationText = omrDisqualificationText;
+            this.omrExplanationText = omrExplanationText;
+            this.statusLabel = statusLabel;
+            this.activeSessionNote = activeSessionNote;
+            this.primaryActionLabel = primaryActionLabel;
+            this.allowTutorMode = allowTutorMode;
+            this.hasOfflineCopy = hasOfflineCopy;
+            this.downloadInProgress = downloadInProgress;
+            this.offlineStatusText = offlineStatusText;
+            this.offlineActionLabel = offlineActionLabel;
+            this.compactMetadata = compactMetadata;
+            this.hasActiveSession = hasActiveSession;
+            this.hasPastAttempt = hasPastAttempt;
+        }
+    }
+
+    private static long gcdLong(long a, long b) {
+        long x = Math.abs(a);
+        long y = Math.abs(b);
+        while (y != 0L) {
+            long t = x % y;
+            x = y;
+            y = t;
+        }
+        return x == 0L ? 1L : x;
+    }
+
+    @NonNull
+    private static String formatReducedRational(long num, long den) {
+        if (den <= 0L) return "";
+        if (num == 0L) return "0";
+        long g = gcdLong(num, den);
+        long rn = num / g;
+        long rd = den / g;
+        return rd == 1L ? String.valueOf(rn) : (rn + "/" + rd);
+    }
+
+    @NonNull
+    private static String formatAbsoluteMarksDeduction(int mpqNum, int mpqDen, int penNum, int penDen) {
+        if (mpqNum <= 0 || mpqDen <= 0 || penNum < 0 || penDen <= 0) return "";
+        if (penNum == 0) return "0";
+        return formatReducedRational((long) mpqNum * (long) penNum, (long) mpqDen * (long) penDen);
+    }
+
+    @Nullable
+    private static int[] parseDisplayRational(@Nullable String raw) {
+        if (raw == null) return null;
+        String t = raw.trim().toLowerCase(Locale.US);
+        if (t.isEmpty() || "0".equals(t) || "0.0".equals(t) || "0.00".equals(t) || "none".equals(t)) {
+            return new int[] { 0, 1 };
+        }
+        if (t.startsWith("-")) {
+            t = t.substring(1).trim();
+        }
+        if (t.contains("/")) {
+            String[] parts = t.split("/");
+            if (parts.length != 2) return null;
+            try {
+                int n = Integer.parseInt(parts[0].trim());
+                int d = Integer.parseInt(parts[1].trim());
+                if (n < 0 || d <= 0) return null;
+                long g = gcdLong(n, d);
+                return new int[] { (int) (n / g), (int) (d / g) };
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        try {
+            double v = Double.parseDouble(t);
+            if (Double.isNaN(v) || Double.isInfinite(v) || v < 0.0) return null;
+            long scale = 1_000_000L;
+            long n = Math.round(v * scale);
+            long g = gcdLong(n, scale);
+            return new int[] { (int) (n / g), (int) (scale / g) };
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    @NonNull
+    private static String formatDurationValue(int effectiveMinutes, int effectiveSeconds) {
+        if (effectiveSeconds <= 0) {
+            return "Untimed";
+        }
+        if (effectiveSeconds % 60 == 0) {
+            return (effectiveSeconds / 60) + " min";
+        }
+        int m = effectiveSeconds / 60;
+        int s = effectiveSeconds % 60;
+        if (m <= 0) {
+            return s + " sec";
+        }
+        return m + " min " + s + " sec";
+    }
+
+    @NonNull
+    private static String formatPenaltyLabel(int mpqNum, int mpqDen, int penNum, int penDen, @Nullable String rawRatio) {
+        if (penNum == 0) {
+            return "None (0)";
+        }
+        String abs = formatAbsoluteMarksDeduction(mpqNum, mpqDen, penNum, penDen);
+        if (abs.isEmpty()) {
+            return "Unavailable";
+        }
+        String ratio = formatReducedRational(penNum, penDen);
+        boolean isUnitMpq = (mpqNum == mpqDen);
+        if (!isUnitMpq && !ratio.isEmpty()) {
+            String shownRatio = (rawRatio != null && !rawRatio.trim().isEmpty()) ? rawRatio.trim() : ratio;
+            return "-" + abs + " mark (" + shownRatio + " ratio)";
+        }
+        return "-" + abs + " mark";
+    }
+
+    @NonNull
+    public static LaunchDialogSpec buildLaunchDialogSpec(
+            @Nullable EveExamModels.ExamSummary exam,
+            @NonNull EveExamModels.GeneratedTestSummary selected,
+            @Nullable EveExamModels.AttemptSessionSummary activeSession,
+            @Nullable EveExamModels.AttemptResult pastAttempt,
+            boolean hasOfflineCopy,
+            boolean downloadInProgress,
+            @Nullable String offlineError) {
+        String title = selected.getDisplayTitle();
+        List<String> subParts = new ArrayList<>(3);
+        String exName = exam != null && !TextUtils.isEmpty(exam.examName) ? exam.examName.trim() : selected.examName.trim();
+        if (!TextUtils.isEmpty(exName)) subParts.add(exName);
+        subParts.add(selected.getTestKindDisplayLabel());
+        if (!TextUtils.isEmpty(selected.topicTitle) && !title.toLowerCase(Locale.US).contains(selected.topicTitle.trim().toLowerCase(Locale.US))) {
+            subParts.add(selected.topicTitle.trim());
+        }
+        String subtitle = TextUtils.join(" \u2022 ", subParts);
+
+        final boolean hasActive = activeSession != null;
+        final boolean hasPast = pastAttempt != null;
+        final boolean allowTutor = selected.isTopicWise() || selected.isPyq();
+
+        String statusLabel = "";
+        String activeNote = "";
+        String primaryLabel = hasActive ? "Resume" : (hasPast ? "Restart" : "Start Test");
+        if (hasActive) {
+            statusLabel = "Attempt in progress";
+            activeNote = "Active attempt uses the rules frozen when it started. Current catalog details are shown above.";
+        } else if (hasPast) {
+            statusLabel = pastAttempt.counted == 0 ? "Completed earlier \u2022 Non-ranked" : "Completed earlier";
+        }
+
+        String offlineStatus;
+        String offlineAction;
+        if (downloadInProgress) {
+            offlineStatus = "Downloading for offline\u2026";
+            offlineAction = "Downloading\u2026";
+        } else if (hasOfflineCopy) {
+            offlineStatus = "Available offline";
+            offlineAction = "Remove Offline Copy";
+        } else if (!TextUtils.isEmpty(offlineError)) {
+            offlineStatus = "Download failed: " + offlineError.trim();
+            offlineAction = "Retry Offline Download";
+        } else {
+            offlineStatus = "Not downloaded for offline";
+            offlineAction = "Download for Offline";
+        }
+
+        EveExamModels.EffectiveMarkingRules testRules = selected.markingRules;
+        boolean rulesMalformed = (testRules != null && testRules.malformed)
+                || !TextUtils.isEmpty(selected.markingRulesError);
+
+        if (rulesMalformed) {
+            String qText = selected.questionCount > 0 ? String.valueOf(selected.questionCount) : "Unavailable";
+            String warn = "Warning: Scoring rules for this paper could not be verified. Check server details before starting.";
+            String compact = (selected.questionCount > 0 ? (selected.questionCount + " Questions") : "Questions unavailable")
+                    + " \u2022 Duration unavailable \u2022 Rules unavailable";
+            return new LaunchDialogSpec(
+                    title, subtitle, qText, "Unavailable", "Unavailable", "",
+                    "Unavailable", "Authoritative scoring metadata is malformed or incomplete.",
+                    true, warn, false, "", "", "", "",
+                    statusLabel, activeNote, primaryLabel, allowTutor,
+                    hasOfflineCopy, downloadInProgress, offlineStatus, offlineAction,
+                    compact, hasActive, hasPast);
+        }
+
+        int qCount = selected.questionCount > 0
+                ? selected.questionCount
+                : (testRules != null && testRules.hasQuestionCount && testRules.questionCount > 0
+                        ? testRules.questionCount
+                        : (exam != null && exam.questionCount > 0 ? exam.questionCount : 0));
+        String qText = qCount > 0 ? String.valueOf(qCount) : "Unavailable";
+
+        boolean omrEnabled;
+        if (testRules != null && testRules.hasOmrFifthOptionEnabled) {
+            omrEnabled = testRules.omrFifthOptionEnabled;
+        } else if (selected.hasOmrFifthOptionOverride) {
+            omrEnabled = selected.omrFifthOptionEnabled;
+        } else {
+            omrEnabled = exam != null && exam.omrFifthOptionEnabled;
+        }
+
+        int mpqNum = 1;
+        int mpqDen = 1;
+        boolean hasMpq = false;
+        if (testRules != null && testRules.hasMarksPerQuestion && testRules.marksPerQuestionNum > 0 && testRules.marksPerQuestionDen > 0) {
+            mpqNum = testRules.marksPerQuestionNum;
+            mpqDen = testRules.marksPerQuestionDen;
+            hasMpq = true;
+        } else if (testRules != null && testRules.hasTotalMarks && testRules.totalMarks > 0 && qCount > 0) {
+            int[] totalRat = parseDisplayRational(EveAdminModels.MarkingRules.formatCompactNumber(testRules.totalMarks));
+            if (totalRat != null && totalRat[0] > 0) {
+                long num = totalRat[0];
+                long den = (long) totalRat[1] * (long) qCount;
+                long g = gcdLong(num, den);
+                mpqNum = (int) (num / g);
+                mpqDen = (int) (den / g);
+                hasMpq = true;
+            }
+        } else if (exam != null && exam.marksPerQuestion > 0) {
+            int[] derived = parseDisplayRational(String.valueOf(exam.marksPerQuestion));
+            if (derived != null && derived[0] > 0) {
+                mpqNum = derived[0];
+                mpqDen = derived[1];
+                hasMpq = true;
+            }
+        }
+
+        String maxMarksText = "Unavailable";
+        if (testRules != null && testRules.hasTotalMarks && testRules.totalMarks > 0) {
+            maxMarksText = EveAdminModels.MarkingRules.formatCompactNumber(testRules.totalMarks);
+        } else if (hasMpq && qCount > 0) {
+            maxMarksText = formatReducedRational((long) qCount * (long) mpqNum, mpqDen);
+        } else if (testRules == null && exam != null && exam.totalMarks > 0) {
+            maxMarksText = EveAdminModels.MarkingRules.formatCompactNumber(exam.totalMarks);
+        }
+
+        int extraMinForE = 0;
+        if (omrEnabled) {
+            if (testRules != null && testRules.hasExtraMinutesForE) {
+                extraMinForE = Math.max(0, testRules.extraMinutesForE);
+            } else if (selected.extraMinutesForE > 0) {
+                extraMinForE = selected.extraMinutesForE;
+            } else if (testRules == null && !selected.hasOmrFifthOptionOverride && exam != null && exam.extraMinutesForE > 0) {
+                extraMinForE = exam.extraMinutesForE;
+            }
+        }
+
+        String durationText;
+        String durationDetail = "";
+        if (selected.hasEffectiveDuration) {
+            durationText = formatDurationValue(selected.effectiveTimeLimitMinutes, selected.effectiveTimeLimitSeconds);
+            if (selected.effectiveTimeLimitSeconds > 0 && omrEnabled && extraMinForE > 0
+                    && selected.baseTimeLimitMinutes > 0
+                    && selected.effectiveTimeLimitMinutes == selected.baseTimeLimitMinutes + extraMinForE) {
+                durationDetail = selected.baseTimeLimitMinutes + " min + " + extraMinForE + " min Option E";
+            }
+        } else if (selected.timeLimitMinutes > 0) {
+            durationText = selected.timeLimitMinutes + " min";
+        } else if (exam != null && exam.timeLimitMinutes > 0) {
+            if (omrEnabled && extraMinForE > 0) {
+                int eff = exam.timeLimitMinutes + extraMinForE;
+                durationText = eff + " min";
+                durationDetail = exam.timeLimitMinutes + " min + " + extraMinForE + " min Option E";
+            } else {
+                durationText = exam.timeLimitMinutes + " min";
+            }
+        } else {
+            durationText = "Unavailable";
+        }
+
+        int wrongNum = 0;
+        int wrongDen = 1;
+        String wrongRawRatio = "";
+        boolean hasWrongRule = false;
+        if (testRules != null && testRules.hasWrongPenalty && testRules.wrongPenaltyDen > 0 && testRules.wrongPenaltyNum >= 0) {
+            wrongNum = testRules.wrongPenaltyNum;
+            wrongDen = testRules.wrongPenaltyDen;
+            wrongRawRatio = testRules.wrongPenaltyText;
+            hasWrongRule = true;
+        } else if (testRules == null && exam != null && exam.negativeMarkingText != null && !exam.negativeMarkingText.trim().isEmpty()) {
+            int[] parsedNeg = parseDisplayRational(exam.negativeMarkingText);
+            if (parsedNeg != null) {
+                wrongNum = parsedNeg[0];
+                wrongDen = parsedNeg[1];
+                wrongRawRatio = exam.negativeMarkingText.trim();
+                hasWrongRule = true;
+            }
+        }
+
+        String posLabel = hasMpq ? ("+" + formatReducedRational(mpqNum, mpqDen)) : "Unavailable";
+        String negShort;
+        String wrongDetail;
+        if (hasMpq && hasWrongRule) {
+            if (wrongNum == 0) {
+                negShort = "No Negative";
+                wrongDetail = "Correct: " + posLabel + " \u2022 Wrong: None (0)";
+            } else {
+                String absNeg = formatAbsoluteMarksDeduction(mpqNum, mpqDen, wrongNum, wrongDen);
+                negShort = "-" + absNeg;
+                wrongDetail = "Correct: " + posLabel + " \u2022 Wrong: " + formatPenaltyLabel(mpqNum, mpqDen, wrongNum, wrongDen, wrongRawRatio);
+            }
+        } else if (hasMpq && testRules != null) {
+            negShort = "No Negative";
+            wrongDetail = "Correct: " + posLabel + " \u2022 Wrong: None (0)";
+        } else {
+            negShort = "Unavailable";
+            wrongDetail = "Marking scheme unavailable.";
+        }
+        String markingShort = (hasMpq && !"Unavailable".equals(negShort))
+                ? (posLabel + " / " + ("No Negative".equals(negShort) ? "0" : negShort))
+                : negShort;
+
+        String omrEText = "";
+        String omrBlankText = "";
+        String omrDisqText = "";
+        String omrExplain = "";
+        if (omrEnabled) {
+            int eNum = 0, eDen = 1;
+            String eRaw = "0";
+            if (testRules != null && testRules.hasExplicitEPenalty && testRules.explicitEPenaltyDen > 0 && testRules.explicitEPenaltyNum >= 0) {
+                eNum = testRules.explicitEPenaltyNum;
+                eDen = testRules.explicitEPenaltyDen;
+                eRaw = testRules.explicitEPenaltyText;
+            }
+            int bNum = 0, bDen = 1;
+            String bRaw = "0";
+            boolean hasBlankRule = false;
+            if (testRules != null && testRules.hasBlankPenalty && testRules.blankPenaltyDen > 0 && testRules.blankPenaltyNum >= 0) {
+                bNum = testRules.blankPenaltyNum;
+                bDen = testRules.blankPenaltyDen;
+                bRaw = testRules.blankPenaltyText;
+                hasBlankRule = true;
+            } else if (testRules == null && exam != null && !TextUtils.isEmpty(exam.blankPenaltyText)) {
+                int[] parsedBlank = parseDisplayRational(exam.blankPenaltyText);
+                if (parsedBlank != null) {
+                    bNum = parsedBlank[0];
+                    bDen = parsedBlank[1];
+                    bRaw = exam.blankPenaltyText.trim();
+                    hasBlankRule = true;
+                }
+            }
+            double dqPct = (testRules != null && testRules.hasDisqualifyBlankPct)
+                    ? testRules.disqualifyBlankPct
+                    : (exam != null ? exam.disqualifyBlankPct : 10.0);
+            String dqStr = EveAdminModels.MarkingRules.formatCompactNumber(dqPct);
+
+            omrEText = hasMpq
+                    ? (eNum == 0 ? "0 (no penalty)" : formatPenaltyLabel(mpqNum, mpqDen, eNum, eDen, eRaw))
+                    : "Unavailable";
+            omrBlankText = (hasMpq && hasBlankRule)
+                    ? (bNum == 0 ? "0 (no penalty)" : formatPenaltyLabel(mpqNum, mpqDen, bNum, bDen, bRaw))
+                    : (hasMpq ? "0 (no penalty)" : "Unavailable");
+            omrDisqText = ">" + dqStr + "% completely blank disqualifies";
+            omrExplain = "Mark Option E for \"Question Not Attempted\". Option E penalty: " + omrEText
+                    + ". Leaving a question completely blank is different from Option E — blank penalty: " + omrBlankText
+                    + " (" + omrDisqText + ").";
+            if (extraMinForE > 0) {
+                omrExplain += " Includes +" + extraMinForE + " min extra time for Option E.";
+            }
+        }
+
+        String compact = (qCount > 0 ? (qCount + " Questions") : "Questions unavailable")
+                + " \u2022 " + ("Untimed".equals(durationText) ? "Untimed" : ("Unavailable".equals(durationText) ? "Duration unavailable" : durationText))
+                + " \u2022 " + ("No Negative".equals(negShort) ? "No Negative" : ("Unavailable".equals(negShort) ? "Marking unavailable" : (negShort + " Negative")));
+
+        return new LaunchDialogSpec(
+                title, subtitle, qText, maxMarksText, durationText, durationDetail,
+                markingShort, wrongDetail, false, "",
+                omrEnabled, omrEText, omrBlankText, omrDisqText, omrExplain,
+                statusLabel, activeNote, primaryLabel, allowTutor,
+                hasOfflineCopy, downloadInProgress, offlineStatus, offlineAction,
+                compact, hasActive, hasPast);
+    }
+
     @NonNull
     public static String buildLaunchDialogMetadata(
             @Nullable EveExamModels.ExamSummary exam,
             @NonNull EveExamModels.GeneratedTestSummary selected) {
-        int qCount = selected.questionCount > 0 ? selected.questionCount : (exam != null ? exam.questionCount : 20);
-        int mins = selected.timeLimitMinutes > 0
-                ? selected.timeLimitMinutes
-                : (selected.isTopicWise()
-                        ? Math.max(10, Math.round(qCount * 0.75f))
-                        : (exam != null && exam.timeLimitMinutes > 0 ? exam.timeLimitMinutes : 30));
-        String rawNeg = exam != null && exam.negativeMarkingText != null && !exam.negativeMarkingText.trim().isEmpty()
-                ? exam.negativeMarkingText.trim()
-                : "0";
-        String negMeta;
-        if ("0".equals(rawNeg) || "0.0".equals(rawNeg) || "none".equalsIgnoreCase(rawNeg)) {
-            negMeta = "No Negative";
-        } else {
-            String formattedNeg = rawNeg.startsWith("-") ? rawNeg : ("-" + rawNeg);
-            negMeta = formattedNeg + " Negative";
+        return buildLaunchDialogSpec(exam, selected, null, null, false, false, null).compactMetadata;
+    }
+
+    private LinearLayout createLaunchMetricCell(
+            Activity activity,
+            String label,
+            String value,
+            @Nullable String subText,
+            Theme.ResourcesProvider rp) {
+        LinearLayout cell = new LinearLayout(activity);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        TextView labelTv = new TextView(activity);
+        labelTv.setText(label);
+        labelTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        labelTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        cell.addView(labelTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView valueTv = new TextView(activity);
+        valueTv.setText(value);
+        valueTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
+        valueTv.setTypeface(AndroidUtilities.bold());
+        valueTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
+        cell.addView(valueTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+        if (!TextUtils.isEmpty(subText)) {
+            TextView subTv = new TextView(activity);
+            subTv.setText(subText);
+            subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            subTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+            cell.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
         }
-        return qCount + " Questions \u2022 " + mins + " Min \u2022 " + negMeta;
+
+        cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        cell.setContentDescription(label + ": " + value + (!TextUtils.isEmpty(subText) ? (", " + subText) : ""));
+        return cell;
     }
 
     private void openTestLaunchDialog(EveExamModels.GeneratedTestSummary selected) {
@@ -1889,214 +2366,399 @@ public class EveExamTestsFragment extends BaseFragment {
         if (activity == null || selected == null) return;
         Theme.ResourcesProvider rp = getResourceProvider();
         final EveExamRepository repo = EveExamRepository.getInstance();
-        String attemptKey = EveExamModels.buildAttemptKey(exam != null ? exam.id : selected.examId, selected.id);
-        String metadata = buildLaunchDialogMetadata(exam, selected);
+        final String attemptKey = EveExamModels.buildAttemptKey(exam != null ? exam.id : selected.examId, selected.id);
         EveExamModels.AttemptResult pastAttempt = latestAttemptsByKey.get(attemptKey);
         EveExamModels.AttemptSessionSummary activeSession = activeSessionsByKey.get(attemptKey);
         if (activeSession == null) {
             activeSession = repo.getActiveSessionForKey(attemptKey);
         }
         final boolean hasActiveSession = activeSession != null;
+        final boolean isDownloadedNow = repo.hasOfflineTest(attemptKey);
+        final boolean isDownloadingNow = downloadingOfflineKeys.contains(attemptKey);
+        final String offlineErr = failedOfflineErrors.get(attemptKey);
 
-        SpannableStringBuilder messageBuilder = new SpannableStringBuilder(metadata);
-        if (hasActiveSession) {
-            String statusText = "\nIn progress \u2022 Tap Resume to continue";
-            int start = messageBuilder.length();
-            messageBuilder.append(statusText);
-            int end = messageBuilder.length();
-            messageBuilder.setSpan(new ForegroundColorSpan(Theme.getColor(Theme.key_color_orange, rp)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            messageBuilder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        } else if (pastAttempt != null) {
-            String statusText = "\nCompleted \u2022 Tap Restart for a fresh attempt";
-            int start = messageBuilder.length();
-            messageBuilder.append(statusText);
-            int end = messageBuilder.length();
-            messageBuilder.setSpan(new ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            messageBuilder.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+        final LaunchDialogSpec spec = buildLaunchDialogSpec(
+                exam, selected, activeSession, pastAttempt, isDownloadedNow, isDownloadingNow, offlineErr);
 
-        LinearLayout sheetContainer = new LinearLayout(activity);
-        sheetContainer.setOrientation(LinearLayout.VERTICAL);
-        sheetContainer.setPadding(0, dp(18), 0, dp(8));
-
-        TextView titleView = EveAnimatedEmojiHelper.createEmojiTextView(activity);
-        EveAnimatedEmojiHelper.bindText(titleView, selected.getDisplayTitle());
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19);
-        titleView.setTypeface(AndroidUtilities.bold());
-        titleView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-        titleView.setPadding(dp(20), 0, dp(20), dp(6));
-        sheetContainer.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        TextView metaView = new TextView(activity);
-        metaView.setText(messageBuilder);
-        metaView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        metaView.setLineSpacing(dp(3), 1f);
-        metaView.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-        metaView.setPadding(dp(20), 0, dp(20), dp(10));
-        sheetContainer.addView(metaView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-        final String[] pickedLang = new String[] {
-                repo.resolveInitialLanguageForExam(exam, attemptKey)
-        };
-        if (exam == null || !exam.isHindiOnly()) {
-            LinearLayout langRow = new LinearLayout(activity);
-            langRow.setOrientation(LinearLayout.HORIZONTAL);
-            langRow.setGravity(Gravity.CENTER_VERTICAL);
-            langRow.setPadding(dp(20), dp(4), dp(20), dp(12));
-
-            TextView langTitle = new TextView(activity);
-            langTitle.setText(exam != null && exam.isBilingual() ? "Language (Bilingual)" : "Test Language");
-            langTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            langTitle.setTypeface(AndroidUtilities.bold());
-            langTitle.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-            langRow.addView(langTitle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-            TextView enChip = new TextView(activity);
-            TextView hiChip = new TextView(activity);
-            enChip.setText("English");
-            hiChip.setText("Hindi");
-            enChip.setGravity(Gravity.CENTER);
-            hiChip.setGravity(Gravity.CENTER);
-            enChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            hiChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            enChip.setTypeface(AndroidUtilities.bold());
-            hiChip.setTypeface(AndroidUtilities.bold());
-            enChip.setPadding(dp(12), dp(6), dp(12), dp(6));
-            hiChip.setPadding(dp(12), dp(6), dp(12), dp(6));
-
-            Runnable syncLangChips = () -> {
-                boolean isHi = "hindi".equals(pickedLang[0]);
-                int activeBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-                int activeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-                int idleBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-                int idleFg = Theme.getColor(Theme.key_dialogTextBlack, rp);
-                enChip.setBackground(Theme.createRoundRectDrawable(dp(10), isHi ? idleBg : activeBg));
-                enChip.setTextColor(isHi ? idleFg : activeFg);
-                hiChip.setBackground(Theme.createRoundRectDrawable(dp(10), isHi ? activeBg : idleBg));
-                hiChip.setTextColor(isHi ? activeFg : idleFg);
-            };
-            syncLangChips.run();
-
-            enChip.setOnClickListener(v -> {
-                pickedLang[0] = "english";
-                repo.setAttemptLanguage(attemptKey, "english");
-                repo.setPreferredTestLanguage("english");
-                syncLangChips.run();
-            });
-            hiChip.setOnClickListener(v -> {
-                pickedLang[0] = "hindi";
-                repo.setAttemptLanguage(attemptKey, "hindi");
-                repo.setPreferredTestLanguage("hindi");
-                syncLangChips.run();
-            });
-            langRow.addView(enChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
-            langRow.addView(hiChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            sheetContainer.addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        }
-
-        final boolean allowTutorMode = selected.isTopicWise() || selected.isPyq();
-        final boolean[] pickedTutor = new boolean[] { false };
-        if (allowTutorMode) {
-            LinearLayout modeRow = new LinearLayout(activity);
-            modeRow.setOrientation(LinearLayout.HORIZONTAL);
-            modeRow.setGravity(Gravity.CENTER_VERTICAL);
-            modeRow.setPadding(dp(20), dp(4), dp(20), dp(12));
-
-            TextView modeTitle = new TextView(activity);
-            modeTitle.setText("Mode");
-            modeTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            modeTitle.setTypeface(AndroidUtilities.bold());
-            modeTitle.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-            modeRow.addView(modeTitle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-
-            TextView timedChip = new TextView(activity);
-            TextView tutorChip = new TextView(activity);
-            timedChip.setText("Timed Test");
-            tutorChip.setText("Tutor Mode");
-            timedChip.setGravity(Gravity.CENTER);
-            tutorChip.setGravity(Gravity.CENTER);
-            timedChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            tutorChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            timedChip.setTypeface(AndroidUtilities.bold());
-            tutorChip.setTypeface(AndroidUtilities.bold());
-            timedChip.setPadding(dp(12), dp(6), dp(12), dp(6));
-            tutorChip.setPadding(dp(12), dp(6), dp(12), dp(6));
-
-            Runnable syncModeChips = () -> {
-                boolean t = pickedTutor[0];
-                int activeBg = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-                int activeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-                int idleBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-                int idleFg = Theme.getColor(Theme.key_dialogTextBlack, rp);
-                timedChip.setBackground(Theme.createRoundRectDrawable(dp(10), t ? idleBg : activeBg));
-                timedChip.setTextColor(t ? idleFg : activeFg);
-                tutorChip.setBackground(Theme.createRoundRectDrawable(dp(10), t ? activeBg : idleBg));
-                tutorChip.setTextColor(t ? activeFg : idleFg);
-            };
-            syncModeChips.run();
-            timedChip.setOnClickListener(v -> {
-                pickedTutor[0] = false;
-                syncModeChips.run();
-            });
-            tutorChip.setOnClickListener(v -> {
-                pickedTutor[0] = true;
-                syncModeChips.run();
-            });
-            modeRow.addView(timedChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
-            modeRow.addView(tutorChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-            sheetContainer.addView(modeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        }
-
-        View divider = new View(activity);
-        divider.setBackgroundColor(Theme.getColor(Theme.key_divider, rp));
-        sheetContainer.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 0, 0, 0, 4));
-
-        BottomSheet sheet = new BottomSheet.Builder(activity, false, rp)
-                .setApplyTopPadding(false)
-                .setCustomView(sheetContainer)
-                .create();
-
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int cardBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int textBlack = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int textGray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int dividerColor = Theme.getColor(Theme.key_divider, rp);
         int accentBlue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int primaryColor = hasActiveSession
                 ? Theme.getColor(Theme.key_color_orange, rp)
                 : (pastAttempt != null ? Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp) : accentBlue);
         int redColor = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int hairlinePx = Math.max(1, dp(0.5f));
 
+        // Telegram 13.x BottomSheet hierarchy: solid root grayBg, drag handle, ScrollView, transparent body, rounded white cards.
+        LinearLayout outer = new LinearLayout(activity);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(Theme.createRoundRectDrawable(dp(20), dp(20), 0, 0, grayBg));
+
+        View handle = new View(activity);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), ColorUtils.setAlphaComponent(textGray, 90)));
+        outer.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 10, 0, 6));
+
+        ScrollView scrollView = new ScrollView(activity);
+        scrollView.setVerticalScrollBarEnabled(false);
+        scrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(4), 0, dp(12));
+
+        // Header: Title + Exam/Kind/Topic subtitle + optional non-color-only status line
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(20), dp(6), dp(20), dp(12));
+
+        TextView titleView = EveAnimatedEmojiHelper.createEmojiTextView(activity);
+        EveAnimatedEmojiHelper.bindText(titleView, spec.title);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(textBlack);
+        header.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (!TextUtils.isEmpty(spec.subtitle)) {
+            TextView subView = new TextView(activity);
+            subView.setText(spec.subtitle);
+            subView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            subView.setTextColor(textGray);
+            header.addView(subView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
+        }
+
+        if (!TextUtils.isEmpty(spec.statusLabel)) {
+            TextView statusView = new TextView(activity);
+            statusView.setText("\u25CF " + spec.statusLabel);
+            statusView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            statusView.setTypeface(AndroidUtilities.bold());
+            statusView.setTextColor(primaryColor);
+            header.addView(statusView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+        }
+        body.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (spec.rulesUnavailable) {
+            TextInfoPrivacyCell warnCell = new TextInfoPrivacyCell(activity, 20, rp);
+            warnCell.setText(spec.rulesWarningText);
+            warnCell.setTextColor(redColor);
+            body.addView(warnCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+        }
+
+        // Scannable 2x2 grouped overview card (Questions, Max Marks, Duration, Marking)
+        LinearLayout metricsCard = new LinearLayout(activity);
+        metricsCard.setOrientation(LinearLayout.VERTICAL);
+        metricsCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+
+        LinearLayout row1 = new LinearLayout(activity);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.addView(createLaunchMetricCell(activity, LocaleController.getString(R.string.EveLaunchQuestions), spec.questionsText, null, rp),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        View vDiv1 = new View(activity);
+        vDiv1.setBackgroundColor(dividerColor);
+        row1.addView(vDiv1, new LinearLayout.LayoutParams(hairlinePx, LayoutHelper.MATCH_PARENT));
+        row1.addView(createLaunchMetricCell(activity, LocaleController.getString(R.string.EveLaunchMaxMarks), spec.maxMarksText, null, rp),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        metricsCard.addView(row1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        View hDiv = new View(activity);
+        hDiv.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams hDivLp = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, hairlinePx);
+        hDivLp.setMargins(dp(12), 0, dp(12), 0);
+        metricsCard.addView(hDiv, hDivLp);
+
+        LinearLayout row2 = new LinearLayout(activity);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.addView(createLaunchMetricCell(activity, LocaleController.getString(R.string.EveLaunchDuration), spec.durationText, spec.durationDetailText, rp),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        View vDiv2 = new View(activity);
+        vDiv2.setBackgroundColor(dividerColor);
+        row2.addView(vDiv2, new LinearLayout.LayoutParams(hairlinePx, LayoutHelper.MATCH_PARENT));
+        row2.addView(createLaunchMetricCell(activity, LocaleController.getString(R.string.EveLaunchMarking), spec.markingShortText, null, rp),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        metricsCard.addView(row2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Progressive disclosure: expandable "Rules & OMR Details"
+        View rulesDiv = new View(activity);
+        rulesDiv.setBackgroundColor(dividerColor);
+        metricsCard.addView(rulesDiv, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, hairlinePx));
+
+        final boolean[] rulesExpanded = new boolean[] { false };
+        TextView rulesToggle = new TextView(activity);
+        rulesToggle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        rulesToggle.setTypeface(AndroidUtilities.bold());
+        rulesToggle.setTextColor(accentBlue);
+        rulesToggle.setGravity(Gravity.CENTER_VERTICAL);
+        rulesToggle.setMinimumHeight(dp(44));
+        rulesToggle.setPadding(dp(14), dp(8), dp(14), dp(8));
+
+        LinearLayout rulesContent = new LinearLayout(activity);
+        rulesContent.setOrientation(LinearLayout.VERTICAL);
+        rulesContent.setPadding(dp(14), 0, dp(14), dp(12));
+        rulesContent.setVisibility(View.GONE);
+
+        TextView wrongDetailTv = new TextView(activity);
+        wrongDetailTv.setText("\u2022 " + spec.wrongRuleDetailText);
+        wrongDetailTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+        wrongDetailTv.setLineSpacing(dp(2), 1f);
+        wrongDetailTv.setTextColor(textBlack);
+        rulesContent.addView(wrongDetailTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        if (spec.omrEnabled && !TextUtils.isEmpty(spec.omrExplanationText)) {
+            TextView omrTv = new TextView(activity);
+            omrTv.setText("\u2022 " + LocaleController.getString(R.string.EveLaunchOmrHeader) + ": " + spec.omrExplanationText);
+            omrTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            omrTv.setLineSpacing(dp(2), 1f);
+            omrTv.setTextColor(textBlack);
+            rulesContent.addView(omrTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+        }
+
+        TextView offlineTv = new TextView(activity);
+        offlineTv.setText("\u2022 Offline: " + spec.offlineStatusText);
+        offlineTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        offlineTv.setTextColor(TextUtils.isEmpty(offlineErr) ? textGray : redColor);
+        rulesContent.addView(offlineTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+
+        if (!TextUtils.isEmpty(spec.activeSessionNote)) {
+            TextView frozenTv = new TextView(activity);
+            frozenTv.setText("\u2022 Note: " + spec.activeSessionNote);
+            frozenTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            frozenTv.setTextColor(textGray);
+            rulesContent.addView(frozenTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+        }
+
+        Runnable syncRulesToggle = () -> {
+            String base = LocaleController.getString(R.string.EveLaunchRulesDetails);
+            rulesToggle.setText(base + (rulesExpanded[0] ? "  \u25B4" : "  \u25BE"));
+            rulesToggle.setContentDescription(base + (rulesExpanded[0] ? ", expanded. Tap to collapse." : ", collapsed. Tap to expand."));
+            rulesContent.setVisibility(rulesExpanded[0] ? View.VISIBLE : View.GONE);
+        };
+        syncRulesToggle.run();
+        rulesToggle.setOnClickListener(v -> {
+            rulesExpanded[0] = !rulesExpanded[0];
+            syncRulesToggle.run();
+        });
+        metricsCard.addView(rulesToggle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        metricsCard.addView(rulesContent, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        body.addView(metricsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 10));
+
+        // Grouped options card (Language + eligible Topic/PYQ Mode)
+        final String[] pickedLang = new String[] {
+                repo.resolveInitialLanguageForExam(exam, attemptKey)
+        };
+        final boolean showLangRow = (exam == null || !exam.isHindiOnly());
+        final boolean allowTutorMode = spec.allowTutorMode;
+        final boolean[] pickedTutor = new boolean[] { false };
+        final TextInfoPrivacyCell tutorNoticeCell = new TextInfoPrivacyCell(activity, 20, rp);
+        tutorNoticeCell.setVisibility(View.GONE);
+
+        if (showLangRow || allowTutorMode) {
+            LinearLayout optsCard = new LinearLayout(activity);
+            optsCard.setOrientation(LinearLayout.VERTICAL);
+            optsCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+
+            if (showLangRow) {
+                LinearLayout langRow = new LinearLayout(activity);
+                langRow.setOrientation(LinearLayout.HORIZONTAL);
+                langRow.setGravity(Gravity.CENTER_VERTICAL);
+                langRow.setPadding(dp(14), dp(8), dp(14), dp(8));
+
+                TextView langTitle = new TextView(activity);
+                langTitle.setText(LocaleController.getString(exam != null && exam.isBilingual()
+                        ? R.string.EveLaunchLanguageBilingual
+                        : R.string.EveLaunchLanguage));
+                langTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+                langTitle.setTypeface(AndroidUtilities.bold());
+                langTitle.setTextColor(textBlack);
+                langRow.addView(langTitle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+                TextView enChip = new TextView(activity);
+                TextView hiChip = new TextView(activity);
+                enChip.setText(LocaleController.getString(R.string.EveLaunchEnglish));
+                hiChip.setText(LocaleController.getString(R.string.EveLaunchHindi));
+                enChip.setGravity(Gravity.CENTER);
+                hiChip.setGravity(Gravity.CENTER);
+                enChip.setMinHeight(dp(38));
+                hiChip.setMinHeight(dp(38));
+                enChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                hiChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                enChip.setTypeface(AndroidUtilities.bold());
+                hiChip.setTypeface(AndroidUtilities.bold());
+                enChip.setPadding(dp(12), dp(8), dp(12), dp(8));
+                hiChip.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+                Runnable syncLangChips = () -> {
+                    boolean isHi = "hindi".equals(pickedLang[0]);
+                    int activeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+                    enChip.setBackground(Theme.createRoundRectDrawable(dp(10), isHi ? grayBg : accentBlue));
+                    enChip.setTextColor(isHi ? textBlack : activeFg);
+                    enChip.setSelected(!isHi);
+                    enChip.setContentDescription("English" + (!isHi ? ", selected" : ""));
+                    hiChip.setBackground(Theme.createRoundRectDrawable(dp(10), isHi ? accentBlue : grayBg));
+                    hiChip.setTextColor(isHi ? activeFg : textBlack);
+                    hiChip.setSelected(isHi);
+                    hiChip.setContentDescription("Hindi" + (isHi ? ", selected" : ""));
+                };
+                syncLangChips.run();
+
+                enChip.setOnClickListener(v -> {
+                    pickedLang[0] = "english";
+                    repo.setAttemptLanguage(attemptKey, "english");
+                    repo.setPreferredTestLanguage("english");
+                    syncLangChips.run();
+                });
+                hiChip.setOnClickListener(v -> {
+                    pickedLang[0] = "hindi";
+                    repo.setAttemptLanguage(attemptKey, "hindi");
+                    repo.setPreferredTestLanguage("hindi");
+                    syncLangChips.run();
+                });
+                langRow.addView(enChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+                langRow.addView(hiChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                optsCard.addView(langRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+
+            if (showLangRow && allowTutorMode) {
+                View optDiv = new View(activity);
+                optDiv.setBackgroundColor(dividerColor);
+                LinearLayout.LayoutParams optDivLp = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, hairlinePx);
+                optDivLp.setMargins(dp(14), 0, dp(14), 0);
+                optsCard.addView(optDiv, optDivLp);
+            }
+
+            if (allowTutorMode) {
+                LinearLayout modeRow = new LinearLayout(activity);
+                modeRow.setOrientation(LinearLayout.HORIZONTAL);
+                modeRow.setGravity(Gravity.CENTER_VERTICAL);
+                modeRow.setPadding(dp(14), dp(8), dp(14), dp(8));
+
+                TextView modeTitle = new TextView(activity);
+                modeTitle.setText(LocaleController.getString(R.string.EveLaunchMode));
+                modeTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+                modeTitle.setTypeface(AndroidUtilities.bold());
+                modeTitle.setTextColor(textBlack);
+                modeRow.addView(modeTitle, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+                TextView timedChip = new TextView(activity);
+                TextView tutorChip = new TextView(activity);
+                timedChip.setText(LocaleController.getString(R.string.EveLaunchModeTimed));
+                tutorChip.setText(LocaleController.getString(R.string.EveLaunchModeTutor));
+                timedChip.setGravity(Gravity.CENTER);
+                tutorChip.setGravity(Gravity.CENTER);
+                timedChip.setMinHeight(dp(38));
+                tutorChip.setMinHeight(dp(38));
+                timedChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                tutorChip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+                timedChip.setTypeface(AndroidUtilities.bold());
+                tutorChip.setTypeface(AndroidUtilities.bold());
+                timedChip.setPadding(dp(12), dp(8), dp(12), dp(8));
+                tutorChip.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+                String tutorMsg = LocaleController.getString(R.string.EveLaunchTutorNote)
+                        + (hasActiveSession ? ("\n" + LocaleController.getString(R.string.EveLaunchTutorActiveNote)) : "");
+                tutorNoticeCell.setText(tutorMsg);
+
+                Runnable syncModeChips = () -> {
+                    boolean t = pickedTutor[0];
+                    int activeFg = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+                    timedChip.setBackground(Theme.createRoundRectDrawable(dp(10), t ? grayBg : accentBlue));
+                    timedChip.setTextColor(t ? textBlack : activeFg);
+                    timedChip.setSelected(!t);
+                    timedChip.setContentDescription("Timed Test" + (!t ? ", selected" : ""));
+                    tutorChip.setBackground(Theme.createRoundRectDrawable(dp(10), t ? accentBlue : grayBg));
+                    tutorChip.setTextColor(t ? activeFg : textBlack);
+                    tutorChip.setSelected(t);
+                    tutorChip.setContentDescription("Tutor Mode, non-ranked when assistance is used" + (t ? ", selected" : ""));
+                    tutorNoticeCell.setVisibility(t ? View.VISIBLE : View.GONE);
+                };
+                syncModeChips.run();
+                timedChip.setOnClickListener(v -> {
+                    pickedTutor[0] = false;
+                    syncModeChips.run();
+                });
+                tutorChip.setOnClickListener(v -> {
+                    pickedTutor[0] = true;
+                    syncModeChips.run();
+                });
+                modeRow.addView(timedChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
+                modeRow.addView(tutorChip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                optsCard.addView(modeRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+
+            body.addView(optsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 4));
+            if (allowTutorMode) {
+                body.addView(tutorNoticeCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+        }
+
+        // Actions card
+        LinearLayout actionsCard = new LinearLayout(activity);
+        actionsCard.setOrientation(LinearLayout.VERTICAL);
+        actionsCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+
+        BottomSheet sheet = new BottomSheet(activity, false, rp) {
+            {
+                shadowDrawable = new ColorDrawable(Color.TRANSPARENT);
+            }
+        };
+        sheet.setCustomView(outer);
+        sheet.setApplyTopPadding(false);
+        sheet.setApplyBottomPadding(false);
+        sheet.useBackgroundTopPadding = false;
+        sheet.setBackgroundColorKey(Theme.key_windowBackgroundGray);
+        sheet.fixNavigationBarKey(Theme.key_windowBackgroundGray);
+
+        final boolean[] launching = new boolean[] { false };
+        final String capturedUid = currentUid;
         BottomSheet.BottomSheetCell startCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
         String primaryLabel = hasActiveSession
-                ? "Resume"
-                : (pastAttempt != null ? "Restart" : LocaleController.getString(R.string.EveStartTest));
+                ? LocaleController.getString(R.string.EveResumeTest).replace(" Test", "")
+                : (pastAttempt != null
+                        ? LocaleController.getString(R.string.EveLaunchRestart)
+                        : LocaleController.getString(R.string.EveStartTest));
         startCell.setTextAndIcon(primaryLabel, R.drawable.ic_play);
         startCell.setTextColor(primaryColor);
         startCell.setIconColor(primaryColor);
+        startCell.setContentDescription(primaryLabel + " " + spec.title);
         startCell.setOnClickListener(v -> {
+            if (launching[0] || destroyed || !TextUtils.equals(capturedUid, currentUid)) {
+                return;
+            }
+            launching[0] = true;
             sheet.dismiss();
             if (!hasActiveSession) {
                 repo.clearLocalDraft(attemptKey);
             }
             EveAdminUiChrome.safePresentFragment(this, new EveTestPlayerFragment(exam, selected, "hindi".equals(pickedLang[0]), allowTutorMode && pickedTutor[0]));
         });
-        sheetContainer.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        actionsCard.addView(startCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
-        final boolean isDownloadedNow = repo.hasOfflineTest(attemptKey);
         BottomSheet.BottomSheetCell offlineCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
-        offlineCell.setTextAndIcon(
-                isDownloadedNow ? "Remove Offline Copy" : "Download for Offline",
-                isDownloadedNow ? R.drawable.msg_delete : R.drawable.msg_download);
-        offlineCell.setOnClickListener(v -> {
-            sheet.dismiss();
-            toggleOfflineDownload(selected, attemptKey);
-        });
-        sheetContainer.addView(offlineCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        int offlineIcon = isDownloadedNow ? R.drawable.msg_delete : R.drawable.msg_download;
+        offlineCell.setTextAndIcon(spec.offlineActionLabel, offlineIcon);
+        if (isDownloadingNow) {
+            offlineCell.setEnabled(false);
+            offlineCell.setAlpha(0.55f);
+        } else {
+            offlineCell.setOnClickListener(v -> {
+                if (destroyed || !TextUtils.equals(capturedUid, currentUid)) return;
+                sheet.dismiss();
+                toggleOfflineDownload(selected, attemptKey);
+            });
+        }
+        actionsCard.addView(offlineCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
 
         if (exam == null || exam.enableLeaderboard) {
             BottomSheet.BottomSheetCell leaderboardCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
             leaderboardCell.setTextAndIcon(LocaleController.getString(R.string.EveLeaderboard), R.drawable.msg_stats);
             leaderboardCell.setOnClickListener(v -> {
+                if (destroyed || !TextUtils.equals(capturedUid, currentUid)) return;
                 sheet.dismiss();
                 EveAdminUiChrome.safePresentFragment(this, new EveLeaderboardFragment(attemptKey, selected.getDisplayTitle()));
             });
-            sheetContainer.addView(leaderboardCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+            actionsCard.addView(leaderboardCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
         }
 
         BottomSheet.BottomSheetCell cancelCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
@@ -2104,7 +2766,13 @@ public class EveExamTestsFragment extends BaseFragment {
         cancelCell.setTextColor(redColor);
         cancelCell.setIconColor(redColor);
         cancelCell.setOnClickListener(v -> sheet.dismiss());
-        sheetContainer.addView(cancelCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        actionsCard.addView(cancelCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        body.addView(actionsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 6, 16, 0));
+
+        scrollView.addView(body, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        outer.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 1f));
 
         showDialog(sheet);
     }

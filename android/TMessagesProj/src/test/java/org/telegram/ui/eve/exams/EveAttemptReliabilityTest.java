@@ -3101,4 +3101,220 @@ public class EveAttemptReliabilityTest {
         restored.clampFromRestored(12, 50_000L); // smaller restored value tightens deadline!
         assertEquals(62_000L, restored.getDeadlineElapsedMs());
     }
+
+    // ========================================================================
+    // W2.4A — Authoritative Pre-Exam Instructions & Launch Sheet Regressions
+    // ========================================================================
+
+    @Test
+    public void w24a_parseGeneratedTestsAndLaunchSpecHonorOverridesFractionalUntimedAndLegacy() throws Exception {
+        // Parent exam: OMR=true, wrong=1/3, blank=1/3, mpq=2, dq=15, extra=10, 60 min
+        EveExamModels.ExamSummary parentExam = makeExamSummaryWithRules("ex_w24a", true, "1/3", "1/3", 2.0, 15.0, 10);
+
+        // 01, 02, 03, 05, 11, 14: Full Mock overriding parent with wrong=0, OMR=false, untimed (0/0)
+        JSONObject overrideTest = new JSONObject()
+                .put("id", "gt_override")
+                .put("examId", "ex_w24a")
+                .put("examName", "RAS Pre")
+                .put("title", "No Negative Mock")
+                .put("status", "live")
+                .put("testKind", "full")
+                .put("questionCount", 10)
+                .put("timeLimitMinutes", 0)
+                .put("baseTimeLimitMinutes", 0)
+                .put("extraMinutesForE", 0)
+                .put("effectiveTimeLimitMinutes", 0)
+                .put("effectiveTimeLimitSeconds", 0)
+                .put("omrFifthOptionEnabled", false)
+                .put("markingRules", new JSONObject()
+                        .put("questionCount", 10)
+                        .put("totalMarks", 20)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1)
+                        .put("wrongPenaltyNum", 0)
+                        .put("wrongPenaltyDen", 1)
+                        .put("wrongPenaltyText", "0")
+                        .put("omrFifthOptionEnabled", false)
+                        .put("extraMinutesForE", 0));
+
+        // 04, 06, 07, 08, 15: Topic-Wise with 60+10=70 min (NEVER 80!), 2 marks/Q, 1/3 wrong (-2/3), 1/4 Option E (-1/2), 1/3 blank (-2/3), >10%
+        JSONObject omrTopic = new JSONObject()
+                .put("id", "gt_omr_topic")
+                .put("examId", "ex_w24a")
+                .put("examName", "RAS Pre")
+                .put("title", "Polity Drill")
+                .put("topicTitle", "Indian Polity")
+                .put("status", "live")
+                .put("testKind", "topic")
+                .put("questionCount", 150)
+                .put("timeLimitMinutes", 60)
+                .put("baseTimeLimitMinutes", 60)
+                .put("extraMinutesForE", 10)
+                .put("effectiveTimeLimitMinutes", 70)
+                .put("effectiveTimeLimitSeconds", 4200)
+                .put("omrFifthOptionEnabled", true)
+                .put("markingRules", new JSONObject()
+                        .put("questionCount", 150)
+                        .put("totalMarks", 300)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1)
+                        .put("wrongPenaltyNum", 1)
+                        .put("wrongPenaltyDen", 3)
+                        .put("wrongPenaltyText", "1/3")
+                        .put("omrFifthOptionEnabled", true)
+                        .put("explicitEPenaltyNum", 1)
+                        .put("explicitEPenaltyDen", 4)
+                        .put("explicitEPenaltyText", "1/4")
+                        .put("blankPenaltyNum", 1)
+                        .put("blankPenaltyDen", 3)
+                        .put("blankPenaltyText", "1/3")
+                        .put("disqualifyBlankPct", 10)
+                        .put("extraMinutesForE", 10));
+
+        // 06 (exact reduced ratio from totalMarks/questionCount): 200/150 = 4/3 marks/Q, 1/3 ratio -> -4/9 mark
+        JSONObject derivedMpqPyq = new JSONObject()
+                .put("id", "gt_derived_pyq")
+                .put("examId", "ex_w24a")
+                .put("title", "PYQ 2024")
+                .put("status", "live")
+                .put("testKind", "pyq")
+                .put("questionCount", 150)
+                .put("timeLimitMinutes", 180)
+                .put("markingRules", new JSONObject()
+                        .put("questionCount", 150)
+                        .put("totalMarks", 200)
+                        .put("wrongPenaltyNum", 1)
+                        .put("wrongPenaltyDen", 3)
+                        .put("wrongPenaltyText", "1/3")
+                        .put("omrFifthOptionEnabled", false));
+
+        // 09: Legacy test with missing effective* and missing markingRules
+        JSONObject legacyTest = new JSONObject()
+                .put("id", "gt_legacy")
+                .put("examId", "ex_w24a")
+                .put("title", "Legacy Mock")
+                .put("status", "live")
+                .put("testKind", "full")
+                .put("questionCount", 50)
+                .put("timeLimitMinutes", 45);
+
+        // 10: Malformed markingRules (den = 0) & non-boolean top-level omrFifthOptionEnabled
+        JSONObject malformedTest = new JSONObject()
+                .put("id", "gt_malformed")
+                .put("examId", "ex_w24a")
+                .put("title", "Broken Mock")
+                .put("status", "live")
+                .put("testKind", "full")
+                .put("questionCount", 25)
+                .put("omrFifthOptionEnabled", "yes")
+                .put("markingRules", new JSONObject()
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 0)
+                        .put("wrongPenaltyNum", 1)
+                        .put("wrongPenaltyDen", 3));
+
+        JSONArray payload = new JSONArray()
+                .put(overrideTest)
+                .put(omrTopic)
+                .put(derivedMpqPyq)
+                .put(legacyTest)
+                .put(malformedTest);
+
+        // 12: Both online parse and cached raw-JSON re-parse via parseGeneratedTests produce identical models
+        List<EveExamModels.GeneratedTestSummary> parsed = EveExamRepository.parseGeneratedTests(payload);
+        List<EveExamModels.GeneratedTestSummary> reParsed = EveExamRepository.parseGeneratedTests(new JSONArray(payload.toString()));
+        assertEquals(5, parsed.size());
+        assertEquals(5, reParsed.size());
+
+        // Override Full Mock assertions
+        EveExamTestsFragment.LaunchDialogSpec s0 = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(0), null, null, false, false, null);
+        assertEquals("10", s0.questionsText);
+        assertEquals("20", s0.maxMarksText);
+        assertEquals("Untimed", s0.durationText);
+        assertEquals("+2 / 0", s0.markingShortText);
+        assertTrue(s0.wrongRuleDetailText.contains("None (0)"));
+        assertFalse("Explicit OMR false must hide OMR disclosure", s0.omrEnabled);
+        assertEquals("", s0.omrExplanationText);
+        assertFalse("Full Mock must never expose Tutor Mode", s0.allowTutorMode);
+        assertEquals("Start Test", s0.primaryActionLabel);
+        assertEquals("Not downloaded for offline", s0.offlineStatusText);
+
+        // OMR Topic-Wise assertions (60+10=70 once, exact -2/3, -1/2 Option E, >10% strict)
+        EveExamTestsFragment.LaunchDialogSpec s1 = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(1), null, null, true, false, null);
+        EveExamTestsFragment.LaunchDialogSpec s1Cached = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, reParsed.get(1), null, null, true, false, null);
+        assertEquals(s1.compactMetadata, s1Cached.compactMetadata);
+        assertEquals("70 min", s1.durationText);
+        assertEquals("60 min + 10 min Option E", s1.durationDetailText);
+        assertEquals("300", s1.maxMarksText);
+        assertEquals("+2 / -2/3", s1.markingShortText);
+        assertTrue("Must distinguish 1/3 ratio from -2/3 absolute marks", s1.wrongRuleDetailText.contains("-2/3 mark (1/3 ratio)"));
+        assertTrue(s1.omrEnabled);
+        assertEquals("-1/2 mark (1/4 ratio)", s1.omrOptionEPenaltyText);
+        assertEquals("-2/3 mark (1/3 ratio)", s1.omrBlankPenaltyText);
+        assertEquals(">10% completely blank disqualifies", s1.omrDisqualificationText);
+        assertTrue(s1.omrExplanationText.contains("different from Option E"));
+        assertTrue("Topic-Wise must expose eligible Tutor Mode", s1.allowTutorMode);
+        assertEquals("Available offline", s1.offlineStatusText);
+        assertEquals("Remove Offline Copy", s1.offlineActionLabel);
+
+        // Derived rational PYQ assertions (200/150 = 4/3, 1/3 ratio = -4/9)
+        EveExamTestsFragment.LaunchDialogSpec s2 = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(2), null, null, false, true, null);
+        assertEquals("+4/3 / -4/9", s2.markingShortText);
+        assertTrue(s2.wrongRuleDetailText.contains("-4/9 mark (1/3 ratio)"));
+        assertFalse(s2.omrEnabled);
+        assertTrue("PYQ must expose eligible Tutor Mode", s2.allowTutorMode);
+        assertEquals("Downloading for offline\u2026", s2.offlineStatusText);
+
+        // Legacy compatibility assertions
+        EveExamTestsFragment.LaunchDialogSpec s3 = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(3), null, null, false, false, "Network timeout");
+        assertEquals("50", s3.questionsText);
+        assertEquals("45 min", s3.durationText);
+        assertTrue(s3.omrEnabled);
+        assertEquals("Download failed: Network timeout", s3.offlineStatusText);
+        assertEquals("Retry Offline Download", s3.offlineActionLabel);
+
+        // Malformed metadata MUST NOT silently fall back to permissive defaults
+        EveExamTestsFragment.LaunchDialogSpec s4 = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(4), null, null, false, false, null);
+        assertTrue(s4.rulesUnavailable);
+        assertEquals("Unavailable", s4.maxMarksText);
+        assertEquals("Unavailable", s4.durationText);
+        assertEquals("Unavailable", s4.markingShortText);
+        assertFalse(s4.omrEnabled);
+        assertTrue(s4.rulesWarningText.startsWith("Warning:"));
+
+        // 13: Active session -> Resume + frozen-rule caveat; Past non-ranked (counted=0) -> Restart without claiming tutor-assisted
+        EveExamModels.AttemptSessionSummary activeSess = new EveExamModels.AttemptSessionSummary(
+                "ex_w24a__gt_omr_topic", "PAUSED", 1000L, 4200, 120, 2000L, "cid_1", false);
+        EveExamTestsFragment.LaunchDialogSpec resumeSpec = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(1), activeSess, null, true, false, null);
+        assertEquals("Resume", resumeSpec.primaryActionLabel);
+        assertEquals("Attempt in progress", resumeSpec.statusLabel);
+        assertTrue(resumeSpec.activeSessionNote.contains("frozen"));
+
+        EveExamModels.AttemptResult extraPast = new EveExamModels.AttemptResult(
+                "att_extra", "ex_w24a__gt_override", "RAS Pre", "General", "Student",
+                2.0, 10, 1, 0, 9, 1000L, 60, 0, Collections.emptyList());
+        EveExamTestsFragment.LaunchDialogSpec restartSpec = EveExamTestsFragment.buildLaunchDialogSpec(
+                parentExam, parsed.get(0), null, extraPast, false, false, null);
+        assertEquals("Restart", restartSpec.primaryActionLabel);
+        assertEquals("Completed earlier \u2022 Non-ranked", restartSpec.statusLabel);
+        assertFalse("Must not label ordinary counted=0 attempt as tutor-assisted",
+                restartSpec.statusLabel.toLowerCase(java.util.Locale.US).contains("tutor"));
+
+        // 16 & 17: buildLaunchDialogMetadata delegates directly & missing exam never invents 20 Qs / 30 Min
+        EveExamModels.GeneratedTestSummary bare = new EveExamModels.GeneratedTestSummary(
+                "gt_bare", "ex_missing", "", "", "Bare Test", 0L, "live", 0, 0L);
+        assertEquals(
+                EveExamTestsFragment.buildLaunchDialogSpec(null, bare, null, null, false, false, null).compactMetadata,
+                EveExamTestsFragment.buildLaunchDialogMetadata(null, bare));
+        assertTrue(EveExamTestsFragment.buildLaunchDialogMetadata(null, bare).contains("Questions unavailable"));
+        assertTrue(EveExamTestsFragment.buildLaunchDialogMetadata(null, bare).contains("Duration unavailable"));
+        assertTrue(EveExamTestsFragment.buildLaunchDialogMetadata(null, bare).contains("Marking unavailable"));
+    }
 }

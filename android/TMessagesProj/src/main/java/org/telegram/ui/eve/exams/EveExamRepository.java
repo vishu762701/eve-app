@@ -5211,6 +5211,35 @@ public final class EveExamRepository {
             if (id.trim().isEmpty()) {
                 continue;
             }
+            int legacyTimeLimit = obj.optInt("timeLimitMinutes", obj.optInt("time_limit_minutes", 0));
+            EveExamModels.EffectiveMarkingRules parsedRules = parseEffectiveMarkingRules(obj.optJSONObject("markingRules"));
+            String rulesError = firstNonEmpty(obj, "markingRulesError", "");
+            boolean hasTopOmr = obj.has("omrFifthOptionEnabled") && !obj.isNull("omrFifthOptionEnabled");
+            boolean topOmrEnabled = false;
+            if (hasTopOmr) {
+                Object rawTopOmr = obj.opt("omrFifthOptionEnabled");
+                if (rawTopOmr instanceof Boolean) {
+                    topOmrEnabled = (Boolean) rawTopOmr;
+                } else {
+                    hasTopOmr = false;
+                    if (rulesError.isEmpty()) {
+                        rulesError = "Invalid omrFifthOptionEnabled";
+                    }
+                }
+            }
+            boolean hasOmrOverride = (parsedRules != null && parsedRules.hasOmrFifthOptionEnabled) || hasTopOmr;
+            boolean omrEnabled = (parsedRules != null && parsedRules.hasOmrFifthOptionEnabled)
+                    ? parsedRules.omrFifthOptionEnabled
+                    : topOmrEnabled;
+            ResolvedDuration resolvedDuration = resolveDurationFromPayload(obj, parsedRules, legacyTimeLimit);
+            int extraMinForE = 0;
+            if (hasOmrOverride && omrEnabled) {
+                if (parsedRules != null && parsedRules.hasExtraMinutesForE) {
+                    extraMinForE = Math.max(0, parsedRules.extraMinutesForE);
+                } else if (obj.has("extraMinutesForE") && !obj.isNull("extraMinutesForE")) {
+                    extraMinForE = Math.max(0, obj.optInt("extraMinutesForE", 0));
+                }
+            }
             list.add(new EveExamModels.GeneratedTestSummary(
                     id,
                     obj.optString("examId", ""),
@@ -5228,12 +5257,21 @@ public final class EveExamRepository {
                     firstNonEmpty(obj, "topicId", ""),
                     firstNonEmpty(obj, "topicTitle", ""),
                     firstNonEmpty(obj, "cycleTag", ""),
-                    obj.optInt("timeLimitMinutes", obj.optInt("time_limit_minutes", 0)),
+                    legacyTimeLimit,
                     firstNonEmpty(obj, "reviewStatus", ""),
                     firstNonEmpty(obj, "difficulty", ""),
                     firstNonEmpty(obj, "difficultyMode", firstNonEmpty(obj, "difficulty_mode", "")),
                     obj.optBoolean("hasCustomAvatar", obj.optBoolean("has_custom_avatar", false)),
-                    firstNonEmpty(obj, "avatarSource", firstNonEmpty(obj, "avatar_source", "default"))
+                    firstNonEmpty(obj, "avatarSource", firstNonEmpty(obj, "avatar_source", "default")),
+                    parsedRules,
+                    resolvedDuration.baseTimeLimitMinutes,
+                    extraMinForE,
+                    resolvedDuration.effectiveTimeLimitMinutes,
+                    resolvedDuration.effectiveTimeLimitSeconds,
+                    resolvedDuration.hasEffectiveTimeLimit,
+                    hasOmrOverride,
+                    omrEnabled,
+                    rulesError
             ));
         }
         return list;

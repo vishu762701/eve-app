@@ -413,6 +413,15 @@ public final class EveExamModels {
         public final String difficultyMode;
         public final boolean hasCustomAvatar;
         public final String avatarSource;
+        @Nullable public final EffectiveMarkingRules markingRules;
+        public final int baseTimeLimitMinutes;
+        public final int extraMinutesForE;
+        public final int effectiveTimeLimitMinutes;
+        public final int effectiveTimeLimitSeconds;
+        public final boolean hasEffectiveDuration;
+        public final boolean hasOmrFifthOptionOverride;
+        public final boolean omrFifthOptionEnabled;
+        public final String markingRulesError;
 
         public GeneratedTestSummary(
                 String id,
@@ -512,6 +521,45 @@ public final class EveExamModels {
                 String difficultyMode,
                 boolean hasCustomAvatar,
                 String avatarSource) {
+            this(id, examId, examName, testNumber, title, generatedAtMs, status, questionCount, availableFromMs,
+                    avatarUrl, avatarEmoji, avatarColor, testKind, topicId, topicTitle, cycleTag, timeLimitMinutes,
+                    reviewStatus, difficulty, difficultyMode, hasCustomAvatar, avatarSource,
+                    null, Math.max(0, timeLimitMinutes), 0, Math.max(0, timeLimitMinutes),
+                    Math.max(0, timeLimitMinutes) * 60, false, false, false, "");
+        }
+
+        public GeneratedTestSummary(
+                String id,
+                String examId,
+                String examName,
+                String testNumber,
+                String title,
+                long generatedAtMs,
+                String status,
+                int questionCount,
+                long availableFromMs,
+                String avatarUrl,
+                String avatarEmoji,
+                int avatarColor,
+                String testKind,
+                String topicId,
+                String topicTitle,
+                String cycleTag,
+                int timeLimitMinutes,
+                String reviewStatus,
+                String difficulty,
+                String difficultyMode,
+                boolean hasCustomAvatar,
+                String avatarSource,
+                @Nullable EffectiveMarkingRules markingRules,
+                int baseTimeLimitMinutes,
+                int extraMinutesForE,
+                int effectiveTimeLimitMinutes,
+                int effectiveTimeLimitSeconds,
+                boolean hasEffectiveDuration,
+                boolean hasOmrFifthOptionOverride,
+                boolean omrFifthOptionEnabled,
+                @Nullable String markingRulesError) {
             this.id = id != null ? id : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -536,6 +584,15 @@ public final class EveExamModels {
             this.avatarSource = avatarSource != null && !avatarSource.trim().isEmpty()
                     ? avatarSource.trim().toLowerCase(Locale.US)
                     : (hasCustomAvatar ? "test" : "default");
+            this.markingRules = markingRules;
+            this.baseTimeLimitMinutes = Math.max(0, baseTimeLimitMinutes);
+            this.extraMinutesForE = Math.max(0, extraMinutesForE);
+            this.effectiveTimeLimitMinutes = Math.max(0, effectiveTimeLimitMinutes);
+            this.effectiveTimeLimitSeconds = Math.max(0, effectiveTimeLimitSeconds);
+            this.hasEffectiveDuration = hasEffectiveDuration;
+            this.hasOmrFifthOptionOverride = hasOmrFifthOptionOverride;
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.markingRulesError = markingRulesError != null ? markingRulesError.trim() : "";
         }
 
         public static String normalizeTestKind(@Nullable String rawKind, @Nullable String topicId) {
