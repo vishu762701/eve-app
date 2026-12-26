@@ -22,7 +22,11 @@ import {
   AccessRule,
   CanonicalMarkingRules,
   evaluateAttemptRational,
+  extractQuestionsListFromJson,
+  parseRationalInput,
   resolveCanonicalMarkingRules,
+  resolveEffectiveMarkingRulesWithStatus,
+  resolveEffectiveTestDuration,
 } from "../util/examScoring";
 import { getPremiumAccess } from "../services/premiumAccess";
 import {
@@ -45,13 +49,13 @@ import {
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
-function safeJsonParseObject(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
+function safeJsonParseObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(String(raw));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -59,22 +63,6 @@ function resolveExamAccessRule(row: Partial<ExamRow> | null | undefined): Access
   const raw = String(row?.access_rule || "free").trim().toLowerCase();
   if (raw === "premium" || raw === "first_n_free") return raw;
   return "free";
-}
-
-function resolveEffectiveMarkingRules(
-  examRow: Partial<ExamRow> | null | undefined,
-  generatedTestRow?: Partial<GeneratedTestRow> | null,
-  fallbackQuestionCount: number = 100
-): CanonicalMarkingRules {
-  const examRules = safeJsonParseObject(examRow?.marking_rules_json);
-  const testRules = safeJsonParseObject(generatedTestRow?.marking_rules_json);
-  const merged = { ...examRules, ...testRules };
-  const questionCount = Number(generatedTestRow?.question_count || examRow?.question_count || fallbackQuestionCount || 100);
-  return resolveCanonicalMarkingRules(merged, {
-    questionCount,
-    negativeMarkingText: examRow?.negative_marking_text,
-    negativeMarkingValue: examRow?.negative_marking_value,
-  });
 }
 
 export const ATTEMPT_KEY_SEP = "__";
@@ -645,35 +633,42 @@ attemptRoutes.post("/start", async (c) => {
     );
   }
 
-  const examRulesStart = (() => {
-    try {
-      const p = JSON.parse(String(examRow.marking_rules_json || "{}"));
-      return p && typeof p === "object" && !Array.isArray(p) ? p : {};
-    } catch { return {}; }
-  })();
-  const testRulesStart = (() => {
-    try {
-      const p = JSON.parse(String(generatedTestRow?.marking_rules_json || "{}"));
-      return p && typeof p === "object" && !Array.isArray(p) ? p : {};
-    } catch { return {}; }
-  })();
-  const effectiveRulesStart = resolveCanonicalMarkingRules(
-    { ...examRulesStart, ...testRulesStart },
-    {
-      questionCount: Number(generatedTestRow?.question_count || examRow.question_count || 100),
-      negativeMarkingText: examRow.negative_marking_text,
-      negativeMarkingValue: examRow.negative_marking_value,
-    }
+  const hasFrozenSnapshot = Boolean(
+    activeSession?.marking_rules_snapshot_json && activeSession.marking_rules_snapshot_json.trim() !== ""
   );
-  const extraOmrMinutes = effectiveRulesStart.omrFifthOptionEnabled ? effectiveRulesStart.extraMinutesForE : 0;
-  const baseMinutes =
-    generatedTestRow && Number(generatedTestRow.time_limit_minutes || 0) > 0
-      ? Number(generatedTestRow.time_limit_minutes)
-      : examRow && typeof examRow.time_limit_minutes === "number"
-      ? examRow.time_limit_minutes
-      : 0;
-  const effectiveMinutes = baseMinutes > 0 ? baseMinutes + extraOmrMinutes : 0;
-  const effectiveLimitSeconds = effectiveMinutes * 60;
+  let effectiveRulesStart: CanonicalMarkingRules;
+  if (hasFrozenSnapshot) {
+    const parsedFrozen = safeJsonParseObject(activeSession!.marking_rules_snapshot_json);
+    if (!parsedFrozen) {
+      return c.json(
+        {
+          success: false,
+          code: "INVALID_SESSION_MARKING_SNAPSHOT",
+          error: "Saved test session marking rules require administrator repair.",
+        },
+        409
+      );
+    }
+    effectiveRulesStart = resolveCanonicalMarkingRules(parsedFrozen, {
+      questionCount: Number(generatedTestRow?.question_count || examRow.question_count || 100),
+    });
+  } else {
+    const rulesRes = resolveEffectiveMarkingRulesWithStatus(
+      examRow,
+      generatedTestRow,
+      Number(generatedTestRow?.question_count || examRow.question_count || 100)
+    );
+    if (!rulesRes.ok) {
+      return c.json({ success: false, code: rulesRes.code, error: rulesRes.error }, 409);
+    }
+    effectiveRulesStart = rulesRes.rules;
+  }
+  const startDuration = resolveEffectiveTestDuration(
+    examRow?.time_limit_minutes,
+    generatedTestRow?.time_limit_minutes,
+    effectiveRulesStart
+  );
+  const effectiveLimitSeconds = startDuration.effectiveTimeLimitSeconds;
 
   let snapshotQuestions: any[];
   if (activeSession?.questions_json && activeSession.questions_json !== '[]') {
@@ -691,8 +686,10 @@ attemptRoutes.post("/start", async (c) => {
       ) {
         throw new Error();
       }
-      const stored = JSON.parse(generatedTestRow.questions_json);
-      const list = Array.isArray(stored) ? stored : stored.questions;
+      const list = extractQuestionsListFromJson(generatedTestRow.questions_json);
+      if (!list || list.length !== valid.length) {
+        throw new Error();
+      }
       snapshotQuestions = list.map((q: any, index: number) => ({ ...q, ...valid[index], id: canonicalGeneratedQuestionId(generatedTestId!, index) }));
     } catch { return c.json({ success: false, error: "Test questions require administrator repair" }, 409); }
   } else {
@@ -767,14 +764,17 @@ attemptRoutes.post("/start", async (c) => {
     );
   }
 
-  const sessionRules = resolveCanonicalMarkingRules(
-    { ...examRulesStart, ...testRulesStart },
-    {
-      questionCount: snapshotQuestions.length || effectiveRulesStart.questionCount,
-      negativeMarkingText: examRow.negative_marking_text,
-      negativeMarkingValue: examRow.negative_marking_value,
-    }
-  );
+  const sessionRules =
+    hasFrozenSnapshot || snapshotQuestions.length === effectiveRulesStart.questionCount
+      ? effectiveRulesStart
+      : (() => {
+          const r = resolveEffectiveMarkingRulesWithStatus(
+            examRow,
+            generatedTestRow,
+            snapshotQuestions.length || effectiveRulesStart.questionCount
+          );
+          return r.ok ? r.rules : effectiveRulesStart;
+        })();
   // Enforce worst-case expanded submit bound check before admitting a NEW session
   // so an accepted paper cannot pass /start and then become unsubmitable at /submit.
   if (!activeSession) {
@@ -833,11 +833,25 @@ attemptRoutes.post("/start", async (c) => {
 
   if (!session) return c.json({ success: false, code: 'TEST_REMOVED', error: 'This test was removed before the attempt could start. Refresh the exam list.' }, 404);
 
-  const frozenRules = session.marking_rules_snapshot_json
-    ? resolveCanonicalMarkingRules((() => { try { return JSON.parse(session.marking_rules_snapshot_json); } catch { return {}; } })(), {
-        questionCount: snapshotQuestions.length || sessionRules.questionCount,
-      })
-    : sessionRules;
+  let frozenRules: CanonicalMarkingRules;
+  if (session.marking_rules_snapshot_json && session.marking_rules_snapshot_json.trim() !== "") {
+    const parsedSnapshot = safeJsonParseObject(session.marking_rules_snapshot_json);
+    if (!parsedSnapshot) {
+      return c.json(
+        {
+          success: false,
+          code: "INVALID_SESSION_MARKING_SNAPSHOT",
+          error: "Saved test session marking rules require administrator repair.",
+        },
+        409
+      );
+    }
+    frozenRules = resolveCanonicalMarkingRules(parsedSnapshot, {
+      questionCount: snapshotQuestions.length || sessionRules.questionCount,
+    });
+  } else {
+    frozenRules = sessionRules;
+  }
 
   let startedAt = now;
   let timeLimitSeconds = effectiveLimitSeconds;
@@ -910,6 +924,13 @@ attemptRoutes.post("/start", async (c) => {
     });
   }
 
+  const effectiveTimeLimitMinutes = timeLimitSeconds > 0 ? Math.round((timeLimitSeconds / 60) * 100) / 100 : 0;
+  const frozenExtraMinutesForE = frozenRules.omrFifthOptionEnabled ? frozenRules.extraMinutesForE : 0;
+  const baseTimeLimitMinutes =
+    effectiveTimeLimitMinutes > 0
+      ? Math.max(0, Math.round((effectiveTimeLimitMinutes - frozenExtraMinutesForE) * 100) / 100)
+      : 0;
+
   c.header("Cache-Control", "no-store");
   return c.json({
     success: true,
@@ -918,10 +939,13 @@ attemptRoutes.post("/start", async (c) => {
       clientAttemptId: session?.session_instance_id || "",
       serverNow: Date.now(),
       timeLimitSeconds,
+      baseTimeLimitMinutes,
+      effectiveTimeLimitMinutes,
+      effectiveTimeLimitSeconds: timeLimitSeconds,
       remainingSeconds,
       activeSeconds,
       omrFifthOptionEnabled: frozenRules.omrFifthOptionEnabled,
-      extraMinutesForE: frozenRules.extraMinutesForE,
+      extraMinutesForE: frozenExtraMinutesForE,
       markingRules: frozenRules,
       ...(questions !== undefined ? { questions } : {}),
     },
@@ -2047,8 +2071,9 @@ attemptRoutes.post("/submit", async (c) => {
     let parsedQuestions: any[] = [];
     try {
       parseAndValidateQuestions(submitGeneratedRow.questions_json);
-      parsedQuestions = JSON.parse(submitGeneratedRow.questions_json);
-      if (!Array.isArray(parsedQuestions)) parsedQuestions = JSON.parse(submitGeneratedRow.questions_json).questions;
+      const extracted = extractQuestionsListFromJson(submitGeneratedRow.questions_json);
+      if (!extracted) throw new Error();
+      parsedQuestions = extracted;
     } catch { return c.json({ success: false, error: "Test questions require administrator repair" }, 409); }
 
     parsedQuestions.forEach((q, idx) => {
@@ -2149,23 +2174,66 @@ attemptRoutes.post("/submit", async (c) => {
 
   // Resolve immutable marking rules snapshot:
   // If session already froze marking_rules_snapshot_json at /start, honor that exact snapshot.
-  // Else preserve legacy session.negative_marking_value or compute from current exam/test config.
+  // Else preserve legacy session.negative_marking_value (while still applying generated-test rules)
+  // or compute canonically from current exam + generated-test config.
   let effectiveRules: CanonicalMarkingRules;
   if (session?.marking_rules_snapshot_json && session.marking_rules_snapshot_json.trim() !== "") {
-    effectiveRules = resolveCanonicalMarkingRules(safeJsonParseObject(session.marking_rules_snapshot_json), {
-      questionCount: expectedQuestions.length || examRow?.question_count,
+    const parsedSnapshot = safeJsonParseObject(session.marking_rules_snapshot_json);
+    if (!parsedSnapshot) {
+      return c.json(
+        {
+          success: false,
+          code: "INVALID_SESSION_MARKING_SNAPSHOT",
+          error: "Saved test session marking rules could not be read safely and require administrator repair.",
+        },
+        409
+      );
+    }
+    effectiveRules = resolveCanonicalMarkingRules(parsedSnapshot, {
+      questionCount: expectedQuestions.length || Number(examRow?.question_count || 100),
     });
   } else if (session && typeof session.negative_marking_value === "number") {
-    effectiveRules = resolveCanonicalMarkingRules(safeJsonParseObject(examRow?.marking_rules_json), {
-      questionCount: expectedQuestions.length || examRow?.question_count,
-      negativeMarkingValue: session.negative_marking_value,
-      negativeMarkingText:
-        examRow && Number(examRow.negative_marking_value) === session.negative_marking_value
-          ? examRow.negative_marking_text
-          : String(session.negative_marking_value),
-    });
+    const legacyRes = resolveEffectiveMarkingRulesWithStatus(
+      examRow,
+      submitGeneratedRow,
+      expectedQuestions.length || Number(examRow?.question_count || 100)
+    );
+    if (!legacyRes.ok) {
+      return c.json({ success: false, code: legacyRes.code, error: legacyRes.error }, 409);
+    }
+    effectiveRules = legacyRes.rules;
+    const resolvedWrongVal = effectiveRules.wrongPenaltyDen > 0
+      ? effectiveRules.wrongPenaltyNum / effectiveRules.wrongPenaltyDen
+      : 0;
+    if (Math.abs(resolvedWrongVal - session.negative_marking_value) > 0.001) {
+      const legacyParsed = parseRationalInput(Math.max(0, session.negative_marking_value), { allowZero: true, maxRatio: 5 });
+      if (!legacyParsed) {
+        return c.json(
+          {
+            success: false,
+            code: "INVALID_SESSION_MARKING_SNAPSHOT",
+            error: "Historical session negative marking value is invalid and requires administrator repair.",
+          },
+          409
+        );
+      }
+      effectiveRules = {
+        ...effectiveRules,
+        wrongPenaltyNum: legacyParsed.num,
+        wrongPenaltyDen: legacyParsed.den,
+        wrongPenaltyText: legacyParsed.num === 0 ? "0" : legacyParsed.text,
+      };
+    }
   } else {
-    effectiveRules = resolveEffectiveMarkingRules(examRow, null, expectedQuestions.length || 100);
+    const rulesRes = resolveEffectiveMarkingRulesWithStatus(
+      examRow,
+      submitGeneratedRow,
+      expectedQuestions.length || 100
+    );
+    if (!rulesRes.ok) {
+      return c.json({ success: false, code: rulesRes.code, error: rulesRes.error }, 409);
+    }
+    effectiveRules = rulesRes.rules;
   }
   const markingRulesSnapshotJson = JSON.stringify(effectiveRules);
   const allowedStudentOptions = effectiveRules.omrFifthOptionEnabled ? VALID_OMR_OPTIONS : VALID_CORRECT_OPTIONS;
@@ -2213,9 +2281,11 @@ attemptRoutes.post("/submit", async (c) => {
 
   const limitSeconds = session
     ? session.time_limit_seconds
-    : examRow && typeof examRow.time_limit_minutes === "number"
-    ? examRow.time_limit_minutes * 60
-    : 0;
+    : resolveEffectiveTestDuration(
+        examRow?.time_limit_minutes,
+        submitGeneratedRow?.time_limit_minutes,
+        effectiveRules
+      ).effectiveTimeLimitSeconds;
 
   const clampTimeMax = limitSeconds > 0 ? limitSeconds : 7200;
 

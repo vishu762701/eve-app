@@ -416,6 +416,683 @@ export function resolveCanonicalMarkingRules(
   };
 }
 
+export type EffectiveMarkingRulesResult =
+  | { ok: true; rules: CanonicalMarkingRules; testOverridesApplied: boolean }
+  | { ok: false; code: "INVALID_MARKING_RULES" | "CONFLICTING_MARKING_RULES"; error: string };
+
+export interface EffectiveTestDuration {
+  baseTimeLimitMinutes: number;
+  extraMinutesForE: number;
+  effectiveTimeLimitMinutes: number;
+  effectiveTimeLimitSeconds: number;
+}
+
+export interface MarkingRuleRowInput {
+  question_count?: unknown;
+  marking_rules_json?: unknown;
+  negative_marking_text?: unknown;
+  negative_marking_value?: unknown;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function isPresent(v: unknown): boolean {
+  return v !== undefined && v !== null;
+}
+
+function isEmptyTextOrMissing(v: unknown): boolean {
+  return v === undefined || v === null || (typeof v === "string" && v.trim() === "");
+}
+
+function parseStrictJsonLayer(
+  raw: unknown,
+  label: string
+): { ok: true; obj: Record<string, unknown>; hasAnyKeys: boolean } | { ok: false; code: "INVALID_MARKING_RULES"; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, obj: {}, hasAnyKeys: false };
+  }
+  if (isPlainObject(raw)) {
+    return { ok: true, obj: raw, hasAnyKeys: Object.keys(raw).length > 0 };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, code: "INVALID_MARKING_RULES", error: `${label} marking rules must be a JSON object.` };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, obj: {}, hasAnyKeys: false };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!isPlainObject(parsed)) {
+      return { ok: false, code: "INVALID_MARKING_RULES", error: `${label} marking rules must be a JSON object.` };
+    }
+    return { ok: true, obj: parsed, hasAnyKeys: Object.keys(parsed).length > 0 };
+  } catch {
+    return { ok: false, code: "INVALID_MARKING_RULES", error: `${label} marking rules contain malformed JSON.` };
+  }
+}
+
+function parseStrictIntegerValue(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const t = raw.trim();
+    if (!/^-?\d+$/.test(t)) return null;
+    const n = Number.parseInt(t, 10);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  return null;
+}
+
+function parseStrictFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const t = raw.trim();
+    if (!/^-?\d+(\.\d+)?$/.test(t)) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function parseStrictBooleanField(
+  obj: Record<string, unknown>,
+  keys: string[],
+  fieldLabel: string
+): { ok: true; present: boolean; value?: boolean } | { ok: false; code: "INVALID_MARKING_RULES" | "CONFLICTING_MARKING_RULES"; error: string } {
+  let found = false;
+  let resolved = false;
+  for (const key of keys) {
+    if (!isPresent(obj[key])) continue;
+    const raw = obj[key];
+    let parsed: boolean;
+    if (typeof raw === "boolean") {
+      parsed = raw;
+    } else if (raw === 1 || raw === 0) {
+      parsed = raw === 1;
+    } else {
+      return { ok: false, code: "INVALID_MARKING_RULES", error: `${fieldLabel} must be a boolean.` };
+    }
+    if (found && resolved !== parsed) {
+      return { ok: false, code: "CONFLICTING_MARKING_RULES", error: `Conflicting ${fieldLabel} values in marking rules.` };
+    }
+    found = true;
+    resolved = parsed;
+  }
+  return found ? { ok: true, present: true, value: resolved } : { ok: true, present: false };
+}
+
+function ratiosEqual(a: RationalFraction, b: RationalFraction): boolean {
+  return BigInt(a.num) * BigInt(b.den) === BigInt(b.num) * BigInt(a.den);
+}
+
+function parseStrictRationalValue(
+  raw: unknown,
+  opts: { allowZero: boolean; maxRatio: number }
+): (RationalFraction & { text: string; value: number }) | null {
+  if (typeof raw === "boolean" || (typeof raw === "object" && raw !== null)) {
+    return null;
+  }
+  return parseRationalInput(raw, opts);
+}
+
+interface ParsedRationalFamily {
+  present: boolean;
+  value?: RationalFraction & { text: string };
+}
+
+function parseRationalFamily(
+  obj: Record<string, unknown>,
+  cfg: {
+    label: string;
+    numKeys: string[];
+    denKeys: string[];
+    valueKeys: string[];
+    textKeys?: string[];
+    legacyNumericKeys?: string[];
+    allowZero: boolean;
+    maxRatio: number;
+    strict: boolean;
+  }
+): { ok: true; field: ParsedRationalFamily } | { ok: false; code: "INVALID_MARKING_RULES" | "CONFLICTING_MARKING_RULES"; error: string } {
+  let rawNum: unknown = undefined;
+  let hasNum = false;
+  for (const k of cfg.numKeys) {
+    if (isPresent(obj[k])) {
+      rawNum = obj[k];
+      hasNum = true;
+      break;
+    }
+  }
+  let rawDen: unknown = undefined;
+  let hasDen = false;
+  for (const k of cfg.denKeys) {
+    if (isPresent(obj[k])) {
+      rawDen = obj[k];
+      hasDen = true;
+      break;
+    }
+  }
+
+  let pairVal: (RationalFraction & { text: string }) | null = null;
+  if (hasNum || hasDen) {
+    if (!hasNum || !hasDen) {
+      if (cfg.strict) {
+        return {
+          ok: false,
+          code: "INVALID_MARKING_RULES",
+          error: `${cfg.label} requires both numerator and denominator.`,
+        };
+      }
+    } else {
+      const n = parseStrictIntegerValue(rawNum);
+      const d = parseStrictIntegerValue(rawDen);
+      const minNum = cfg.allowZero ? 0 : 1;
+      if (n === null || d === null || n < minNum || d < 1 || d > 10_000 || n / d > cfg.maxRatio) {
+        if (cfg.strict) {
+          return {
+            ok: false,
+            code: "INVALID_MARKING_RULES",
+            error: `${cfg.label} numerator/denominator pair is invalid.`,
+          };
+        }
+      } else {
+        const red = reduceRational(n, d);
+        pairVal = { ...red, text: formatRationalLabel(red.num, red.den) };
+      }
+    }
+  }
+
+  let exprVal: (RationalFraction & { text: string }) | null = null;
+  const allValueKeys = [...cfg.valueKeys, ...(cfg.textKeys || [])];
+  for (const k of allValueKeys) {
+    if (isEmptyTextOrMissing(obj[k])) continue;
+    const parsed = parseStrictRationalValue(obj[k], { allowZero: cfg.allowZero, maxRatio: cfg.maxRatio });
+    if (!parsed) {
+      if (cfg.strict) {
+        return {
+          ok: false,
+          code: "INVALID_MARKING_RULES",
+          error: `${cfg.label} must be a valid non-negative fraction or decimal.`,
+        };
+      }
+      continue;
+    }
+    const candidate = {
+      num: parsed.num,
+      den: parsed.den,
+      text: parsed.num === 0 ? "0" : parsed.text,
+    };
+    if (exprVal && !ratiosEqual(exprVal, candidate)) {
+      if (cfg.strict) {
+        return {
+          ok: false,
+          code: "CONFLICTING_MARKING_RULES",
+          error: `Conflicting ${cfg.label} values in marking rules.`,
+        };
+      }
+    } else if (!exprVal) {
+      exprVal = candidate;
+    }
+  }
+
+  let legacyNumVal: (RationalFraction & { text: string }) | null = null;
+  for (const k of cfg.legacyNumericKeys || []) {
+    if (isEmptyTextOrMissing(obj[k])) continue;
+    const num = parseStrictFiniteNumber(obj[k]);
+    if (num === null || num < (cfg.allowZero ? 0 : Number.EPSILON) || num > cfg.maxRatio) {
+      if (cfg.strict) {
+        return {
+          ok: false,
+          code: "INVALID_MARKING_RULES",
+          error: `${cfg.label} numeric value is invalid.`,
+        };
+      }
+      continue;
+    }
+    const parsed = parseRationalInput(num, { allowZero: cfg.allowZero, maxRatio: cfg.maxRatio });
+    if (parsed) {
+      legacyNumVal = {
+        num: parsed.num,
+        den: parsed.den,
+        text: parsed.num === 0 ? "0" : formatRationalLabel(parsed.num, parsed.den),
+      };
+    }
+    break;
+  }
+
+  if (pairVal && exprVal && !ratiosEqual(pairVal, exprVal)) {
+    if (cfg.strict) {
+      return {
+        ok: false,
+        code: "CONFLICTING_MARKING_RULES",
+        error: `Conflicting rational and textual ${cfg.label} values in marking rules.`,
+      };
+    }
+  }
+
+  if (pairVal && legacyNumVal && Math.abs(pairVal.num / pairVal.den - legacyNumVal.num / legacyNumVal.den) > 0.001) {
+    if (cfg.strict) {
+      return {
+        ok: false,
+        code: "CONFLICTING_MARKING_RULES",
+        error: `Conflicting rational and numeric ${cfg.label} values in marking rules.`,
+      };
+    }
+  }
+
+  if (exprVal && legacyNumVal && Math.abs(exprVal.num / exprVal.den - legacyNumVal.num / legacyNumVal.den) > 0.001) {
+    if (cfg.strict) {
+      return {
+        ok: false,
+        code: "CONFLICTING_MARKING_RULES",
+        error: `Conflicting textual and numeric ${cfg.label} values in marking rules.`,
+      };
+    }
+  }
+
+  if (pairVal) {
+    const labelText =
+      exprVal && exprVal.num === pairVal.num && exprVal.den === pairVal.den
+        ? exprVal.text
+        : pairVal.num === 0
+        ? "0"
+        : formatRationalLabel(pairVal.num, pairVal.den);
+    return { ok: true, field: { present: true, value: { num: pairVal.num, den: pairVal.den, text: labelText } } };
+  }
+  if (exprVal) {
+    return { ok: true, field: { present: true, value: exprVal } };
+  }
+  if (legacyNumVal) {
+    return { ok: true, field: { present: true, value: legacyNumVal } };
+  }
+  return { ok: true, field: { present: false } };
+}
+
+/**
+ * Resolves effective marking rules for a generated test overriding its parent exam
+ * by logical property family rather than raw object spread.
+ * Never mixes an inherited numerator with a test-level denominator, and distinguishes
+ * missing values from explicit false, zero, fractions, and malformed/conflicting inputs.
+ */
+export function resolveEffectiveMarkingRulesWithStatus(
+  examRow: MarkingRuleRowInput | null | undefined,
+  generatedTestRow?: MarkingRuleRowInput | null,
+  fallbackQuestionCount: number = 100
+): EffectiveMarkingRulesResult {
+  const examLayerParsed = parseStrictJsonLayer(examRow?.marking_rules_json, "Exam");
+  const examObj = examLayerParsed.ok ? examLayerParsed.obj : {};
+
+  const testLayerParsed = parseStrictJsonLayer(generatedTestRow?.marking_rules_json, "Test");
+  if (!testLayerParsed.ok) {
+    return testLayerParsed;
+  }
+  const testObj = testLayerParsed.obj;
+
+  const examQCountRaw = parseStrictIntegerValue(examRow?.question_count);
+  const testQCountRaw = parseStrictIntegerValue(generatedTestRow?.question_count);
+  const fallbackQCountRaw = parseStrictIntegerValue(fallbackQuestionCount);
+  const questionCount =
+    (testQCountRaw !== null && testQCountRaw >= 1 && testQCountRaw <= 500
+      ? testQCountRaw
+      : null) ??
+    (fallbackQCountRaw !== null && fallbackQCountRaw >= 1 && fallbackQCountRaw <= 500
+      ? fallbackQCountRaw
+      : null) ??
+    (examQCountRaw !== null && examQCountRaw >= 1 && examQCountRaw <= 500
+      ? examQCountRaw
+      : 100);
+
+  const examMpq = parseRationalFamily(examObj, {
+    label: "marksPerQuestion",
+    numKeys: ["marksPerQuestionNum", "marks_per_question_num"],
+    denKeys: ["marksPerQuestionDen", "marks_per_question_den"],
+    valueKeys: ["marksPerQuestion", "marks_per_question"],
+    allowZero: false,
+    maxRatio: 1000,
+    strict: false,
+  });
+  const testMpq = parseRationalFamily(testObj, {
+    label: "marksPerQuestion",
+    numKeys: ["marksPerQuestionNum", "marks_per_question_num"],
+    denKeys: ["marksPerQuestionDen", "marks_per_question_den"],
+    valueKeys: ["marksPerQuestion", "marks_per_question"],
+    allowZero: false,
+    maxRatio: 1000,
+    strict: true,
+  });
+  if (!testMpq.ok) return testMpq;
+
+  const examTotalRaw = examObj.totalMarks ?? examObj.total_marks;
+  const examTotalParsed = !isEmptyTextOrMissing(examTotalRaw) ? parseStrictFiniteNumber(examTotalRaw) : null;
+  const examTotalValid = examTotalParsed !== null && examTotalParsed > 0 && examTotalParsed <= 100_000 ? examTotalParsed : null;
+
+  const testTotalRaw = testObj.totalMarks ?? testObj.total_marks;
+  let testTotalValid: number | null = null;
+  if (!isEmptyTextOrMissing(testTotalRaw)) {
+    const parsed = parseStrictFiniteNumber(testTotalRaw);
+    if (parsed === null || parsed <= 0 || parsed > 100_000) {
+      return { ok: false, code: "INVALID_MARKING_RULES", error: "Test totalMarks must be greater than 0 and at most 100000." };
+    }
+    testTotalValid = parsed;
+  }
+
+  let mpq: RationalFraction = { num: 1, den: 1 };
+  let totalMarks = questionCount;
+  if (testMpq.ok && testMpq.field.present && testMpq.field.value) {
+    mpq = { num: testMpq.field.value.num, den: testMpq.field.value.den };
+    const derivedTotal = roundBigRationalTo2(BigInt(mpq.num) * BigInt(questionCount), BigInt(mpq.den));
+    if (testTotalValid !== null) {
+      if (Math.abs(derivedTotal - roundRationalTo2(Math.round(testTotalValid * 1000), 1000)) > 0.01) {
+        return {
+          ok: false,
+          code: "CONFLICTING_MARKING_RULES",
+          error: "Test totalMarks conflicts with marksPerQuestion and questionCount.",
+        };
+      }
+      totalMarks = roundRationalTo2(Math.round(testTotalValid * 1000), 1000);
+    } else {
+      totalMarks = derivedTotal;
+    }
+  } else if (testTotalValid !== null) {
+    const totalAsRational = parseRationalInput(testTotalValid, { allowZero: false, maxRatio: 100_000 });
+    if (!totalAsRational) {
+      return { ok: false, code: "INVALID_MARKING_RULES", error: "Test totalMarks is invalid." };
+    }
+    mpq = reduceRational(totalAsRational.num, totalAsRational.den * questionCount);
+    totalMarks = roundRationalTo2(Math.round(testTotalValid * 1000), 1000);
+  } else if (examMpq.ok && examMpq.field.present && examMpq.field.value) {
+    mpq = { num: examMpq.field.value.num, den: examMpq.field.value.den };
+    const sameQuestionCount = examQCountRaw === null || examQCountRaw === questionCount;
+    totalMarks =
+      sameQuestionCount && examTotalValid !== null
+        ? roundRationalTo2(Math.round(examTotalValid * 1000), 1000)
+        : roundBigRationalTo2(BigInt(mpq.num) * BigInt(questionCount), BigInt(mpq.den));
+  } else if (examTotalValid !== null) {
+    const baseQCount = examQCountRaw !== null && examQCountRaw >= 1 && examQCountRaw <= 500 ? examQCountRaw : questionCount;
+    const totalAsRational = parseRationalInput(examTotalValid, { allowZero: false, maxRatio: 100_000 });
+    if (totalAsRational) {
+      mpq = reduceRational(totalAsRational.num, totalAsRational.den * baseQCount);
+    }
+    totalMarks =
+      baseQCount === questionCount
+        ? roundRationalTo2(Math.round(examTotalValid * 1000), 1000)
+        : roundBigRationalTo2(BigInt(mpq.num) * BigInt(questionCount), BigInt(mpq.den));
+  }
+
+  // Wrong penalty: exam layer falls back to legacy negative_marking_text/value columns only if JSON omits wrong penalty
+  const examWrong = parseRationalFamily(examObj, {
+    label: "wrongPenalty",
+    numKeys: ["wrongPenaltyNum", "wrong_penalty_num"],
+    denKeys: ["wrongPenaltyDen", "wrong_penalty_den"],
+    valueKeys: ["wrongPenalty", "wrong_penalty", "negativeMarkingText", "negative_marking_text"],
+    textKeys: ["wrongPenaltyText", "wrong_penalty_text"],
+    legacyNumericKeys: ["negativeMarkingValue", "negative_marking_value"],
+    allowZero: true,
+    maxRatio: 5,
+    strict: false,
+  });
+  const testWrong = parseRationalFamily(testObj, {
+    label: "wrongPenalty",
+    numKeys: ["wrongPenaltyNum", "wrong_penalty_num"],
+    denKeys: ["wrongPenaltyDen", "wrong_penalty_den"],
+    valueKeys: ["wrongPenalty", "wrong_penalty", "negativeMarkingText", "negative_marking_text"],
+    textKeys: ["wrongPenaltyText", "wrong_penalty_text"],
+    legacyNumericKeys: ["negativeMarkingValue", "negative_marking_value"],
+    allowZero: true,
+    maxRatio: 5,
+    strict: true,
+  });
+  if (!testWrong.ok) return testWrong;
+
+  let wrong: RationalFraction & { text: string } = { num: 0, den: 1, text: "0" };
+  if (testWrong.field.present && testWrong.field.value) {
+    wrong = testWrong.field.value;
+  } else if (examWrong.ok && examWrong.field.present && examWrong.field.value) {
+    wrong = examWrong.field.value;
+  } else {
+    const legacyText = examRow?.negative_marking_text;
+    const legacyVal = examRow?.negative_marking_value;
+    const parsedLegacyText = !isEmptyTextOrMissing(legacyText)
+      ? parseRationalInput(legacyText, { allowZero: true, maxRatio: 5 })
+      : null;
+    const parsedLegacyNum =
+      typeof legacyVal === "number" && Number.isFinite(legacyVal) && legacyVal >= 0
+        ? parseRationalInput(legacyVal, { allowZero: true, maxRatio: 5 })
+        : null;
+    if (
+      parsedLegacyNum &&
+      (!parsedLegacyText || Math.abs(parsedLegacyText.value - parsedLegacyNum.value) > 0.001)
+    ) {
+      wrong = {
+        num: parsedLegacyNum.num,
+        den: parsedLegacyNum.den,
+        text: parsedLegacyNum.num === 0 ? "0" : parsedLegacyNum.text,
+      };
+    } else if (parsedLegacyText) {
+      wrong = {
+        num: parsedLegacyText.num,
+        den: parsedLegacyText.den,
+        text: parsedLegacyText.num === 0 ? "0" : parsedLegacyText.text,
+      };
+    }
+  }
+
+  // OMR 5th option toggle
+  const examOmr = parseStrictBooleanField(
+    examObj,
+    ["omrFifthOptionEnabled", "omr_fifth_option_enabled"],
+    "omrFifthOptionEnabled"
+  );
+  const testOmr = parseStrictBooleanField(
+    testObj,
+    ["omrFifthOptionEnabled", "omr_fifth_option_enabled"],
+    "omrFifthOptionEnabled"
+  );
+  if (!testOmr.ok) return testOmr;
+  const omrFifthOptionEnabled = testOmr.present
+    ? Boolean(testOmr.value)
+    : examOmr.ok && examOmr.present
+    ? Boolean(examOmr.value)
+    : false;
+
+  // Explicit Option E penalty
+  const examExplicitE = parseRationalFamily(examObj, {
+    label: "explicitEPenalty",
+    numKeys: ["explicitEPenaltyNum", "explicit_e_penalty_num"],
+    denKeys: ["explicitEPenaltyDen", "explicit_e_penalty_den"],
+    valueKeys: ["explicitEPenalty", "explicit_e_penalty"],
+    textKeys: ["explicitEPenaltyText", "explicit_e_penalty_text"],
+    allowZero: true,
+    maxRatio: 5,
+    strict: false,
+  });
+  const testExplicitE = parseRationalFamily(testObj, {
+    label: "explicitEPenalty",
+    numKeys: ["explicitEPenaltyNum", "explicit_e_penalty_num"],
+    denKeys: ["explicitEPenaltyDen", "explicit_e_penalty_den"],
+    valueKeys: ["explicitEPenalty", "explicit_e_penalty"],
+    textKeys: ["explicitEPenaltyText", "explicit_e_penalty_text"],
+    allowZero: true,
+    maxRatio: 5,
+    strict: true,
+  });
+  if (!testExplicitE.ok) return testExplicitE;
+  const explicitE =
+    testExplicitE.field.present && testExplicitE.field.value
+      ? testExplicitE.field.value
+      : examExplicitE.ok && examExplicitE.field.present && examExplicitE.field.value
+      ? examExplicitE.field.value
+      : { num: 0, den: 1, text: "0" };
+
+  // Blank penalty
+  const examBlank = parseRationalFamily(examObj, {
+    label: "blankPenalty",
+    numKeys: ["blankPenaltyNum", "blank_penalty_num"],
+    denKeys: ["blankPenaltyDen", "blank_penalty_den"],
+    valueKeys: ["blankPenalty", "blank_penalty"],
+    textKeys: ["blankPenaltyText", "blank_penalty_text"],
+    allowZero: true,
+    maxRatio: 5,
+    strict: false,
+  });
+  const testBlank = parseRationalFamily(testObj, {
+    label: "blankPenalty",
+    numKeys: ["blankPenaltyNum", "blank_penalty_num"],
+    denKeys: ["blankPenaltyDen", "blank_penalty_den"],
+    valueKeys: ["blankPenalty", "blank_penalty"],
+    textKeys: ["blankPenaltyText", "blank_penalty_text"],
+    allowZero: true,
+    maxRatio: 5,
+    strict: true,
+  });
+  if (!testBlank.ok) return testBlank;
+  const blank =
+    testBlank.field.present && testBlank.field.value
+      ? testBlank.field.value
+      : examBlank.ok && examBlank.field.present && examBlank.field.value
+      ? examBlank.field.value
+      : { num: 0, den: 1, text: "0" };
+
+  // Disqualification blank percentage (1..100, default 10)
+  let disqualifyBlankPct = 10;
+  const examDisqRaw = examObj.disqualifyBlankPct ?? examObj.disqualify_blank_pct;
+  if (!isEmptyTextOrMissing(examDisqRaw)) {
+    const p = parseStrictFiniteNumber(examDisqRaw);
+    if (p !== null && p >= 1 && p <= 100) {
+      disqualifyBlankPct = Math.round(p * 100) / 100;
+    }
+  }
+  const testDisqRaw = testObj.disqualifyBlankPct ?? testObj.disqualify_blank_pct;
+  if (!isEmptyTextOrMissing(testDisqRaw)) {
+    const p = parseStrictFiniteNumber(testDisqRaw);
+    if (p === null || p < 1 || p > 100) {
+      return { ok: false, code: "INVALID_MARKING_RULES", error: "Test disqualifyBlankPct must be between 1 and 100." };
+    }
+    disqualifyBlankPct = Math.round(p * 100) / 100;
+  }
+
+  // Extra minutes for Option E (0..60, effective 0 when OMR 5th option is disabled)
+  let rawExtraMinutes = 0;
+  const examExtraRaw = examObj.extraMinutesForE ?? examObj.extra_minutes_for_e;
+  if (!isEmptyTextOrMissing(examExtraRaw)) {
+    const p = parseStrictFiniteNumber(examExtraRaw);
+    if (p !== null && p >= 0 && p <= 60) {
+      rawExtraMinutes = Math.round(p);
+    }
+  }
+  const testExtraRaw = testObj.extraMinutesForE ?? testObj.extra_minutes_for_e;
+  if (!isEmptyTextOrMissing(testExtraRaw)) {
+    const p = parseStrictFiniteNumber(testExtraRaw);
+    if (p === null || p < 0 || p > 60) {
+      return { ok: false, code: "INVALID_MARKING_RULES", error: "Test extraMinutesForE must be between 0 and 60." };
+    }
+    rawExtraMinutes = Math.round(p);
+  }
+  const extraMinutesForE = omrFifthOptionEnabled ? rawExtraMinutes : 0;
+
+  // Optional metadata (preserve exam defaults unless explicitly overridden by test)
+  const pickStringMeta = (keys: string[]): string => {
+    for (const src of [testObj, examObj]) {
+      for (const k of keys) {
+        if (typeof src[k] === "string" && String(src[k]).trim()) {
+          return String(src[k]).trim().slice(0, 160);
+        }
+      }
+    }
+    return "";
+  };
+  const officialName = pickStringMeta(["officialName", "official_name"]);
+  const conductingBoard = pickStringMeta(["conductingBoard", "conducting_board"]);
+  const examVerified = parseStrictBooleanField(examObj, ["officialVerified", "official_verified"], "officialVerified");
+  const testVerified = parseStrictBooleanField(testObj, ["officialVerified", "official_verified"], "officialVerified");
+  const hasOfficialVerified = testVerified.ok && testVerified.present ? true : examVerified.ok && examVerified.present;
+  const officialVerified = testVerified.ok && testVerified.present ? Boolean(testVerified.value) : examVerified.ok && Boolean(examVerified.value);
+
+  return {
+    ok: true,
+    testOverridesApplied: testLayerParsed.hasAnyKeys,
+    rules: {
+      totalMarks,
+      questionCount,
+      marksPerQuestionNum: mpq.num,
+      marksPerQuestionDen: mpq.den,
+      wrongPenaltyNum: wrong.num,
+      wrongPenaltyDen: wrong.den,
+      wrongPenaltyText: wrong.num === 0 ? "0" : wrong.text,
+      omrFifthOptionEnabled,
+      explicitEPenaltyNum: explicitE.num,
+      explicitEPenaltyDen: explicitE.den,
+      explicitEPenaltyText: explicitE.num === 0 ? "0" : explicitE.text,
+      blankPenaltyNum: blank.num,
+      blankPenaltyDen: blank.den,
+      blankPenaltyText: blank.num === 0 ? "0" : blank.text,
+      disqualifyBlankPct,
+      extraMinutesForE,
+      ...(officialName ? { officialName } : {}),
+      ...(conductingBoard ? { conductingBoard } : {}),
+      ...(hasOfficialVerified ? { officialVerified } : {}),
+    },
+  };
+}
+
+/**
+ * Resolves base and effective duration for a test without double-applying extraMinutesForE.
+ * Preserves untimed papers (base <= 0 => effective = 0) and generated test inheritance (0 => exam base).
+ */
+export function resolveEffectiveTestDuration(
+  examTimeLimitMinutes: unknown,
+  testTimeLimitMinutes: unknown,
+  rules: Pick<CanonicalMarkingRules, "omrFifthOptionEnabled" | "extraMinutesForE">
+): EffectiveTestDuration {
+  const testMin = typeof testTimeLimitMinutes === "number" ? testTimeLimitMinutes : Number(testTimeLimitMinutes || 0);
+  const examMin = typeof examTimeLimitMinutes === "number" ? examTimeLimitMinutes : Number(examTimeLimitMinutes || 0);
+  const baseTimeLimitMinutes =
+    Number.isFinite(testMin) && testMin > 0
+      ? testMin
+      : Number.isFinite(examMin) && examMin > 0
+      ? examMin
+      : 0;
+  const extraMinutesForE = rules.omrFifthOptionEnabled && Number.isFinite(rules.extraMinutesForE) && rules.extraMinutesForE > 0
+    ? Math.round(rules.extraMinutesForE)
+    : 0;
+  const effectiveTimeLimitMinutes = baseTimeLimitMinutes > 0 ? baseTimeLimitMinutes + extraMinutesForE : 0;
+  return {
+    baseTimeLimitMinutes,
+    extraMinutesForE,
+    effectiveTimeLimitMinutes,
+    effectiveTimeLimitSeconds: Math.round(effectiveTimeLimitMinutes * 60),
+  };
+}
+
+/**
+ * Extracts raw question array from all supported stored JSON shapes:
+ * direct array [...], { questions: [...] }, or { data: [...] }.
+ */
+export function extractQuestionsListFromJson(raw: unknown): any[] | null {
+  let parsed = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(parsed)) return parsed;
+  if (isPlainObject(parsed)) {
+    if (Array.isArray(parsed.questions)) return parsed.questions;
+    if (Array.isArray(parsed.data)) return parsed.data;
+  }
+  return null;
+}
+
 export function validateMarkingRulesInput(
   rawInput: unknown,
   questionCount: number

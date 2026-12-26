@@ -56,6 +56,8 @@ import {
   ExamSectionRule,
   normalizeFlexibleCutoffs,
   resolveCanonicalMarkingRules,
+  resolveEffectiveMarkingRulesWithStatus,
+  resolveEffectiveTestDuration,
   safeStoredCutoffs,
   validateAndNormalizeSections,
   validateMarkingRulesInput,
@@ -637,7 +639,9 @@ examRoutes.get("/:id/tests", async (c) => {
       `SELECT id, publish_mode, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at,
               COALESCE(enable_full_tests, 1) AS enable_full_tests,
               COALESCE(enable_topic_tests, 1) AS enable_topic_tests,
-              COALESCE(enable_pyq_tests, 1) AS enable_pyq_tests
+              COALESCE(enable_pyq_tests, 1) AS enable_pyq_tests,
+              time_limit_minutes, question_count, negative_marking_text,
+              negative_marking_value, marking_rules_json
        FROM exams WHERE id = ?`
     )
     .bind(id)
@@ -700,6 +704,23 @@ examRoutes.get("/:id/tests", async (c) => {
       try { if (parseAndValidateQuestions(r.questions_json).length !== questionCount) throw new Error(); }
       catch { validationError = "Invalid questions, duplicate options, answer keys or question count"; }
     }
+    const rulesResult = resolveEffectiveMarkingRulesWithStatus(
+      examRow,
+      {
+        question_count: questionCount || r.question_count,
+        marking_rules_json: r.marking_rules_json,
+      },
+      questionCount || examRow.question_count || 100
+    );
+    if (!rulesResult.ok && canManage) {
+      validationError = validationError
+        ? `${validationError}; ${rulesResult.error}`
+        : rulesResult.error;
+    }
+    const effectiveRules = rulesResult.ok ? rulesResult.rules : null;
+    const effectiveDuration = effectiveRules
+      ? resolveEffectiveTestDuration(examRow.time_limit_minutes, r.time_limit_minutes, effectiveRules)
+      : null;
     const topicId = String(r.topic_id || "").trim();
     const testKind = normalizeTestKind(r.test_kind, topicId);
     const resolvedAvatar = resolveTestAvatar(r, examAvatarMap);
@@ -732,6 +753,22 @@ examRoutes.get("/:id/tests", async (c) => {
       reviewStatus: String(r.review_status || ""),
       reviewNote: String(r.review_note || ""),
       timeLimitMinutes: Number(r.time_limit_minutes || 0),
+      ...(effectiveDuration
+        ? {
+            baseTimeLimitMinutes: effectiveDuration.baseTimeLimitMinutes,
+            extraMinutesForE: effectiveDuration.extraMinutesForE,
+            effectiveTimeLimitMinutes: effectiveDuration.effectiveTimeLimitMinutes,
+            effectiveTimeLimitSeconds: effectiveDuration.effectiveTimeLimitSeconds,
+          }
+        : {}),
+      ...(effectiveRules
+        ? {
+            omrFifthOptionEnabled: effectiveRules.omrFifthOptionEnabled,
+            markingRules: effectiveRules,
+          }
+        : {
+            markingRulesError: rulesResult.ok ? undefined : rulesResult.code,
+          }),
       questions: [],
     };
   });

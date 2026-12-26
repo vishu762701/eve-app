@@ -17,11 +17,17 @@ import {
   utf8ByteLength,
 } from '../src/routes/attempts';
 import { examRoutes } from '../src/routes/exams';
+import { generatedTestRoutes } from '../src/routes/generatedTests';
+import {
+  resolveEffectiveMarkingRulesWithStatus,
+  resolveEffectiveTestDuration,
+} from '../src/util/examScoring';
 import { operationMonitor } from '../src/middleware/operationMonitor';
 
 class LocalD1 {
   sqlite = new DatabaseSync(':memory:');
   failPattern = '';
+  queryCount = 0;
   batchTail: Promise<void> = Promise.resolve();
 
   constructor() {
@@ -52,10 +58,12 @@ class LocalD1 {
       },
       async first() {
         await db.batchTail;
+        db.queryCount++;
         return db.sqlite.prepare(sql).get(...this.params) ?? null;
       },
       async all() {
         await db.batchTail;
+        db.queryCount++;
         return { results: db.sqlite.prepare(sql).all(...this.params), success: true };
       },
       async run() {
@@ -63,6 +71,7 @@ class LocalD1 {
         return this.execute();
       },
       execute() {
+        db.queryCount++;
         if (db.failPattern && sql.includes(db.failPattern)) {
           throw new Error('Injected D1 failure');
         }
@@ -110,12 +119,13 @@ function makeHarness(db: LocalD1) {
       displayName: uid === 'uid_b' ? 'Bob' : 'Alice',
       isAdmin,
       role: isAdmin ? 'owner' : 'student',
-      permissions: isAdmin ? ['manage_exams'] : [],
+      permissions: isAdmin ? ['manage_exams', 'manage_generated_tests'] : [],
     });
     await next();
   });
   app.route('/api/attempts', attemptRoutes as any);
   app.route('/api/exams', examRoutes as any);
+  app.route('/api/generated-tests', generatedTestRoutes as any);
   app.onError((_e, c) => c.json({ success: false, error: 'Database operation failed' }, 500));
 
   return async (
@@ -1174,4 +1184,457 @@ test('R4 closure: strict session identity, conflicting body/header, legacy echo,
   assert.equal(replayData.serverSessionId, start.clientAttemptId);
   assert.equal(db.count('attempts'), 1);
   assert.equal(db.count('leaderboard'), 1);
+});
+
+test('W2.1A: canonical rule resolution covers explicit false/zero, overrides, partial merges, legacy, conflicts & malformed inputs', () => {
+  // 1. Exam OMR true -> test explicitly false (and extraMinutesForE zeroed)
+  const r1 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, marking_rules_json: JSON.stringify({ omrFifthOptionEnabled: true, extraMinutesForE: 10, blankPenaltyNum: 1, blankPenaltyDen: 3, blankPenaltyText: '1/3' }) },
+    { question_count: 10, marking_rules_json: JSON.stringify({ omrFifthOptionEnabled: false }) },
+    10
+  );
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.rules.omrFifthOptionEnabled, false);
+    assert.equal(r1.rules.extraMinutesForE, 0);
+  }
+
+  // 2. Exam OMR false -> test explicitly true + extra minutes
+  const r2 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, marking_rules_json: JSON.stringify({ omrFifthOptionEnabled: false, extraMinutesForE: 10 }) },
+    { question_count: 10, marking_rules_json: JSON.stringify({ omrFifthOptionEnabled: true }) },
+    10
+  );
+  assert.equal(r2.ok, true);
+  if (r2.ok) {
+    assert.equal(r2.rules.omrFifthOptionEnabled, true);
+    assert.equal(r2.rules.extraMinutesForE, 10);
+  }
+
+  // 3. Inherited wrong penalty 1/3 with Num/Den -> test explicitly sets wrongPenalty: "0"
+  const r3 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, marking_rules_json: JSON.stringify({ wrongPenaltyNum: 1, wrongPenaltyDen: 3, wrongPenaltyText: '1/3' }) },
+    { question_count: 10, marking_rules_json: JSON.stringify({ wrongPenalty: '0' }) },
+    10
+  );
+  assert.equal(r3.ok, true);
+  if (r3.ok) {
+    assert.equal(r3.rules.wrongPenaltyNum, 0);
+    assert.equal(r3.rules.wrongPenaltyDen, 1);
+    assert.equal(r3.rules.wrongPenaltyText, '0');
+  }
+
+  // 4. Inherited blank penalty 1/3 -> test explicitly sets blankPenalty: 0 (numeric zero)
+  const r4 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, marking_rules_json: JSON.stringify({ omrFifthOptionEnabled: true, blankPenaltyNum: 1, blankPenaltyDen: 3, blankPenaltyText: '1/3' }) },
+    { question_count: 10, marking_rules_json: JSON.stringify({ blankPenalty: 0 }) },
+    10
+  );
+  assert.equal(r4.ok, true);
+  if (r4.ok) {
+    assert.equal(r4.rules.blankPenaltyNum, 0);
+    assert.equal(r4.rules.blankPenaltyDen, 1);
+    assert.equal(r4.rules.blankPenaltyText, '0');
+  }
+
+  // 5. Explicit non-zero Option E penalty
+  const r5 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, marking_rules_json: JSON.stringify({ omrFifthOptionEnabled: true }) },
+    { question_count: 10, marking_rules_json: JSON.stringify({ explicitEPenalty: '1/8' }) },
+    10
+  );
+  assert.equal(r5.ok, true);
+  if (r5.ok) {
+    assert.equal(r5.rules.explicitEPenaltyNum, 1);
+    assert.equal(r5.rules.explicitEPenaltyDen, 8);
+    assert.equal(r5.rules.explicitEPenaltyText, '1/8');
+  }
+
+  // 6. Rational marks override & total consistency (never inherits stale exam totalMarks)
+  const r6 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 100, marking_rules_json: JSON.stringify({ totalMarks: 200, marksPerQuestionNum: 2, marksPerQuestionDen: 1 }) },
+    { question_count: 15, marking_rules_json: JSON.stringify({ marksPerQuestionNum: 4, marksPerQuestionDen: 3 }) },
+    15
+  );
+  assert.equal(r6.ok, true);
+  if (r6.ok) {
+    assert.equal(r6.rules.marksPerQuestionNum, 4);
+    assert.equal(r6.rules.marksPerQuestionDen, 3);
+    assert.equal(r6.rules.questionCount, 15);
+    assert.equal(r6.rules.totalMarks, 20);
+  }
+
+  // 7. Partial override preserves unrelated exam rules & scales totalMarks to test questionCount
+  const r7 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 100, marking_rules_json: JSON.stringify({ totalMarks: 200, marksPerQuestionNum: 2, marksPerQuestionDen: 1, wrongPenaltyNum: 1, wrongPenaltyDen: 4, wrongPenaltyText: '1/4', omrFifthOptionEnabled: true, extraMinutesForE: 10, disqualifyBlankPct: 15 }) },
+    { question_count: 20, marking_rules_json: JSON.stringify({ wrongPenalty: '0' }) },
+    20
+  );
+  assert.equal(r7.ok, true);
+  if (r7.ok) {
+    assert.equal(r7.rules.wrongPenaltyNum, 0);
+    assert.equal(r7.rules.wrongPenaltyText, '0');
+    assert.equal(r7.rules.marksPerQuestionNum, 2);
+    assert.equal(r7.rules.totalMarks, 40);
+    assert.equal(r7.rules.omrFifthOptionEnabled, true);
+    assert.equal(r7.rules.extraMinutesForE, 10);
+    assert.equal(r7.rules.disqualifyBlankPct, 15);
+  }
+
+  // 8. Conflicting, incomplete (no cross-layer Num/Den mix), and malformed test rules rejected
+  const badCases = [
+    '{not-json',
+    '[]',
+    JSON.stringify({ wrongPenaltyNum: 1 }), // incomplete pair (must NOT inherit exam Den!)
+    JSON.stringify({ wrongPenaltyDen: 3 }), // incomplete pair (must NOT inherit exam Num!)
+    JSON.stringify({ wrongPenaltyNum: 1, wrongPenaltyDen: 3, wrongPenalty: '0' }), // conflict
+    JSON.stringify({ marksPerQuestionNum: 2, marksPerQuestionDen: 1, totalMarks: 10 }), // conflict with Q=10
+    JSON.stringify({ omrFifthOptionEnabled: 'yes' }), // malformed boolean
+    JSON.stringify({ disqualifyBlankPct: 0 }), // out of 1..100
+    JSON.stringify({ extraMinutesForE: 90 }), // out of 0..60
+    JSON.stringify({ blankPenalty: -1 }), // negative penalty
+    JSON.stringify({ wrongPenalty: 'abc' }), // malformed string
+  ];
+  for (const rawBad of badCases) {
+    const res = resolveEffectiveMarkingRulesWithStatus(
+      { question_count: 10, marking_rules_json: JSON.stringify({ wrongPenaltyNum: 1, wrongPenaltyDen: 3 }) },
+      { question_count: 10, marking_rules_json: rawBad },
+      10
+    );
+    assert.equal(res.ok, false, `must reject invalid/conflicting test rule: ${rawBad}`);
+  }
+
+  // 9. Missing generated marking configuration inherits exam rules cleanly
+  const r9 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, negative_marking_text: '1/4', negative_marking_value: 0.25, marking_rules_json: '{}' },
+    { question_count: 10, marking_rules_json: '' },
+    10
+  );
+  assert.equal(r9.ok, true);
+  if (r9.ok) {
+    assert.equal(r9.rules.wrongPenaltyNum, 1);
+    assert.equal(r9.rules.wrongPenaltyDen, 4);
+    assert.equal(r9.rules.wrongPenaltyText, '1/4');
+  }
+
+  // 10. Legacy numeric negative marking compatibility (when text empty or disagrees)
+  const r10 = resolveEffectiveMarkingRulesWithStatus(
+    { question_count: 10, negative_marking_text: '', negative_marking_value: 0.5, marking_rules_json: '{}' },
+    null,
+    10
+  );
+  assert.equal(r10.ok, true);
+  if (r10.ok) {
+    assert.equal(r10.rules.wrongPenaltyNum, 1);
+    assert.equal(r10.rules.wrongPenaltyDen, 2);
+  }
+
+  // 11-13. Test-specific base duration, extra OMR minutes added exactly once, untimed paper behavior
+  const dInherited = resolveEffectiveTestDuration(60, 0, { omrFifthOptionEnabled: true, extraMinutesForE: 10 });
+  assert.deepEqual(dInherited, { baseTimeLimitMinutes: 60, extraMinutesForE: 10, effectiveTimeLimitMinutes: 70, effectiveTimeLimitSeconds: 4200 });
+
+  const dOverride = resolveEffectiveTestDuration(60, 45, { omrFifthOptionEnabled: true, extraMinutesForE: 10 });
+  assert.deepEqual(dOverride, { baseTimeLimitMinutes: 45, extraMinutesForE: 10, effectiveTimeLimitMinutes: 55, effectiveTimeLimitSeconds: 3300 });
+
+  const dOmrOff = resolveEffectiveTestDuration(60, 45, { omrFifthOptionEnabled: false, extraMinutesForE: 10 });
+  assert.deepEqual(dOmrOff, { baseTimeLimitMinutes: 45, extraMinutesForE: 0, effectiveTimeLimitMinutes: 45, effectiveTimeLimitSeconds: 2700 });
+
+  const dUntimed = resolveEffectiveTestDuration(0, 0, { omrFifthOptionEnabled: true, extraMinutesForE: 10 });
+  assert.deepEqual(dUntimed, { baseTimeLimitMinutes: 0, extraMinutesForE: 10, effectiveTimeLimitMinutes: 0, effectiveTimeLimitSeconds: 0 });
+});
+
+test('W2.1A: discovery, download & start parity, wrapped question IDs, snapshot immutability, replay, scoring & answer redaction', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+
+  // Parent exam: +2/Q, wrong 1/3 (with Num/Den), OMR true, explicit E 0, blank 1/3, extra 10m, base 60m
+  const examRules = {
+    totalMarks: 20,
+    questionCount: 10,
+    marksPerQuestionNum: 2,
+    marksPerQuestionDen: 1,
+    wrongPenaltyNum: 1,
+    wrongPenaltyDen: 3,
+    wrongPenaltyText: '1/3',
+    omrFifthOptionEnabled: true,
+    explicitEPenaltyNum: 0,
+    explicitEPenaltyDen: 1,
+    explicitEPenaltyText: '0',
+    blankPenaltyNum: 1,
+    blankPenaltyDen: 3,
+    blankPenaltyText: '1/3',
+    disqualifyBlankPct: 10,
+    extraMinutesForE: 10,
+  };
+  db.sqlite
+    .prepare(
+      `INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, negative_marking_text, negative_marking_value, marking_rules_json, publish_mode)
+       VALUES ('ex_w21a', 'W2.1A Exam', 'General', 60, 10, '1/3', 0.3333, ?, 'live')`
+    )
+    .run(JSON.stringify(examRules));
+
+  // Test 1: overrides wrongPenalty:"0", omrFifthOptionEnabled:false, timeLimitMinutes:30, wrapped { data: [...] } with stray raw IDs
+  const rawQuestions = Array.from({ length: 4 }, (_, i) => ({ ...makeBilingualQuestion(i), id: `stale_raw_${i}` }));
+  const wrappedDataJson = JSON.stringify({ data: rawQuestions });
+  db.sqlite
+    .prepare(
+      `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, time_limit_minutes, marking_rules_json)
+       VALUES ('gt_off', 'ex_w21a', 'W2.1A Exam', 'Test 1', 'No OMR Override', 1000, 'live', 4, ?, 30, ?)`
+    )
+    .run(wrappedDataJson, JSON.stringify({ omrFifthOptionEnabled: false, wrongPenalty: '0' }));
+
+  // Test 2: inherits OMR true, sets non-zero explicitEPenalty:"1/4", blankPenalty:"0", timeLimitMinutes:0 (inherits 60m + 10m = 70m)
+  const wrappedQsJson = JSON.stringify({ questions: rawQuestions });
+  db.sqlite
+    .prepare(
+      `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, time_limit_minutes, marking_rules_json)
+       VALUES ('gt_e_pen', 'ex_w21a', 'W2.1A Exam', 'Test 2', 'Explicit E Penalty', 2000, 'published', 4, ?, 0, ?)`
+    )
+    .run(wrappedQsJson, JSON.stringify({ explicitEPenalty: '1/4', blankPenalty: '0' }));
+
+  // Unpublished draft test (must stay denied to students)
+  db.sqlite
+    .prepare(
+      `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, time_limit_minutes, marking_rules_json)
+       VALUES ('gt_draft', 'ex_w21a', 'W2.1A Exam', 'Test 3', 'Hidden Draft', 3000, 'draft', 4, ?, 30, '{}')`
+    )
+    .run(JSON.stringify(rawQuestions));
+
+  // 14. Discovery (GET /api/exams/:id/tests), Download (GET /api/generated-tests/:id), Start (POST /api/attempts/start) parity
+  const listRes = await req('/api/exams/ex_w21a/tests');
+  assert.equal(listRes.status, 200);
+  const listJson = (await listRes.json()) as any;
+  assert.equal(listJson.data.length, 2, 'draft test must stay hidden from students');
+  const listOff = listJson.data.find((t: any) => t.id === 'gt_off');
+  const listEPen = listJson.data.find((t: any) => t.id === 'gt_e_pen');
+
+  const dlOffRes = await req('/api/generated-tests/gt_off');
+  assert.equal(dlOffRes.status, 200);
+  const dlOff = ((await dlOffRes.json()) as any).data;
+
+  const dlEPenRes = await req('/api/generated-tests/gt_e_pen');
+  assert.equal(dlEPenRes.status, 200);
+  const dlEPen = ((await dlEPenRes.json()) as any).data;
+
+  // 21. Unpublished test denied for students
+  assert.equal((await req('/api/generated-tests/gt_draft')).status, 403);
+
+  // 20. Zero answer leakage in discovery & download responses (stripPreSubmitQuestionAnswers blanks keys to "")
+  for (const q of [...dlOff.questions, ...dlEPen.questions]) {
+    assert.equal(q.correctAnswer, '');
+    assert.equal(q.correct_answer, '');
+    assert.equal(q.explanation, '');
+    assert.equal(q.explanationHi, '');
+    assert.equal(q.explanation_hi, '');
+  }
+  for (const mr of [listOff.markingRules, listEPen.markingRules, dlOff.markingRules, dlEPen.markingRules]) {
+    const keys = Object.keys(mr || {});
+    assert.equal(keys.some((k) => /answer|explanation|correct/i.test(k)), false);
+  }
+  assert.equal(listOff.questions.length, 0);
+
+  // Start both tests online and confirm 3-way parity
+  const startOff = ((await (await req('/api/attempts/start', { examId: 'ex_w21a__gt_off' })).json()) as any).data;
+  const startEPen = ((await (await req('/api/attempts/start', { examId: 'ex_w21a__gt_e_pen' })).json()) as any).data;
+
+  // gt_off parity checks
+  assert.deepEqual(listOff.markingRules, dlOff.markingRules);
+  assert.deepEqual(dlOff.markingRules, startOff.markingRules);
+  assert.equal(startOff.omrFifthOptionEnabled, false);
+  assert.equal(startOff.markingRules.wrongPenaltyNum, 0);
+  assert.equal(startOff.markingRules.wrongPenaltyText, '0');
+  assert.equal(startOff.markingRules.totalMarks, 8); // 4 Q * 2 marks
+  assert.equal(listOff.timeLimitMinutes, 30);
+  assert.equal(dlOff.timeLimitMinutes, 30);
+  assert.equal(startOff.baseTimeLimitMinutes, 30);
+  assert.equal(startOff.extraMinutesForE, 0);
+  assert.equal(startOff.effectiveTimeLimitMinutes, 30);
+  assert.equal(startOff.timeLimitSeconds, 1800);
+
+  // gt_e_pen parity checks (extraMinutesForE added exactly once: 60 + 10 = 70m = 4200s)
+  assert.deepEqual(listEPen.markingRules, dlEPen.markingRules);
+  assert.deepEqual(dlEPen.markingRules, startEPen.markingRules);
+  assert.equal(startEPen.omrFifthOptionEnabled, true);
+  assert.equal(startEPen.markingRules.explicitEPenaltyNum, 1);
+  assert.equal(startEPen.markingRules.explicitEPenaltyDen, 4);
+  assert.equal(startEPen.markingRules.explicitEPenaltyText, '1/4');
+  assert.equal(startEPen.markingRules.blankPenaltyNum, 0);
+  assert.equal(startEPen.markingRules.blankPenaltyText, '0');
+  assert.equal(listEPen.timeLimitMinutes, 0, 'legacy timeLimitMinutes semantics preserved');
+  assert.equal(listEPen.baseTimeLimitMinutes, 60);
+  assert.equal(listEPen.effectiveTimeLimitMinutes, 70);
+  assert.equal(dlEPen.effectiveTimeLimitSeconds, 4200);
+  assert.equal(startEPen.timeLimitSeconds, 4200);
+
+  // 15. Downloaded question IDs match online start IDs canonically ({testId}_{index})
+  assert.deepEqual(
+    dlOff.questions.map((q: any) => q.id),
+    startOff.questions.map((q: any) => q.id)
+  );
+  assert.deepEqual(
+    dlEPen.questions.map((q: any) => q.id),
+    startEPen.questions.map((q: any) => q.id)
+  );
+  assert.equal(dlOff.questions[0].id, 'gt_off_0');
+
+  // 16-17. Admin mutates exam & test AFTER start (even corrupts test JSON) -> resume preserves original frozen snapshot & duration!
+  db.sqlite
+    .prepare("UPDATE exams SET time_limit_minutes = 15, marking_rules_json = ? WHERE id = 'ex_w21a'")
+    .run(JSON.stringify({ omrFifthOptionEnabled: true, wrongPenalty: '1', marksPerQuestion: '1' }));
+  db.sqlite
+    .prepare("UPDATE generated_tests SET time_limit_minutes = 10, marking_rules_json = '{corrupt' WHERE id = 'gt_off'")
+    .run();
+  db.sqlite
+    .prepare("UPDATE generated_tests SET time_limit_minutes = 10, marking_rules_json = ? WHERE id = 'gt_e_pen'")
+    .run(JSON.stringify({ omrFifthOptionEnabled: false, explicitEPenalty: '0' }));
+
+  const resumeOff = ((await (await req('/api/attempts/start', { examId: 'ex_w21a__gt_off' })).json()) as any).data;
+  assert.equal(resumeOff.omrFifthOptionEnabled, false);
+  assert.equal(resumeOff.timeLimitSeconds, 1800);
+  assert.equal(resumeOff.baseTimeLimitMinutes, 30);
+  assert.equal(resumeOff.markingRules.wrongPenaltyNum, 0);
+
+  const resumeEPen = ((await (await req('/api/attempts/start', { examId: 'ex_w21a__gt_e_pen' })).json()) as any).data;
+  assert.equal(resumeEPen.omrFifthOptionEnabled, true);
+  assert.equal(resumeEPen.timeLimitSeconds, 4200);
+  assert.equal(resumeEPen.extraMinutesForE, 10);
+  assert.equal(resumeEPen.markingRules.explicitEPenaltyText, '1/4');
+
+  // Verify persisted session snapshots
+  const snapOff = JSON.parse(
+    (db.sqlite.prepare("SELECT marking_rules_snapshot_json FROM attempt_sessions WHERE user_id='uid_a' AND exam_key='ex_w21a__gt_off'").get() as any).marking_rules_snapshot_json
+  );
+  assert.equal(snapOff.omrFifthOptionEnabled, false);
+  assert.equal(snapOff.wrongPenaltyNum, 0);
+
+  // Reject Option E on gt_off (omrFifthOptionEnabled: false)
+  assert.equal(
+    (await req('/api/attempts/submit', {
+      examId: 'ex_w21a__gt_off',
+      clientAttemptId: startOff.clientAttemptId,
+      answers: [{ questionId: 'gt_off_0', selected: 'E' }],
+    })).status,
+    400
+  );
+
+  // Score gt_off: 1 correct (+2), 1 wrong (0 penalty!), 2 blank (0) => score === 2
+  const offSubmitPayload = {
+    examId: 'ex_w21a__gt_off',
+    clientAttemptId: startOff.clientAttemptId,
+    answers: [
+      { questionId: 'gt_off_0', selected: 'B' },
+      { questionId: 'gt_off_1', selected: 'A' },
+      { questionId: 'gt_off_2', selected: '' },
+      { questionId: 'gt_off_3', selected: '' },
+    ],
+  };
+  const offSub = ((await (await req('/api/attempts/submit', offSubmitPayload)).json()) as any).data;
+  assert.equal(offSub.score, 2);
+  assert.equal(offSub.maxScore, 8);
+  assert.equal(offSub.wrongPenaltyTotal, 0);
+  assert.equal(offSub.disqualifiedBlankRule, false);
+
+  // 19. Exact replay after config change preserves authoritative result & snapshot
+  const offReplay = ((await (await req('/api/attempts/submit', offSubmitPayload)).json()) as any).data;
+  assert.equal(offReplay.replayed, true);
+  assert.equal(offReplay.score, 2);
+  assert.equal(offReplay.markingRulesSnapshot.wrongPenaltyNum, 0);
+
+  // Score gt_e_pen: 0 correct, 1 wrong (-2 * 1/3 = -2/3), 2 explicit E (-2 * 1/4 * 2 = -1), 1 blank (0, 25% > 10% disq!) => -5/3 = -1.67
+  const ePenSub = ((await (await req('/api/attempts/submit', {
+    examId: 'ex_w21a__gt_e_pen',
+    clientAttemptId: startEPen.clientAttemptId,
+    answers: [
+      { questionId: 'gt_e_pen_0', selected: 'A' }, // wrong: -2/3
+      { questionId: 'gt_e_pen_1', selected: 'E' }, // E: -0.5
+      { questionId: 'gt_e_pen_2', selected: 'E' }, // E: -0.5
+      { questionId: 'gt_e_pen_3', selected: '' },  // blank: 0, disq (1/4 = 25% > 10%)
+    ],
+  })).json()) as any).data;
+  assert.equal(ePenSub.score, -1.67);
+  assert.equal(ePenSub.wrongPenaltyTotal, 0.67);
+  assert.equal(ePenSub.explicitEPenaltyTotal, 1);
+  assert.equal(ePenSub.blankPenaltyTotal, 0);
+  assert.equal(ePenSub.explicitECount, 2);
+  assert.equal(ePenSub.unmarkedCount, 1);
+  assert.equal(ePenSub.disqualifiedBlankRule, true);
+});
+
+test('W2.1A: eligible sessionless generated submission applies test rules & large list avoids N+1 DB queries', async () => {
+  const db = new LocalD1();
+  const req = makeHarness(db);
+
+  db.sqlite
+    .prepare(
+      `INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, negative_marking_text, negative_marking_value, marking_rules_json, publish_mode)
+       VALUES ('ex_w21a_n1', 'Scale Exam', 'General', 60, 4, '1/2', 0.5, ?, 'live')`
+    )
+    .run(JSON.stringify({ totalMarks: 8, questionCount: 4, marksPerQuestionNum: 2, marksPerQuestionDen: 1, wrongPenaltyNum: 1, wrongPenaltyDen: 2, wrongPenaltyText: '1/2', omrFifthOptionEnabled: true, extraMinutesForE: 10 }));
+
+  const qs = Array.from({ length: 4 }, (_, i) => makeBilingualQuestion(i));
+  const ins = db.sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json, time_limit_minutes, marking_rules_json)
+     VALUES (?, 'ex_w21a_n1', 'Scale Exam', ?, ?, ?, 'live', 4, ?, ?, ?)`
+  );
+  // Seed 2 tests first and measure query count
+  ins.run('gt_n1_0', 'Test 1', 'T1', 1000, JSON.stringify(qs), 0, JSON.stringify({ wrongPenalty: '0', omrFifthOptionEnabled: false }));
+  ins.run('gt_n1_1', 'Test 2', 'T2', 2000, JSON.stringify(qs), 45, '{}');
+
+  db.queryCount = 0;
+  const res2 = await req('/api/exams/ex_w21a_n1/tests');
+  assert.equal(res2.status, 200);
+  const queriesFor2 = db.queryCount;
+
+  // Seed 28 more tests (30 total) and confirm constant query count (no per-test N+1)
+  for (let i = 2; i < 30; i++) {
+    ins.run(`gt_n1_${i}`, `Test ${i + 1}`, `T${i + 1}`, 3000 + i, JSON.stringify(qs), 0, '{}');
+  }
+  db.queryCount = 0;
+  const res30 = await req('/api/exams/ex_w21a_n1/tests');
+  assert.equal(res30.status, 200);
+  const body30 = (await res30.json()) as any;
+  assert.equal(body30.data.length, 30);
+  assert.equal(db.queryCount, queriesFor2, 'GET /api/exams/:id/tests must stay O(1) DB queries regardless of test count');
+
+  // 18. Eligible sessionless generated submission (admin/practice) honors test-level override (wrongPenalty: "0", omr: false)
+  const adminSub = ((await (await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w21a_n1__gt_n1_0',
+      clientAttemptId: 'sess_less_admin_1',
+      answers: [
+        { questionId: 'gt_n1_0_0', selected: 'B' }, // +2
+        { questionId: 'gt_n1_0_1', selected: 'A' }, // wrong, 0 penalty from test override (NOT exam 1/2!)
+      ],
+    },
+    { admin: true }
+  )).json()) as any).data;
+  assert.equal(adminSub.score, 2);
+  assert.equal(adminSub.wrongPenaltyTotal, 0);
+  assert.equal(adminSub.markingRulesSnapshot.wrongPenaltyNum, 0);
+  assert.equal(adminSub.markingRulesSnapshot.omrFifthOptionEnabled, false);
+
+  // Legacy session without marking_rules_snapshot_json preserves historical negative_marking_value (0.25) AND keeps test OMR
+  const now = Date.now();
+  db.sqlite
+    .prepare(
+      `INSERT INTO attempt_sessions (id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at, questions_json, negative_marking_value, session_instance_id, marking_rules_snapshot_json)
+       VALUES ('uid_a_ex_w21a_n1__gt_n1_1', 'uid_a', 'ex_w21a_n1__gt_n1_1', ?, 3300, 0, 'RUNNING', ?, ?, 0.25, 'legacy_inst_w21a', '')`
+    )
+    .run(now, now, JSON.stringify(qs.map((q, idx) => ({ ...q, id: `gt_n1_1_${idx}` }))));
+  const legacySub = ((await (await req('/api/attempts/submit', {
+    examId: 'ex_w21a_n1__gt_n1_1',
+    clientAttemptId: 'legacy_inst_w21a',
+    sessionInstanceId: 'legacy_inst_w21a',
+    answers: [
+      { questionId: 'gt_n1_1_0', selected: 'B' }, // +2
+      { questionId: 'gt_n1_1_1', selected: 'A' }, // wrong: -2 * 0.25 = -0.5 (preserved historical 0.25!)
+      { questionId: 'gt_n1_1_2', selected: 'E' }, // explicit E allowed because test inherits exam OMR=true
+      { questionId: 'gt_n1_1_3', selected: '' },
+    ],
+  })).json()) as any).data;
+  assert.equal(legacySub.score, 1.5);
+  assert.equal(legacySub.wrongPenaltyTotal, 0.5);
+  assert.equal(legacySub.explicitECount, 1);
+  assert.equal(legacySub.markingRulesSnapshot.omrFifthOptionEnabled, true);
 });

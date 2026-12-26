@@ -10,6 +10,11 @@ import {
 import { normalizeTestKind, parseAndValidateQuestions } from "../util/questionValidation";
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { parseExamSectionsSafe, validateTestPayloadWithReport } from "../util/difficultyEngine";
+import {
+  extractQuestionsListFromJson,
+  resolveEffectiveMarkingRulesWithStatus,
+  resolveEffectiveTestDuration,
+} from "../util/examScoring";
 import { hideAnswers } from "../util/clientProtocol";
 import { getAdminPermissions } from "../auth";
 import { Hono } from "hono";
@@ -513,17 +518,20 @@ generatedTestRoutes.get("/:id", async (c) => {
   if (!canManage && row.status !== "live" && row.status !== "published") {
     return c.json({ success: false, error: "Test is not available" }, 403);
   }
+  const examRow = await db
+    .prepare(
+      `SELECT id, publish_mode, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at,
+              COALESCE(enable_full_tests, 1) AS enable_full_tests,
+              COALESCE(enable_topic_tests, 1) AS enable_topic_tests,
+              COALESCE(enable_pyq_tests, 1) AS enable_pyq_tests,
+              time_limit_minutes, question_count, negative_marking_text,
+              negative_marking_value, marking_rules_json
+       FROM exams WHERE id = ?`
+    )
+    .bind(row.exam_id)
+    .first<ExamRow>();
+
   if (!isStaff) {
-    const examRow = await db
-      .prepare(
-        `SELECT id, publish_mode, parent_exam_id, COALESCE(deleted_at, 0) AS deleted_at,
-                COALESCE(enable_full_tests, 1) AS enable_full_tests,
-                COALESCE(enable_topic_tests, 1) AS enable_topic_tests,
-                COALESCE(enable_pyq_tests, 1) AS enable_pyq_tests
-         FROM exams WHERE id = ?`
-      )
-      .bind(row.exam_id)
-      .first<ExamRow>();
     if (!(await isExamRowVisibleToStudents(db, examRow))) {
       return c.json({ success: false, error: "Test is not available" }, 403);
     }
@@ -539,21 +547,47 @@ generatedTestRoutes.get("/:id", async (c) => {
 
   if (!canManage && (row.available_from || 0) > serverNow) return c.json({ success: false, error: "Test not open yet" }, 403);
   let questionCount = row.question_count;
-  let questions: any[] = [];
-  if (row.questions_json) {
-    try {
-      questions = JSON.parse(row.questions_json);
-      if (!questionCount) {
-        questionCount = questions.length;
-      }
-    } catch (_e) {}
+  const extractedQuestions = row.questions_json ? extractQuestionsListFromJson(row.questions_json) : null;
+  let questions: any[] = extractedQuestions ? [...extractedQuestions] : [];
+  if (!questionCount && questions.length > 0) {
+    questionCount = questions.length;
   }
 
   let validationError = "";
-  try { if (parseAndValidateQuestions(row.questions_json).length !== questionCount) throw new Error(); }
-  catch { validationError = "Invalid questions or answer keys"; }
-  if (!Array.isArray(questions)) questions = [];
+  try {
+    if (parseAndValidateQuestions(row.questions_json).length !== questionCount) throw new Error();
+  } catch {
+    validationError = "Invalid questions or answer keys";
+  }
   if (!canManage && validationError) return c.json({ success: false, error: "This test needs administrator repair before it can be attempted" }, 409);
+
+  const effectiveRulesResult = resolveEffectiveMarkingRulesWithStatus(
+    examRow,
+    {
+      question_count: questionCount || row.question_count,
+      marking_rules_json: row.marking_rules_json,
+    },
+    questionCount || examRow?.question_count || 100
+  );
+  if (!effectiveRulesResult.ok) {
+    if (!canManage) {
+      return c.json(
+        {
+          success: false,
+          code: effectiveRulesResult.code,
+          error: "This test has invalid marking rules and requires administrator repair.",
+        },
+        409
+      );
+    }
+    validationError = validationError
+      ? `${validationError}; ${effectiveRulesResult.error}`
+      : effectiveRulesResult.error;
+  }
+  const effectiveRules = effectiveRulesResult.ok ? effectiveRulesResult.rules : null;
+  const effectiveDuration = effectiveRules
+    ? resolveEffectiveTestDuration(examRow?.time_limit_minutes, row.time_limit_minutes, effectiveRules)
+    : null;
 
   let topicTitle = "";
   const topicId = String(row.topic_id || "").trim();
@@ -566,6 +600,12 @@ generatedTestRoutes.get("/:id", async (c) => {
   const testKind = normalizeTestKind(row.test_kind, topicId);
   const examAvatarMap = await loadExamAvatarMap(db, [row.exam_id]);
   const resolvedAvatar = resolveTestAvatar(row, examAvatarMap);
+
+  const canonicalQuestions = questions.map((q, idx) =>
+    q && typeof q === "object" && !Array.isArray(q)
+      ? { ...q, id: `${row.id}_${idx}` }
+      : q
+  );
 
   c.header("Cache-Control", "no-store");
   return c.json({
@@ -600,13 +640,29 @@ generatedTestRoutes.get("/:id", async (c) => {
       reviewStatus: String(row.review_status || ""),
       reviewNote: String(row.review_note || ""),
       timeLimitMinutes: Number(row.time_limit_minutes || 0),
+      ...(effectiveDuration
+        ? {
+            baseTimeLimitMinutes: effectiveDuration.baseTimeLimitMinutes,
+            extraMinutesForE: effectiveDuration.extraMinutesForE,
+            effectiveTimeLimitMinutes: effectiveDuration.effectiveTimeLimitMinutes,
+            effectiveTimeLimitSeconds: effectiveDuration.effectiveTimeLimitSeconds,
+          }
+        : {}),
+      ...(effectiveRules
+        ? {
+            omrFifthOptionEnabled: effectiveRules.omrFifthOptionEnabled,
+            markingRules: effectiveRules,
+          }
+        : {}),
       ...(canManage ? {
         promptUsed: String(row.prompt_used || ""),
         syllabusUsed: String(row.syllabus_used || ""),
         aiProvider: String(row.ai_provider || ""),
         aiModel: String(row.ai_model || ""),
       } : {}),
-      questions: (!canManage || hideAnswers(c)) ? questions.map((q) => stripPreSubmitQuestionAnswers(q)) : questions,
+      questions: (!canManage || hideAnswers(c))
+        ? canonicalQuestions.map((q) => stripPreSubmitQuestionAnswers(q))
+        : canonicalQuestions,
     },
   });
 });
