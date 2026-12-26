@@ -978,3 +978,320 @@ test('W1.6B: presence heartbeat batches & throttles writes, excludes expired row
     sqlite.close();
   }
 });
+
+test('W1.7: disjoint-segment percentile matches reference math across all edge cases, randomized scores, and history chunking', async () => {
+  const { computePeerPercentile, computePeerPercentilesForExam } = await import('../src/routes/attempts.ts');
+  const { db: rawDb, sqlite } = createSqliteD1(true);
+  const now = Date.now();
+
+  const refPercentile = (examId: string, score: number) => {
+    const rows = sqlite
+      .prepare('SELECT score FROM attempts WHERE exam_id = ? AND counted = 1')
+      .all(examId) as Array<{ score: number }>;
+    const peerCount = rows.length;
+    if (peerCount < 10) return { percentile: null, peerCount, percentileReady: false };
+    let below = 0;
+    let equal = 0;
+    for (const r of rows) {
+      if (r.score < score) below++;
+      else if (r.score === score) equal++;
+    }
+    const raw = ((below + 0.5 * equal) / peerCount) * 100;
+    return { percentile: Math.max(0, Math.min(100, Math.round(raw * 10) / 10)), peerCount, percentileReady: true };
+  };
+
+  let queryCount = 0;
+  let capturedSql: string[] = [];
+  let failPercentile = false;
+  let holdFirstRelease: (() => void) | null = null;
+  let holdFirstPromise: Promise<void> | null = null;
+
+  const spyDb: any = {
+    prepare: (sql: string) => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      const make = (params: any[] = []): any => ({
+        bind: (...args: any[]) => make(args),
+        first: async () => {
+          queryCount++;
+          capturedSql.push(normalized);
+          if (failPercentile) throw new Error('D1 transient percentile error');
+          if (holdFirstPromise) {
+            const p = holdFirstPromise;
+            holdFirstPromise = null;
+            await p;
+          }
+          return sqlite.prepare(sql).get(...params) ?? null;
+        },
+        all: async () => {
+          queryCount++;
+          capturedSql.push(normalized);
+          return { results: sqlite.prepare(sql).all(...params) };
+        },
+        run: async () => {
+          queryCount++;
+          const info = sqlite.prepare(sql).run(...params);
+          return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+        },
+      });
+      return make();
+    },
+    batch: (stmts: any[]) => rawDb.batch(stmts),
+  };
+
+  const insAttempt = sqlite.prepare(
+    `INSERT INTO attempts
+     (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted)
+     VALUES (?, ?, 'Stu', ?, 'Exam', 'UR', ?, 100, 50, 50, 0, ?, 300, ?)`
+  );
+  const seedScores = (examId: string, scores: Array<{ score: number; counted?: number }>) => {
+    sqlite.exec('BEGIN');
+    for (let i = 0; i < scores.length; i++) {
+      const uid = `${examId}_u_${i}`;
+      sqlite.prepare('INSERT OR IGNORE INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)')
+        .run(uid, `EV-${uid}`, `${uid}@t.app`, 'Stu', now, now);
+      insAttempt.run(`${examId}_a_${i}`, uid, examId, scores[i].score, now + i, scores[i].counted ?? 1);
+    }
+    sqlite.exec('COMMIT');
+  };
+
+  try {
+    // 1. Empty exam
+    assert.deepEqual(await computePeerPercentile(spyDb, 'empty_ex', 50), { percentile: null, peerCount: 0, percentileReady: false });
+
+    // 2. Nine eligible peers (+ 3 uncounted ignored)
+    seedScores('ex9', [
+      ...Array.from({ length: 9 }, (_, i) => ({ score: i * 10, counted: 1 })),
+      { score: 100, counted: 0 }, { score: -10, counted: 0 }, { score: 50, counted: 0 },
+    ]);
+    assert.deepEqual(await computePeerPercentile(spyDb, 'ex9', 40), refPercentile('ex9', 40));
+    assert.equal((await computePeerPercentile(spyDb, 'ex9', 40)).percentileReady, false);
+
+    // 3. Exactly 10 eligible peers
+    seedScores('ex10', Array.from({ length: 10 }, (_, i) => ({ score: i * 10 })));
+    assert.deepEqual(await computePeerPercentile(spyDb, 'ex10', 50), refPercentile('ex10', 50));
+    assert.equal((await computePeerPercentile(spyDb, 'ex10', 50)).percentileReady, true);
+
+    // 4 & 5. 11 eligible peers + all equal scores
+    seedScores('ex11_eq', Array.from({ length: 11 }, () => ({ score: 42.5 })));
+    assert.deepEqual(await computePeerPercentile(spyDb, 'ex11_eq', 42.5), { percentile: 50, peerCount: 11, percentileReady: true });
+
+    // 6, 7, 8 & 9. Negative, zero, fractional, large tie groups, mixed counted/uncounted
+    const edgeScores = [
+      { score: -12.75 }, { score: -12.75 }, { score: -1.5 },
+      { score: 0 }, { score: 0 }, { score: 0 },
+      { score: 33.33 }, { score: 33.33 }, { score: 33.33 }, { score: 33.33 },
+      { score: 99.9 }, { score: 100 }, { score: 500, counted: 0 }, { score: -999, counted: 0 },
+    ];
+    seedScores('ex_edge', edgeScores);
+    for (const sc of [-100, -12.75, -1.5, -0, 0, 10, 33.33, 99.9, 100, 150]) {
+      assert.deepEqual(await computePeerPercentile(spyDb, 'ex_edge', sc), refPercentile('ex_edge', sc), `mismatch for score=${sc}`);
+    }
+
+    // 10. Different exams with identical scores stay isolated
+    seedScores('ex_iso_b', Array.from({ length: 12 }, (_, i) => ({ score: i < 10 ? 0 : 100 })));
+    assert.deepEqual(await computePeerPercentile(spyDb, 'ex_iso_b', 0), refPercentile('ex_iso_b', 0));
+    assert.notDeepEqual(await computePeerPercentile(spyDb, 'ex_iso_b', 0), await computePeerPercentile(spyDb, 'ex_edge', 0));
+
+    // Deterministic randomized score distribution (1,000 attempts, 60 distinct scores -> tests chunking > 25)
+    let seed = 42;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+    const randRows = Array.from({ length: 1000 }, () => ({
+      score: Math.round((rand() * 220 - 20) * 4) / 4,
+      counted: rand() < 0.1 ? 0 : 1,
+    }));
+    seedScores('ex_rand', randRows);
+    const probeScores = Array.from({ length: 60 }, (_, i) => Math.round((i * 3.5 - 20) * 4) / 4);
+    queryCount = 0;
+    const batchMap = await computePeerPercentilesForExam(spyDb, 'ex_rand', probeScores);
+    assert.equal(queryCount, 3, '60 distinct scores must execute exactly ceil(60/25)=3 covering-index queries');
+    for (const sc of probeScores) {
+      assert.deepEqual(batchMap.get(sc), refPercentile('ex_rand', sc), `randomized mismatch at ${sc}`);
+    }
+
+    // Verify EXPLAIN QUERY PLAN uses covering index idx_attempts_exam_counted_score
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${capturedSql[0]}`).all().map((r: any) => String(r.detail));
+    assert.ok(plan.every((d) => !d.includes('SCAN attempts')), `Unexpected full scan in plan: ${plan.join(' | ')}`);
+    assert.ok(plan.some((d) => d.includes('idx_attempts_exam_counted_score')), `Expected covering index in plan: ${plan.join(' | ')}`);
+
+    // 11 & 12. Concurrent identical requests coalesce via runSingleFlight; distinct scores execute independently
+    queryCount = 0;
+    holdFirstPromise = new Promise<void>((res) => { holdFirstRelease = res; });
+    const pSame1 = computePeerPercentile(spyDb, 'ex_rand', 50);
+    const pSame2 = computePeerPercentile(spyDb, 'ex_rand', 50);
+    const pDiff = computePeerPercentile(spyDb, 'ex_rand', 75);
+    await new Promise((r) => setTimeout(r, 10));
+    holdFirstRelease?.();
+    const [r1, r2, rDiff] = await Promise.all([pSame1, pSame2, pDiff]);
+    assert.deepEqual(r1, refPercentile('ex_rand', 50));
+    assert.deepEqual(r2, r1);
+    assert.deepEqual(rDiff, refPercentile('ex_rand', 75));
+    assert.equal(queryCount, 2, 'Two identical concurrent requests must coalesce into 1 query while distinct score runs its own');
+
+    // 13. Fresh submission bypassCoalesce=true never receives a pre-commit coalesced result
+    holdFirstPromise = new Promise<void>((res) => { holdFirstRelease = res; });
+    const staleInFlight = computePeerPercentile(spyDb, 'ex_edge', 33.33);
+    // Insert a brand-new counted attempt after the read-only query started, then compute fresh with bypassCoalesce: true
+    sqlite.prepare('INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)')
+      .run('new_racer', 'EV-NR', 'nr@t.app', 'NR', now, now);
+    insAttempt.run('new_racer_a', 'new_racer', 'ex_edge', 33.33, now + 999, 1);
+    const freshAfterCommit = await computePeerPercentile(spyDb, 'ex_edge', 33.33, { bypassCoalesce: true });
+    holdFirstRelease?.();
+    await staleInFlight;
+    assert.equal(freshAfterCommit.peerCount, refPercentile('ex_edge', 33.33).peerCount, 'bypassCoalesce must include newly committed row');
+
+    // 14 & 20. Replay / subsequent deletion or eligibility change reflects immediately (no stale cross-request cache)
+    sqlite.prepare("UPDATE attempts SET counted = 0 WHERE id = 'new_racer_a'").run();
+    const afterUncount = await computePeerPercentile(spyDb, 'ex_edge', 33.33);
+    assert.equal(afterUncount.peerCount, refPercentile('ex_edge', 33.33).peerCount);
+
+    // 18. DB failure throws cleanly on direct helper and recovers on next call
+    failPercentile = true;
+    await assert.rejects(() => computePeerPercentile(spyDb, 'ex_edge', 33.33), /D1 transient percentile error/);
+    failPercentile = false;
+    assert.deepEqual(await computePeerPercentile(spyDb, 'ex_edge', 33.33), refPercentile('ex_edge', 33.33));
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('W1.7: history batches distinct exam scores, detail matches, and post-settlement percentile failure never fails settled submit', async () => {
+  const { attemptRoutes } = await import('../src/routes/attempts.ts');
+  const { db: rawDb, sqlite } = createSqliteD1(true);
+  const now = Date.now();
+  let pctQueries = 0;
+  let failPctAfterBatch = false;
+
+  const spyDb: any = {
+    prepare: (sql: string) => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      const isPct = normalized.includes('AS seg_0') && normalized.includes('AS seg_tail');
+      const make = (params: any[] = []): any => ({
+        bind: (...args: any[]) => make(args),
+        first: async () => {
+          if (isPct) {
+            pctQueries++;
+            if (failPctAfterBatch) throw new Error('simulated post-settlement percentile outage');
+          }
+          return sqlite.prepare(sql).get(...params) ?? null;
+        },
+        all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
+        run: async () => {
+          const info = sqlite.prepare(sql).run(...params);
+          return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+        },
+        _sql: sql,
+        _params: params,
+      });
+      return make();
+    },
+    batch: (stmts: any[]) => rawDb.batch(stmts),
+  };
+
+  try {
+    sqlite.prepare("INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES ('stu_h', 'EV-H', 'h@t.app', 'Hist', ?, ?, 0)").run(now, now);
+    sqlite.prepare("INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES ('stu_other', 'EV-O', 'o@t.app', 'Other', ?, ?, 0)").run(now, now);
+    sqlite.prepare("INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, publish_mode, access_rule, free_mock_limit) VALUES ('ex_h1', 'H1', 30, 'UPSC', 1, 'live', 'free', 0)").run();
+    const qsJson = JSON.stringify([
+      { id: 'gt_h_0', number: 1, questionText: 'Q', optionA: 'A', optionB: 'B', optionC: 'C', optionD: 'D', correctAnswer: 'B', explanation: 'EXP_SECRET', topic: 'T' },
+    ]);
+    sqlite.prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES ('gt_h', 'ex_h1', 'H1', 'Test 1', 'M1', ?, 'live', 1, ?)").run(now, qsJson);
+
+    // Seed 12 distinct-score attempts for stu_h in the same exam (summaryOnly history must issue 1 percentile query, not 12!)
+    sqlite.exec('BEGIN');
+    for (let i = 0; i < 12; i++) {
+      sqlite.prepare(
+        `INSERT INTO attempts
+         (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted)
+         VALUES (?, 'stu_h', 'Hist', 'ex_h1__gt_h', 'M1', 'UPSC', ?, 100, ?, 0, 0, ?, 120, 1)`
+      ).run(`att_h_${i}`, i * 5, i, now + i);
+    }
+    sqlite.exec('COMMIT');
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('user', { uid: c.req.header('x-uid') || '', email: c.req.header('x-email') || '', isAdmin: false });
+      await next();
+    });
+    app.route('/api/attempts', attemptRoutes);
+
+    // 15 & 16. History with 12 distinct scores in same exam -> exactly 1 segmented percentile query!
+    pctQueries = 0;
+    const histRes = await app.request('/api/attempts?summaryOnly=true', { headers: { 'x-uid': 'stu_h', 'x-email': 'h@t.app' } }, { DB: spyDb });
+    const histBody = (await histRes.json()) as any;
+    assert.equal(histRes.status, 200);
+    assert.equal(histBody.data.length, 12);
+    assert.equal(pctQueries, 1, 'History with 12 distinct scores in one exam must execute exactly 1 segmented percentile query');
+
+    // 17 & 19. Detail endpoint matches history percentile and enforces owner isolation
+    const targetAttempt = histBody.data.find((a: any) => a.id === 'att_h_6');
+    const detailRes = await app.request('/api/attempts/detail/att_h_6', { headers: { 'x-uid': 'stu_h', 'x-email': 'h@t.app' } }, { DB: spyDb });
+    const detailBody = (await detailRes.json()) as any;
+    assert.equal(detailRes.status, 200);
+    assert.equal(detailBody.data.percentile, targetAttempt.percentile);
+    assert.equal(detailBody.data.peerCount, targetAttempt.peerCount);
+    assert.equal(detailBody.data.percentileReady, true);
+    const otherDetail = await app.request('/api/attempts/detail/att_h_6', { headers: { 'x-uid': 'stu_other', 'x-email': 'o@t.app' } }, { DB: spyDb });
+    assert.equal(otherDetail.status, 404, 'Other user must never read another student attempt detail');
+
+    // 21. Settled submission (fresh student within free limit) followed by percentile failure returns 200 with honest unavailable state & no duplicate attempt on replay
+    sqlite.prepare("INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES ('stu_sub', 'EV-S', 's@t.app', 'Sub', ?, ?, 0)").run(now, now);
+    const startRes = await app.request(
+      '/api/attempts/start',
+      { method: 'POST', headers: { 'content-type': 'application/json', 'x-uid': 'stu_sub', 'x-email': 's@t.app' }, body: JSON.stringify({ examId: 'ex_h1__gt_h', forceNew: true }) },
+      { DB: rawDb }
+    );
+    const startBody = (await startRes.json()) as any;
+    assert.equal(startRes.status, 200, JSON.stringify(startBody));
+    const sid = String(startBody.data.clientAttemptId);
+    failPctAfterBatch = true;
+    const subRes = await app.request(
+      '/api/attempts/submit',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-uid': 'stu_sub', 'x-email': 's@t.app' },
+        body: JSON.stringify({
+          examId: 'ex_h1__gt_h',
+          examName: 'M1',
+          category: 'UPSC',
+          clientAttemptId: sid,
+          sessionInstanceId: sid,
+          answers: [{ questionId: 'gt_h_0', number: 1, selected: 'B', timeTakenSeconds: 5 }],
+        }),
+      },
+      { DB: spyDb }
+    );
+    const subBody = (await subRes.json()) as any;
+    assert.equal(subRes.status, 200, 'Percentile failure after durable settlement must not return 500');
+    assert.equal(subBody.data.percentile, null);
+    assert.equal(subBody.data.peerCount, 0);
+    assert.equal(subBody.data.percentileReady, false);
+    assert.equal(Number((sqlite.prepare("SELECT COUNT(*) AS n FROM attempts WHERE user_id = 'stu_sub'").get() as any).n), 1);
+
+    // Replay recovers live percentile once DB recovers without duplicating attempts
+    failPctAfterBatch = false;
+    const replayRes = await app.request(
+      '/api/attempts/submit',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-uid': 'stu_sub', 'x-email': 's@t.app' },
+        body: JSON.stringify({
+          examId: 'ex_h1__gt_h',
+          examName: 'M1',
+          category: 'UPSC',
+          clientAttemptId: sid,
+          sessionInstanceId: sid,
+          answers: [{ questionId: 'gt_h_0', number: 1, selected: 'B', timeTakenSeconds: 5 }],
+        }),
+      },
+      { DB: spyDb }
+    );
+    const replayBody = (await replayRes.json()) as any;
+    assert.equal(replayRes.status, 200);
+    assert.equal(replayBody.data.replayed, true);
+    assert.equal(replayBody.data.percentileReady, true);
+    assert.equal(replayBody.data.peerCount, 13);
+    assert.equal(Number((sqlite.prepare("SELECT COUNT(*) AS n FROM attempts WHERE user_id = 'stu_sub'").get() as any).n), 1);
+  } finally {
+    sqlite.close();
+  }
+});

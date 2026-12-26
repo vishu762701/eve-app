@@ -15,6 +15,7 @@ import { AttemptAnswerRow, AttemptRow, AttemptSessionRow, AuthUser, Env, ExamRow
 import { hideAnswers } from "../util/clientProtocol";
 import { getReadDb } from "../util/d1Session";
 import { purgeEdgeCache } from "../util/edgeCache";
+import { runSingleFlight } from "../util/performanceMetrics";
 import { isExamRowVisibleToStudents } from "../util/publishMode";
 import { getCachedTableColumns as getTableColumns } from "../util/avatarMedia";
 import {
@@ -1376,34 +1377,168 @@ attemptRoutes.post("/resume", async (c) => {
 });
 
 const MIN_PERCENTILE_PEERS = 10;
+const MAX_PERCENTILE_SCORES_PER_QUERY = 25;
+const MAX_PERCENTILE_CONCURRENCY = 4;
+
+export interface PeerPercentileResult {
+  percentile: number | null;
+  peerCount: number;
+  percentileReady: boolean;
+}
+
+const UNAVAILABLE_PERCENTILE: PeerPercentileResult = {
+  percentile: null,
+  peerCount: 0,
+  percentileReady: false,
+};
+
+function normalizePercentileScore(score: number): number | null {
+  const num = Number(score);
+  if (!Number.isFinite(num)) return null;
+  return num === 0 ? 0 : num;
+}
+
+function finalizePercentile(
+  peerCount: number,
+  strictlyBelow: number,
+  equalCount: number
+): PeerPercentileResult {
+  const safePeers = Math.max(0, peerCount);
+  if (safePeers < MIN_PERCENTILE_PEERS) {
+    return { percentile: null, peerCount: safePeers, percentileReady: false };
+  }
+  const raw = ((Math.max(0, strictlyBelow) + 0.5 * Math.max(0, equalCount)) / safePeers) * 100;
+  const percentile = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+  return { percentile, peerCount: safePeers, percentileReady: true };
+}
+
+async function queryPercentileSegmentChunk(
+  db: Env["DB"],
+  cleanExamId: string,
+  sortedScores: number[]
+): Promise<Map<number, PeerPercentileResult>> {
+  const out = new Map<number, PeerPercentileResult>();
+  if (sortedScores.length === 0) return out;
+
+  // Disjoint range-partitioned COUNT(*) scans idx_attempts_exam_counted_score(exam_id, counted, score)
+  // exactly once (1.0N index entries regardless of target-score count K) with pure C-level COUNT(*).
+  const segParts: string[] = [
+    `(SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score < ?2) AS seg_0`,
+    `(SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score = ?2) AS eq_0`,
+  ];
+  for (let i = 1; i < sortedScores.length; i++) {
+    const prevParam = i + 1;
+    const currParam = i + 2;
+    segParts.push(
+      `(SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score > ?${prevParam} AND score < ?${currParam}) AS seg_${i}`
+    );
+    segParts.push(
+      `(SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score = ?${currParam}) AS eq_${i}`
+    );
+  }
+  const lastParam = sortedScores.length + 1;
+  segParts.push(
+    `(SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score > ?${lastParam}) AS seg_tail`
+  );
+
+  const row = await db
+    .prepare(`SELECT ${segParts.join(", ")}`)
+    .bind(cleanExamId, ...sortedScores)
+    .first<Record<string, number>>();
+
+  const parsed: Array<{ score: number; below: number; equal: number }> = [];
+  let running = 0;
+  for (let i = 0; i < sortedScores.length; i++) {
+    const below = running + Math.max(0, Number(row?.[`seg_${i}`] || 0));
+    const equal = Math.max(0, Number(row?.[`eq_${i}`] || 0));
+    parsed.push({ score: sortedScores[i], below, equal });
+    running = below + equal;
+  }
+  const peerCount = running + Math.max(0, Number(row?.seg_tail || 0));
+  for (const item of parsed) {
+    out.set(item.score, finalizePercentile(peerCount, item.below, item.equal));
+  }
+  return out;
+}
+
+/**
+ * Computes exact peer percentiles for one or more scores in the same exam using
+ * chunked disjoint-segment COUNT(*) scans over `idx_attempts_exam_counted_score`.
+ * Read-only callers coalesce concurrent identical lookups within the isolate;
+ * fresh committed submissions MUST pass `bypassCoalesce: true`.
+ */
+export async function computePeerPercentilesForExam(
+  db: Env["DB"],
+  examId: string,
+  scores: number[],
+  options?: { bypassCoalesce?: boolean }
+): Promise<Map<number, PeerPercentileResult>> {
+  const result = new Map<number, PeerPercentileResult>();
+  const cleanExamId = String(examId || "").trim();
+  if (!cleanExamId || !Array.isArray(scores) || scores.length === 0) {
+    return result;
+  }
+  const uniqueSet = new Set<number>();
+  for (const raw of scores) {
+    const norm = normalizePercentileScore(raw);
+    if (norm !== null) uniqueSet.add(norm);
+  }
+  const sortedScores = Array.from(uniqueSet).sort((a, b) => a - b);
+  if (sortedScores.length === 0) {
+    return result;
+  }
+
+  const runChunk = (chunk: number[]): Promise<Map<number, PeerPercentileResult>> => {
+    if (options?.bypassCoalesce) {
+      return queryPercentileSegmentChunk(db, cleanExamId, chunk);
+    }
+    const key = `pct:${cleanExamId}:${chunk.join(",")}`;
+    return runSingleFlight(key, () => queryPercentileSegmentChunk(db, cleanExamId, chunk), db);
+  };
+
+  const chunks: number[][] = [];
+  for (let i = 0; i < sortedScores.length; i += MAX_PERCENTILE_SCORES_PER_QUERY) {
+    chunks.push(sortedScores.slice(i, i + MAX_PERCENTILE_SCORES_PER_QUERY));
+  }
+
+  for (let i = 0; i < chunks.length; i += MAX_PERCENTILE_CONCURRENCY) {
+    const slice = chunks.slice(i, i + MAX_PERCENTILE_CONCURRENCY);
+    const sliceMaps = await Promise.all(slice.map((ch) => runChunk(ch)));
+    for (const m of sliceMaps) {
+      for (const [k, v] of m) {
+        result.set(k, v);
+      }
+    }
+  }
+  return result;
+}
 
 export async function computePeerPercentile(
   db: Env["DB"],
   examId: string,
-  score: number
-): Promise<{ percentile: number | null; peerCount: number; percentileReady: boolean }> {
-  const cleanExamId = String(examId || "").trim();
-  if (!cleanExamId) {
-    return { percentile: null, peerCount: 0, percentileReady: false };
+  score: number,
+  options?: { bypassCoalesce?: boolean }
+): Promise<PeerPercentileResult> {
+  const normScore = normalizePercentileScore(score);
+  if (normScore === null) {
+    return { ...UNAVAILABLE_PERCENTILE };
   }
-  const row = await db
-    .prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1) AS peer_count,
-         (SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score < ?2) AS strictly_below,
-         (SELECT COUNT(*) FROM attempts WHERE exam_id = ?1 AND counted = 1 AND score = ?2) AS equal_count`
-    )
-    .bind(cleanExamId, score)
-    .first<{ peer_count: number; strictly_below: number; equal_count: number }>();
-  const peerCount = Math.max(0, Number(row?.peer_count || 0));
-  if (peerCount < MIN_PERCENTILE_PEERS) {
-    return { percentile: null, peerCount, percentileReady: false };
+  const map = await computePeerPercentilesForExam(db, examId, [normScore], options);
+  return map.get(normScore) || { ...UNAVAILABLE_PERCENTILE };
+}
+
+async function safeComputePostSettlementPercentile(
+  db: Env["DB"],
+  examId: string,
+  score: number,
+  options?: { bypassCoalesce?: boolean }
+): Promise<PeerPercentileResult> {
+  try {
+    return await computePeerPercentile(db, examId, score, options);
+  } catch (err: any) {
+    console.warn("Post-settlement percentile computation failed", { name: err?.name || "error" });
+    return { ...UNAVAILABLE_PERCENTILE };
   }
-  const below = Math.max(0, Number(row?.strictly_below || 0));
-  const equal = Math.max(0, Number(row?.equal_count || 0));
-  const raw = ((below + 0.5 * equal) / peerCount) * 100;
-  const percentile = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
-  return { percentile, peerCount, percentileReady: true };
 }
 
 // POST /api/attempts/submit - Server-side trusted test grading & atomic submission
@@ -1583,7 +1718,7 @@ attemptRoutes.post("/submit", async (c) => {
           });
         }
       }
-      const cachedPercentile = await computePeerPercentile(db, existing.exam_id, existing.score);
+      const cachedPercentile = await safeComputePostSettlementPercentile(db, existing.exam_id, existing.score);
       const cachedExplicitECount = (answers || []).reduce(
         (acc, a) => acc + (String(a.selected || "").trim().toUpperCase() === "E" ? 1 : 0),
         0
@@ -2552,7 +2687,10 @@ attemptRoutes.post("/submit", async (c) => {
     }
   }
 
-  const freshPercentile = await computePeerPercentile(db, examId, score);
+  // Bypass single-flight coalescing so a freshly committed attempt never reads a pre-commit percentile.
+  const freshPercentile = await safeComputePostSettlementPercentile(db, examId, score, {
+    bypassCoalesce: true,
+  });
 
   return c.json({
     success: true,
@@ -2726,25 +2864,36 @@ attemptRoutes.get("/", async (c) => {
     }
   }
 
-  // Use covering-index percentile counts per unique (examId, score) instead of loading all peer scores into memory.
-  const uniqueExamIds = Array.from(new Set(attempts.map((a) => String(a.exam_id || "")).filter(Boolean)));
-  const percentileByAttemptId = new Map<string, { percentile: number | null; peerCount: number; percentileReady: boolean }>();
-  if (uniqueExamIds.length > 0 && attempts.length <= 200) {
-    const scoreKeys = Array.from(new Set(attempts.map((a) => `${a.exam_id}\0${Number(a.score || 0)}`)));
-    const scoreResultMap = new Map<string, { percentile: number | null; peerCount: number; percentileReady: boolean }>();
-    await Promise.all(
-      scoreKeys.map(async (k) => {
-        const sep = k.indexOf("\0");
-        const exId = k.slice(0, sep);
-        const sc = Number(k.slice(sep + 1));
-        scoreResultMap.set(k, await computePeerPercentile(db, exId, sc));
-      })
-    );
+  // Compute exact percentiles per unique exam in bounded disjoint-segment covering-index queries.
+  const percentileByAttemptId = new Map<string, PeerPercentileResult>();
+  if (attempts.length > 0 && attempts.length <= 200) {
+    const scoresByExam = new Map<string, number[]>();
     for (const a of attempts) {
-      percentileByAttemptId.set(
-        a.id,
-        scoreResultMap.get(`${a.exam_id}\0${Number(a.score || 0)}`) || { percentile: null, peerCount: 0, percentileReady: false }
+      const exId = String(a.exam_id || "").trim();
+      if (!exId) continue;
+      const list = scoresByExam.get(exId) || [];
+      list.push(Number(a.score || 0));
+      scoresByExam.set(exId, list);
+    }
+    const examIds = Array.from(scoresByExam.keys());
+    const resultByExam = new Map<string, Map<number, PeerPercentileResult>>();
+    for (let i = 0; i < examIds.length; i += MAX_PERCENTILE_CONCURRENCY) {
+      const batchExamIds = examIds.slice(i, i + MAX_PERCENTILE_CONCURRENCY);
+      const batchMaps = await Promise.all(
+        batchExamIds.map(async (exId) => ({
+          exId,
+          scoresMap: await computePeerPercentilesForExam(db, exId, scoresByExam.get(exId) || []),
+        }))
       );
+      for (const entry of batchMaps) {
+        resultByExam.set(entry.exId, entry.scoresMap);
+      }
+    }
+    for (const a of attempts) {
+      const exId = String(a.exam_id || "").trim();
+      const normScore = normalizePercentileScore(Number(a.score || 0));
+      const pct = normScore !== null ? resultByExam.get(exId)?.get(normScore) : undefined;
+      percentileByAttemptId.set(a.id, pct || { ...UNAVAILABLE_PERCENTILE });
     }
   }
 
