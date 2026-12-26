@@ -11,9 +11,11 @@ import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
+import android.location.Location;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.core.util.Consumer;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
@@ -26,6 +28,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.eve.admin.EveAdminExamEditorHelper;
 import org.telegram.ui.eve.auth.EveBackendClient;
@@ -60,6 +63,42 @@ public class EveAttemptReliabilityTest {
         appContext = ApplicationProvider.getApplicationContext();
         ApplicationLoader.applicationContext = appContext;
         ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new ILocationServiceProvider() {
+                        @Override public void init(Context ctx) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context ctx,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(Consumer<Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
         UserConfig.selectedAccount = 0;
         currentUid = "uid_alice";
         appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE).edit().clear().commit();
@@ -1126,7 +1165,10 @@ public class EveAttemptReliabilityTest {
         assertTrue("A->B->A MUST have strictly newer generation", auth.getAccountGeneration(0) > staleGen);
 
         // Complete cleanup with stale generation against closed test storage leaves pending marker
-        EveExamRepository repo = EveExamRepository.getInstance();
+        EveBackendClient unusedClient = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+            throw new IOException("unused");
+        });
+        EveExamRepository repo = new EveExamRepository(unusedClient, null, false, cb -> cb.onComplete("tok", ""), storage);
         storage.close();
         assertFalse(repo.clearDeletedOwnerExamData(0, "uid_del_rec", false).ok);
         assertFalse(storage.clearPendingSubmitsForOwnerChecked("uid_del_rec").ok);
@@ -1249,9 +1291,12 @@ public class EveAttemptReliabilityTest {
                     .commit();
 
             long genA = auth.getAccountGeneration(0);
-            // Switch selected account to B (slot 1) BEFORE A's confirmed deletion cleanup runs
+            // Switch selected account to B (slot 1) BEFORE A's confirmed deletion cleanup runs.
+            // Re-seed B's active user-scoped private premium cache post-switch (since onAccountChanged
+            // intentionally clears prior user_scoped KV entries while preserving pending submits).
             UserConfig.selectedAccount = 1;
             auth.onActiveTelegramAccountChanged(1);
+            assertTrue(storageB.saveKvCacheChecked(entKeyB, "{\"schema\":2}", true));
             identityRef.set(new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(1, scopeB, uidB, 2L, false));
 
             // Scenarios 1, 2, 4: A cleanup while B selected with stale A generation (no bump to current slot)
