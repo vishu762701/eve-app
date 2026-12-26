@@ -31,6 +31,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ILocationServiceProvider;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.eve.admin.EveAdminExamEditorHelper;
+import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.storage.EveStorage;
 
@@ -50,7 +51,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, manifest = Config.NONE, application = Application.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+        }
+)
 public class EveAttemptReliabilityTest {
 
     private Context appContext;
