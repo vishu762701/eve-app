@@ -878,3 +878,312 @@ test("Admin premium users enrichment, multi-identifier exam grant, and hardened 
   assert.ok(remainingIds.includes(grantData.orderId));
   assert.ok(!remainingIds.includes("ORD_PLAY_TEST"));
 });
+
+test("W1.2: settle-before-ack ordering, failure recovery, replay reconciliation, concurrency, and fail-closed guards", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => {
+    resetPlayBillingTokenCacheForTests();
+    sqlite.close();
+  });
+  seedCoreFixtures(sqlite);
+
+  const callOrder = [];
+  let ackCount = 0;
+  let verifyState = "PURCHASED";
+  let ackState = "UNACKNOWLEDGED";
+  let shouldFailAck = false;
+  let boundUid = "stu-1";
+  let orderId = "GPA.W12.1";
+  let providerValid = true;
+  let providerHttpStatus = undefined;
+  let providerError = undefined;
+
+  const fakeProvider = {
+    name: "PLAY_BILLING",
+    isConfigured: () => true,
+    async verifyPurchase(_env, params) {
+      callOrder.push(`verify:${params.productId}`);
+      if (!providerValid) {
+        return {
+          valid: false,
+          kind: params.kind || "product",
+          packageName: PLAY_PACKAGE,
+          productId: params.productId,
+          orderId: "",
+          purchaseState: verifyState,
+          acknowledgementState: ackState,
+          httpStatus: providerHttpStatus,
+          error: providerError || "provider failed",
+        };
+      }
+      return {
+        valid: verifyState === "PURCHASED",
+        kind: params.kind || "product",
+        packageName: PLAY_PACKAGE,
+        productId: params.productId,
+        orderId,
+        purchaseState: verifyState,
+        acknowledgementState: ackState,
+        obfuscatedExternalAccountId: boundUid,
+        expiryTimeMillis: null,
+        isTestPurchase: false,
+      };
+    },
+    async acknowledgePurchase(_env, params) {
+      ackCount++;
+      const grantsNow = sqlite
+        .prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = ?")
+        .get(orderId).c;
+      callOrder.push(`ack:grants=${grantsNow}:${params.productId}`);
+      if (shouldFailAck) {
+        return { acknowledged: false, error: "Temporary Google Play ack outage" };
+      }
+      ackState = "ACKNOWLEDGED";
+      return { acknowledged: true };
+    },
+  };
+
+  const userRef = { current: { uid: "stu-1", email: "stu1@eve.app", displayName: "Aarav", isAdmin: false } };
+  const req = makeApp(d1, userRef, {}, { playProvider: fakeProvider });
+
+  // 9. PENDING purchase receives zero grant and zero acknowledgement
+  verifyState = "PENDING";
+  const pendingRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-pending" }),
+  });
+  assert.equal(pendingRes.status, 400);
+  assert.equal(ackCount, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants").get().c, 0);
+
+  // 12. Provider 5xx failure does not settle or acknowledge
+  verifyState = "UNKNOWN";
+  providerValid = false;
+  providerHttpStatus = 502;
+  providerError = "Upstream Play API unavailable";
+  const provFailRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-fail" }),
+  });
+  assert.equal(provFailRes.status, 502);
+  assert.equal(ackCount, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants").get().c, 0);
+  providerValid = true;
+  providerHttpStatus = undefined;
+  providerError = undefined;
+  verifyState = "PURCHASED";
+
+  // 2. Injected D1 settlement failure produces ZERO acknowledgement and zero partial rows
+  sqlite.exec(
+    "CREATE TRIGGER w12_fail_grant BEFORE INSERT ON premium_entitlement_grants BEGIN SELECT RAISE(ABORT, 'injected grant error'); END"
+  );
+  orderId = "GPA.W12.DBFAIL";
+  const dbFailRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-dbfail" }),
+  });
+  assert.equal(dbFailRes.status, 500);
+  assert.equal(ackCount, 0, "Ack must never fire when D1 settlement fails");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_settlements WHERE order_id = 'GPA.W12.DBFAIL'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_orders WHERE id = 'GPA.W12.DBFAIL'").get().c, 0);
+  sqlite.exec("DROP TRIGGER w12_fail_grant");
+
+  // 1 & 3. Ack failure AFTER durable settlement preserves exactly 1 entitlement and returns 502 PLAY_ACKNOWLEDGE_PENDING
+  orderId = "GPA.W12.ACKRETRY";
+  ackState = "UNACKNOWLEDGED";
+  shouldFailAck = true;
+  callOrder.length = 0;
+  const ackFailRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-ackretry" }),
+  });
+  assert.equal(ackFailRes.status, 502);
+  const ackFailJson = await ackFailRes.json();
+  assert.equal(ackFailJson.code, "PLAY_ACKNOWLEDGE_PENDING");
+  assert.equal(ackFailJson.data.settlementPersisted, true);
+  assert.equal(ackFailJson.data.acknowledged, false);
+  // Prove settlement persisted BEFORE ack was called (grants=1 observed inside acknowledgePurchase)
+  assert.deepEqual(callOrder, ["verify:eve_exam_upsc_30d", "ack:grants=1:eve_exam_upsc_30d"]);
+  const originalGrant = sqlite
+    .prepare("SELECT * FROM premium_entitlement_grants WHERE order_id = 'GPA.W12.ACKRETRY'")
+    .get();
+  assert.ok(originalGrant);
+  assert.equal(originalGrant.scope_type, "EXAM");
+  assert.equal(originalGrant.scope_exam_id, "exam_upsc");
+
+  // 4 & 11. Retry completes acknowledgement WITHOUT creating a second grant or extending expiry
+  shouldFailAck = false;
+  const retryOkRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-ackretry" }),
+  });
+  assert.equal(retryOkRes.status, 200);
+  const retryOkJson = await retryOkRes.json();
+  assert.equal(retryOkJson.data.deduplicated, true);
+  assert.equal(retryOkJson.data.acknowledged, true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W12.ACKRETRY'").get().c, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_settlements WHERE order_id = 'GPA.W12.ACKRETRY'").get().c, 1);
+  const afterRetryGrant = sqlite
+    .prepare("SELECT * FROM premium_entitlement_grants WHERE order_id = 'GPA.W12.ACKRETRY'")
+    .get();
+  assert.equal(afterRetryGrant.expires_at, originalGrant.expires_at);
+  assert.equal(afterRetryGrant.scope_type, originalGrant.scope_type);
+  assert.equal(afterRetryGrant.scope_exam_id, originalGrant.scope_exam_id);
+
+  // 5. Lost acknowledgement response: provider now reports ACKNOWLEDGED -> skips redundant ack call
+  const ackCountBeforeLost = ackCount;
+  ackState = "ACKNOWLEDGED";
+  const lostAckRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-ackretry" }),
+  });
+  assert.equal(lostAckRes.status, 200);
+  assert.equal((await lostAckRes.json()).data.acknowledged, true);
+  assert.equal(ackCount, ackCountBeforeLost, "Already acknowledged purchase must not call acknowledgePurchase again");
+
+  // 8. Cross-user token reuse remains rejected with 409 and zero ack
+  userRef.current = { uid: "stu-2", email: "stu2@eve.app", displayName: "Meera", isAdmin: false };
+  const crossUserRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: "tok-w12-ackretry" }),
+  });
+  assert.equal(crossUserRes.status, 409);
+  assert.equal((await crossUserRes.json()).code, "DUPLICATE_PROVIDER_PAYMENT");
+  assert.equal(ackCount, ackCountBeforeLost);
+
+  // 6. Previously acknowledged valid purchase with missing settlement recovers cleanly without re-ack
+  userRef.current = { uid: "stu-2", email: "stu2@eve.app", displayName: "Meera", isAdmin: false };
+  boundUid = "stu-2";
+  orderId = "GPA.W12.MISSING_SETTLE";
+  ackState = "ACKNOWLEDGED";
+  const recoverAckedRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_ssc_30d", purchaseToken: "tok-w12-missing-settle" }),
+  });
+  assert.equal(recoverAckedRes.status, 200);
+  const recoverAckedJson = await recoverAckedRes.json();
+  assert.equal(recoverAckedJson.data.entitlementActivated, true);
+  assert.equal(recoverAckedJson.data.acknowledged, true);
+  assert.equal(ackCount, ackCountBeforeLost);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W12.MISSING_SETTLE'").get().c, 1);
+
+  // 7. Concurrent identical verification requests yield exactly 1 settlement and 1 grant
+  orderId = "GPA.W12.CONC";
+  ackState = "UNACKNOWLEDGED";
+  const [c1, c2] = await Promise.all([
+    req("/api/premium/play/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ productId: "eve_exam_ssc_30d", purchaseToken: "tok-w12-conc" }),
+    }),
+    req("/api/premium/play/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ productId: "eve_exam_ssc_30d", purchaseToken: "tok-w12-conc" }),
+    }),
+  ]);
+  assert.equal(c1.status, 200);
+  assert.equal(c2.status, 200);
+  const j1 = await c1.json();
+  const j2 = await c2.json();
+  assert.equal([j1.data.entitlementActivated, j2.data.entitlementActivated].filter(Boolean).length, 1);
+  assert.equal([j1.data.deduplicated, j2.data.deduplicated].filter(Boolean).length, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_settlements WHERE order_id = 'GPA.W12.CONC'").get().c, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W12.CONC'").get().c, 1);
+
+  // 10. Refunded order cannot reactivate or acknowledge via replay
+  await revokeOrderGrant(d1, { orderId: "GPA.W12.CONC" }, "Test refund", "play_rtdn", { now: Date.now() });
+  const ackBeforeRefundReplay = ackCount;
+  ackState = "UNACKNOWLEDGED";
+  const refundReplayRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_ssc_30d", purchaseToken: "tok-w12-conc" }),
+  });
+  assert.equal(refundReplayRes.status, 409);
+  assert.equal((await refundReplayRes.json()).code, "ORDER_REFUNDED");
+  assert.equal(ackCount, ackBeforeRefundReplay);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W12.CONC'").get().status, "REFUNDED");
+
+  // Ambiguous duplicate active plans for the same productId fail closed with 409 PLAN_AMBIGUOUS
+  const now = Date.now();
+  sqlite
+    .prepare(
+      `INSERT INTO premium_plans (
+         id, slug, name, description, price_paise, price_inr, currency, duration_days, is_lifetime,
+         scope_type, scope_exam_id, google_play_product_id, google_play_base_plan_id,
+         benefits_json, sort_order, is_active, is_archived, created_at, updated_at
+       ) VALUES ('plan_dup_1', 'dup-1', 'Dup 1', '', 4900, 49, 'INR', 30, 0, 'GLOBAL', '', 'eve_ambig_prod', '', '[]', 10, 1, 0, ?, ?),
+                ('plan_dup_2', 'dup-2', 'Dup 2', '', 9900, 99, 'INR', 90, 0, 'GLOBAL', '', 'eve_ambig_prod', '', '[]', 11, 1, 0, ?, ?)`
+    )
+    .run(now, now, now, now);
+  const ambigRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_ambig_prod", purchaseToken: "tok-w12-ambig" }),
+  });
+  assert.equal(ambigRes.status, 409);
+  assert.equal((await ambigRes.json()).code, "PLAN_AMBIGUOUS");
+});
+
+test("W1.2: settlePremiumOrder rejects cross-user order_id pre-check and race conflicts", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => sqlite.close());
+  seedCoreFixtures(sqlite);
+
+  const now = Date.now();
+  const s1 = await settlePremiumOrder(d1, {
+    orderId: "ORD_W12_OWNER_A",
+    userId: "stu-1",
+    planId: "plan_upsc_30",
+    planName: "UPSC Pass",
+    scopeType: "EXAM",
+    scopeExamId: "exam_upsc",
+    durationDays: 30,
+    isLifetime: false,
+    amount: 49,
+    amountPaise: 4900,
+    paymentMethod: "play_billing",
+    provider: "PLAY_BILLING",
+    providerPaymentId: "GPA.W12.OWN.A",
+    purchaseTokenHash: await sha256Hex("tok-w12-own-a"),
+    grantSource: "PLAY_BILLING",
+    settledBy: "test",
+    createOrderIfMissing: true,
+    now,
+  });
+  assert.equal(s1.settled, true);
+
+  // Student 2 attempting to settle Student 1's orderId MUST conflict (never deduplicated:true)
+  const cross = await settlePremiumOrder(d1, {
+    orderId: "ORD_W12_OWNER_A",
+    userId: "stu-2",
+    planId: "plan_upsc_30",
+    planName: "UPSC Pass",
+    scopeType: "EXAM",
+    scopeExamId: "exam_upsc",
+    durationDays: 30,
+    isLifetime: false,
+    amount: 49,
+    amountPaise: 4900,
+    paymentMethod: "play_billing",
+    provider: "PLAY_BILLING",
+    providerPaymentId: "GPA.W12.OWN.B",
+    purchaseTokenHash: await sha256Hex("tok-w12-own-b"),
+    grantSource: "PLAY_BILLING",
+    settledBy: "test",
+    createOrderIfMissing: true,
+    now,
+  });
+  assert.equal(cross.conflict, true);
+  assert.equal(cross.deduplicated, false);
+  assert.equal(cross.code, "DUPLICATE_PROVIDER_PAYMENT");
+});

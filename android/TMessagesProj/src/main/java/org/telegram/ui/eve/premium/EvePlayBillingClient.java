@@ -24,12 +24,15 @@ import com.android.billingclient.api.QueryProductDetailsResult;
 import com.android.billingclient.api.QueryPurchasesParams;
 
 import org.telegram.messenger.FileLog;
+import org.telegram.ui.eve.storage.EveStorage;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure Java 8 Google Play Billing 8.0.0 client for EVE Premium.
@@ -53,6 +56,7 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, ProductDetails> productDetailsById = new HashMap<>();
     private final Map<String, EvePremiumRepository.CatalogPlan> planByProductId = new HashMap<>();
+    private final Set<String> inFlightVerificationKeys = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private BillingClient billingClient;
     @Nullable private volatile EvePremiumRepository.PremiumIdentity boundIdentity;
     private volatile long billingScopeEpoch = 0L;
@@ -81,6 +85,7 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
     public void updateIdentity(@Nullable EvePremiumRepository.PremiumIdentity identity) {
         this.billingScopeEpoch++;
         this.boundIdentity = identity;
+        this.inFlightVerificationKeys.clear();
     }
 
     public long getBillingScopeEpoch() {
@@ -332,7 +337,9 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
             return;
         }
         for (Purchase p : purchases) {
-            if (p.getPurchaseState() == Purchase.PurchaseState.PURCHASED && !p.isAcknowledged()) {
+            // Recover ALL PURCHASED items regardless of acknowledgement state so server-side
+            // missing settlements and pending acknowledgements can both reconcile safely.
+            if (p.getPurchaseState() == Purchase.PurchaseState.PURCHASED) {
                 verifyWithServer(p, productType, captured, capturedEpoch);
             }
         }
@@ -396,6 +403,17 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
             postError("Purchase is missing product ID.", capturedEpoch);
             return;
         }
+        String purchaseToken = purchase.getPurchaseToken() != null ? purchase.getPurchaseToken().trim() : "";
+        if (purchaseToken.isEmpty()) {
+            postError("Purchase is missing verification token.", capturedEpoch);
+            return;
+        }
+        // Store only SHA-256 digest in memory; never log or retain raw purchaseToken.
+        String tokenDigest = EveStorage.buildOwnerScopeToken(purchaseToken);
+        final String dedupeKey = capturedEpoch + "|" + captured.cacheKey() + "|" + productType + "|" + productId + "|" + tokenDigest;
+        if (!inFlightVerificationKeys.add(dedupeKey)) {
+            return;
+        }
         EvePremiumRepository.CatalogPlan plan = planByProductId.get(productId);
         String kind = BillingClient.ProductType.SUBS.equals(productType) ? "subscription" : "product";
         mainHandler.post(() -> {
@@ -403,24 +421,29 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
                 listener.onVerificationStarted(productId);
             }
         });
-        // Never log raw purchaseToken.
-        repository.verifyPlayPurchase(
-                captured,
-                productId,
-                purchase.getPurchaseToken(),
-                plan != null ? plan.googlePlayBasePlanId : "",
-                plan != null ? plan.id : "",
-                kind,
-                appContext.getPackageName(),
-                (result, error) -> {
-                    if (!isScopeActive(captured, capturedEpoch)) return;
-                    if (error != null || result == null) {
-                        listener.onBillingError(error != null ? error : "Purchase verification failed.");
-                    } else {
-                        listener.onPurchaseVerified(result);
+        try {
+            repository.verifyPlayPurchase(
+                    captured,
+                    productId,
+                    purchaseToken,
+                    plan != null ? plan.googlePlayBasePlanId : "",
+                    plan != null ? plan.id : "",
+                    kind,
+                    appContext.getPackageName(),
+                    (result, error) -> {
+                        inFlightVerificationKeys.remove(dedupeKey);
+                        if (!isScopeActive(captured, capturedEpoch)) return;
+                        if (error != null || result == null) {
+                            listener.onBillingError(error != null ? error : "Purchase verification failed.");
+                        } else {
+                            listener.onPurchaseVerified(result);
+                        }
                     }
-                }
-        );
+            );
+        } catch (Throwable t) {
+            inFlightVerificationKeys.remove(dedupeKey);
+            postError("Purchase verification could not start.", capturedEpoch);
+        }
     }
 
     private void postError(String message, long capturedEpoch) {
@@ -433,6 +456,7 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
         disposed = true;
         billingScopeEpoch++;
         boundIdentity = null;
+        inFlightVerificationKeys.clear();
         mainHandler.removeCallbacksAndMessages(null);
         if (billingClient != null) {
             try {

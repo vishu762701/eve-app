@@ -498,6 +498,7 @@ export function createPremiumRoutes(deps?: {
     // Match against an active, non-archived catalog plan (never trust client price/scope/duration)
     let plan: PremiumPlanRow | null = null;
     let foundInactivePlan = false;
+    let foundAmbiguousPlan = false;
     try {
       if (requestedPlanId) {
         const requestedRow = await db
@@ -523,15 +524,33 @@ export function createPremiumRoutes(deps?: {
       if (requestedPlanId) {
         plan = activeCandidates.find((p) => p.id === requestedPlanId) || null;
       } else if (basePlanId) {
-        plan = activeCandidates.find((p) => (p.google_play_base_plan_id || "") === basePlanId) || activeCandidates[0] || null;
-      } else {
-        plan = activeCandidates[0] || null;
+        const baseMatches = activeCandidates.filter((p) => (p.google_play_base_plan_id || "") === basePlanId);
+        if (baseMatches.length === 1) {
+          plan = baseMatches[0];
+        } else if (baseMatches.length > 1) {
+          foundAmbiguousPlan = true;
+        }
+      } else if (activeCandidates.length === 1) {
+        plan = activeCandidates[0];
+      } else if (activeCandidates.length > 1) {
+        foundAmbiguousPlan = true;
       }
-      if (!plan && allCandidates.length > 0 && activeCandidates.length === 0) {
+      if (!plan && !foundAmbiguousPlan && allCandidates.length > 0 && activeCandidates.length === 0) {
         foundInactivePlan = true;
       }
     } catch {
       plan = null;
+    }
+
+    if (foundAmbiguousPlan) {
+      return c.json(
+        {
+          success: false,
+          code: "PLAN_AMBIGUOUS",
+          error: "Multiple active premium plans match this Google Play product. Specify the exact plan.",
+        },
+        409
+      );
     }
 
     if (foundInactivePlan && !plan) {
@@ -550,11 +569,12 @@ export function createPremiumRoutes(deps?: {
 
     const purchaseTokenHash = await sha256Hex(purchaseToken);
 
-    // Pre-check token ownership to reject cross-user replay cleanly before external API call
+    // Pre-check ownership and revocation before calling Google Play API.
+    // Same-owner non-revoked replays proceed through verification so pending acknowledgements reconcile.
     const existingTokenGrant = await db
-      .prepare("SELECT user_id, order_id FROM premium_entitlement_grants WHERE purchase_token_hash = ? LIMIT 1")
+      .prepare("SELECT user_id, order_id, status FROM premium_entitlement_grants WHERE purchase_token_hash = ? ORDER BY created_at DESC LIMIT 1")
       .bind(purchaseTokenHash)
-      .first<{ user_id: string; order_id: string }>()
+      .first<{ user_id: string; order_id: string; status: string }>()
       .catch(() => null);
     if (existingTokenGrant) {
       if (existingTokenGrant.user_id !== user.uid) {
@@ -567,17 +587,45 @@ export function createPremiumRoutes(deps?: {
           409
         );
       }
-      const statusPayload = await getStudentPremiumStatusPayload(db, user.uid);
-      return c.json({
-        success: true,
-        data: {
-          orderId: existingTokenGrant.order_id,
-          deduplicated: true,
-          entitlementActivated: false,
-          status: statusPayload.legacy,
-          grants: statusPayload.grants,
-        },
-      });
+      const existingGrantStatus = String(existingTokenGrant.status || "").toUpperCase();
+      if (existingGrantStatus === "REFUNDED" || existingGrantStatus === "REVOKED") {
+        return c.json(
+          {
+            success: false,
+            code: "ORDER_REFUNDED",
+            error: "This purchase has already been refunded or revoked",
+          },
+          409
+        );
+      }
+    }
+
+    const existingTokenOrder = await db
+      .prepare("SELECT id, user_id, status FROM premium_orders WHERE purchase_token_hash = ? ORDER BY created_at DESC LIMIT 1")
+      .bind(purchaseTokenHash)
+      .first<{ id: string; user_id: string; status: string }>()
+      .catch(() => null);
+    if (existingTokenOrder) {
+      if (existingTokenOrder.user_id !== user.uid) {
+        return c.json(
+          {
+            success: false,
+            code: "DUPLICATE_PROVIDER_PAYMENT",
+            error: "This purchase token has already been claimed by another account",
+          },
+          409
+        );
+      }
+      if (String(existingTokenOrder.status || "").toUpperCase() === "REFUNDED") {
+        return c.json(
+          {
+            success: false,
+            code: "ORDER_REFUNDED",
+            error: "This purchase has already been refunded",
+          },
+          409
+        );
+      }
     }
 
     const kind: "product" | "subscription" =
@@ -620,24 +668,7 @@ export function createPremiumRoutes(deps?: {
       );
     }
 
-    if (verification.acknowledgementState !== "ACKNOWLEDGED") {
-      const ack = await playProvider.acknowledgePurchase(
-        c.env,
-        { productId, purchaseToken, kind },
-        fetchImpl
-      );
-      if (!ack.acknowledged) {
-        return c.json(
-          {
-            success: false,
-            code: "PLAY_ACKNOWLEDGE_FAILED",
-            error: ack.error || "Could not acknowledge Google Play purchase",
-          },
-          502
-        );
-      }
-    }
-
+    // Durable atomic settlement MUST succeed before acknowledging externally with Google Play.
     const playOrderId = verification.orderId || `PLAY_${purchaseTokenHash.slice(0, 20)}`;
     const now = Date.now();
     const settlement = await settlePremiumOrder(db, {
@@ -698,6 +729,89 @@ export function createPremiumRoutes(deps?: {
       );
     }
 
+    if (settlement.code === "ORDER_REFUNDED") {
+      return c.json(
+        {
+          success: false,
+          code: "ORDER_REFUNDED",
+          error: settlement.error || "This purchase has already been refunded or revoked",
+        },
+        409
+      );
+    }
+
+    if (!settlement.settled && !settlement.deduplicated) {
+      return c.json(
+        {
+          success: false,
+          code: settlement.code || "SETTLEMENT_FAILED",
+          error: settlement.error || "Could not durably record purchase entitlement",
+        },
+        500
+      );
+    }
+
+    // Explicitly verify durable fulfillment belongs to this user and is not revoked/refunded before ack.
+    const verifiedGrantRow = await db
+      .prepare(
+        `SELECT id, user_id, order_id, status
+         FROM premium_entitlement_grants
+         WHERE (order_id = ? OR purchase_token_hash = ?)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .bind(settlement.orderId, purchaseTokenHash)
+      .first<{ id: string; user_id: string; order_id: string; status: string }>()
+      .catch(() => null);
+    if (!verifiedGrantRow || verifiedGrantRow.user_id !== user.uid) {
+      return c.json(
+        {
+          success: false,
+          code: "SETTLEMENT_VERIFICATION_FAILED",
+          error: "Could not verify durable entitlement ownership",
+        },
+        500
+      );
+    }
+    const verifiedGrantStatus = String(verifiedGrantRow.status || "").toUpperCase();
+    if (verifiedGrantStatus === "REFUNDED" || verifiedGrantStatus === "REVOKED") {
+      return c.json(
+        {
+          success: false,
+          code: "ORDER_REFUNDED",
+          error: "This purchase has already been refunded or revoked",
+        },
+        409
+      );
+    }
+
+    let acknowledged = verification.acknowledgementState === "ACKNOWLEDGED";
+    if (!acknowledged) {
+      const ack = await playProvider.acknowledgePurchase(
+        c.env,
+        { productId, purchaseToken, kind },
+        fetchImpl
+      );
+      if (!ack.acknowledged) {
+        // Keep the durable entitlement intact; return 502 so the client retries acknowledgement reconciliation.
+        return c.json(
+          {
+            success: false,
+            code: "PLAY_ACKNOWLEDGE_PENDING",
+            error: ack.error || "Purchase was recorded, but Google Play acknowledgement is pending. Please retry.",
+            data: {
+              orderId: settlement.orderId,
+              deduplicated: settlement.deduplicated,
+              entitlementActivated: settlement.settled,
+              settlementPersisted: true,
+              acknowledged: false,
+            },
+          },
+          502
+        );
+      }
+      acknowledged = true;
+    }
+
     const statusPayload = await getStudentPremiumStatusPayload(db, user.uid, now);
     return c.json({
       success: true,
@@ -705,6 +819,7 @@ export function createPremiumRoutes(deps?: {
         orderId: settlement.orderId,
         deduplicated: settlement.deduplicated,
         entitlementActivated: settlement.settled,
+        acknowledged,
         grant: settlement.grant || null,
         status: statusPayload.legacy,
         grants: statusPayload.grants,

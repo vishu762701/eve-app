@@ -115,6 +115,17 @@ export async function settlePremiumOrder(
     .catch(() => null);
 
   if (existingOrder) {
+    const existingOwner = String(existingOrder.user_id || "").trim();
+    if (existingOwner !== input.userId) {
+      return {
+        settled: false,
+        deduplicated: false,
+        conflict: true,
+        code: "DUPLICATE_PROVIDER_PAYMENT",
+        error: "Order has already been claimed by another account",
+        orderId: input.orderId,
+      };
+    }
     const upperOrderStatus = String(existingOrder.status || "").toUpperCase();
     if (upperOrderStatus === "REFUNDED") {
       return {
@@ -127,10 +138,71 @@ export async function settlePremiumOrder(
       };
     }
     if (upperOrderStatus === "SUCCESS") {
+      const existingTokenHash = String(existingOrder.purchase_token_hash || "").trim();
+      if (purchaseTokenHash && existingTokenHash && existingTokenHash !== purchaseTokenHash) {
+        return {
+          settled: false,
+          deduplicated: false,
+          conflict: true,
+          code: "DUPLICATE_PROVIDER_PAYMENT",
+          error: "Order belongs to a different purchase token",
+          orderId: input.orderId,
+        };
+      }
+      const existingGrant = await db
+        .prepare("SELECT * FROM premium_entitlement_grants WHERE order_id = ? LIMIT 1")
+        .bind(input.orderId)
+        .first<PremiumEntitlementGrantRow>()
+        .catch(() => null);
+      if (existingGrant) {
+        if (String(existingGrant.user_id || "").trim() !== input.userId) {
+          return {
+            settled: false,
+            deduplicated: false,
+            conflict: true,
+            code: "DUPLICATE_PROVIDER_PAYMENT",
+            error: "Order grant belongs to another account",
+            orderId: input.orderId,
+          };
+        }
+        const upperGrantStatus = String(existingGrant.status || "").toUpperCase();
+        if (upperGrantStatus === "REFUNDED" || upperGrantStatus === "REVOKED") {
+          return {
+            settled: false,
+            deduplicated: false,
+            conflict: false,
+            code: "ORDER_REFUNDED",
+            error: "Order grant has already been refunded or revoked",
+            orderId: input.orderId,
+          };
+        }
+        return {
+          settled: false,
+          deduplicated: true,
+          conflict: false,
+          orderId: input.orderId,
+          grant: toGrantSummary(existingGrant, now),
+        };
+      }
+      const existingSettlement = await db
+        .prepare("SELECT * FROM premium_settlements WHERE order_id = ? LIMIT 1")
+        .bind(input.orderId)
+        .first<PremiumSettlementRow>()
+        .catch(() => null);
+      if (existingSettlement) {
+        return {
+          settled: false,
+          deduplicated: true,
+          conflict: false,
+          orderId: input.orderId,
+        };
+      }
       return {
         settled: false,
-        deduplicated: true,
+        deduplicated: false,
         conflict: false,
+        code: "SETTLEMENT_INCOMPLETE",
+        error: "Order is marked successful without a verified settlement or grant",
         orderId: input.orderId,
       };
     }
@@ -390,32 +462,104 @@ export async function settlePremiumOrder(
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       // Distinguish idempotent replay on the same order/user vs cross-order/cross-user conflict
-      const existingSettlementByOrder = await db
-        .prepare("SELECT * FROM premium_settlements WHERE order_id = ?")
+      const existingOrderById = await db
+        .prepare("SELECT * FROM premium_orders WHERE id = ? LIMIT 1")
         .bind(input.orderId)
-        .first<PremiumSettlementRow>()
+        .first<PremiumOrderRow>()
         .catch(() => null);
-      if (existingSettlementByOrder) {
-        return {
-          settled: false,
-          deduplicated: true,
-          conflict: false,
-          orderId: input.orderId,
-        };
+      if (existingOrderById) {
+        if (String(existingOrderById.user_id || "").trim() !== input.userId) {
+          return {
+            settled: false,
+            deduplicated: false,
+            conflict: true,
+            code: "DUPLICATE_PROVIDER_PAYMENT",
+            error: "Order has already been settled by another account",
+            orderId: input.orderId,
+          };
+        }
+        const existingTokenHash = String(existingOrderById.purchase_token_hash || "").trim();
+        if (purchaseTokenHash && existingTokenHash && existingTokenHash !== purchaseTokenHash) {
+          return {
+            settled: false,
+            deduplicated: false,
+            conflict: true,
+            code: "DUPLICATE_PROVIDER_PAYMENT",
+            error: "Order belongs to a different purchase token",
+            orderId: input.orderId,
+          };
+        }
+        if (String(existingOrderById.status || "").toUpperCase() === "REFUNDED") {
+          return {
+            settled: false,
+            deduplicated: false,
+            conflict: false,
+            code: "ORDER_REFUNDED",
+            error: "Order has already been refunded",
+            orderId: input.orderId,
+          };
+        }
+        const existingGrantByOrder = await db
+          .prepare("SELECT * FROM premium_entitlement_grants WHERE order_id = ? LIMIT 1")
+          .bind(input.orderId)
+          .first<PremiumEntitlementGrantRow>()
+          .catch(() => null);
+        if (existingGrantByOrder) {
+          if (String(existingGrantByOrder.user_id || "").trim() !== input.userId) {
+            return {
+              settled: false,
+              deduplicated: false,
+              conflict: true,
+              code: "DUPLICATE_PROVIDER_PAYMENT",
+              error: "Order grant belongs to another account",
+              orderId: input.orderId,
+            };
+          }
+          const upperGrantStatus = String(existingGrantByOrder.status || "").toUpperCase();
+          if (upperGrantStatus === "REFUNDED" || upperGrantStatus === "REVOKED") {
+            return {
+              settled: false,
+              deduplicated: false,
+              conflict: false,
+              code: "ORDER_REFUNDED",
+              error: "Order grant has already been refunded or revoked",
+              orderId: input.orderId,
+            };
+          }
+          return {
+            settled: false,
+            deduplicated: true,
+            conflict: false,
+            orderId: input.orderId,
+            grant: toGrantSummary(existingGrantByOrder, now),
+          };
+        }
       }
 
       if (purchaseTokenHash) {
         const existingGrantByToken = await db
-          .prepare("SELECT user_id, order_id FROM premium_entitlement_grants WHERE purchase_token_hash = ? LIMIT 1")
+          .prepare("SELECT * FROM premium_entitlement_grants WHERE purchase_token_hash = ? ORDER BY created_at DESC LIMIT 1")
           .bind(purchaseTokenHash)
-          .first<{ user_id: string; order_id: string }>()
+          .first<PremiumEntitlementGrantRow>()
           .catch(() => null);
-        if (existingGrantByToken && existingGrantByToken.user_id === input.userId) {
+        if (existingGrantByToken && String(existingGrantByToken.user_id || "").trim() === input.userId) {
+          const upperGrantStatus = String(existingGrantByToken.status || "").toUpperCase();
+          if (upperGrantStatus === "REFUNDED" || upperGrantStatus === "REVOKED") {
+            return {
+              settled: false,
+              deduplicated: false,
+              conflict: false,
+              code: "ORDER_REFUNDED",
+              error: "Order grant has already been refunded or revoked",
+              orderId: existingGrantByToken.order_id || input.orderId,
+            };
+          }
           return {
             settled: false,
             deduplicated: true,
             conflict: false,
             orderId: existingGrantByToken.order_id || input.orderId,
+            grant: toGrantSummary(existingGrantByToken, now),
           };
         }
       }

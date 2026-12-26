@@ -1573,4 +1573,178 @@ public class EveAuthSuiteTest {
                 "ord_1", false, true,
                 new org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus(true, "ACTIVE", "Pro", nowMs, futureMs, false, "PLAY")));
     }
+
+    @Test
+    public void w1_2_playBillingRecoveryAcknowledgedPendingDedupeRetryAndDispose() throws Exception {
+        final long nowMs = 1_800_000_000_000L;
+        final long futureMs = nowMs + 86_400_000L * 30L;
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idA =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, "tg_9101", "tg:9101", 1L, false);
+        org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity idB =
+                new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(1, "tg_9102", "tg:9102", 2L, false);
+        AtomicReference<org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity> currentRef = new AtomicReference<>(idA);
+        ManualQueueStorage storage = new ManualQueueStorage();
+        java.util.List<Runnable> deferredTokenCallbacks = new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger tokenRequests = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger verifyPostCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicBoolean failNextVerify = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicInteger verifiedCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger errorCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger pendingCount = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort net = new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+            @androidx.annotation.NonNull @Override
+            public JSONObject getJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token) throws Exception {
+                return makePlanJson("Pro", "play_billing");
+            }
+            @androidx.annotation.NonNull @Override
+            public JSONObject postJsonRoot(@androidx.annotation.NonNull String path, @androidx.annotation.NonNull String token, @androidx.annotation.NonNull JSONObject body) throws Exception {
+                verifyPostCalls.incrementAndGet();
+                if (failNextVerify.get()) {
+                    throw new IOException("PLAY_ACKNOWLEDGE_PENDING");
+                }
+                JSONObject data = new JSONObject();
+                data.put("orderId", "ord_w12");
+                data.put("deduplicated", false);
+                data.put("entitlementActivated", true);
+                data.put("status", makeStatusJson(true, "ACTIVE", "Pro", futureMs, false, "PLAY").getJSONObject("data"));
+                return new JSONObject().put("success", true).put("data", data);
+            }
+        };
+
+        org.telegram.ui.eve.premium.EvePremiumRepository.TokenProvider tokens = (acc, force, cb) -> {
+            tokenRequests.incrementAndGet();
+            deferredTokenCallbacks.add(() -> cb.onToken(acc == 0 ? "tok_a" : "tok_b", null));
+        };
+
+        org.telegram.ui.eve.premium.EvePremiumRepository repo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                mutableIdentity(currentRef), storage, net, tokens, directExecutor(), () -> nowMs, Runnable::run);
+
+        org.telegram.ui.eve.premium.EvePlayBillingClient.Listener listener = new org.telegram.ui.eve.premium.EvePlayBillingClient.Listener() {
+            @Override public void onProductsLoaded(Map<String, String> prices) {}
+            @Override public void onVerificationStarted(String productId) {}
+            @Override public void onPurchaseVerified(org.telegram.ui.eve.premium.EvePremiumRepository.PlayVerifyResult result) {
+                verifiedCount.incrementAndGet();
+            }
+            @Override public void onBillingPending(String message) {
+                pendingCount.incrementAndGet();
+            }
+            @Override public void onBillingError(String message) {
+                errorCount.incrementAndGet();
+            }
+        };
+
+        android.content.Context ctx = ApplicationProvider.getApplicationContext();
+        org.telegram.ui.eve.premium.EvePlayBillingClient billing =
+                new org.telegram.ui.eve.premium.EvePlayBillingClient(ctx, listener, repo, false);
+
+        com.android.billingclient.api.BillingResult okResult = com.android.billingclient.api.BillingResult.newBuilder()
+                .setResponseCode(com.android.billingclient.api.BillingClient.BillingResponseCode.OK).build();
+
+        com.android.billingclient.api.Purchase ackedPurchase = new com.android.billingclient.api.Purchase(
+                new JSONObject()
+                        .put("orderId", "GPA.ACKED")
+                        .put("packageName", "com.eve.app")
+                        .put("productIds", new JSONArray().put("pro_monthly"))
+                        .put("purchaseTime", nowMs)
+                        .put("purchaseState", 0)
+                        .put("purchaseToken", "synth_acked_tok_w12")
+                        .put("obfuscatedAccountId", "tg:9101")
+                        .put("acknowledged", true)
+                        .toString(),
+                "sig");
+
+        com.android.billingclient.api.Purchase unackedPurchase = new com.android.billingclient.api.Purchase(
+                new JSONObject()
+                        .put("orderId", "GPA.UNACKED")
+                        .put("packageName", "com.eve.app")
+                        .put("productIds", new JSONArray().put("pro_monthly"))
+                        .put("purchaseTime", nowMs)
+                        .put("purchaseState", 0)
+                        .put("purchaseToken", "synth_unacked_tok_w12")
+                        .put("obfuscatedAccountId", "tg:9101")
+                        .put("acknowledged", false)
+                        .toString(),
+                "sig");
+
+        com.android.billingclient.api.Purchase pendingPurchase = new com.android.billingclient.api.Purchase(
+                new JSONObject()
+                        .put("orderId", "GPA.PENDING")
+                        .put("packageName", "com.eve.app")
+                        .put("productIds", new JSONArray().put("pro_monthly"))
+                        .put("purchaseTime", nowMs)
+                        .put("purchaseState", 2)
+                        .put("purchaseToken", "synth_pending_tok_w12")
+                        .put("obfuscatedAccountId", "tg:9101")
+                        .put("acknowledged", false)
+                        .toString(),
+                "sig");
+
+        // 13, 14, 15, 16: Acknowledged + Unacknowledged PURCHASED reach verify; duplicate callbacks dedupe; PENDING ignored
+        billing.handleQueryPurchasesResponse(
+                okResult,
+                java.util.Arrays.asList(ackedPurchase, ackedPurchase, unackedPurchase, pendingPurchase),
+                com.android.billingclient.api.BillingClient.ProductType.INAPP,
+                idA,
+                billing.getBillingScopeEpoch());
+        billing.onPurchasesUpdated(okResult, java.util.Collections.singletonList(pendingPurchase));
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+
+        assertEquals("Acknowledged + unacknowledged should each trigger exactly 1 in-flight verify (deduped)", 2, tokenRequests.get());
+        assertEquals(1, pendingCount.get());
+        assertNull("PENDING purchase must never grant local premium", repo.getCachedSnapshot());
+
+        // 17. Failed verification releases dedupe key and remains retryable
+        failNextVerify.set(true);
+        deferredTokenCallbacks.remove(0).run(); // acked fails
+        deferredTokenCallbacks.remove(0).run(); // unacked fails
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(2, verifyPostCalls.get());
+        assertEquals(2, errorCount.get());
+        assertEquals(0, verifiedCount.get());
+
+        // Retry succeeds cleanly
+        failNextVerify.set(false);
+        billing.handleQueryPurchasesResponse(
+                okResult,
+                java.util.Collections.singletonList(ackedPurchase),
+                com.android.billingclient.api.BillingClient.ProductType.INAPP,
+                idA,
+                billing.getBillingScopeEpoch());
+        assertEquals(3, tokenRequests.get());
+        deferredTokenCallbacks.remove(0).run();
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(3, verifyPostCalls.get());
+        assertEquals(1, verifiedCount.get());
+
+        // 18. Account switch during recovery suppresses stale work
+        billing.handleQueryPurchasesResponse(
+                okResult,
+                java.util.Collections.singletonList(unackedPurchase),
+                com.android.billingclient.api.BillingClient.ProductType.INAPP,
+                idA,
+                billing.getBillingScopeEpoch());
+        currentRef.set(idB);
+        repo.onAccountChanged();
+        billing.updateIdentity(idB);
+        deferredTokenCallbacks.remove(0).run();
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(3, verifyPostCalls.get());
+        assertEquals(1, verifiedCount.get());
+
+        // 19. Destroyed billing client ignores delayed callbacks
+        currentRef.set(idA);
+        billing.updateIdentity(idA);
+        billing.handleQueryPurchasesResponse(
+                okResult,
+                java.util.Collections.singletonList(unackedPurchase),
+                com.android.billingclient.api.BillingClient.ProductType.INAPP,
+                idA,
+                billing.getBillingScopeEpoch());
+        billing.dispose();
+        deferredTokenCallbacks.remove(0).run();
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals("Disposed billing client must ignore delayed verified callback", 1, verifiedCount.get());
+        assertEquals("Disposed billing client must ignore delayed error callback", 2, errorCount.get());
+    }
 }
