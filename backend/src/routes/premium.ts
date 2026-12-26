@@ -942,18 +942,22 @@ export function createPremiumRoutes(deps?: {
       );
     }
 
-    // Explicitly verify durable fulfillment belongs to this user and is not revoked/refunded before ack.
+    // Explicitly verify durable fulfillment matches the exact settled order, owner, token, and non-refunded state before ack.
     const verifiedGrantRow = await db
       .prepare(
-        `SELECT id, user_id, order_id, status
+        `SELECT id, user_id, order_id, status, purchase_token_hash
          FROM premium_entitlement_grants
-         WHERE (order_id = ? OR purchase_token_hash = ?)
-         ORDER BY created_at DESC LIMIT 1`
+         WHERE order_id = ?
+         LIMIT 1`
       )
-      .bind(settlement.orderId, purchaseTokenHash)
-      .first<{ id: string; user_id: string; order_id: string; status: string }>()
-      .catch(() => null);
-    if (!verifiedGrantRow || verifiedGrantRow.user_id !== user.uid) {
+      .bind(settlement.orderId)
+      .first<{ id: string; user_id: string; order_id: string; status: string; purchase_token_hash: string }>();
+    if (
+      !verifiedGrantRow ||
+      verifiedGrantRow.order_id !== settlement.orderId ||
+      verifiedGrantRow.user_id !== user.uid ||
+      (verifiedGrantRow.purchase_token_hash && verifiedGrantRow.purchase_token_hash !== purchaseTokenHash)
+    ) {
       return c.json(
         {
           success: false,
@@ -965,6 +969,19 @@ export function createPremiumRoutes(deps?: {
     }
     const verifiedGrantStatus = String(verifiedGrantRow.status || "").toUpperCase();
     if (verifiedGrantStatus === "REFUNDED" || verifiedGrantStatus === "REVOKED") {
+      return c.json(
+        {
+          success: false,
+          code: "ORDER_REFUNDED",
+          error: "This purchase has already been refunded or revoked",
+        },
+        409
+      );
+    }
+    if (
+      (await hasDurableRefundTombstone(db, settlement.orderId, purchaseTokenHash)) ||
+      (kind === "subscription" && (await hasTokenWideSubscriptionRevocation(db, purchaseTokenHash)))
+    ) {
       return c.json(
         {
           success: false,
@@ -1072,11 +1089,60 @@ export function createPremiumRoutes(deps?: {
     const providerEventId = String(message.messageId || "").trim() || `rtdn_${await sha256Hex(rawBody)}`;
 
     const existingEvent = await db
-      .prepare("SELECT id FROM premium_payment_events WHERE provider_event_id = ? LIMIT 1")
+      .prepare("SELECT id, order_id, event_type, status_to, payload_json FROM premium_payment_events WHERE provider_event_id = ? LIMIT 1")
       .bind(providerEventId)
-      .first<{ id: string }>()
-      .catch(() => null);
+      .first<{ id: string; order_id: string; event_type: string; status_to: string; payload_json: string }>();
     if (existingEvent) {
+      // Self-heal if a prior pending refund tombstone was persisted concurrently with settlement
+      if (
+        existingEvent.status_to === "REFUND_PENDING_SETTLEMENT" &&
+        existingEvent.event_type === "RTDN_VOIDED_PURCHASE"
+      ) {
+        const eventPayload = parseJsonSafe<Record<string, unknown>>(existingEvent.payload_json, {});
+        const pendingOrderId = String(existingEvent.order_id || eventPayload.orderId || "").trim();
+        const pendingTokenHash = String(eventPayload.purchaseTokenHash || "").trim();
+        if (pendingOrderId || pendingTokenHash) {
+          const reconciled = await revokeOrderGrant(
+            db,
+            { orderId: pendingOrderId || undefined, purchaseTokenHash: pendingTokenHash || undefined },
+            "Reconciling duplicate pending voided purchase",
+            "play_rtdn",
+            {
+              grantStatus: "REFUNDED",
+              markOrderRefunded: true,
+              persistIfMissing: false,
+              skipPaymentEventInsert: true,
+              provider: "PLAY_BILLING",
+              now,
+            }
+          );
+          if (reconciled.conflict) {
+            return c.json({ success: false, code: reconciled.code || "REFUND_IDENTITY_MISMATCH", error: reconciled.error }, 409);
+          }
+          if (reconciled.revoked) {
+            await db
+              .prepare(
+                `INSERT INTO premium_payment_events (
+                   id, order_id, provider, provider_event_id, event_type,
+                   status_from, status_to, payload_json, created_at
+                 ) VALUES (?, ?, 'PLAY_BILLING', ?, 'RTDN_VOIDED_RECONCILED', 'REFUND_PENDING_SETTLEMENT', 'REFUNDED', ?, ?)`
+              )
+              .bind(
+                `PEV_${crypto.randomUUID()}`,
+                reconciled.orderId,
+                `${providerEventId}_reconciled_${crypto.randomUUID().slice(0, 8)}`,
+                JSON.stringify({ originalEventId: providerEventId, orderId: reconciled.orderId }),
+                now
+              )
+              .run();
+            return c.json({
+              success: true,
+              deduplicated: true,
+              data: { eventType: "RTDN_VOIDED_PURCHASE", revoked: true, reconciled: true },
+            });
+          }
+        }
+      }
       return c.json({ success: true, deduplicated: true });
     }
 

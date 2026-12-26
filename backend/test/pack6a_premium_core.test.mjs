@@ -1994,3 +1994,265 @@ test("W1.4 Package B: refund-before-settlement, exact transaction revocation, co
   assert.equal(legAfter.payment_order_id, "ORD_LEG_NEW");
   assert.equal(legAfter.status, "ACTIVE", "Replacement legacy order must NOT be revoked");
 });
+
+test("W1.4 closure: inverse refund-vs-settlement race, read skew, terminal RTDN_SUB_12 boundary guards, ambiguous token-only refund & exact-order ack verification", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => sqlite.close());
+  seedCoreFixtures(sqlite);
+
+  const now = Date.now();
+  let ackCount = 0;
+  let mockOrderId = "GPA.CL.ACK1";
+  let mockSubExpiry = now + 30 * 86_400_000;
+  const fakeProvider = {
+    name: "PLAY_BILLING",
+    isConfigured: () => true,
+    async verifyPurchase(_env, params) {
+      return {
+        valid: true,
+        kind: params.kind || "product",
+        packageName: PLAY_PACKAGE,
+        productId: params.productId,
+        basePlanId: params.kind === "subscription" ? "monthly-base" : undefined,
+        orderId: mockOrderId,
+        orderIdSource: "line_item",
+        purchaseState: "PURCHASED",
+        acknowledgementState: "UNACKNOWLEDGED",
+        obfuscatedExternalAccountId: "stu-1",
+        expiryTimeMillis: params.kind === "subscription" ? mockSubExpiry : null,
+        rawState: params.kind === "subscription" ? "SUBSCRIPTION_STATE_ACTIVE" : "0",
+      };
+    },
+    async acknowledgePurchase() {
+      ackCount++;
+      return { acknowledged: true };
+    },
+  };
+
+  const userRef = { current: { uid: "stu-1", email: "stu1@eve.app", displayName: "Aarav", isAdmin: false } };
+  const req = makeApp(d1, userRef, {}, { playProvider: fakeProvider });
+  const sendVoid = (msgId, payload) =>
+    req(`/api/premium/play/rtdn?token=${RTDN_TOKEN}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: buildVoidedRtdnBody(msgId, payload),
+    });
+
+  // R1a: Inverse race — refund reads missing order/grant, concurrent settlement commits, refund writes tombstone
+  const invTok = "tok-cl-inverse-1";
+  const invTokHash = await sha256Hex(invTok);
+  let invInjected = false;
+  const invD1 = {
+    ...d1,
+    prepare(sql) {
+      const stmt = d1.prepare(sql);
+      const wrap = (bound) => ({
+        bind(...args) { return wrap(bound.bind(...args)); },
+        execute() { return bound.execute(); },
+        async first() { return bound.first(); },
+        async all() { return bound.all(); },
+        async run() {
+          if (!invInjected && sql.includes("REFUND_PENDING_SETTLEMENT")) {
+            invInjected = true;
+            await settlePremiumOrder(d1, {
+              orderId: "GPA.CL.INV1", userId: "stu-1", planId: "plan_global_30", planName: "Global Monthly",
+              scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+              paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.CL.INV1",
+              purchaseTokenHash: invTokHash, googlePlayProductId: "eve_global_monthly",
+              grantSource: "PLAY_BILLING", settledBy: "play_verify", createOrderIfMissing: true,
+              overrideExpiresAt: now + 30 * 86_400_000, now: now - 10,
+            });
+          }
+          return bound.run();
+        },
+      });
+      return wrap(stmt);
+    },
+    async batch(stmts) { return d1.batch(stmts); },
+  };
+  const invRes = await revokeOrderGrant(
+    invD1,
+    { orderId: "GPA.CL.INV1", purchaseTokenHash: invTokHash },
+    "Inverse race full refund",
+    "play_rtdn",
+    { persistIfMissing: true, provider: "PLAY_BILLING", providerEventId: "msg-cl-inv1", now }
+  );
+  assert.equal(invInjected, true);
+  assert.equal(invRes.revoked, true, "Inverse-race full refund must revoke the newly settled order/grant");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_orders WHERE id = 'GPA.CL.INV1'").get().status, "REFUNDED");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.INV1'").get().status, "REFUNDED");
+  assert.equal(await isUserPremium(d1, "stu-1"), false);
+
+  // R1b: Settlement occurs strictly between grantRow read and orderRow read
+  const skewTok = "tok-cl-skew-1";
+  const skewTokHash = await sha256Hex(skewTok);
+  let skewInjected = false;
+  const skewD1 = {
+    ...d1,
+    prepare(sql) {
+      const stmt = d1.prepare(sql);
+      const wrap = (bound) => ({
+        bind(...args) { return wrap(bound.bind(...args)); },
+        execute() { return bound.execute(); },
+        async run() { return bound.run(); },
+        async all() { return bound.all(); },
+        async first() {
+          if (!skewInjected && sql.includes("FROM premium_orders WHERE id = ?")) {
+            skewInjected = true;
+            await settlePremiumOrder(d1, {
+              orderId: "GPA.CL.SKEW1", userId: "stu-1", planId: "plan_global_30", planName: "Global Monthly",
+              scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+              paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.CL.SKEW1",
+              purchaseTokenHash: skewTokHash, googlePlayProductId: "eve_global_monthly",
+              grantSource: "PLAY_BILLING", settledBy: "play_verify", createOrderIfMissing: true,
+              overrideExpiresAt: now + 30 * 86_400_000, now: now - 10,
+            });
+          }
+          return bound.first();
+        },
+      });
+      return wrap(stmt);
+    },
+    async batch(stmts) { return d1.batch(stmts); },
+  };
+  const skewRes = await revokeOrderGrant(
+    skewD1,
+    { orderId: "GPA.CL.SKEW1", purchaseTokenHash: skewTokHash },
+    "Read skew refund",
+    "play_rtdn",
+    { persistIfMissing: true, provider: "PLAY_BILLING", providerEventId: "msg-cl-skew1", now }
+  );
+  assert.equal(skewInjected, true);
+  assert.equal(skewRes.revoked, true);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_orders WHERE id = 'GPA.CL.SKEW1'").get().status, "REFUNDED");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.SKEW1'").get().status, "REFUNDED");
+  assert.equal(await isUserPremium(d1, "stu-1"), false);
+
+  // R1c: Duplicate replay of an inconsistent existing pending refund tombstone reconciles stranded active order
+  const healTok = "tok-cl-heal-1";
+  const healTokHash = await sha256Hex(healTok);
+  sqlite.prepare(
+    `INSERT INTO premium_payment_events (id, order_id, provider, provider_event_id, event_type, status_from, status_to, payload_json, created_at)
+     VALUES ('PEV_HEAL_1', 'GPA.CL.HEAL1', 'PLAY_BILLING', 'msg-cl-heal-dup', 'RTDN_VOIDED_PURCHASE', 'MISSING', 'REFUND_PENDING_SETTLEMENT', ?, ?)`
+  ).run(JSON.stringify({ orderId: "GPA.CL.HEAL1", purchaseTokenHash: healTokHash, refundType: 1 }), now);
+  sqlite.prepare(
+    `INSERT INTO premium_orders (id, user_id, plan_id, plan_name, amount, currency, duration_days, is_lifetime, payment_method, status, created_at, expires_at, purchase_token_hash)
+     VALUES ('GPA.CL.HEAL1', 'stu-1', 'plan_global_30', 'Global Monthly', 99, 'INR', 30, 0, 'play_billing', 'SUCCESS', ?, ?, ?)`
+  ).run(now - 10, now + 30 * 86_400_000, healTokHash);
+  sqlite.prepare(
+    `INSERT INTO premium_entitlement_grants (id, user_id, plan_id, plan_name, scope_type, scope_exam_id, starts_at, expires_at, is_lifetime, status, source, order_id, purchase_token_hash, created_at, updated_at)
+     VALUES ('GR_HEAL_1', 'stu-1', 'plan_global_30', 'Global Monthly', 'GLOBAL', '', ?, ?, 0, 'ACTIVE', 'PLAY_BILLING', 'GPA.CL.HEAL1', ?, ?, ?)`
+  ).run(now - 10, now + 30 * 86_400_000, healTokHash, now - 10, now - 10);
+
+  const healRes = await sendVoid("msg-cl-heal-dup", {
+    purchaseToken: healTok, orderId: "GPA.CL.HEAL1", productType: 1, refundType: 1,
+  });
+  assert.equal(healRes.status, 200);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_orders WHERE id = 'GPA.CL.HEAL1'").get().status, "REFUNDED");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.HEAL1'").get().status, "REFUNDED");
+  assert.equal(await isUserPremium(d1, "stu-1"), false);
+
+  // R2a: Terminal RTDN_SUB_12 committed between pre-check and renewal settlement batch -> ZERO rows written
+  const sub12Tok = "tok-cl-sub12";
+  const sub12TokHash = await sha256Hex(sub12Tok);
+  await settlePremiumOrder(d1, {
+    orderId: "GPA.CL.SUB12.0", userId: "stu-2", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.CL.SUB12.0",
+    purchaseTokenHash: sub12TokHash, googlePlayProductId: "eve_global_monthly",
+    grantSource: "PLAY_BILLING", settledBy: "test", createOrderIfMissing: true,
+    overrideExpiresAt: now + 30 * 86_400_000, now: now - 20,
+  });
+  let sub12Injected = false;
+  const sub12RaceD1 = {
+    ...d1,
+    async batch(statements) {
+      if (!sub12Injected) {
+        sub12Injected = true;
+        sqlite.prepare(
+          `INSERT INTO premium_payment_events (id, order_id, provider, provider_event_id, event_type, status_from, status_to, payload_json, created_at)
+           VALUES ('PEV_SUB12_RACE', 'GPA.CL.SUB12.0', 'PLAY_BILLING', 'msg-cl-sub12-term', 'RTDN_SUB_12', 'ACTIVE', 'REFUNDED', ?, ?)`
+        ).run(JSON.stringify({ orderId: "GPA.CL.SUB12.0", purchaseTokenHash: sub12TokHash }), now);
+      }
+      return d1.batch(statements);
+    },
+  };
+  const sub12Renewal = await settlePremiumOrder(sub12RaceD1, {
+    orderId: "GPA.CL.SUB12.1", userId: "stu-2", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.CL.SUB12.1",
+    purchaseTokenHash: sub12TokHash, settlementPurchaseTokenHash: "", isSubscriptionRenewal: true,
+    googlePlayProductId: "eve_global_monthly", grantSource: "PLAY_BILLING", settledBy: "play_rtdn",
+    createOrderIfMissing: true, overrideExpiresAt: now + 60 * 86_400_000, now,
+  });
+  assert.equal(sub12Renewal.settled, false);
+  assert.equal(sub12Renewal.code, "ORDER_REFUNDED");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.SUB12.1'").get().c, 0);
+
+  // R2b: Terminal RTDN_SUB_12 committed before recovery reconciliation mutation -> skipped, stays REVOKED/REFUNDED, derived cache stays non-ACTIVE
+  await d1.prepare("UPDATE premium_entitlement_grants SET status = 'REVOKED' WHERE order_id = 'GPA.CL.SUB12.0'").run();
+  await d1.prepare("UPDATE premium_entitlements SET status = 'REVOKED' WHERE user_id = 'stu-2'").run();
+  const { reconcileSubscriptionGrantsByToken } = await import("../src/services/premiumSettlement.ts");
+  const sub12Rec = await reconcileSubscriptionGrantsByToken(d1, {
+    userId: "stu-2", purchaseTokenHash: sub12TokHash, orderId: "GPA.CL.SUB12.0",
+    targetStatus: "ACTIVE", eventStatusTo: "RECOVERED", eventType: "RTDN_SUB_1",
+    providerEventId: "msg-cl-sub12-rec-blocked", reason: "Recovery after sub12", actor: "play_rtdn",
+    expiryTimeMillis: now + 60 * 86_400_000, now,
+  });
+  assert.equal(sub12Rec.skippedDueToRefund, true);
+  assert.notEqual(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.SUB12.0'").get().status, "ACTIVE");
+  assert.notEqual(sqlite.prepare("SELECT status FROM premium_entitlements WHERE user_id = 'stu-2'").get().status, "ACTIVE");
+  assert.equal(await isUserPremium(d1, "stu-2"), false);
+
+  // R3b: Ambiguous token-only refund across multiple renewal orders fails closed (409 REFUND_AMBIGUOUS)
+  const multiTok = "tok-cl-multi";
+  const multiTokHash = await sha256Hex(multiTok);
+  await settlePremiumOrder(d1, {
+    orderId: "GPA.CL.M0", userId: "stu-1", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.CL.M0",
+    purchaseTokenHash: multiTokHash, googlePlayProductId: "eve_global_monthly",
+    grantSource: "PLAY_BILLING", settledBy: "test", createOrderIfMissing: true,
+    overrideExpiresAt: now + 30 * 86_400_000, now: now - 30,
+  });
+  await settlePremiumOrder(d1, {
+    orderId: "GPA.CL.M1", userId: "stu-1", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.CL.M1",
+    purchaseTokenHash: multiTokHash, settlementPurchaseTokenHash: "", isSubscriptionRenewal: true,
+    googlePlayProductId: "eve_global_monthly", grantSource: "PLAY_BILLING", settledBy: "test",
+    createOrderIfMissing: true, overrideExpiresAt: now + 60 * 86_400_000, now: now - 20,
+  });
+  const ambigRes = await sendVoid("msg-cl-ambig-tok", { purchaseToken: multiTok, productType: 1, refundType: 1 });
+  assert.equal(ambigRes.status, 409);
+  assert.equal((await ambigRes.json()).code, "REFUND_AMBIGUOUS");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.M0'").get().status, "ACTIVE");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.M1'").get().status, "ACTIVE");
+
+  // R3a: Exact-order verification before acknowledgement refuses to substitute another order sharing the token
+  mockOrderId = "GPA.CL.M_ACK_MISSING";
+  mockSubExpiry = now + 90 * 86_400_000;
+  ackCount = 0;
+  const ackApp = makeApp(
+    {
+      ...d1,
+      async batch(stmts) {
+        const res = await d1.batch(stmts);
+        // Simulate missing target order grant row immediately before ack verification while M1 shares the token
+        sqlite.prepare("DELETE FROM premium_entitlement_grants WHERE order_id = 'GPA.CL.M_ACK_MISSING'").run();
+        return res;
+      },
+    },
+    userRef,
+    {},
+    { playProvider: fakeProvider }
+  );
+  const ackGuardRes = await ackApp("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_global_monthly", purchaseToken: multiTok, kind: "subscription" }),
+  });
+  assert.equal(ackGuardRes.status, 500);
+  assert.equal((await ackGuardRes.json()).code, "SETTLEMENT_VERIFICATION_FAILED");
+  assert.equal(ackCount, 0, "Must never acknowledge using a different order sharing the purchase token");
+});

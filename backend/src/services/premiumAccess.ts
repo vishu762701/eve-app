@@ -356,6 +356,7 @@ export function prepareDerivedGlobalCacheStatement(
     legacySourceOverride?: string;
     requireOrderIdSettled?: string;
     requireGrantNotRefundedId?: string;
+    requireNotTokenRevokedHash?: string;
   }
 ): D1PreparedStatement | null {
   const globalRows = allUserGrants.filter(
@@ -384,16 +385,21 @@ export function prepareDerivedGlobalCacheStatement(
         (a, b) => Number(b.expires_at || 0) - Number(a.expires_at || 0) || Number(b.updated_at || 0) - Number(a.updated_at || 0)
       )[0];
 
-    const guardClause = options?.requireOrderIdSettled
-      ? "WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)"
-      : options?.requireGrantNotRefundedId
-      ? "WHERE NOT EXISTS (SELECT 1 FROM premium_entitlement_grants WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED')"
-      : "WHERE 1=1";
-    const guardBinds = options?.requireOrderIdSettled
-      ? [options.requireOrderIdSettled]
-      : options?.requireGrantNotRefundedId
-      ? [options.requireGrantNotRefundedId]
-      : [];
+    const guardParts: string[] = [];
+    const guardBinds: string[] = [];
+    if (options?.requireOrderIdSettled) {
+      guardParts.push("EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)");
+      guardBinds.push(options.requireOrderIdSettled);
+    }
+    if (options?.requireGrantNotRefundedId) {
+      guardParts.push("NOT EXISTS (SELECT 1 FROM premium_entitlement_grants WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED')");
+      guardBinds.push(options.requireGrantNotRefundedId);
+    }
+    if (options?.requireNotTokenRevokedHash) {
+      guardParts.push("NOT EXISTS (SELECT 1 FROM premium_payment_events WHERE event_type = 'RTDN_SUB_12' AND status_to = 'REFUNDED' AND json_extract(payload_json, '$.purchaseTokenHash') = ?)");
+      guardBinds.push(options.requireNotTokenRevokedHash);
+    }
+    const guardClause = guardParts.length > 0 ? `WHERE ${guardParts.join(" AND ")}` : "WHERE 1=1";
 
     return db
       .prepare(
@@ -438,16 +444,21 @@ export function prepareDerivedGlobalCacheStatement(
   const rawStatus = String(latest.status || "EXPIRED").toUpperCase();
   const legacyStatus = rawStatus === "REFUNDED" ? "REVOKED" : rawStatus === "ACTIVE" ? "EXPIRED" : rawStatus;
 
-  const termGuardClause = options?.requireOrderIdSettled
-    ? "WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)"
-    : options?.requireGrantNotRefundedId
-    ? "WHERE NOT EXISTS (SELECT 1 FROM premium_entitlement_grants WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED')"
-    : "WHERE 1=1";
-  const termGuardBinds = options?.requireOrderIdSettled
-    ? [options.requireOrderIdSettled]
-    : options?.requireGrantNotRefundedId
-    ? [options.requireGrantNotRefundedId]
-    : [];
+  const termGuardParts: string[] = [];
+  const termGuardBinds: string[] = [];
+  if (options?.requireOrderIdSettled) {
+    termGuardParts.push("EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)");
+    termGuardBinds.push(options.requireOrderIdSettled);
+  }
+  if (options?.requireGrantNotRefundedId) {
+    termGuardParts.push("NOT EXISTS (SELECT 1 FROM premium_entitlement_grants WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED')");
+    termGuardBinds.push(options.requireGrantNotRefundedId);
+  }
+  if (options?.requireNotTokenRevokedHash) {
+    termGuardParts.push("NOT EXISTS (SELECT 1 FROM premium_payment_events WHERE event_type = 'RTDN_SUB_12' AND status_to = 'REFUNDED' AND json_extract(payload_json, '$.purchaseTokenHash') = ?)");
+    termGuardBinds.push(options.requireNotTokenRevokedHash);
+  }
+  const termGuardClause = termGuardParts.length > 0 ? `WHERE ${termGuardParts.join(" AND ")}` : "WHERE 1=1";
 
   return db
     .prepare(
