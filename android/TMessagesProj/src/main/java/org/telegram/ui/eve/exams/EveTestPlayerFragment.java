@@ -852,7 +852,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private boolean attemptFinalized = false;
     private boolean pendingSavedDurably = false;
     private EveExamModels.PendingSubmitState submitState = EveExamModels.PendingSubmitState.IN_PROGRESS;
-    @Nullable private AlertDialog activeSubmitDialog;
+    @Nullable private android.app.Dialog activeSubmitDialog;
     private boolean pendingOfflineSubmit = false;
     private boolean mistakeDrillMode = false;
     private boolean tutorMode = false;
