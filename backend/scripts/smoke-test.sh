@@ -128,34 +128,109 @@ fi
 
 if [ "$REQUIRE_APP_CONFIG" = "1" ]; then
   echo "=== 2b. PUBLIC: Testing App Config Contract (GET /api/app-config) ==="
-  http_get "$WORKER_URL/api/app-config"
-  if [ "$LAST_CURL_EXIT" -ne 0 ]; then
-    APP_CONFIG_RESULT="FAIL ($(describe_transport_error))"
-    echo "::error title=App Config Check::FAIL ($(describe_transport_error))"
-    FAILURES=$((FAILURES + 1))
-  elif [ "$LAST_HTTP_STATUS" = "200" ] && grep -q '"success":true' "$LAST_BODY_FILE"; then
-    TG_CFG_STATE="$(node -e '
-      const fs = require("node:fs");
-      try {
-        const json = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        const d = json?.data || {};
-        const hasBot = typeof d.telegramAuthBotUsername === "string" && d.telegramAuthBotUsername.trim().length > 0;
-        const hasUrl = typeof d.telegramAuthWebAppUrl === "string" && d.telegramAuthWebAppUrl.startsWith("https://");
-        process.stdout.write(hasBot && hasUrl ? "configured" : `missing(bot=${hasBot},url=${hasUrl})`);
-      } catch { process.stdout.write("parse_error"); }
-    ' "$LAST_BODY_FILE" 2>/dev/null || echo "unknown")"
-    if [ "$TG_CFG_STATE" = "configured" ]; then
-      APP_CONFIG_RESULT="PASS (telegramAuth public config present)"
-      echo "Public /api/app-config returned HTTP 200 with Telegram auth public configuration present."
+  APP_CONFIG_MAX_ATTEMPTS=6
+  APP_CONFIG_RETRY_INTERVAL=3
+  APP_CONFIG_MAX_WAIT_SECONDS=45
+  APP_CONFIG_START_TS="$(date +%s)"
+  APP_CONFIG_OK="false"
+  APP_CONFIG_ATTEMPTS=0
+  APP_CONFIG_LAST_REASON="unknown"
+
+  for attempt in $(seq 1 "$APP_CONFIG_MAX_ATTEMPTS"); do
+    APP_CONFIG_ATTEMPTS="$attempt"
+    RETRYABLE="false"
+    http_get "$WORKER_URL/api/app-config"
+
+    if [ "$LAST_CURL_EXIT" -ne 0 ]; then
+      APP_CONFIG_LAST_REASON="$(describe_transport_error)"
+      RETRYABLE="true"
+    elif [ "$LAST_HTTP_STATUS" = "200" ]; then
+      TG_CFG_STATE="$(node -e '
+        const fs = require("node:fs");
+        (() => {
+          try {
+            const raw = fs.readFileSync(process.argv[1], "utf8");
+            const json = JSON.parse(raw);
+            if (!json || typeof json !== "object" || Array.isArray(json)) {
+              process.stdout.write("parse_error");
+              return;
+            }
+            if (json.success !== true) {
+              process.stdout.write("contract_error");
+              return;
+            }
+            if (!json.data || typeof json.data !== "object" || Array.isArray(json.data)) {
+              process.stdout.write("invalid_data");
+              return;
+            }
+            const d = json.data;
+            const rawBotStr = typeof d.telegramAuthBotUsername === "string" ? d.telegramAuthBotUsername.trim() : "";
+            const cleanBot = rawBotStr.replace(/^@+/, "");
+            const hasBot = /^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(cleanBot);
+            const botMissing = rawBotStr.length === 0;
+            const rawUrlStr = typeof d.telegramAuthWebAppUrl === "string" ? d.telegramAuthWebAppUrl.trim() : "";
+            const urlMissing = rawUrlStr.length === 0;
+            let hasUrl = false;
+            if (!urlMissing && !/\s/.test(rawUrlStr)) {
+              try {
+                const parsed = new URL(rawUrlStr);
+                hasUrl = parsed.protocol === "https:" && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+              } catch {}
+            }
+            if (hasBot && hasUrl) {
+              process.stdout.write("configured");
+            } else if ((!botMissing && !hasBot) || (!urlMissing && !hasUrl)) {
+              process.stdout.write(`invalid(bot=${hasBot},url=${hasUrl})`);
+            } else {
+              process.stdout.write(`missing(bot=${hasBot},url=${hasUrl})`);
+            }
+          } catch {
+            process.stdout.write("parse_error");
+          }
+        })();
+      ' "$LAST_BODY_FILE" 2>/dev/null || echo "parse_error")"
+
+      if [ "$TG_CFG_STATE" = "configured" ]; then
+        APP_CONFIG_OK="true"
+        APP_CONFIG_RESULT="PASS (telegramAuth public config present; attempts=$attempt/$APP_CONFIG_MAX_ATTEMPTS)"
+        echo "Public /api/app-config verified (HTTP 200; telegramAuth public config present; attempts=$attempt/$APP_CONFIG_MAX_ATTEMPTS)."
+        break
+      elif [[ "$TG_CFG_STATE" == missing\(* ]]; then
+        APP_CONFIG_LAST_REASON="Public /api/app-config is missing Telegram auth public config: $TG_CFG_STATE"
+        RETRYABLE="true"
+      else
+        APP_CONFIG_LAST_REASON="Public /api/app-config returned invalid payload contract: $TG_CFG_STATE"
+        RETRYABLE="false"
+      fi
+    elif [ "$LAST_HTTP_STATUS" = "502" ] || [ "$LAST_HTTP_STATUS" = "503" ] || [ "$LAST_HTTP_STATUS" = "504" ]; then
+      ERR_CODE="$(extract_error_code)"
+      APP_CONFIG_LAST_REASON="HTTP $LAST_HTTP_STATUS${ERR_CODE:+ code=$ERR_CODE}"
+      RETRYABLE="true"
     else
-      APP_CONFIG_RESULT="FAIL (telegramAuth public config $TG_CFG_STATE)"
-      echo "::error title=App Config Check::FAIL (Public /api/app-config is missing Telegram auth public config: $TG_CFG_STATE)"
-      FAILURES=$((FAILURES + 1))
+      ERR_CODE="$(extract_error_code)"
+      APP_CONFIG_LAST_REASON="HTTP $LAST_HTTP_STATUS${ERR_CODE:+ code=$ERR_CODE}"
+      RETRYABLE="false"
     fi
-  else
-    ERR_CODE="$(extract_error_code)"
-    APP_CONFIG_RESULT="FAIL (HTTP $LAST_HTTP_STATUS${ERR_CODE:+ code=$ERR_CODE})"
-    echo "::error title=App Config Check::FAIL (HTTP $LAST_HTTP_STATUS${ERR_CODE:+ code=$ERR_CODE})"
+
+    ELAPSED="$(( $(date +%s) - APP_CONFIG_START_TS ))"
+    REMAINING="$(( APP_CONFIG_MAX_WAIT_SECONDS - ELAPSED ))"
+    if [ "$RETRYABLE" = "true" ] && [ "$attempt" -lt "$APP_CONFIG_MAX_ATTEMPTS" ] && [ "$REMAINING" -gt 0 ]; then
+      echo "Attempt $attempt/$APP_CONFIG_MAX_ATTEMPTS for /api/app-config not ready ($APP_CONFIG_LAST_REASON); retrying..."
+      if [ "${SMOKE_NO_RETRY_SLEEP:-0}" != "1" ]; then
+        SLEEP_FOR="$APP_CONFIG_RETRY_INTERVAL"
+        if [ "$SLEEP_FOR" -gt "$REMAINING" ]; then
+          SLEEP_FOR="$REMAINING"
+        fi
+        sleep "$SLEEP_FOR"
+      fi
+    else
+      break
+    fi
+  done
+
+  if [ "$APP_CONFIG_OK" != "true" ]; then
+    APP_CONFIG_RESULT="FAIL ($APP_CONFIG_LAST_REASON; attempts=$APP_CONFIG_ATTEMPTS/$APP_CONFIG_MAX_ATTEMPTS)"
+    echo "::error title=App Config Check::FAIL ($APP_CONFIG_LAST_REASON; attempts=$APP_CONFIG_ATTEMPTS/$APP_CONFIG_MAX_ATTEMPTS)"
     FAILURES=$((FAILURES + 1))
   fi
 fi

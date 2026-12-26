@@ -303,3 +303,253 @@ test('smoke-test.sh passes healthy worker and distinguishes 503 signing unavaila
   assert.equal(deadRes.status, 1);
   assert.match(deadRes.stdout, /NETWORK_(?:ERROR|TIMEOUT)/);
 });
+
+test('smoke-test.sh bounded /api/app-config readiness handles transient delays, strict contract, and permanent failures', async () => {
+  const validConfigPayload = JSON.stringify({
+    success: true,
+    data: {
+      telegramAuthBotUsername: 'eve_media_vault_bot',
+      telegramAuthWebAppUrl: 'https://eve-backend.anyqueairdrop.workers.dev/student-auth',
+    },
+  });
+
+  // 1. Valid first response succeeds with exactly 1 request and 0 errors
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(validConfigPayload);
+        },
+      }),
+      async (url) => {
+        const started = Date.now();
+        const res = await runSmoke(url);
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.equal(count, 1);
+        assert.match(res.stdout, /attempts=1\/6/);
+        assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
+        assert.ok(Date.now() - started < 5000, 'Expected fast deterministic run without sleep');
+      }
+    );
+  }
+
+  // 2. Initially missing both fields -> valid on attempt 3 (0 final failures, no ::error::)
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (count < 3) {
+            return res.end(JSON.stringify({ success: true, data: {} }));
+          }
+          res.end(validConfigPayload);
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.equal(count, 3);
+        assert.match(res.stdout, /Attempt 1\/6 .*missing\(bot=false,url=false\)/);
+        assert.match(res.stdout, /attempts=3\/6/);
+        assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
+      }
+    );
+  }
+
+  // 3. Partial config (bot only -> url only -> both) recovers cleanly
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (count === 1) {
+            return res.end(JSON.stringify({ success: true, data: { telegramAuthBotUsername: 'eve_media_vault_bot' } }));
+          }
+          if (count === 2) {
+            return res.end(JSON.stringify({ success: true, data: { telegramAuthWebAppUrl: 'https://eve.example.com/student-auth' } }));
+          }
+          res.end(validConfigPayload);
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.equal(count, 3);
+        assert.match(res.stdout, /missing\(bot=true,url=false\)/);
+        assert.match(res.stdout, /missing\(bot=false,url=true\)/);
+        assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
+      }
+    );
+  }
+
+  // 4. Temporary HTTP 503 followed by HTTP 200 recovers cleanly
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.setHeader('Content-Type', 'application/json');
+          if (count === 1) {
+            res.writeHead(503);
+            return res.end(JSON.stringify({ success: false, code: 'EDGE_WARMING' }));
+          }
+          res.writeHead(200);
+          res.end(validConfigPayload);
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.equal(count, 2);
+        assert.match(res.stdout, /HTTP 503 code=EDGE_WARMING/);
+        assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
+      }
+    );
+  }
+
+  // 5. Transient transport failure (socket reset) followed by recovery
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (req, res) => {
+          count++;
+          if (count === 1) {
+            req.socket.destroy();
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(validConfigPayload);
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.equal(count, 2);
+        assert.match(res.stdout, /NETWORK_(?:ERROR|TIMEOUT)/);
+        assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
+      }
+    );
+  }
+
+  // 6. Permanently missing config exhausts 6 attempts and records exactly 1 final failure
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, data: {} }));
+        },
+      }),
+      async (url) => {
+        const started = Date.now();
+        const res = await runSmoke(url);
+        assert.equal(res.status, 1);
+        assert.equal(count, 6);
+        assert.match(res.stdout, /::error title=App Config Check::FAIL .*attempts=6\/6/);
+        assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+        assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+        assert.ok(Date.now() - started < 5000, 'Expected zero sleep when SMOKE_NO_RETRY_SLEEP=1');
+      }
+    );
+  }
+
+  // 7. Malformed JSON fails immediately in 1 attempt (never false success)
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{not-valid-json');
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 1);
+        assert.equal(count, 1);
+        assert.match(res.stdout, /parse_error/);
+        assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+      }
+    );
+  }
+
+  // 8. Invalid non-HTTPS URL fails immediately in 1 attempt
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            success: true,
+            data: {
+              telegramAuthBotUsername: 'eve_media_vault_bot',
+              telegramAuthWebAppUrl: 'http://insecure.example.com/student-auth',
+            },
+          }));
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 1);
+        assert.equal(count, 1);
+        assert.match(res.stdout, /invalid\(bot=true,url=false\)/);
+        assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+      }
+    );
+  }
+
+  // 9. Permanent HTTP 401 and 403 fail immediately in 1 attempt (no retry)
+  for (const statusCode of [401, 403]) {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, code: 'AUTH_DENIED' }));
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 1);
+        assert.equal(count, 1, `Expected HTTP ${statusCode} not to be retried`);
+        assert.match(res.stdout, new RegExp(`HTTP ${statusCode} code=AUTH_DENIED`));
+        assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+      }
+    );
+  }
+
+  // 10. Disabled optional app-config check skips /api/app-config completely (0 requests)
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false }));
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url, { SMOKE_REQUIRE_APP_CONFIG: '0' });
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.equal(count, 0);
+        assert.doesNotMatch(res.stdout, /2b\. PUBLIC/);
+      }
+    );
+  }
+});
