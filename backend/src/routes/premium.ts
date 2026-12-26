@@ -25,6 +25,7 @@ import {
 import { getPremiumGates } from "../services/premiumGates";
 import {
   GrantSource,
+  reconcileSubscriptionGrantsByToken,
   revokeOrderGrant,
   settlePremiumOrder,
   SettlementProvider,
@@ -194,6 +195,91 @@ async function verifyHmacSha256(secret: string, bodyText: string, expectedSignat
     return await crypto.subtle.verify("HMAC", key, signature, encoder.encode(bodyText));
   } catch (_e) {
     return false;
+  }
+}
+
+const RECOGNIZED_NON_PURCHASED_SUB_STATES = new Set([
+  "SUBSCRIPTION_STATE_CANCELED",
+  "SUBSCRIPTION_STATE_ON_HOLD",
+  "SUBSCRIPTION_STATE_PAUSED",
+  "SUBSCRIPTION_STATE_EXPIRED",
+  "SUBSCRIPTION_STATE_PENDING",
+  "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED",
+]);
+
+function isUniqueConstraintErr(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || "").toLowerCase();
+  return (
+    msg.includes("unique constraint") ||
+    msg.includes("constraint failed") ||
+    msg.includes("sqlite_constraint")
+  );
+}
+
+async function isRecoverableTokenSuspension(
+  db: D1Database,
+  grant: { order_id: string; status: string } | null
+): Promise<boolean> {
+  if (!grant || String(grant.status || "").toUpperCase() !== "REVOKED") return false;
+  if (!grant.order_id) return false;
+  const lastStateEvent = await db
+    .prepare(
+      `SELECT status_to FROM premium_payment_events
+       WHERE order_id = ?
+         AND status_to NOT IN ('DEDUPLICATED', 'OUT_OF_ORDER_IGNORED', 'RECORDED', 'OK', 'PENDING')
+         AND status_to NOT LIKE 'SUB_%'
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    )
+    .bind(grant.order_id)
+    .first<{ status_to: string }>()
+    .catch(() => null);
+  const statusTo = String(lastStateEvent?.status_to || "").toUpperCase();
+  return statusTo === "ON_HOLD" || statusTo === "PAUSED";
+}
+
+async function matchesExternalAccount(boundAccountId: string, userId: string): Promise<boolean> {
+  const clean = boundAccountId.trim();
+  if (!clean) return false;
+  if (clean === userId) return true;
+  const uidHash = await sha256Hex(userId);
+  return clean.toLowerCase() === uidHash.toLowerCase();
+}
+
+async function recordRtdnEventSafely(
+  db: D1Database,
+  params: {
+    orderId: string;
+    providerEventId: string;
+    eventType: string;
+    statusFrom: string;
+    statusTo: string;
+    payloadJson: string;
+    now: number;
+  }
+): Promise<{ deduplicated: boolean }> {
+  try {
+    await db
+      .prepare(
+        `INSERT INTO premium_payment_events (
+           id, order_id, provider, provider_event_id, event_type,
+           status_from, status_to, payload_json, created_at
+         ) VALUES (?, ?, 'PLAY_BILLING', ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        `PEV_${crypto.randomUUID()}`,
+        params.orderId,
+        params.providerEventId,
+        params.eventType,
+        params.statusFrom,
+        params.statusTo,
+        params.payloadJson,
+        params.now
+      )
+      .run();
+    return { deduplicated: false };
+  } catch (err) {
+    if (isUniqueConstraintErr(err)) return { deduplicated: true };
+    throw err;
   }
 }
 
@@ -576,6 +662,7 @@ export function createPremiumRoutes(deps?: {
       .bind(purchaseTokenHash)
       .first<{ user_id: string; order_id: string; status: string }>()
       .catch(() => null);
+    let existingTokenIsRecoverable = false;
     if (existingTokenGrant) {
       if (existingTokenGrant.user_id !== user.uid) {
         return c.json(
@@ -588,7 +675,7 @@ export function createPremiumRoutes(deps?: {
         );
       }
       const existingGrantStatus = String(existingTokenGrant.status || "").toUpperCase();
-      if (existingGrantStatus === "REFUNDED" || existingGrantStatus === "REVOKED") {
+      if (existingGrantStatus === "REFUNDED") {
         return c.json(
           {
             success: false,
@@ -597,6 +684,19 @@ export function createPremiumRoutes(deps?: {
           },
           409
         );
+      }
+      if (existingGrantStatus === "REVOKED") {
+        existingTokenIsRecoverable = await isRecoverableTokenSuspension(db, existingTokenGrant);
+        if (!existingTokenIsRecoverable) {
+          return c.json(
+            {
+              success: false,
+              code: "ORDER_REFUNDED",
+              error: "This purchase has already been refunded or revoked",
+            },
+            409
+          );
+        }
       }
     }
 
@@ -642,7 +742,27 @@ export function createPremiumRoutes(deps?: {
       fetchImpl
     );
 
-    if (!verification.valid || verification.purchaseState !== "PURCHASED") {
+    const now = Date.now();
+    if (verification.packageName && verification.packageName !== configuredPackage) {
+      return c.json(
+        {
+          success: false,
+          code: "PACKAGE_NAME_MISMATCH",
+          error: "Verified package name does not match configuration",
+        },
+        400
+      );
+    }
+
+    const isCanceledWithPaidAccess =
+      kind === "subscription" &&
+      verification.rawState === "SUBSCRIPTION_STATE_CANCELED" &&
+      verification.expiryTimeMillis !== null &&
+      verification.expiryTimeMillis !== undefined &&
+      Number.isFinite(verification.expiryTimeMillis) &&
+      verification.expiryTimeMillis > now;
+
+    if ((!verification.valid || verification.purchaseState !== "PURCHASED") && !isCanceledWithPaidAccess) {
       const status = verification.httpStatus && verification.httpStatus >= 500 ? 502 : 400;
       return c.json(
         {
@@ -654,10 +774,46 @@ export function createPremiumRoutes(deps?: {
       );
     }
 
+    if (kind === "subscription") {
+      if (
+        verification.expiryTimeMillis === null ||
+        verification.expiryTimeMillis === undefined ||
+        !Number.isFinite(verification.expiryTimeMillis)
+      ) {
+        return c.json(
+          {
+            success: false,
+            code: "PLAY_VERIFICATION_INCOMPLETE",
+            error: "Google Play subscription verification is missing authoritative expiry",
+          },
+          502
+        );
+      }
+      if (verification.expiryTimeMillis <= now) {
+        return c.json(
+          {
+            success: false,
+            code: "PLAY_PURCHASE_NOT_COMPLETED",
+            error: "Subscription has already expired",
+          },
+          400
+        );
+      }
+      if (!verification.orderId) {
+        return c.json(
+          {
+            success: false,
+            code: "PLAY_VERIFICATION_INCOMPLETE",
+            error: "Google Play subscription verification is missing authoritative order identity",
+          },
+          502
+        );
+      }
+    }
+
     // Verify obfuscated account binding to authenticated student UID
-    const uidHash = await sha256Hex(user.uid);
     const boundAccountId = String(verification.obfuscatedExternalAccountId || "").trim();
-    if (!boundAccountId || (boundAccountId !== user.uid && boundAccountId.toLowerCase() !== uidHash.toLowerCase())) {
+    if (!(await matchesExternalAccount(boundAccountId, user.uid))) {
       return c.json(
         {
           success: false,
@@ -669,8 +825,39 @@ export function createPremiumRoutes(deps?: {
     }
 
     // Durable atomic settlement MUST succeed before acknowledging externally with Google Play.
-    const playOrderId = verification.orderId || `PLAY_${purchaseTokenHash.slice(0, 20)}`;
-    const now = Date.now();
+    const playOrderId =
+      kind === "subscription"
+        ? verification.orderId
+        : verification.orderId || `PLAY_${purchaseTokenHash.slice(0, 20)}`;
+
+    const isSubscriptionRenewal =
+      kind === "subscription" &&
+      Boolean(existingTokenOrder || existingTokenGrant) &&
+      existingTokenOrder?.id !== playOrderId &&
+      existingTokenGrant?.order_id !== playOrderId;
+
+    // Recover suspended (ON_HOLD / PAUSED) same-order subscription grant cleanly
+    if (
+      kind === "subscription" &&
+      existingTokenIsRecoverable &&
+      existingTokenGrant &&
+      existingTokenGrant.order_id === playOrderId
+    ) {
+      await reconcileSubscriptionGrantsByToken(db, {
+        userId: user.uid,
+        purchaseTokenHash,
+        orderId: playOrderId,
+        targetStatus: "ACTIVE",
+        eventStatusTo: isCanceledWithPaidAccess ? "CANCELED_AUTO_RENEW" : "RECOVERED",
+        eventType: "PLAY_SUBSCRIPTION_RECOVERED",
+        providerEventId: `verify_${playOrderId}_${verification.expiryTimeMillis}_${crypto.randomUUID().slice(0, 8)}`,
+        reason: "Verified Google Play subscription recovery",
+        actor: "play_verify",
+        expiryTimeMillis: verification.expiryTimeMillis,
+        now,
+      });
+    }
+
     const settlement = await settlePremiumOrder(db, {
       orderId: playOrderId,
       userId: user.uid,
@@ -690,6 +877,8 @@ export function createPremiumRoutes(deps?: {
       providerOrderId: playOrderId,
       providerPaymentId: playOrderId,
       purchaseTokenHash,
+      settlementPurchaseTokenHash: isSubscriptionRenewal ? "" : purchaseTokenHash,
+      isSubscriptionRenewal,
       googlePlayProductId: productId,
       grantSource: "PLAY_BILLING",
       settledBy: "play_verify",
@@ -710,11 +899,13 @@ export function createPremiumRoutes(deps?: {
         kind,
         orderId: playOrderId,
         purchaseState: verification.purchaseState,
+        subscriptionState: verification.rawState || undefined,
+        basePlanId: verification.basePlanId || undefined,
         isTestPurchase: Boolean(verification.isTestPurchase),
       }),
       isTest: Boolean(verification.isTestPurchase),
       createOrderIfMissing: true,
-      overrideExpiresAt: kind === "subscription" ? verification.expiryTimeMillis ?? null : undefined,
+      overrideExpiresAt: kind === "subscription" ? verification.expiryTimeMillis : undefined,
       now,
     });
 
@@ -925,7 +1116,7 @@ export function createPremiumRoutes(deps?: {
       return c.json({ success: true, data: { eventType: "RTDN_VOIDED_PURCHASE", revoked: revoked.revoked } });
     }
 
-    // Handle subscription lifecycle events
+    // Handle subscription lifecycle events strictly via authoritative Google Play verification
     if (rtdn.subscriptionNotification) {
       const sub = rtdn.subscriptionNotification;
       const notificationType = Number(sub.notificationType);
@@ -935,187 +1126,256 @@ export function createPremiumRoutes(deps?: {
         return c.json({ success: false, error: "Missing subscription purchaseToken" }, 400);
       }
 
+      if (!playProvider.isConfigured(c.env)) {
+        return c.json({ success: false, code: "PLAY_PROVIDER_UNAVAILABLE", error: "Google Play verification provider is not configured." }, 503);
+      }
+
       const tokenHash = await sha256Hex(purchaseToken);
-      const priorGrant = await db
-        .prepare(
-          `SELECT * FROM premium_entitlement_grants
-           WHERE purchase_token_hash = ?
-           ORDER BY created_at DESC LIMIT 1`
-        )
+      const priorGrants = (await db
+        .prepare("SELECT * FROM premium_entitlement_grants WHERE purchase_token_hash = ? ORDER BY created_at DESC")
         .bind(tokenHash)
-        .first<PremiumEntitlementGrantRow>()
-        .catch(() => null);
+        .all<PremiumEntitlementGrantRow>()
+        .catch(() => ({ results: [] as PremiumEntitlementGrantRow[] }))).results || [];
+      const priorGrant = priorGrants[0] || null;
       const priorOrder = await db
-        .prepare(
-          `SELECT * FROM premium_orders
-           WHERE purchase_token_hash = ?
-           ORDER BY created_at DESC LIMIT 1`
-        )
+        .prepare("SELECT * FROM premium_orders WHERE purchase_token_hash = ? ORDER BY created_at DESC LIMIT 1")
         .bind(tokenHash)
         .first<PremiumOrderRow>()
         .catch(() => null);
 
-      // 12 = REVOKED, 5 = ON_HOLD
-      if (notificationType === 12 || notificationType === 5) {
-        const grantStatus = notificationType === 12 ? "REFUNDED" : "REVOKED";
-        const revoked = await revokeOrderGrant(
-          db,
-          { purchaseTokenHash: tokenHash, orderId: priorGrant?.order_id || priorOrder?.id },
-          notificationType === 12 ? "Google Play subscription revoked" : "Google Play subscription on hold",
-          "play_rtdn",
-          {
-            grantStatus,
-            markOrderRefunded: notificationType === 12,
-            provider: "PLAY_BILLING",
-            providerEventId,
-            eventType: `RTDN_SUB_${notificationType}`,
-            payloadJson: JSON.stringify({ notificationType, subscriptionId: subProductId }),
-            now,
-          }
-        );
-        return c.json({ success: true, data: { notificationType, revoked: revoked.revoked } });
+      const userId = priorGrant?.user_id || priorOrder?.user_id || "";
+      const lookupProductId = subProductId || priorOrder?.google_play_product_id || "";
+      const eventType = `RTDN_SUB_${notificationType}`;
+
+      let plan: PremiumPlanRow | null = (priorGrant?.plan_id || priorOrder?.plan_id)
+        ? await db.prepare("SELECT * FROM premium_plans WHERE id = ? LIMIT 1").bind(priorGrant?.plan_id || priorOrder?.plan_id).first<PremiumPlanRow>().catch(() => null)
+        : null;
+      if (lookupProductId && (!plan || (plan.google_play_product_id && plan.google_play_product_id !== lookupProductId))) {
+        const matched = (await db
+          .prepare("SELECT * FROM premium_plans WHERE google_play_product_id = ? AND is_active = 1 AND is_archived = 0 ORDER BY sort_order ASC, created_at ASC")
+          .bind(lookupProductId)
+          .all<PremiumPlanRow>()
+          .catch(() => ({ results: [] as PremiumPlanRow[] }))).results || [];
+        if (matched.length === 1) plan = matched[0];
+        else if (matched.length > 1) return c.json({ success: false, code: "PLAN_AMBIGUOUS", error: "Multiple active premium plans match this Google Play subscription product" }, 409);
+        else if (subProductId && plan?.google_play_product_id && plan.google_play_product_id !== subProductId) {
+          return c.json({ success: false, code: "PLAY_PRODUCT_MISMATCH", error: "Subscription product does not match any active catalog plan" }, 409);
+        }
       }
 
-      // 13 = EXPIRED
-      if (notificationType === 13) {
-        const expired = await revokeOrderGrant(
-          db,
-          { purchaseTokenHash: tokenHash, orderId: priorGrant?.order_id || priorOrder?.id },
-          "Google Play subscription expired",
-          "play_rtdn",
-          {
-            grantStatus: "EXPIRED",
-            markOrderRefunded: false,
-            provider: "PLAY_BILLING",
-            providerEventId,
-            eventType: "RTDN_SUB_13",
-            payloadJson: JSON.stringify({ notificationType, subscriptionId: subProductId }),
-            now,
-          }
-        );
-        return c.json({ success: true, data: { notificationType, expired: expired.revoked } });
+      const verified = await playProvider.verifyPurchase(
+        c.env,
+        { productId: lookupProductId, purchaseToken, kind: "subscription", basePlanId: String(plan?.google_play_base_plan_id || "").trim() || undefined },
+        fetchImpl
+      );
+      if (verified.packageName && verified.packageName !== configuredPackage) {
+        return c.json({ success: false, code: "PLAY_PACKAGE_MISMATCH", error: "Verified subscription package name does not match configuration" }, 409);
       }
 
-      // 1 = RECOVERED, 2 = RENEWED, 4 = PURCHASED, 7 = RESTARTED
-      if ([1, 2, 4, 7].includes(notificationType)) {
-        const userId = priorGrant?.user_id || priorOrder?.user_id || "";
-        if (!userId) {
-          await db
-            .prepare(
-              `INSERT INTO premium_payment_events (
-                 id, order_id, provider, provider_event_id, event_type,
-                 status_from, status_to, payload_json, created_at
-               ) VALUES (?, '', 'PLAY_BILLING', ?, ?, '', 'UNLINKED', ?, ?)`
-            )
-            .bind(
-              `PEV_${crypto.randomUUID()}`,
-              providerEventId,
-              `RTDN_SUB_${notificationType}`,
-              JSON.stringify({ notificationType, subscriptionId: subProductId, unlinked: true }),
-              now
-            )
-            .run();
-          return c.json({ success: true, data: { notificationType, unlinked: true } });
-        }
+      const verifiedState = String(verified.rawState || "").trim();
+      const isAuthoritativeNonPurchased =
+        RECOGNIZED_NON_PURCHASED_SUB_STATES.has(verifiedState) &&
+        !verified.error &&
+        !verified.httpStatus &&
+        verified.purchaseState !== "UNKNOWN";
+      if (!verified.valid && !isAuthoritativeNonPurchased) {
+        const isMismatch = !verified.httpStatus;
+        return c.json(
+          { success: false, code: isMismatch ? "PLAY_VERIFICATION_MISMATCH" : "PLAY_VERIFICATION_FAILED", error: verified.error || "Google Play subscription verification failed" },
+          isMismatch ? 409 : 502
+        );
+      }
+      if (plan?.google_play_product_id && verified.productId && verified.productId !== plan.google_play_product_id) {
+        return c.json({ success: false, code: "PLAY_PRODUCT_MISMATCH", error: "Verified subscription product does not match plan" }, 409);
+      }
 
-        let verifiedExpiry: number | null = null;
-        let renewalOrderId = "";
-        let isTestPurchase = Boolean(priorOrder?.is_test);
-
-        if (playProvider.isConfigured(c.env)) {
-          const verified = await playProvider.verifyPurchase(
-            c.env,
-            { productId: subProductId || priorOrder?.google_play_product_id || "", purchaseToken, kind: "subscription" },
-            fetchImpl
-          );
-          if (!verified.valid || verified.purchaseState !== "PURCHASED") {
-            return c.json(
-              { success: false, error: verified.error || "Subscription verification failed during RTDN" },
-              400
-            );
-          }
-          verifiedExpiry = verified.expiryTimeMillis ?? null;
-          renewalOrderId = verified.orderId || "";
-          isTestPurchase = isTestPurchase || Boolean(verified.isTestPurchase);
-        }
-
-        const planId = priorGrant?.plan_id || priorOrder?.plan_id || "default";
-        const plan = await db
-          .prepare("SELECT * FROM premium_plans WHERE id = ?")
-          .bind(planId)
-          .first<PremiumPlanRow>()
-          .catch(() => null);
-
-        const durationDays = Number(plan?.duration_days || priorOrder?.duration_days || 30);
-        const effectiveOrderId =
-          renewalOrderId && renewalOrderId !== priorOrder?.id
-            ? renewalOrderId
-            : `RTDN_${providerEventId}`;
-        const isRenewal = Boolean(priorOrder || priorGrant);
-
-        const settled = await settlePremiumOrder(db, {
-          orderId: effectiveOrderId,
-          userId,
-          userEmail: priorOrder?.user_email || "",
-          planId,
-          planName: plan?.name || priorGrant?.plan_name || priorOrder?.plan_name || "Premium Pro",
-          scopeType: (plan?.scope_type || priorGrant?.scope_type || "GLOBAL") === "EXAM" ? "EXAM" : "GLOBAL",
-          scopeExamId: plan?.scope_exam_id || priorGrant?.scope_exam_id || "",
-          durationDays,
-          isLifetime: false,
-          amount: Number(plan?.price_inr || priorOrder?.amount || 0),
-          amountPaise: Number(plan?.price_paise || priorOrder?.amount_paise || 0),
-          currency: plan?.currency || priorOrder?.currency || "INR",
-          paymentMethod: "play_billing",
-          provider: "PLAY_BILLING",
-          providerOrderId: effectiveOrderId,
-          providerPaymentId: effectiveOrderId,
-          purchaseTokenHash: tokenHash,
-          settlementPurchaseTokenHash: isRenewal ? "" : tokenHash,
-          googlePlayProductId: subProductId || priorOrder?.google_play_product_id || "",
-          providerEventId,
-          grantSource: "PLAY_BILLING",
-          settledBy: "play_rtdn",
-          eventType: `RTDN_SUB_${notificationType}`,
-          payloadJson: JSON.stringify({ notificationType, subscriptionId: subProductId, orderId: effectiveOrderId }),
-          isTest: isTestPurchase,
-          createOrderIfMissing: true,
-          overrideExpiresAt: verifiedExpiry ?? now + durationDays * 86_400_000,
+      if (!userId) {
+        const rec = await recordRtdnEventSafely(db, {
+          orderId: "", providerEventId, eventType, statusFrom: "", statusTo: "UNLINKED",
+          payloadJson: JSON.stringify({ notificationType, subscriptionId: verified.productId || subProductId, subscriptionState: verifiedState, unlinked: true }),
           now,
         });
+        return c.json({ success: true, deduplicated: rec.deduplicated || undefined, data: { notificationType, unlinked: true } });
+      }
+
+      const boundAccountId = String(verified.obfuscatedExternalAccountId || "").trim();
+      if (boundAccountId && !(await matchesExternalAccount(boundAccountId, userId))) {
+        return c.json({ success: false, code: "ACCOUNT_BINDING_MISMATCH", error: "Subscription account binding does not match token owner" }, 403);
+      }
+
+      const verifiedExpiry = verified.expiryTimeMillis !== null && verified.expiryTimeMillis !== undefined && Number.isFinite(verified.expiryTimeMillis) ? Number(verified.expiryTimeMillis) : null;
+      const verifiedOrderId = String(verified.orderId || "").trim();
+      const payloadJson = JSON.stringify({
+        notificationType, subscriptionId: verified.productId || subProductId, basePlanId: verified.basePlanId || undefined,
+        subscriptionState: verifiedState, orderId: verifiedOrderId || undefined, expiryTimeMillis: verifiedExpiry ?? undefined,
+      });
+
+      const latestActiveGrant = priorGrants
+        .filter((g) => String(g.status || "").toUpperCase() === "ACTIVE")
+        .sort((a, b) => Number(b.expires_at || 0) - Number(a.expires_at || 0))[0] || null;
+      const hasNewerActiveOrder =
+        Boolean(latestActiveGrant && verifiedOrderId && latestActiveGrant.order_id !== verifiedOrderId) &&
+        Boolean(verifiedExpiry !== null && Number(latestActiveGrant?.expires_at || 0) > verifiedExpiry);
+
+      const ignoreOutOfOrder = async () => {
+        const rec = await recordRtdnEventSafely(db, { orderId: latestActiveGrant!.order_id, providerEventId, eventType, statusFrom: "ACTIVE", statusTo: "OUT_OF_ORDER_IGNORED", payloadJson, now });
+        return c.json({ success: true, deduplicated: rec.deduplicated || undefined, data: { notificationType, orderId: verifiedOrderId || undefined, ignoredOutOfOrder: true } });
+      };
+
+      const reconcileOrReply = async (
+        opts: { targetStatus: "ACTIVE" | "EXPIRED" | "REVOKED" | "REFUNDED"; eventStatusTo: string; reason: string; orderId?: string; expiryTimeMillis?: number | null; markOrderRefunded?: boolean },
+        buildData: (updated: number) => Record<string, unknown>
+      ) => {
+        try {
+          const res = await reconcileSubscriptionGrantsByToken(db, {
+            userId, purchaseTokenHash: tokenHash, eventType, providerEventId, actor: "play_rtdn", payloadJson, now, ...opts,
+          });
+          return c.json({ success: true, data: buildData(res.updated) });
+        } catch (err) {
+          if (isUniqueConstraintErr(err)) return c.json({ success: true, deduplicated: true });
+          return c.json({ success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure reconciling subscription" }, 500);
+        }
+      };
+
+      if (verifiedState === "SUBSCRIPTION_STATE_PENDING") {
+        const rec = await recordRtdnEventSafely(db, { orderId: priorGrant?.order_id || priorOrder?.id || "", providerEventId, eventType, statusFrom: priorGrant?.status || "", statusTo: "PENDING", payloadJson, now });
+        return c.json({ success: true, deduplicated: rec.deduplicated || undefined, data: { notificationType, state: "PENDING" } });
+      }
+
+      if (verifiedState === "SUBSCRIPTION_STATE_ON_HOLD" || verifiedState === "SUBSCRIPTION_STATE_PAUSED" || verifiedState === "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED") {
+        if (hasNewerActiveOrder) return await ignoreOutOfOrder();
+        const statusTo = verifiedState === "SUBSCRIPTION_STATE_ON_HOLD" ? "ON_HOLD" : verifiedState === "SUBSCRIPTION_STATE_PAUSED" ? "PAUSED" : "PENDING_PURCHASE_CANCELED";
+        return await reconcileOrReply(
+          { targetStatus: "REVOKED", eventStatusTo: statusTo, reason: `Google Play subscription ${statusTo.toLowerCase()}`, orderId: verifiedOrderId || priorGrant?.order_id || priorOrder?.id, markOrderRefunded: false },
+          (updated) => ({ notificationType, state: statusTo, updated })
+        );
+      }
+
+      if (verifiedState === "SUBSCRIPTION_STATE_EXPIRED" || (verifiedState === "SUBSCRIPTION_STATE_CANCELED" && verifiedExpiry !== null && verifiedExpiry <= now)) {
+        if (hasNewerActiveOrder) return await ignoreOutOfOrder();
+        const isRevoked = notificationType === 12;
+        return await reconcileOrReply(
+          { targetStatus: isRevoked ? "REFUNDED" : "EXPIRED", eventStatusTo: isRevoked ? "REFUNDED" : "EXPIRED", reason: isRevoked ? "Google Play subscription revoked" : "Google Play subscription expired", orderId: verifiedOrderId || priorGrant?.order_id || priorOrder?.id, expiryTimeMillis: verifiedExpiry, markOrderRefunded: isRevoked },
+          (updated) => ({ notificationType, state: isRevoked ? "REFUNDED" : "EXPIRED", revoked: isRevoked ? updated > 0 : undefined, expired: !isRevoked ? updated > 0 : undefined })
+        );
+      }
+
+      if (verifiedState === "SUBSCRIPTION_STATE_ACTIVE" || verifiedState === "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" || verifiedState === "SUBSCRIPTION_STATE_CANCELED") {
+        if (verifiedExpiry === null) {
+          return c.json({ success: false, code: "PLAY_VERIFICATION_INCOMPLETE", error: "Subscription verification is missing authoritative expiry" }, 502);
+        }
+        if (verifiedExpiry <= now) {
+          return await reconcileOrReply(
+            { targetStatus: "EXPIRED", eventStatusTo: "EXPIRED", reason: "Google Play subscription expiry reached", orderId: verifiedOrderId || priorGrant?.order_id || priorOrder?.id, expiryTimeMillis: verifiedExpiry },
+            (updated) => ({ notificationType, state: "EXPIRED", expired: updated > 0 })
+          );
+        }
+        if (!verifiedOrderId) {
+          return c.json({ success: false, code: "PLAY_VERIFICATION_INCOMPLETE", error: "Subscription verification is missing authoritative order identity" }, 502);
+        }
+
+        const anyRefundedOrder = priorOrder && String(priorOrder.status || "").toUpperCase() === "REFUNDED";
+        const anyRefundedGrant = priorGrants.some((g) => String(g.status || "").toUpperCase() === "REFUNDED");
+        if (anyRefundedOrder || anyRefundedGrant) {
+          return c.json({ success: false, code: "ORDER_REFUNDED", error: "Refunded subscription cannot be reactivated" }, 409);
+        }
+
+        const existingGrantForOrder = await db
+          .prepare("SELECT * FROM premium_entitlement_grants WHERE order_id = ? LIMIT 1")
+          .bind(verifiedOrderId)
+          .first<PremiumEntitlementGrantRow>()
+          .catch(() => null);
+
+        if (existingGrantForOrder) {
+          if (existingGrantForOrder.user_id !== userId) {
+            return c.json({ success: false, code: "DUPLICATE_PROVIDER_PAYMENT", error: "Order belongs to another account" }, 409);
+          }
+          const existingStatus = String(existingGrantForOrder.status || "").toUpperCase();
+          if (existingStatus === "REFUNDED" || (existingStatus === "REVOKED" && !(await isRecoverableTokenSuspension(db, existingGrantForOrder)))) {
+            return c.json({ success: false, code: "ORDER_REFUNDED", error: "Order has already been refunded or revoked" }, 409);
+          }
+
+          const stateStatusTo =
+            verifiedState === "SUBSCRIPTION_STATE_CANCELED" ? "CANCELED_AUTO_RENEW"
+            : verifiedState === "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" ? "IN_GRACE_PERIOD"
+            : existingStatus === "REVOKED" || existingStatus === "EXPIRED" ? "RECOVERED"
+            : "DEDUPLICATED";
+
+          if (existingStatus !== "ACTIVE" || Number(existingGrantForOrder.expires_at ?? -1) !== verifiedExpiry) {
+            if (hasNewerActiveOrder) return await ignoreOutOfOrder();
+            return await reconcileOrReply(
+              { targetStatus: "ACTIVE", eventStatusTo: stateStatusTo === "DEDUPLICATED" ? "ACTIVE" : stateStatusTo, reason: `Reconciled verified state ${verifiedState}`, orderId: verifiedOrderId, expiryTimeMillis: verifiedExpiry },
+              (updated) => ({ notificationType, orderId: verifiedOrderId, state: stateStatusTo, reconciled: updated > 0, settled: false, deduplicated: updated === 0 })
+            );
+          }
+
+          await recordRtdnEventSafely(db, { orderId: verifiedOrderId, providerEventId, eventType, statusFrom: existingStatus, statusTo: stateStatusTo, payloadJson, now });
+          return c.json({ success: true, deduplicated: true, data: { notificationType, orderId: verifiedOrderId, state: verifiedState, deduplicated: true, settled: false } });
+        }
+
+        if (hasNewerActiveOrder) return await ignoreOutOfOrder();
+        if (priorGrant && String(priorGrant.status || "").toUpperCase() === "REVOKED" && !(await isRecoverableTokenSuspension(db, priorGrant))) {
+          return c.json({ success: false, code: "ORDER_REFUNDED", error: "Subscription has been irreversibly revoked" }, 409);
+        }
+
+        const isRenewal = Boolean(priorOrder || priorGrant);
+        const planId = plan?.id || priorGrant?.plan_id || priorOrder?.plan_id || "default";
+        let settled;
+        try {
+          settled = await settlePremiumOrder(db, {
+            orderId: verifiedOrderId,
+            userId,
+            userEmail: priorOrder?.user_email || "",
+            planId,
+            planName: plan?.name || priorGrant?.plan_name || priorOrder?.plan_name || "Premium Pro",
+            scopeType: (plan?.scope_type || priorGrant?.scope_type || "GLOBAL") === "EXAM" ? "EXAM" : "GLOBAL",
+            scopeExamId: plan?.scope_exam_id || priorGrant?.scope_exam_id || "",
+            durationDays: Number(plan?.duration_days || priorOrder?.duration_days || 30),
+            isLifetime: false,
+            amount: Number(plan?.price_inr || priorOrder?.amount || 0),
+            amountPaise: Number(plan?.price_paise || priorOrder?.amount_paise || 0),
+            currency: plan?.currency || priorOrder?.currency || "INR",
+            paymentMethod: "play_billing",
+            provider: "PLAY_BILLING",
+            providerOrderId: verifiedOrderId,
+            providerPaymentId: verifiedOrderId,
+            purchaseTokenHash: tokenHash,
+            settlementPurchaseTokenHash: isRenewal ? "" : tokenHash,
+            isSubscriptionRenewal: isRenewal,
+            googlePlayProductId: verified.productId || lookupProductId,
+            providerEventId,
+            grantSource: "PLAY_BILLING",
+            settledBy: "play_rtdn",
+            eventType,
+            payloadJson,
+            isTest: Boolean(priorOrder?.is_test) || Boolean(verified.isTestPurchase),
+            createOrderIfMissing: true,
+            overrideExpiresAt: verifiedExpiry,
+            now,
+          });
+        } catch (err) {
+          if (isUniqueConstraintErr(err)) return c.json({ success: true, deduplicated: true });
+          return c.json({ success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure settling subscription" }, 500);
+        }
+
+        if (settled.conflict) {
+          return c.json({ success: false, code: settled.code || "DUPLICATE_PROVIDER_PAYMENT", error: settled.error || "Subscription order conflicts with an existing settlement" }, 409);
+        }
+        if (settled.code === "ORDER_REFUNDED") {
+          return c.json({ success: false, code: "ORDER_REFUNDED", error: settled.error || "Subscription order has already been refunded or revoked" }, 409);
+        }
+        if (!settled.settled && !settled.deduplicated) {
+          return c.json({ success: false, code: settled.code || "SETTLEMENT_FAILED", error: settled.error || "Could not durably settle subscription" }, 500);
+        }
 
         return c.json({
           success: true,
-          data: {
-            notificationType,
-            orderId: settled.orderId,
-            deduplicated: settled.deduplicated,
-            settled: settled.settled,
-          },
+          deduplicated: settled.deduplicated || undefined,
+          data: { notificationType, orderId: settled.orderId, deduplicated: settled.deduplicated, settled: settled.settled },
         });
       }
 
-      // 3 = CANCELED (remains active until expiry), 6 = IN_GRACE_PERIOD, or other informational events
-      await db
-        .prepare(
-          `INSERT INTO premium_payment_events (
-             id, order_id, provider, provider_event_id, event_type,
-             status_from, status_to, payload_json, created_at
-           ) VALUES (?, ?, 'PLAY_BILLING', ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          `PEV_${crypto.randomUUID()}`,
-          priorGrant?.order_id || priorOrder?.id || "",
-          providerEventId,
-          `RTDN_SUB_${notificationType}`,
-          priorGrant?.status || "",
-          notificationType === 3 ? "CANCELED_AUTO_RENEW" : `SUB_${notificationType}`,
-          JSON.stringify({ notificationType, subscriptionId: subProductId }),
-          now
-        )
-        .run();
-
-      return c.json({ success: true, data: { notificationType, recorded: true } });
+      return c.json({ success: false, code: "PLAY_VERIFICATION_INCOMPLETE", error: `Unsupported subscription state: ${verifiedState || "UNKNOWN"}` }, 502);
     }
 
     // One-time product notification (1 = PURCHASED, 2 = CANCELED)

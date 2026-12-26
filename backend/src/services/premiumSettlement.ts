@@ -42,6 +42,7 @@ export interface SettlePremiumOrderInput {
   settlementPaymentId?: string; // Unique key for premium_settlements.provider_payment_id (empty string allowed for ADMIN_GRANT)
   purchaseTokenHash?: string;
   settlementPurchaseTokenHash?: string; // Optional override for subscription renewals sharing the original purchaseTokenHash
+  isSubscriptionRenewal?: boolean;
   googlePlayProductId?: string;
   providerEventId?: string;
   grantSource: GrantSource;
@@ -536,7 +537,7 @@ export async function settlePremiumOrder(
         }
       }
 
-      if (purchaseTokenHash) {
+      if (purchaseTokenHash && !input.isSubscriptionRenewal) {
         const existingGrantByToken = await db
           .prepare("SELECT * FROM premium_entitlement_grants WHERE purchase_token_hash = ? ORDER BY created_at DESC LIMIT 1")
           .bind(purchaseTokenHash)
@@ -806,5 +807,206 @@ export async function revokeOrderGrant(
     orderId: effectiveOrderId,
     grantId: grantRow?.id,
     userId,
+  };
+}
+
+export interface ReconcileSubscriptionTokenInput {
+  userId: string;
+  purchaseTokenHash: string;
+  targetStatus: "ACTIVE" | "EXPIRED" | "REVOKED" | "REFUNDED";
+  eventStatusTo: string;
+  eventType: string;
+  providerEventId: string;
+  reason: string;
+  actor: string;
+  payloadJson?: string;
+  orderId?: string;
+  expiryTimeMillis?: number | null;
+  markOrderRefunded?: boolean;
+  now?: number;
+}
+
+/**
+ * Atomically transitions grants belonging strictly to (userId, purchaseTokenHash),
+ * leaving unrelated GLOBAL, EXAM, lifetime, and admin grants intact, and updates
+ * the derived GLOBAL cache in the same D1 batch.
+ */
+export async function reconcileSubscriptionGrantsByToken(
+  db: D1Database,
+  input: ReconcileSubscriptionTokenInput
+): Promise<{ updated: number; alreadySynced: boolean; orderId: string }> {
+  const now = input.now ?? Date.now();
+  const allGrants = await loadUserGrantRows(db, input.userId);
+  const tokenGrants = allGrants.filter(
+    (g) => String(g.purchase_token_hash || "").trim() === input.purchaseTokenHash
+  );
+
+  const candidates =
+    input.targetStatus === "ACTIVE"
+      ? tokenGrants.filter(
+          (g) =>
+            (!input.orderId || g.order_id === input.orderId) &&
+            String(g.status || "").toUpperCase() !== "REFUNDED"
+        )
+      : input.targetStatus === "REFUNDED"
+      ? tokenGrants.filter((g) => String(g.status || "").toUpperCase() !== "REFUNDED")
+      : tokenGrants.filter((g) => String(g.status || "").toUpperCase() === "ACTIVE");
+
+  const refOrderId = String(
+    input.orderId || candidates[candidates.length - 1]?.order_id || tokenGrants[tokenGrants.length - 1]?.order_id || ""
+  ).trim();
+
+  const effectiveGrantsToUpdate = candidates.filter((g) => {
+    const curStatus = String(g.status || "").toUpperCase();
+    if (input.targetStatus === "ACTIVE") {
+      return (
+        curStatus !== "ACTIVE" ||
+        (input.expiryTimeMillis !== undefined &&
+          input.expiryTimeMillis !== null &&
+          Number(g.expires_at ?? -1) !== Number(input.expiryTimeMillis))
+      );
+    }
+    return curStatus !== input.targetStatus;
+  });
+
+  const batch: D1PreparedStatement[] = [];
+  const updatedIds = new Set(effectiveGrantsToUpdate.map((g) => g.id));
+
+  if (input.markOrderRefunded) {
+    const orderIds = Array.from(
+      new Set(
+        [...tokenGrants.map((g) => g.order_id), input.orderId || ""].filter((id) => Boolean(id && id.trim()))
+      )
+    );
+    for (const oid of orderIds) {
+      batch.push(
+        db
+          .prepare(
+            `UPDATE premium_orders
+             SET status = 'REFUNDED'
+             WHERE id = ? AND user_id = ? AND UPPER(COALESCE(status, '')) != 'REFUNDED'`
+          )
+          .bind(oid, input.userId)
+      );
+    }
+  }
+
+  for (const g of effectiveGrantsToUpdate) {
+    const nextExpiresAt =
+      input.targetStatus === "ACTIVE" && input.expiryTimeMillis !== undefined && input.expiryTimeMillis !== null
+        ? Number(input.expiryTimeMillis)
+        : input.targetStatus === "EXPIRED" &&
+          input.expiryTimeMillis !== undefined &&
+          input.expiryTimeMillis !== null &&
+          g.expires_at !== null
+        ? Math.min(Number(g.expires_at), Number(input.expiryTimeMillis))
+        : g.expires_at;
+
+    batch.push(
+      db
+        .prepare(
+          `UPDATE premium_entitlement_grants
+           SET status = ?, expires_at = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        )
+        .bind(input.targetStatus, nextExpiresAt, now, g.id, input.userId)
+    );
+  }
+
+  const updatedAllGrants = allGrants.map((g) => {
+    if (!updatedIds.has(g.id)) return g;
+    const nextExpiresAt =
+      input.targetStatus === "ACTIVE" && input.expiryTimeMillis !== undefined && input.expiryTimeMillis !== null
+        ? Number(input.expiryTimeMillis)
+        : input.targetStatus === "EXPIRED" &&
+          input.expiryTimeMillis !== undefined &&
+          input.expiryTimeMillis !== null &&
+          g.expires_at !== null
+        ? Math.min(Number(g.expires_at), Number(input.expiryTimeMillis))
+        : g.expires_at;
+    return { ...g, status: input.targetStatus, expires_at: nextExpiresAt, updated_at: now };
+  });
+
+  if (effectiveGrantsToUpdate.length > 0) {
+    const derivedStmt = prepareDerivedGlobalCacheStatement(db, input.userId, updatedAllGrants, now);
+    if (derivedStmt) {
+      batch.push(derivedStmt);
+    }
+    const sample = effectiveGrantsToUpdate[effectiveGrantsToUpdate.length - 1];
+    const hasGlobalActiveNow = updatedAllGrants.some(
+      (g) =>
+        String(g.scope_type || "GLOBAL").toUpperCase() === "GLOBAL" &&
+        String(g.status || "").toUpperCase() === "ACTIVE" &&
+        Number(g.starts_at || 0) <= now &&
+        (Number(g.is_lifetime || 0) === 1 || g.expires_at === null || Number(g.expires_at || 0) > now)
+    );
+    const entAction =
+      input.targetStatus === "REFUNDED"
+        ? "refund"
+        : input.targetStatus === "EXPIRED"
+        ? "expire"
+        : input.targetStatus === "ACTIVE"
+        ? "restore"
+        : "revoke";
+    batch.push(
+      db
+        .prepare(
+          `INSERT INTO premium_entitlement_events (
+             id, user_id, action, plan_name, duration_days, is_lifetime,
+             previous_is_premium, previous_plan_name, previous_expires_at, previous_lifetime,
+             new_is_premium, new_plan_name, new_expires_at, new_lifetime,
+             batch_id, actor_uid, actor_email, reason, created_at
+           ) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+        )
+        .bind(
+          crypto.randomUUID(),
+          input.userId,
+          entAction,
+          sample.plan_name,
+          sample.status === "ACTIVE" ? 1 : 0,
+          sample.plan_name,
+          Number(sample.expires_at || 0),
+          sample.is_lifetime ? 1 : 0,
+          hasGlobalActiveNow ? 1 : 0,
+          sample.plan_name,
+          Number(
+            (input.targetStatus === "ACTIVE" && input.expiryTimeMillis !== undefined && input.expiryTimeMillis !== null
+              ? input.expiryTimeMillis
+              : sample.expires_at) || 0
+          ),
+          sample.is_lifetime ? 1 : 0,
+          input.actor,
+          input.actor,
+          input.reason || input.eventStatusTo,
+          now
+        )
+    );
+  }
+
+  batch.push(
+    db
+      .prepare(
+        `INSERT INTO premium_payment_events (
+           id, order_id, provider, provider_event_id, event_type,
+           status_from, status_to, payload_json, created_at
+         ) VALUES (?, ?, 'PLAY_BILLING', ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        `PEV_${crypto.randomUUID()}`,
+        refOrderId,
+        input.providerEventId,
+        input.eventType,
+        tokenGrants[tokenGrants.length - 1]?.status || "",
+        input.eventStatusTo,
+        input.payloadJson || JSON.stringify({ reason: input.reason }),
+        now
+      )
+  );
+
+  await db.batch(batch);
+  return {
+    updated: effectiveGrantsToUpdate.length,
+    alreadySynced: effectiveGrantsToUpdate.length === 0,
+    orderId: refOrderId,
   };
 }

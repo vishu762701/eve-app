@@ -11,9 +11,11 @@ export interface PlayPurchaseVerificationResult {
   packageName: string;
   productId: string;
   orderId: string;
-  purchaseState: "PURCHASED" | "PENDING" | "CANCELLED" | "EXPIRED" | "UNKNOWN";
+  purchaseState: "PURCHASED" | "PENDING" | "CANCELLED" | "ON_HOLD" | "PAUSED" | "EXPIRED" | "UNKNOWN";
   acknowledgementState: "ACKNOWLEDGED" | "UNACKNOWLEDGED";
   obfuscatedExternalAccountId?: string;
+  basePlanId?: string;
+  orderIdSource?: "line_item" | "legacy_top_level" | "missing";
   expiryTimeMillis?: number | null;
   autoRenewing?: boolean;
   isTestPurchase?: boolean;
@@ -292,25 +294,120 @@ export class GooglePlayBillingProvider implements PaymentProvider {
     }
 
     if (kind === "subscription") {
-      const subState = String(data.subscriptionState || "");
+      const subState = String(data.subscriptionState || "").trim();
+      const returnedPackage = String(data.packageName || "").trim();
+      if (returnedPackage && returnedPackage !== packageName) {
+        return {
+          valid: false,
+          kind,
+          packageName: returnedPackage,
+          productId: params.productId,
+          orderId: "",
+          purchaseState: "UNKNOWN",
+          acknowledgementState: "UNACKNOWLEDGED",
+          orderIdSource: "missing",
+          rawState: subState,
+          error: "Subscription package mismatch",
+        };
+      }
+
       const lineItems = Array.isArray(data.lineItems) ? data.lineItems : [];
-      const firstLine = lineItems[0] || {};
-      const returnedProductId = String(firstLine.productId || params.productId || "").trim();
-      if (returnedProductId && params.productId && returnedProductId !== params.productId) {
+      if (lineItems.length === 0) {
         return {
           valid: false,
           kind,
           packageName,
-          productId: returnedProductId,
-          orderId: String(data.latestOrderId || ""),
+          productId: params.productId,
+          orderId: "",
           purchaseState: "UNKNOWN",
           acknowledgementState: "UNACKNOWLEDGED",
+          orderIdSource: "missing",
+          httpStatus: 502,
           rawState: subState,
-          error: "Subscription product mismatch",
+          error: "Subscription response missing line items",
         };
       }
 
-      const expiryParsed = firstLine.expiryTime ? Date.parse(String(firstLine.expiryTime)) : NaN;
+      let candidateLines = lineItems;
+      if (params.productId) {
+        candidateLines = candidateLines.filter(
+          (item: any) => String(item?.productId || "").trim() === params.productId
+        );
+        if (candidateLines.length === 0) {
+          return {
+            valid: false,
+            kind,
+            packageName,
+            productId: String(lineItems[0]?.productId || "").trim(),
+            orderId: "",
+            purchaseState: "UNKNOWN",
+            acknowledgementState: "UNACKNOWLEDGED",
+            orderIdSource: "missing",
+            rawState: subState,
+            error: "Subscription product mismatch",
+          };
+        }
+      }
+
+      const expectedBasePlanId = String(params.basePlanId || "").trim();
+      if (expectedBasePlanId) {
+        candidateLines = candidateLines.filter(
+          (item: any) => String(item?.offerDetails?.basePlanId || "").trim() === expectedBasePlanId
+        );
+        if (candidateLines.length === 0) {
+          return {
+            valid: false,
+            kind,
+            packageName,
+            productId: params.productId,
+            orderId: "",
+            purchaseState: "UNKNOWN",
+            acknowledgementState: "UNACKNOWLEDGED",
+            orderIdSource: "missing",
+            rawState: subState,
+            error: "Subscription base plan mismatch",
+          };
+        }
+      }
+
+      if (candidateLines.length !== 1) {
+        return {
+          valid: false,
+          kind,
+          packageName,
+          productId: params.productId,
+          orderId: "",
+          purchaseState: "UNKNOWN",
+          acknowledgementState: "UNACKNOWLEDGED",
+          orderIdSource: "missing",
+          rawState: subState,
+          error: "Ambiguous subscription line items",
+        };
+      }
+
+      const selectedLine = candidateLines[0] || {};
+      const returnedProductId = String(selectedLine.productId || params.productId || "").trim();
+      const returnedBasePlanId = String(selectedLine.offerDetails?.basePlanId || "").trim();
+
+      let orderId = "";
+      let orderIdSource: PlayPurchaseVerificationResult["orderIdSource"] = "missing";
+      const hasLineOrderField = Object.prototype.hasOwnProperty.call(selectedLine, "latestSuccessfulOrderId");
+      const lineSuccessfulOrderId =
+        typeof selectedLine.latestSuccessfulOrderId === "string"
+          ? selectedLine.latestSuccessfulOrderId.trim()
+          : "";
+      if (lineSuccessfulOrderId) {
+        orderId = lineSuccessfulOrderId;
+        orderIdSource = "line_item";
+      } else if (!hasLineOrderField && lineItems.length === 1) {
+        const legacyOrderId = typeof data.latestOrderId === "string" ? data.latestOrderId.trim() : "";
+        if (legacyOrderId) {
+          orderId = legacyOrderId;
+          orderIdSource = "legacy_top_level";
+        }
+      }
+
+      const expiryParsed = selectedLine.expiryTime ? Date.parse(String(selectedLine.expiryTime)) : NaN;
       const expiryTimeMillis = Number.isFinite(expiryParsed) ? expiryParsed : null;
 
       let purchaseState: PlayPurchaseVerificationResult["purchaseState"] = "UNKNOWN";
@@ -325,10 +422,13 @@ export class GooglePlayBillingProvider implements PaymentProvider {
         purchaseState = "EXPIRED";
       } else if (
         subState === "SUBSCRIPTION_STATE_CANCELED" ||
-        subState === "SUBSCRIPTION_STATE_ON_HOLD" ||
-        subState === "SUBSCRIPTION_STATE_PAUSED"
+        subState === "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED"
       ) {
         purchaseState = "CANCELLED";
+      } else if (subState === "SUBSCRIPTION_STATE_ON_HOLD") {
+        purchaseState = "ON_HOLD";
+      } else if (subState === "SUBSCRIPTION_STATE_PAUSED") {
+        purchaseState = "PAUSED";
       }
 
       const ackState =
@@ -344,12 +444,14 @@ export class GooglePlayBillingProvider implements PaymentProvider {
         kind,
         packageName,
         productId: returnedProductId || params.productId,
-        orderId: String(data.latestOrderId || "").trim(),
+        orderId,
         purchaseState,
         acknowledgementState: ackState,
         obfuscatedExternalAccountId: obfuscatedExternalAccountId || undefined,
+        basePlanId: returnedBasePlanId || undefined,
+        orderIdSource,
         expiryTimeMillis,
-        autoRenewing: Boolean(firstLine.autoRenewingPlan?.autoRenewEnabled),
+        autoRenewing: Boolean(selectedLine.autoRenewingPlan?.autoRenewEnabled),
         isTestPurchase: Boolean(data.testPurchaseContext),
         rawState: subState,
       };

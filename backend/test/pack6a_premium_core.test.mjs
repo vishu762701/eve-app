@@ -632,7 +632,9 @@ test("Google Play Billing verify, account binding, cross-user replay protection,
           lineItems: [
             {
               productId: "eve_global_monthly",
+              latestSuccessfulOrderId: subOrderId,
               expiryTime: new Date(subExpiry).toISOString(),
+              offerDetails: { basePlanId: "monthly-base" },
               autoRenewingPlan: { autoRenewEnabled: true },
             },
           ],
@@ -1186,4 +1188,485 @@ test("W1.2: settlePremiumOrder rejects cross-user order_id pre-check and race co
   assert.equal(cross.conflict, true);
   assert.equal(cross.deduplicated, false);
   assert.equal(cross.code, "DUPLICATE_PROVIDER_PAYMENT");
+});
+
+function buildRtdnRequestBody(messageId, subscriptionNotification, packageName = PLAY_PACKAGE) {
+  const data = Buffer.from(
+    JSON.stringify({
+      version: "1.0",
+      packageName,
+      eventTimeMillis: String(Date.now()),
+      subscriptionNotification: {
+        version: "1.0",
+        ...subscriptionNotification,
+      },
+    })
+  ).toString("base64");
+  return JSON.stringify({ message: { data, messageId } });
+}
+
+test("W1.3: Google Play provider selects matching line item, validates basePlanId, prefers latestSuccessfulOrderId", async () => {
+  resetPlayBillingTokenCacheForTests();
+  const saJson = await generateTestServiceAccountJson();
+  const env = { GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: saJson, GOOGLE_PLAY_PACKAGE_NAME: PLAY_PACKAGE };
+  const provider = new GooglePlayBillingProvider();
+  const futureIso = new Date(Date.now() + 30 * 86_400_000).toISOString();
+
+  let subResponseBody = {};
+  const mockFetch = async (url) => {
+    if (String(url) === "https://oauth2.googleapis.com/token") {
+      return new Response(JSON.stringify({ access_token: "ya29.w13-prov", expires_in: 3600 }), { status: 200 });
+    }
+    return new Response(JSON.stringify(subResponseBody), { status: 200 });
+  };
+
+  // Scenario 16a: Multiple line items — must NOT pick lineItems[0] blindly and must use latestSuccessfulOrderId over declined top-level latestOrderId
+  subResponseBody = {
+    subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+    acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+    latestOrderId: "GPA.DECLINED.TOP",
+    lineItems: [
+      {
+        productId: "unrelated_addon",
+        latestSuccessfulOrderId: "GPA.ADDON.999",
+        expiryTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+        offerDetails: { basePlanId: "addon-base" },
+      },
+      {
+        productId: "eve_global_monthly",
+        latestSuccessfulOrderId: "GPA.MATCHED.200",
+        expiryTime: futureIso,
+        offerDetails: { basePlanId: "monthly-base" },
+        autoRenewingPlan: { autoRenewEnabled: true },
+      },
+    ],
+  };
+  const multiRes = await provider.verifyPurchase(
+    env,
+    { productId: "eve_global_monthly", basePlanId: "monthly-base", purchaseToken: "tok-multi", kind: "subscription" },
+    mockFetch
+  );
+  assert.equal(multiRes.valid, true);
+  assert.equal(multiRes.productId, "eve_global_monthly");
+  assert.equal(multiRes.basePlanId, "monthly-base");
+  assert.equal(multiRes.orderId, "GPA.MATCHED.200");
+  assert.equal(multiRes.orderIdSource, "line_item");
+
+  // Scenario 15: Product mismatch & base plan mismatch fail closed
+  const prodMismatch = await provider.verifyPurchase(
+    env,
+    { productId: "eve_wrong_product", basePlanId: "monthly-base", purchaseToken: "tok-multi", kind: "subscription" },
+    mockFetch
+  );
+  assert.equal(prodMismatch.valid, false);
+  assert.equal(prodMismatch.error, "Subscription product mismatch");
+
+  const baseMismatch = await provider.verifyPurchase(
+    env,
+    { productId: "eve_global_monthly", basePlanId: "yearly-base", purchaseToken: "tok-multi", kind: "subscription" },
+    mockFetch
+  );
+  assert.equal(baseMismatch.valid, false);
+  assert.equal(baseMismatch.error, "Subscription base plan mismatch");
+
+  // Scenario 16b: Legacy single-item response without latestSuccessfulOrderId explicitly falls back to top-level latestOrderId
+  subResponseBody = {
+    subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+    acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+    latestOrderId: "GPA.LEGACY.SINGLE",
+    lineItems: [
+      {
+        productId: "eve_global_monthly",
+        expiryTime: futureIso,
+        offerDetails: { basePlanId: "monthly-base" },
+      },
+    ],
+  };
+  const legacyRes = await provider.verifyPurchase(
+    env,
+    { productId: "eve_global_monthly", basePlanId: "monthly-base", purchaseToken: "tok-leg", kind: "subscription" },
+    mockFetch
+  );
+  assert.equal(legacyRes.valid, true);
+  assert.equal(legacyRes.orderId, "GPA.LEGACY.SINGLE");
+  assert.equal(legacyRes.orderIdSource, "legacy_top_level");
+
+  // Scenario 16c: Multi-item response missing latestSuccessfulOrderId refuses to guess commercial identity
+  subResponseBody = {
+    subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+    latestOrderId: "GPA.AMBIGUOUS",
+    lineItems: [
+      { productId: "other_item", expiryTime: futureIso, offerDetails: { basePlanId: "other" } },
+      { productId: "eve_global_monthly", expiryTime: futureIso, offerDetails: { basePlanId: "monthly-base" } },
+    ],
+  };
+  const noGuess = await provider.verifyPurchase(
+    env,
+    { productId: "eve_global_monthly", basePlanId: "monthly-base", purchaseToken: "tok-amb", kind: "subscription" },
+    mockFetch
+  );
+  assert.equal(noGuess.orderId, "");
+  assert.equal(noGuess.orderIdSource, "missing");
+
+  // Distinct state mapping
+  for (const [raw, expected] of [
+    ["SUBSCRIPTION_STATE_ON_HOLD", "ON_HOLD"],
+    ["SUBSCRIPTION_STATE_PAUSED", "PAUSED"],
+    ["SUBSCRIPTION_STATE_CANCELED", "CANCELLED"],
+    ["SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "PURCHASED"],
+    ["SUBSCRIPTION_STATE_EXPIRED", "EXPIRED"],
+  ]) {
+    subResponseBody = {
+      subscriptionState: raw,
+      lineItems: [{ productId: "eve_global_monthly", latestSuccessfulOrderId: "GPA.ST", expiryTime: futureIso, offerDetails: { basePlanId: "monthly-base" } }],
+    };
+    const st = await provider.verifyPurchase(env, { productId: "eve_global_monthly", basePlanId: "monthly-base", purchaseToken: "t", kind: "subscription" }, mockFetch);
+    assert.equal(st.purchaseState, expected, `Expected ${raw} -> ${expected}`);
+    assert.equal(st.rawState, raw);
+  }
+});
+
+test("W1.3: RTDN verification fail-closed, exactly-once renewal, concurrency, lifecycle recovery & grant preservation", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => sqlite.close());
+  seedCoreFixtures(sqlite);
+
+  const now = Date.now();
+  const token = "sub-tok-w13-main";
+  const tokenHash = await sha256Hex(token);
+
+  // Seed independent EXAM grant for stu-1 (must survive all subscription transitions!)
+  await settlePremiumOrder(d1, {
+    orderId: "ORD_W13_EXAM_IND",
+    userId: "stu-1",
+    planId: "plan_upsc_30",
+    planName: "UPSC Pass",
+    scopeType: "EXAM",
+    scopeExamId: "exam_upsc",
+    durationDays: 90,
+    isLifetime: false,
+    amount: 49,
+    amountPaise: 4900,
+    paymentMethod: "play_billing",
+    provider: "PLAY_BILLING",
+    providerPaymentId: "GPA.W13.EXAM",
+    purchaseTokenHash: await sha256Hex("tok-w13-exam-ind"),
+    grantSource: "PLAY_BILLING",
+    settledBy: "test",
+    createOrderIfMissing: true,
+    now,
+  });
+
+  // Independent lifetime grant for stu-2 (tested separately for lifetime preservation)
+  await settlePremiumOrder(d1, {
+    orderId: "ORD_W13_LIFE_STU2",
+    userId: "stu-2",
+    planId: "admin_grant",
+    planName: "Lifetime Pro",
+    scopeType: "GLOBAL",
+    durationDays: 0,
+    isLifetime: true,
+    amount: 0,
+    amountPaise: 0,
+    paymentMethod: "admin_grant",
+    provider: "ADMIN_GRANT",
+    settlementPaymentId: "",
+    grantSource: "ADMIN_GRANTED",
+    settledBy: OWNER_EMAIL,
+    createOrderIfMissing: true,
+    now,
+  });
+
+  let providerConfigured = true;
+  let verifyImpl = async () => ({
+    valid: true,
+    kind: "subscription",
+    packageName: PLAY_PACKAGE,
+    productId: "eve_global_monthly",
+    basePlanId: "monthly-base",
+    orderId: "GPA.W13.0",
+    orderIdSource: "line_item",
+    purchaseState: "PURCHASED",
+    acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1",
+    expiryTimeMillis: now + 30 * 86_400_000,
+    rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+
+  const fakeProvider = {
+    name: "PLAY_BILLING",
+    isConfigured: () => providerConfigured,
+    verifyPurchase: (env, params, f) => verifyImpl(env, params, f),
+    acknowledgePurchase: async () => ({ acknowledged: true }),
+  };
+
+  const userRef = { current: { uid: "stu-1", email: "stu1@eve.app", displayName: "Aarav", isAdmin: false } };
+  const req = makeApp(d1, userRef, {}, { playProvider: fakeProvider });
+  const sendRtdn = (msgId, notificationType, subscriptionId = "eve_global_monthly", tok = token) =>
+    req(`/api/premium/play/rtdn?token=${RTDN_TOKEN}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: buildRtdnRequestBody(msgId, { notificationType, purchaseToken: tok, subscriptionId }),
+    });
+
+  // Initial subscription verify -> GPA.W13.0 (expires Day 30)
+  const exp30 = now + 30 * 86_400_000;
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.0", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp30, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+  const initRes = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_global_monthly", purchaseToken: token, kind: "subscription" }),
+  });
+  assert.equal(initRes.status, 200);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE purchase_token_hash = ?").get(tokenHash).c, 1);
+
+  // 1. Provider unavailable during renewal -> 503, zero mutation, event NOT consumed
+  providerConfigured = false;
+  const unavailRes = await sendRtdn("msg-unavail-1", 2);
+  assert.equal(unavailRes.status, 503);
+  assert.equal((await unavailRes.json()).code, "PLAY_PROVIDER_UNAVAILABLE");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_payment_events WHERE provider_event_id = 'msg-unavail-1'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE purchase_token_hash = ?").get(tokenHash).c, 1);
+  providerConfigured = true;
+
+  // 2. Invalid provider response -> 502, event NOT consumed
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    orderId: "", purchaseState: "UNKNOWN", acknowledgementState: "UNACKNOWLEDGED", httpStatus: 502, error: "Invalid JSON",
+  });
+  const invalidProvRes = await sendRtdn("msg-invalid-1", 2);
+  assert.equal(invalidProvRes.status, 502);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_payment_events WHERE provider_event_id = 'msg-invalid-1'").get().c, 0);
+
+  // 3. Missing authoritative expiry -> 502 PLAY_VERIFICATION_INCOMPLETE, no invented local expiry, event NOT consumed
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.NOEXP", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: null, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+  const noExpRes = await sendRtdn("msg-noexp-1", 2);
+  assert.equal(noExpRes.status, 502);
+  assert.equal((await noExpRes.json()).code, "PLAY_VERIFICATION_INCOMPLETE");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.NOEXP'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_payment_events WHERE provider_event_id = 'msg-noexp-1'").get().c, 0);
+
+  // 4 & 5. Same messageId AND different messageIds for the same commercial order -> ZERO fabricated RTDN_* order IDs, still 1 grant
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.0", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp30, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+  const sameOrderDiffMsg1 = await sendRtdn("msg-dup-diff-a", 2);
+  assert.equal(sameOrderDiffMsg1.status, 200);
+  assert.equal((await sameOrderDiffMsg1.json()).deduplicated, true);
+  const sameOrderSameMsg = await sendRtdn("msg-dup-diff-a", 2);
+  assert.equal(sameOrderSameMsg.status, 200);
+  assert.equal((await sameOrderSameMsg.json()).deduplicated, true);
+  const sameOrderDiffMsg2 = await sendRtdn("msg-dup-diff-b", 2);
+  assert.equal(sameOrderDiffMsg2.status, 200);
+  assert.equal((await sameOrderDiffMsg2.json()).deduplicated, true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE purchase_token_hash = ?").get(tokenHash).c, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_orders WHERE id LIKE 'RTDN_%'").get().c, 0);
+
+  // 17. D1 settlement failure followed by successful retry on exact same messageId
+  const exp60 = now + 60 * 86_400_000;
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.1", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp60, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+  sqlite.exec("CREATE TRIGGER w13_fail_renew BEFORE INSERT ON premium_entitlement_grants BEGIN SELECT RAISE(ABORT, 'temp d1 outage'); END");
+  const d1FailRes = await sendRtdn("msg-renew-d1retry", 2);
+  assert.equal(d1FailRes.status, 500);
+  assert.equal((await d1FailRes.json()).code, "SETTLEMENT_FAILED");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_payment_events WHERE provider_event_id = 'msg-renew-d1retry'").get().c, 0);
+  sqlite.exec("DROP TRIGGER w13_fail_renew");
+
+  // 6. Retry exact same messageId succeeds -> genuine new renewal GPA.W13.1 on same token
+  const renewOkRes = await sendRtdn("msg-renew-d1retry", 2);
+  assert.equal(renewOkRes.status, 200);
+  const renewOkJson = await renewOkRes.json();
+  assert.equal(renewOkJson.data.settled, true);
+  assert.equal(renewOkJson.data.orderId, "GPA.W13.1");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE purchase_token_hash = ?").get(tokenHash).c, 2);
+  assert.equal(sqlite.prepare("SELECT expires_at FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.1'").get().expires_at, exp60);
+
+  // 7. Concurrent duplicate renewal deliveries (different messageIds) behind barrier -> strictly 1 grant settled
+  const exp90 = now + 90 * 86_400_000;
+  let barrierCount = 0;
+  let releaseBarrier;
+  const barrier = new Promise((r) => { releaseBarrier = r; });
+  verifyImpl = async () => {
+    barrierCount++;
+    if (barrierCount >= 2) releaseBarrier();
+    await barrier;
+    return {
+      valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+      basePlanId: "monthly-base", orderId: "GPA.W13.2", orderIdSource: "line_item",
+      purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+      obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp90, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+    };
+  };
+  const [concA, concB] = await Promise.all([sendRtdn("msg-conc-r2-a", 2), sendRtdn("msg-conc-r2-b", 2)]);
+  assert.equal(concA.status, 200);
+  assert.equal(concB.status, 200);
+  const [jA, jB] = await Promise.all([concA.json(), concB.json()]);
+  assert.equal([jA.data.settled, jB.data.settled].filter(Boolean).length, 1);
+  assert.equal([jA.data.deduplicated, jB.data.deduplicated].filter(Boolean).length, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.2'").get().c, 1);
+
+  // 8. Initial /play/verify racing with RTDN for the same new order -> strictly 1 fulfillment
+  const exp120 = now + 120 * 86_400_000;
+  let raceCount = 0;
+  let releaseRace;
+  const raceBarrier = new Promise((r) => { releaseRace = r; });
+  verifyImpl = async () => {
+    raceCount++;
+    if (raceCount >= 2) releaseRace();
+    await raceBarrier;
+    return {
+      valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+      basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+      purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+      obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+    };
+  };
+  const [raceVerify, raceRtdn] = await Promise.all([
+    req("/api/premium/play/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ productId: "eve_global_monthly", purchaseToken: token, kind: "subscription" }),
+    }),
+    sendRtdn("msg-race-verify-rtdn", 2),
+  ]);
+  assert.equal(raceVerify.status, 200);
+  assert.equal(raceRtdn.status, 200);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.RACE'").get().c, 1);
+
+  // 9. Out-of-order cancellation/expiry for older order GPA.W13.0 must NOT shorten or revoke GPA.W13.RACE
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.0", orderIdSource: "line_item",
+    purchaseState: "EXPIRED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp30, rawState: "SUBSCRIPTION_STATE_EXPIRED",
+  });
+  const oooRes = await sendRtdn("msg-ooo-exp", 13);
+  assert.equal(oooRes.status, 200);
+  assert.equal((await oooRes.json()).data.ignoredOutOfOrder, true);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.RACE'").get().status, "ACTIVE");
+  assert.equal(await isUserPremium(d1, "stu-1"), true);
+
+  // 15b. Base-plan/product mismatch even on a non-purchased rawState must fail closed without mutation or event consumption
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    orderId: "", purchaseState: "UNKNOWN", acknowledgementState: "UNACKNOWLEDGED",
+    rawState: "SUBSCRIPTION_STATE_EXPIRED", error: "Subscription base plan mismatch",
+  });
+  const mismatchNonPurchased = await sendRtdn("msg-mismatch-expired", 13);
+  assert.equal(mismatchNonPurchased.status, 409);
+  assert.equal((await mismatchNonPurchased.json()).code, "PLAY_VERIFICATION_MISMATCH");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.RACE'").get().status, "ACTIVE");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_payment_events WHERE provider_event_id = 'msg-mismatch-expired'").get().c, 0);
+
+  // 10. Grace period preserves access
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120, rawState: "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+  });
+  const graceRes = await sendRtdn("msg-grace-1", 6);
+  assert.equal(graceRes.status, 200);
+  assert.equal(await isUserPremium(d1, "stu-1"), true);
+
+  // 11 & 18. Account hold suspends access (order stays SUCCESS, NOT REFUNDED), preserves independent exam grant, then recovers
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "ON_HOLD", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120, rawState: "SUBSCRIPTION_STATE_ON_HOLD",
+  });
+  const holdRes = await sendRtdn("msg-hold-1", 5);
+  assert.equal(holdRes.status, 200);
+  assert.equal((await holdRes.json()).data.state, "ON_HOLD");
+  assert.equal(await isUserPremium(d1, "stu-1"), false);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_orders WHERE id = 'GPA.W13.RACE'").get().status, "SUCCESS");
+  assert.equal((await getPremiumAccess(d1, "stu-1", "exam_upsc", "attempt", { now })).hasAccess, true); // Independent exam pass preserved!
+
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120 + 86_400_000, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+  const recRes = await sendRtdn("msg-recover-1", 1);
+  assert.equal(recRes.status, 200);
+  assert.equal((await recRes.json()).data.state, "RECOVERED");
+  assert.equal(await isUserPremium(d1, "stu-1"), true);
+  assert.equal(sqlite.prepare("SELECT expires_at FROM premium_entitlement_grants WHERE order_id = 'GPA.W13.RACE'").get().expires_at, exp120 + 86_400_000);
+
+  // 12. Paused subscription suspends access cleanly, then resumes
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "PAUSED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120 + 86_400_000, rawState: "SUBSCRIPTION_STATE_PAUSED",
+  });
+  const pauseRes = await sendRtdn("msg-pause-1", 10);
+  assert.equal(pauseRes.status, 200);
+  assert.equal((await pauseRes.json()).data.state, "PAUSED");
+  assert.equal(await isUserPremium(d1, "stu-1"), false);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_orders WHERE id = 'GPA.W13.RACE'").get().status, "SUCCESS");
+
+  verifyImpl = async () => ({
+    valid: true, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "PURCHASED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120 + 2 * 86_400_000, rawState: "SUBSCRIPTION_STATE_ACTIVE",
+  });
+  const resumeRes = await sendRtdn("msg-resume-1", 7);
+  assert.equal(resumeRes.status, 200);
+  assert.equal(await isUserPremium(d1, "stu-1"), true);
+
+  // 13. Cancellation with remaining paid access preserves access until expiry
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "CANCELLED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: exp120 + 2 * 86_400_000, rawState: "SUBSCRIPTION_STATE_CANCELED",
+  });
+  const cancelRes = await sendRtdn("msg-cancel-paid-1", 3);
+  assert.equal(cancelRes.status, 200);
+  assert.equal(await isUserPremium(d1, "stu-1"), true);
+  assert.equal(sqlite.prepare("SELECT status_to FROM premium_payment_events WHERE provider_event_id = 'msg-cancel-paid-1'").get().status_to, "CANCELED_AUTO_RENEW");
+
+  // 14 & 18. Expired subscription loses access immediately, cannot invent access, independent exam grant stays active
+  const pastExp = now - 1000;
+  verifyImpl = async () => ({
+    valid: false, kind: "subscription", packageName: PLAY_PACKAGE, productId: "eve_global_monthly",
+    basePlanId: "monthly-base", orderId: "GPA.W13.RACE", orderIdSource: "line_item",
+    purchaseState: "EXPIRED", acknowledgementState: "ACKNOWLEDGED",
+    obfuscatedExternalAccountId: "stu-1", expiryTimeMillis: pastExp, rawState: "SUBSCRIPTION_STATE_EXPIRED",
+  });
+  const expRes = await sendRtdn("msg-exp-final", 13);
+  assert.equal(expRes.status, 200);
+  assert.equal((await expRes.json()).data.state, "EXPIRED");
+  assert.equal(await isUserPremium(d1, "stu-1"), false);
+  assert.equal((await getPremiumAccess(d1, "stu-1", "exam_upsc", "attempt", { now })).hasAccess, true);
+
+  // Confirm stu-2 lifetime grant stays intact independently
+  assert.equal(await isUserPremium(d1, "stu-2"), true);
+  assert.equal(sqlite.prepare("SELECT is_lifetime, status FROM premium_entitlement_grants WHERE order_id = 'ORD_W13_LIFE_STU2'").get().is_lifetime, 1);
+
+  // Confirm zero raw purchase tokens ever stored in orders/grants/events
+  const eventsDump = JSON.stringify(sqlite.prepare("SELECT * FROM premium_payment_events").all());
+  assert.ok(!eventsDump.includes(token));
 });
