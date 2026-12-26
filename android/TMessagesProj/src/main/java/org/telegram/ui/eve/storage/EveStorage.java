@@ -2602,16 +2602,18 @@ public class EveStorage extends BaseController {
     }
 
     /**
-     * Clears user-scoped tables on account switch while preserving shared public catalog rows
+     * Clears user-scoped tables while preserving shared public catalog rows
      * ({@code eve_exams}, {@code eve_tests}, {@code eve_banners}, {@code eve_broadcasts}, and public {@code eve_kv_cache}).
+     * Returns {@code true} only when the SQLite transaction durably committed.
      */
-    public void clearUserData() {
+    public boolean clearUserDataChecked() {
         ensureOpened();
         synchronized (dbLock) {
-            if (driver == null) return;
-            boolean committed = false;
+            if (driver == null) return false;
+            boolean txActive = false;
             try {
                 driver.beginTransaction();
+                txActive = true;
                 driver.executeSql("DELETE FROM eve_pins");
                 driver.executeSql("DELETE FROM eve_attempts");
                 driver.executeSql("DELETE FROM eve_sessions");
@@ -2620,17 +2622,29 @@ public class EveStorage extends BaseController {
                 driver.executeSql("DELETE FROM eve_bookmarks");
                 driver.executeSql("DELETE FROM eve_polls");
                 driver.executeSql("DELETE FROM eve_kv_cache WHERE user_scoped != 0 AND cache_key NOT LIKE 'pending_submit_%'");
-                driver.setTransactionSuccessful();
-                committed = true;
+                txActive = false;
+                commitTransactionCheckedLocked();
+                return true;
             } catch (Throwable t) {
-                EveErrorReporter.report("EveStorage", "clearUserData failed", t);
-            } finally {
-                try {
-                    driver.endTransaction(committed);
-                } catch (Throwable ignored) {
+                EveErrorReporter.report("EveStorage", "clearUserDataChecked failed", t);
+                if (txActive) {
+                    try {
+                        driver.endTransaction(false);
+                    } catch (Throwable rollbackErr) {
+                        EveErrorReporter.report("EveStorage", "clearUserDataChecked rollback failed", rollbackErr);
+                    }
                 }
+                return false;
             }
         }
+    }
+
+    /**
+     * Clears user-scoped tables on account switch while preserving shared public catalog rows
+     * ({@code eve_exams}, {@code eve_tests}, {@code eve_banners}, {@code eve_broadcasts}, and public {@code eve_kv_cache}).
+     */
+    public void clearUserData() {
+        clearUserDataChecked();
     }
 
     /**

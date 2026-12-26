@@ -2867,10 +2867,14 @@ public final class EveAuthManager {
     }
 
     private static final class DeleteCleanupObligation {
+        static final String STATE_PREPARED = "PREPARED";
+        static final String STATE_CONFIRMED = "CONFIRMED";
+
         final String uid;
         final int account;
         final String scope;
         final String tgUserId;
+        String state;
         boolean examDone;
         boolean premiumDone;
         boolean sessionDone;
@@ -2880,6 +2884,7 @@ public final class EveAuthManager {
                 int account,
                 String scope,
                 String tgUserId,
+                String state,
                 boolean examDone,
                 boolean premiumDone,
                 boolean sessionDone) {
@@ -2887,14 +2892,24 @@ public final class EveAuthManager {
             this.account = account;
             this.scope = scope;
             this.tgUserId = tgUserId;
+            this.state = STATE_PREPARED.equals(state) ? STATE_PREPARED : STATE_CONFIRMED;
             this.examDone = examDone;
             this.premiumDone = premiumDone;
             this.sessionDone = sessionDone;
         }
 
+        boolean isConfirmed() {
+            return STATE_CONFIRMED.equals(state);
+        }
+
+        boolean isPrepared() {
+            return STATE_PREPARED.equals(state);
+        }
+
         String toJsonString() throws Exception {
             JSONObject obj = new JSONObject();
             obj.put("v", 2);
+            obj.put("state", state);
             obj.put("uid", uid);
             obj.put("account", account);
             obj.put("scope", scope);
@@ -2919,6 +2934,16 @@ public final class EveAuthManager {
                 if (obj.optInt("v", 0) != 2) {
                     return null;
                 }
+                String rawState = obj.optString("state", "").trim();
+                String state;
+                if (rawState.isEmpty()) {
+                    // Backward compatibility: v2 markers written before state tracking existed only post-confirmation.
+                    state = STATE_CONFIRMED;
+                } else if (STATE_PREPARED.equals(rawState) || STATE_CONFIRMED.equals(rawState)) {
+                    state = rawState;
+                } else {
+                    return null;
+                }
                 String uid = obj.optString("uid", "").trim();
                 int account = obj.optInt("account", -1);
                 String scope = obj.optString("scope", "").trim();
@@ -2931,6 +2956,7 @@ public final class EveAuthManager {
                         account,
                         scope,
                         tgUserId,
+                        state,
                         obj.optBoolean("examDone", false),
                         obj.optBoolean("premiumDone", false),
                         obj.optBoolean("sessionDone", false));
@@ -2975,17 +3001,26 @@ public final class EveAuthManager {
     }
 
     public boolean hasPendingDeletedOwnerCleanup(@NonNull String ownerUid) {
+        return !getPendingDeleteCleanupState(ownerUid).isEmpty();
+    }
+
+    @NonNull
+    public String getPendingDeleteCleanupState(@NonNull String ownerUid) {
         String token = org.telegram.ui.eve.storage.EveStorage.buildOwnerScopeToken(ownerUid);
         Context appContext = ApplicationLoader.applicationContext;
         if (token.isEmpty() || appContext == null) {
-            return false;
+            return "";
         }
         try {
             String val = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(KEY_PENDING_DELETE_CLEANUP_PREFIX + token, null);
-            return val != null && !val.trim().isEmpty();
+            if (val == null || val.trim().isEmpty()) {
+                return "";
+            }
+            DeleteCleanupObligation parsed = DeleteCleanupObligation.parse(val);
+            return parsed != null ? parsed.state : "LEGACY";
         } catch (Throwable ignored) {
-            return false;
+            return "";
         }
     }
 
@@ -3021,24 +3056,30 @@ public final class EveAuthManager {
         if (matchedAccount < 0 || matchedScope.isEmpty()) {
             return null;
         }
-        return new DeleteCleanupObligation(clean, matchedAccount, matchedScope, matchedTgId, false, false, false);
+        return new DeleteCleanupObligation(
+                clean, matchedAccount, matchedScope, matchedTgId, DeleteCleanupObligation.STATE_CONFIRMED, false, false, false);
     }
 
     private boolean isObligationStillSameAccount(
             @NonNull DeleteCleanupObligation obligation,
-            boolean allowActiveMemoryClear) {
-        if (!allowActiveMemoryClear) {
+            long expectedGeneration) {
+        if (expectedGeneration < 0L) {
             return false;
         }
         EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
-        return obligation.scope.equals(resolveAccountScopeKey(obligation.account))
+        return expectedGeneration == getAccountGeneration(obligation.account)
+                && obligation.scope.equals(resolveAccountScopeKey(obligation.account))
                 && obligation.tgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(obligation.account)));
     }
 
     private boolean executeObligationSteps(
             @NonNull DeleteCleanupObligation obligation,
-            boolean allowActiveMemoryClear,
-            boolean markerAlreadyPersisted) {
+            long expectedGeneration,
+            boolean markerAlreadyPersisted,
+            boolean skipSessionOnStaleActiveSlot) {
+        if (!obligation.isConfirmed()) {
+            return false;
+        }
         boolean markerOk = markerAlreadyPersisted && persistPendingDeleteCleanup(obligation);
 
         if (!obligation.premiumDone) {
@@ -3057,7 +3098,9 @@ public final class EveAuthManager {
         }
 
         if (!obligation.examDone) {
-            boolean clearActiveExam = isObligationStillSameAccount(obligation, allowActiveMemoryClear);
+            boolean clearActiveExam = !skipSessionOnStaleActiveSlot
+                    && isObligationStillSameAccount(obligation, expectedGeneration)
+                    && obligation.account == UserConfig.selectedAccount;
             org.telegram.ui.eve.storage.EveStorage.PendingClearResult examRes =
                     org.telegram.ui.eve.exams.EveExamRepository.getInstance()
                             .clearDeletedOwnerExamData(obligation.account, obligation.uid, clearActiveExam);
@@ -3068,16 +3111,26 @@ public final class EveAuthManager {
         }
 
         if (!obligation.sessionDone) {
-            boolean clearActiveSession = isObligationStillSameAccount(obligation, allowActiveMemoryClear);
-            boolean sessionOk = clearStudentSessionForScope(
-                    obligation.account, obligation.scope, obligation.uid, clearActiveSession, true);
-            if (sessionOk) {
-                obligation.sessionDone = true;
-                markerOk = persistPendingDeleteCleanup(obligation) && markerOk;
+            boolean stillSame = !skipSessionOnStaleActiveSlot
+                    && isObligationStillSameAccount(obligation, expectedGeneration);
+            boolean sameScope = obligation.scope.equals(resolveAccountScopeKey(obligation.account));
+            if (obligation.account == UserConfig.selectedAccount && sameScope
+                    && (skipSessionOnStaleActiveSlot || (expectedGeneration >= 0L && !stillSame))) {
+                // Account switched A -> B -> A onto the active slot;
+                // never wipe the newly active session or claim session cleanup succeeded.
+            } else {
+                boolean clearActiveSession = stillSame && obligation.account == UserConfig.selectedAccount;
+                boolean sessionOk = clearStudentSessionForScope(
+                        obligation.account, obligation.scope, obligation.uid, clearActiveSession, true);
+                if (sessionOk) {
+                    obligation.sessionDone = true;
+                    markerOk = persistPendingDeleteCleanup(obligation) && markerOk;
+                }
             }
         }
 
-        if (isObligationStillSameAccount(obligation, allowActiveMemoryClear)
+        if (!skipSessionOnStaleActiveSlot
+                && isObligationStillSameAccount(obligation, expectedGeneration)
                 && obligation.account == UserConfig.selectedAccount) {
             notifyListeners(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
         }
@@ -3087,6 +3140,26 @@ public final class EveAuthManager {
             return removePendingDeleteCleanup(obligation.uid);
         }
         return false;
+    }
+
+    private boolean completeConfirmedObligation(
+            @NonNull DeleteCleanupObligation obligation,
+            long capturedGeneration,
+            boolean markerAlreadyPersisted,
+            @Nullable long[] outExpectedGen) {
+        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
+        boolean stillSameAccount = capturedGeneration == getAccountGeneration(obligation.account)
+                && obligation.account == UserConfig.selectedAccount
+                && obligation.scope.equals(resolveAccountScopeKey(obligation.account))
+                && obligation.tgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(obligation.account)));
+        long expectedGen = stillSameAccount ? bumpAccountGeneration(obligation.account) : -1L;
+        if (outExpectedGen != null && outExpectedGen.length > 0) {
+            outExpectedGen[0] = expectedGen;
+        }
+        boolean staleSameActiveSlot = !stillSameAccount
+                && obligation.account == UserConfig.selectedAccount
+                && obligation.scope.equals(resolveAccountScopeKey(obligation.account));
+        return executeObligationSteps(obligation, expectedGen, markerAlreadyPersisted, staleSameActiveSlot);
     }
 
     /**
@@ -3141,7 +3214,12 @@ public final class EveAuthManager {
                         continue;
                     }
                 }
-                if (!executeObligationSteps(obligation, false, true)) {
+                if (obligation.isPrepared()) {
+                    // Remote deletion outcome is unconfirmed; never erase recoverable local data.
+                    allOk = false;
+                    continue;
+                }
+                if (!executeObligationSteps(obligation, -1L, true, false)) {
                     allOk = false;
                 }
             }
@@ -3168,15 +3246,15 @@ public final class EveAuthManager {
             return false;
         }
         DeleteCleanupObligation obligation = new DeleteCleanupObligation(
-                cleanUid, targetAccount, capturedScope.trim(), capturedTgUserId.trim(), false, false, false);
-        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
-        boolean stillSameAccount = capturedGeneration == getAccountGeneration(targetAccount)
-                && obligation.scope.equals(resolveAccountScopeKey(targetAccount))
-                && obligation.tgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)));
-        if (stillSameAccount) {
-            bumpAccountGeneration(targetAccount);
-        }
-        return executeObligationSteps(obligation, stillSameAccount, true);
+                cleanUid,
+                targetAccount,
+                capturedScope.trim(),
+                capturedTgUserId.trim(),
+                DeleteCleanupObligation.STATE_CONFIRMED,
+                false,
+                false,
+                false);
+        return completeConfirmedObligation(obligation, capturedGeneration, true, null);
     }
 
     private static String mapFirebaseError(@Nullable Exception e) {
@@ -3278,7 +3356,8 @@ public final class EveAuthManager {
             return;
         }
         ensureStudentToken(targetAccount, true, (token, errorMessage) -> {
-            if (capturedGeneration != getAccountGeneration(targetAccount)
+            if (targetAccount != UserConfig.selectedAccount
+                    || capturedGeneration != getAccountGeneration(targetAccount)
                     || !capturedScope.equals(resolveAccountScopeKey(targetAccount))
                     || !capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)))) {
                 notifySimpleError(callback, "Account changed during deletion.");
@@ -3289,38 +3368,86 @@ public final class EveAuthManager {
                 return;
             }
             ioExecutor.execute(() -> {
-                if (capturedGeneration != getAccountGeneration(targetAccount)
+                if (targetAccount != UserConfig.selectedAccount
+                        || capturedGeneration != getAccountGeneration(targetAccount)
                         || !capturedScope.equals(resolveAccountScopeKey(targetAccount))
                         || !capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)))) {
                     notifySimpleError(callback, "Account changed during deletion.");
                     return;
                 }
+                DeleteCleanupObligation obligation = new DeleteCleanupObligation(
+                        capturedUid,
+                        targetAccount,
+                        capturedScope,
+                        capturedTgUserId,
+                        DeleteCleanupObligation.STATE_PREPARED,
+                        false,
+                        false,
+                        false);
+                if (!persistPendingDeleteCleanup(obligation)) {
+                    // Never initiate irreversible remote deletion without durable local recovery readiness.
+                    notifySimpleError(callback, "Unable to prepare local recovery state. Account deletion was not started.");
+                    return;
+                }
+                if (targetAccount != UserConfig.selectedAccount
+                        || capturedGeneration != getAccountGeneration(targetAccount)
+                        || !capturedScope.equals(resolveAccountScopeKey(targetAccount))
+                        || !capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)))) {
+                    removePendingDeleteCleanup(capturedUid);
+                    notifySimpleError(callback, "Account changed during deletion.");
+                    return;
+                }
                 try {
                     backendClient.deleteAccount(token);
+                } catch (EveBackendClient.BackendException be) {
+                    // Definitive 4xx rejection did not delete remote account; uncertain outcomes keep PREPARED marker.
+                    if (be.httpStatus >= 400 && be.httpStatus < 500) {
+                        removePendingDeleteCleanup(capturedUid);
+                        String msg = be.getMessage() != null ? be.getMessage() : "Could not delete EVE account.";
+                        notifySimpleError(callback, msg);
+                        return;
+                    }
+                    String msg = be.getMessage() != null
+                            ? be.getMessage()
+                            : "Could not confirm account deletion with server. Local data was preserved.";
+                    notifySimpleError(callback, msg);
+                    return;
                 } catch (Throwable t) {
-                    // Server deletion failed: preserve all recoverable local data.
-                    String msg = t.getMessage() != null ? t.getMessage() : "Could not delete EVE account.";
+                    // Uncertain remote outcome (timeout/IO error): preserve all local data and keep PREPARED marker.
+                    String msg = t.getMessage() != null
+                            ? t.getMessage()
+                            : "Could not confirm account deletion with server. Local data was preserved.";
                     notifySimpleError(callback, msg);
                     return;
                 }
-                boolean cleanupComplete = completeConfirmedAccountDeletionLocalCleanup(
-                        targetAccount, capturedScope, capturedTgUserId, capturedUid, capturedGeneration);
+                obligation.state = DeleteCleanupObligation.STATE_CONFIRMED;
+                boolean confirmedPersisted = persistPendingDeleteCleanup(obligation);
+                long[] outExpectedGen = new long[] { -1L };
+                boolean cleanupComplete = completeConfirmedObligation(
+                        obligation, capturedGeneration, confirmedPersisted, outExpectedGen);
+                long expectedGen = outExpectedGen[0];
                 if (!cleanupComplete) {
-                    notifySimpleError(callback, "EVE account deleted on server, but local cleanup is incomplete and will retry automatically.");
-                    return;
-                }
-                boolean stillSelected = capturedGeneration + 1L == getAccountGeneration(targetAccount)
-                        && capturedScope.equals(resolveAccountScopeKey(targetAccount))
-                        && capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)));
-                if (stillSelected && isFirebaseGoogleMatchedForAccount(targetAccount)) {
-                    signOut(activity, () -> {
-                        if (callback != null) {
-                            callback.onSuccess("EVE account deleted.");
-                        }
-                    });
+                    if (!confirmedPersisted) {
+                        notifySimpleError(callback, "EVE account deleted on server, but local recovery state could not be saved and local cleanup is incomplete.");
+                    } else {
+                        notifySimpleError(callback, "EVE account deleted on server, but local cleanup is incomplete and will retry automatically.");
+                    }
                     return;
                 }
                 mainHandler.post(() -> {
+                    boolean stillSelected = expectedGen >= 0L
+                            && targetAccount == UserConfig.selectedAccount
+                            && expectedGen == getAccountGeneration(targetAccount)
+                            && capturedScope.equals(resolveAccountScopeKey(targetAccount))
+                            && capturedTgUserId.equals(safeTrim(tg.getLinkedTelegramUserId(targetAccount)));
+                    if (stillSelected && isFirebaseGoogleMatchedForAccount(targetAccount)) {
+                        signOut(activity, () -> {
+                            if (callback != null) {
+                                callback.onSuccess("EVE account deleted.");
+                            }
+                        });
+                        return;
+                    }
                     if (callback != null) {
                         callback.onSuccess("EVE account deleted.");
                     }

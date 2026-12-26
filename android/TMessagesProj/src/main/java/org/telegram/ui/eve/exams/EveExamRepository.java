@@ -698,8 +698,9 @@ public final class EveExamRepository {
             pendingRes = new EveStorage.PendingClearResult(false, 0, t);
         }
         boolean draftsOk = clearDraftsForOwner(cleanOwner);
+        boolean activeCacheOk = true;
         if (clearActiveSessionCaches) {
-            clearCacheOnSignOutForAccount(originatingAccount, true);
+            activeCacheOk = clearCacheOnSignOutForStorage(targetStorage, true);
         }
         if (!pendingRes.ok) {
             return pendingRes;
@@ -709,6 +710,12 @@ public final class EveExamRepository {
                     false,
                     pendingRes.deletedCount,
                     new IllegalStateException("Failed to clear deleted owner exam drafts"));
+        }
+        if (!activeCacheOk) {
+            return new EveStorage.PendingClearResult(
+                    false,
+                    pendingRes.deletedCount,
+                    new IllegalStateException("Failed to clear deleted owner user-scoped exam cache"));
         }
         return pendingRes;
     }
@@ -744,10 +751,10 @@ public final class EveExamRepository {
     }
 
     public void clearCacheOnSignOut(boolean preservePendingSubmits) {
-        clearCacheOnSignOutForAccount(UserConfig.selectedAccount, preservePendingSubmits);
+        clearCacheOnSignOutForStorage(storageForAccount(UserConfig.selectedAccount), preservePendingSubmits);
     }
 
-    private void clearCacheOnSignOutForAccount(int account, boolean preservePendingSubmits) {
+    private boolean clearCacheOnSignOutForStorage(@Nullable EveStorage db, boolean preservePendingSubmits) {
         for (String key : parsedMemoryCache.keySet()) {
             if (!"app_config".equals(key) && !"broadcasts_all".equals(key)) {
                 parsedMemoryCache.remove(key);
@@ -771,15 +778,19 @@ public final class EveExamRepository {
         catalogHydrated = false;
         cachedTestsJson = null;
         currentResult = new EveExamModels.ExamCatalogResult(EveExamModels.LoadState.LOADING, Collections.emptyList(), "");
+        if (db == null) {
+            return false;
+        }
         try {
-            EveStorage db = storageForAccount(account);
             if (preservePendingSubmits) {
-                db.clearUserData();
+                return db.clearUserDataChecked();
             } else {
                 db.clearAll();
+                return true;
             }
         } catch (Throwable t) {
             EveErrorReporter.report("EveExamRepository", "invalidateAllCaches clear failed", t);
+            return false;
         }
     }
 

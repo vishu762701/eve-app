@@ -1622,8 +1622,14 @@ public class EveAttemptReliabilityTest {
                     storageA.loadKvCache(entKeyA).isEmpty());
             assertTrue("Remote failure must preserve draft",
                     drafts.contains(EveExamRepository.buildDraftPrefsKey(uidA, "ex__fail")));
-            assertFalse("Remote failure must not create cleanup marker",
-                    auth.hasPendingDeletedOwnerCleanup(uidA));
+            assertEquals("Uncertain timeout must keep PREPARED marker without confirming",
+                    "PREPARED", auth.getPendingDeleteCleanupState(uidA));
+            assertFalse("Retry must never erase local data for PREPARED marker",
+                    auth.retryPendingDeletedOwnerCleanups());
+            assertNotNull("Pending record must survive retry of PREPARED marker",
+                    storageA.loadPendingSubmitRecord(uidA, "ex__fail", "cid_f1"));
+            assertFalse("Private premium cache must survive retry of PREPARED marker",
+                    storageA.loadKvCache(entKeyA).isEmpty());
 
             // Scenario 15: Confirmed remote deletion runs DB/disk cleanup strictly off the main thread
             lastPremiumDeleteThread.set(null);
@@ -1655,6 +1661,267 @@ public class EveAttemptReliabilityTest {
             assertEquals("", storageA.loadKvCache(entKeyA));
             assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
         } finally {
+            ApplicationLoader.applicationContext = appContext;
+            EveExamRepository.setInstanceForTest(null);
+            org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(null);
+            auth.setTelegramProofProviderForTest(null);
+            auth.setBackendClientForTest(new EveBackendClient());
+            UserConfig.getInstance(0).clearConfig();
+            UserConfig.getInstance(1).clearConfig();
+            UserConfig.selectedAccount = 0;
+            realAuthPrefs.edit().clear().commit();
+            drafts.edit().clear().commit();
+            syncExec.shutdownNow();
+            storageA.close();
+            storageB.close();
+            dbFileA.delete();
+            dbFileB.delete();
+        }
+    }
+
+    @Test
+    public void w15_durability_preparedLifecycleCheckedUserDataAndStaleIdentityProtection() throws Exception {
+        final File dbFileA = File.createTempFile("eve_w15d_slot0_", ".db");
+        final File dbFileB = File.createTempFile("eve_w15d_slot1_", ".db");
+        dbFileA.delete();
+        dbFileB.delete();
+        final EveStorage storageA = EveStorage.createIsolatedForTest(0, dbFileA);
+        final EveStorage storageB = EveStorage.createIsolatedForTest(1, dbFileB);
+        final org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        final SharedPreferences realAuthPrefs = appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE);
+        final SharedPreferences drafts = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        final ExecutorService syncExec = directExecutorService();
+
+        final AtomicBoolean failMarkerPut = new AtomicBoolean(false);
+        final AtomicBoolean failMarkerRemove = new AtomicBoolean(false);
+        final AtomicBoolean examUnavailable = new AtomicBoolean(false);
+        final AtomicInteger remoteDeleteCalls = new AtomicInteger(0);
+        final AtomicInteger remoteDeleteMode = new AtomicInteger(0); // 0=200, 1=403, 2=200+failConfirmMarker+examUnavailable
+
+        final String uidA = "tg:5001";
+        final String scopeA = "tg_5001";
+        final String uidB = "tg:5002";
+        final String scopeB = "tg_5002";
+        final String entKeyA = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken(scopeA + "|" + uidA);
+        final String entKeyB = "eve_premium_entitlement_v2_" + EveStorage.buildOwnerScopeToken(scopeB + "|" + uidB);
+        final String publicPlanKey = "eve_premium_public_plan_v2";
+        final String markerKeyA = "pending_delete_cleanup_v1_" + EveStorage.buildOwnerScopeToken(uidA);
+
+        try {
+            realAuthPrefs.edit().clear().commit();
+            drafts.edit().clear().commit();
+            ApplicationLoader.applicationContext = new ControllableAuthPrefsContext(
+                    appContext, "eve_auth_session", failMarkerPut, failMarkerRemove);
+
+            setTelegramSlotUser(0, 5001L, "AliceDur");
+            setTelegramSlotUser(1, 5002L, "BobDur");
+            UserConfig.selectedAccount = 0;
+
+            EveBackendClient unusedClient = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+                throw new IOException("unused");
+            });
+            EveExamRepository multiRepo = new EveExamRepository(unusedClient, null, false, cb -> cb.onComplete("tok", ""), storageA);
+            multiRepo.setAccountStorageProviderForTest(acct -> {
+                if (acct == 0) return examUnavailable.get() ? null : storageA;
+                return acct == 1 ? storageB : null;
+            });
+            EveExamRepository.setInstanceForTest(multiRepo);
+
+            org.telegram.ui.eve.premium.EvePremiumRepository premRepo = org.telegram.ui.eve.premium.EvePremiumRepository.createForTest(
+                    new org.telegram.ui.eve.premium.EvePremiumRepository.IdentitySource() {
+                        @Override
+                        public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureCurrent() {
+                            return new org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity(0, scopeA, uidA, 1L, false);
+                        }
+
+                        @Override
+                        public org.telegram.ui.eve.premium.EvePremiumRepository.PremiumIdentity captureForAccount(int account) {
+                            return captureCurrent();
+                        }
+                    },
+                    realKvStoragePort(storageA, storageB, new AtomicBoolean(false), null, null),
+                    new org.telegram.ui.eve.premium.EvePremiumRepository.NetworkPort() {
+                        @Override public JSONObject getJsonRoot(String path, String token) throws Exception { throw new IOException("unused"); }
+                        @Override public JSONObject postJsonRoot(String path, String token, JSONObject body) throws Exception { throw new IOException("unused"); }
+                    },
+                    (account, forceRefresh, callback) -> callback.onToken("", "no-auth"),
+                    syncExec,
+                    () -> 1_800_000_000_000L,
+                    Runnable::run);
+            org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(premRepo);
+
+            EveExamModels.PendingSubmitRecord recA = makePending(
+                    uidA, "ex__dur", "cid_da", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+            EveExamModels.PendingSubmitRecord recB = makePending(
+                    uidB, "ex__dur", "cid_db", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageB.savePendingSubmitRecordIfAbsent(recB));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            assertTrue(storageA.saveKvCacheChecked(publicPlanKey, "{\"isEnabled\":true}", false));
+            drafts.edit()
+                    .putString(EveExamRepository.buildDraftPrefsKey(uidA, "ex__dur"), "{\"picks\":{}}")
+                    .commit();
+            realAuthPrefs.edit()
+                    .putString("student_jwt_v2_" + scopeA, "jwt_a")
+                    .putLong("student_jwt_exp_v2_" + scopeA, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeA, uidA)
+                    .putString("cached_profile_json", "{\"uid\":\"" + uidA + "\"}")
+                    .commit();
+
+            auth.setTelegramProofProviderForTest((acct, tgId) -> "init_data_mock_" + tgId);
+            auth.setBackendClientForTest(new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+                if (u.endsWith("/api/auth/telegram-student-session")) {
+                    return new EveBackendClient.HttpResponse(200,
+                            "{\"success\":true,\"data\":{\"token\":\"hdr.5001.sig\",\"uid\":\"" + uidA
+                                    + "\",\"telegramUserId\":\"5001\",\"displayName\":\"AliceDur\",\"expiresAt\":"
+                                    + (System.currentTimeMillis() + 3600_000L) + ",\"expiresInSeconds\":3600}}");
+                }
+                if ("DELETE".equals(m) && u.endsWith("/api/users/account")) {
+                    remoteDeleteCalls.incrementAndGet();
+                    int mode = remoteDeleteMode.get();
+                    if (mode == 1) {
+                        return new EveBackendClient.HttpResponse(403, "{\"success\":false,\"error\":\"Forbidden\"}");
+                    }
+                    if (mode == 2) {
+                        failMarkerPut.set(true);
+                        examUnavailable.set(true);
+                    }
+                    return new EveBackendClient.HttpResponse(200, "{\"success\":true}");
+                }
+                throw new IOException("unexpected " + m + " " + u);
+            }));
+
+            // 1. First PREPARED marker commit failure prevents irreversible remote deletion completely
+            failMarkerPut.set(true);
+            remoteDeleteCalls.set(0);
+            AtomicReference<String> err1 = new AtomicReference<>();
+            CountDownLatch l1 = new CountDownLatch(1);
+            auth.deleteEveAccount(null, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
+                @Override public void onSuccess(String message) { l1.countDown(); }
+                @Override public void onError(String message) { err1.set(message); l1.countDown(); }
+            });
+            awaitMainLooperLatch(l1);
+            assertNotNull(err1.get());
+            assertEquals("Remote DELETE must NOT fire when PREPARED marker cannot persist", 0, remoteDeleteCalls.get());
+            assertNotNull(storageA.loadPendingSubmitRecord(uidA, "ex__dur", "cid_da"));
+            assertFalse(storageA.loadKvCache(entKeyA).isEmpty());
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+            failMarkerPut.set(false);
+
+            // 2. Definitive 403 rejection preserves local data and clears PREPARED marker
+            remoteDeleteMode.set(1);
+            remoteDeleteCalls.set(0);
+            AtomicReference<String> err403 = new AtomicReference<>();
+            CountDownLatch l403 = new CountDownLatch(1);
+            auth.deleteEveAccount(null, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
+                @Override public void onSuccess(String message) { l403.countDown(); }
+                @Override public void onError(String message) { err403.set(message); l403.countDown(); }
+            });
+            awaitMainLooperLatch(l403);
+            assertNotNull(err403.get());
+            assertEquals(1, remoteDeleteCalls.get());
+            assertEquals("Definitive 4xx rejection must clear PREPARED marker", "", auth.getPendingDeleteCleanupState(uidA));
+            assertNotNull(storageA.loadPendingSubmitRecord(uidA, "ex__dur", "cid_da"));
+
+            // 3. Process death around confirmation: PREPARED keeps data; backward-compat v2 (no state) & CONFIRMED clean up; unknown state quarantined
+            JSONObject bogusMarker = new JSONObject()
+                    .put("v", 2).put("state", "UNKNOWN_STATE").put("uid", uidA)
+                    .put("account", 0).put("scope", scopeA).put("tgUserId", "5001");
+            realAuthPrefs.edit().putString(markerKeyA, bogusMarker.toString()).commit();
+            assertFalse("Unknown state marker must be quarantined", auth.retryPendingDeletedOwnerCleanups());
+            assertNotNull(storageA.loadPendingSubmitRecord(uidA, "ex__dur", "cid_da"));
+
+            JSONObject legacyV2Confirmed = new JSONObject()
+                    .put("v", 2).put("uid", uidA).put("account", 0).put("scope", scopeA)
+                    .put("tgUserId", "5001").put("examDone", false).put("premiumDone", false).put("sessionDone", false);
+            realAuthPrefs.edit().putString(markerKeyA, legacyV2Confirmed.toString()).commit();
+            assertTrue("Backward-compatible v2 marker without state must complete cleanup",
+                    auth.retryPendingDeletedOwnerCleanups());
+            assertNull(storageA.loadPendingSubmitRecord(uidA, "ex__dur", "cid_da"));
+            assertNotNull("Slot 1 B pending must stay untouched", storageB.loadPendingSubmitRecord(uidB, "ex__dur", "cid_db"));
+            assertFalse(auth.hasPendingDeletedOwnerCleanup(uidA));
+
+            // 4. PREPARED persisted -> remote returns 200 -> CONFIRMED marker commit fails + exam storage unavailable
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            realAuthPrefs.edit()
+                    .putString("student_jwt_v2_" + scopeA, "jwt_a")
+                    .putLong("student_jwt_exp_v2_" + scopeA, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeA, uidA)
+                    .commit();
+            remoteDeleteMode.set(2);
+            AtomicReference<String> errPartial = new AtomicReference<>();
+            CountDownLatch lPartial = new CountDownLatch(1);
+            auth.deleteEveAccount(null, new org.telegram.ui.eve.auth.EveAuthManager.SimpleCallback() {
+                @Override public void onSuccess(String message) { lPartial.countDown(); }
+                @Override public void onError(String message) { errPartial.set(message); lPartial.countDown(); }
+            });
+            awaitMainLooperLatch(lPartial);
+            assertNotNull(errPartial.get());
+            assertFalse("Must not promise automatic retry when CONFIRMED marker save failed",
+                    errPartial.get().contains("will retry automatically"));
+            assertEquals("PREPARED marker must stay unpromoted when CONFIRMED commit failed",
+                    "PREPARED", auth.getPendingDeleteCleanupState(uidA));
+            assertNotNull("Exam pending remains intact when exam storage unavailable",
+                    storageA.loadPendingSubmitRecord(uidA, "ex__dur", "cid_da"));
+            failMarkerPut.set(false);
+            examUnavailable.set(false);
+            realAuthPrefs.edit().remove(markerKeyA).commit();
+
+            // 5. R2: clearUserDataChecked() commit failure and unavailable-DB (BEGIN) failure keep examDone=false & retryable
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            assertTrue(storageA.saveKvCacheChecked("eve_user_pref_test", "val", true));
+            storageA.setCommitHooksForTest(null, new RuntimeException("simulated clearUserData commit failure"));
+            assertFalse("clearUserDataChecked must return false on commit failure", storageA.clearUserDataChecked());
+            assertFalse("User-scoped KV must roll back on commit failure", storageA.loadKvCache("eve_user_pref_test").isEmpty());
+            assertFalse("completeConfirmedAccountDeletionLocalCleanup must fail when clearUserDataChecked fails",
+                    auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "5001", uidA, auth.getAccountGeneration(0)));
+            JSONObject afterUserDataFail = new JSONObject(realAuthPrefs.getString(markerKeyA, "{}"));
+            assertFalse("examDone must remain false when clearUserDataChecked failed",
+                    afterUserDataFail.optBoolean("examDone", true));
+            storageA.setCommitHooksForTest(null, null);
+            assertTrue("Retry after commit failure must complete exam cleanup and clear marker",
+                    auth.retryPendingDeletedOwnerCleanups());
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked("eve_user_pref_test", "val", true));
+            assertTrue(multiRepo.clearDeletedOwnerExamData(0, uidA, true).ok);
+            assertEquals("", storageA.loadKvCache("eve_user_pref_test"));
+            assertFalse("Public plan cache must remain intact after clearUserDataChecked",
+                    storageA.loadKvCache(publicPlanKey).isEmpty());
+            File closedDbFile = File.createTempFile("eve_w15d_closed_", ".db");
+            closedDbFile.delete();
+            EveStorage closedStorage = EveStorage.createIsolatedForTest(0, closedDbFile);
+            closedStorage.close();
+            assertFalse("clearUserDataChecked must return false on closed/unavailable DB",
+                    closedStorage.clearUserDataChecked());
+            closedDbFile.delete();
+
+            // 6. R3: Stale A -> B -> A callback onto active slot 0 must NOT wipe newly authenticated A session
+            assertTrue(storageA.savePendingSubmitRecordIfAbsent(recA));
+            assertTrue(storageA.saveKvCacheChecked(entKeyA, "{\"schema\":2}", true));
+            realAuthPrefs.edit()
+                    .putString("student_jwt_v2_" + scopeA, "jwt_a_fresh")
+                    .putLong("student_jwt_exp_v2_" + scopeA, System.currentTimeMillis() + 60_000L)
+                    .putString("student_jwt_uid_v2_" + scopeA, uidA)
+                    .putString("cached_profile_json", "{\"uid\":\"" + uidA + "\"}")
+                    .commit();
+            long staleGen = auth.getAccountGeneration(0);
+            UserConfig.selectedAccount = 1;
+            auth.onActiveTelegramAccountChanged(1);
+            UserConfig.selectedAccount = 0;
+            auth.onActiveTelegramAccountChanged(0);
+            assertTrue(auth.getAccountGeneration(0) > staleGen);
+            assertFalse("Stale A->B->A cleanup must not falsely mark session cleanup complete",
+                    auth.completeConfirmedAccountDeletionLocalCleanup(0, scopeA, "5001", uidA, staleGen));
+            assertEquals("Freshly active A token on slot 0 must not be wiped by stale A->B->A callback",
+                    "jwt_a_fresh", realAuthPrefs.getString("student_jwt_v2_" + scopeA, ""));
+            assertTrue("Freshly active cached_profile_json must survive stale A->B->A callback",
+                    realAuthPrefs.contains("cached_profile_json"));
+            assertTrue(storageB.saveKvCacheChecked(entKeyB, "{\"schema\":2}", true));
+            assertNotNull(storageB.loadPendingSubmitRecord(uidB, "ex__dur", "cid_db"));
+        } finally {
+            storageA.setCommitHooksForTest(null, null);
             ApplicationLoader.applicationContext = appContext;
             EveExamRepository.setInstanceForTest(null);
             org.telegram.ui.eve.premium.EvePremiumRepository.setInstanceForTest(null);
