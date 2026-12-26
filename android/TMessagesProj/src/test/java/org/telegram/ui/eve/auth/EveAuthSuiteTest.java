@@ -1673,7 +1673,7 @@ public class EveAuthSuiteTest {
                         .put("packageName", "com.eve.app")
                         .put("productIds", new JSONArray().put("pro_monthly"))
                         .put("purchaseTime", nowMs)
-                        .put("purchaseState", 2)
+                        .put("purchaseState", 4)
                         .put("purchaseToken", "synth_pending_tok_w12")
                         .put("obfuscatedAccountId", "tg:9101")
                         .put("acknowledged", false)
