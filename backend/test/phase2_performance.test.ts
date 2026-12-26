@@ -1295,3 +1295,106 @@ test('W1.7: history batches distinct exam scores, detail matches, and post-settl
     sqlite.close();
   }
 });
+
+test('W2.2 (27): tutor isolation query plans preserve indexed lookups, repeated tutor checks do 0 writes, and competitive submit adds 0 extra queries', async () => {
+  const { db: rawDb, sqlite } = createSqliteD1(true);
+  try {
+    const planOf = (sql: string) =>
+      sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r: any) => String(r.detail)).join(' | ');
+
+    assert.match(
+      planOf("SELECT COUNT(*) AS count FROM attempts WHERE user_id = 'u1' AND exam_id = 'e1' AND tutor_assisted = 0"),
+      /idx_attempts_user_exam/
+    );
+    assert.match(
+      planOf("SELECT COUNT(*) AS count, MAX(timestamp) AS lastTimestamp FROM attempts WHERE user_id = 'u1' AND exam_id = 'e1' AND tutor_assisted = 0"),
+      /idx_attempts_user_exam/
+    );
+    assert.doesNotMatch(
+      planOf("SELECT 1 FROM tutor_assistance_records WHERE user_id = 'u1' AND exam_key = 'e1'"),
+      /SCAN/
+    );
+
+    const now = Date.now();
+    sqlite.prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('stu_q', 'q@t.app', 'Q', ?, ?)").run(now, now);
+    sqlite.prepare("INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, publish_mode, enable_full_tests, enable_topic_tests, enable_pyq_tests) VALUES ('ex_q', 'Exam Q', 'RAS', 2, 30, 'live', 1, 1, 1)").run();
+    const qs = JSON.stringify([
+      { id: 'q0', questionText: 'Q0', optionA: 'A0', optionB: 'B0', optionC: 'C0', optionD: 'D0', correctAnswer: 'A', explanation: 'E0', topic: 'T' },
+      { id: 'q1', questionText: 'Q1', optionA: 'A1', optionB: 'B1', optionC: 'C1', optionD: 'D1', correctAnswer: 'B', explanation: 'E1', topic: 'T' },
+    ]);
+    sqlite.prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at) VALUES ('gt_qt', 'ex_q', 'Exam Q', '1', 'Topic Q', 'topic', 'live', 2, 15, ?, ?)").run(qs, now);
+    sqlite.prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at) VALUES ('gt_qc', 'ex_q', 'Exam Q', '2', 'Topic C', 'topic', 'live', 2, 15, ?, ?)").run(qs, now);
+
+    const { attemptRoutes } = await import('../src/routes/attempts');
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user' as any, { uid: 'stu_q', email: 'q@t.app', displayName: 'Q', isAdmin: false });
+      await next();
+    });
+    app.route('/api/attempts', attemptRoutes);
+
+    let writeQueries = 0;
+    let totalQueries = 0;
+    const makeSpyStmt = (sql: string, params: any[] = []): any => ({
+      bind: (...next: any[]) => makeSpyStmt(sql, next),
+      first: async () => { totalQueries++; return sqlite.prepare(sql).get(...params) ?? null; },
+      all: async () => { totalQueries++; return { results: sqlite.prepare(sql).all(...params) }; },
+      run: async () => {
+        totalQueries++;
+        if (/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) writeQueries++;
+        const info = sqlite.prepare(sql).run(...params);
+        return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+      },
+      _sql: sql,
+      _params: params,
+    });
+    const spyDb: any = {
+      prepare: (sql: string) => makeSpyStmt(sql),
+      batch: async (stmts: any[]) => {
+        sqlite.exec('BEGIN');
+        try {
+          const out = stmts.map((s) => {
+            totalQueries++;
+            if (/^\s*(INSERT|UPDATE|DELETE)/i.test(s._sql)) writeQueries++;
+            const info = sqlite.prepare(s._sql).run(...s._params);
+            return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+          });
+          sqlite.exec('COMMIT');
+          return out;
+        } catch (e) {
+          sqlite.exec('ROLLBACK');
+          throw e;
+        }
+      },
+      exec: async (sql: string) => sqlite.exec(sql),
+    };
+
+    const startTutor = ((await (await app.request('/api/attempts/start', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Eve-Client': '3' }, body: JSON.stringify({ examId: 'ex_q__gt_qt' }) }, { DB: rawDb })).json()) as any).data;
+    const post = (p: string, b: any, inst: string) =>
+      app.request(p, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Eve-Client': '3', 'X-Eve-Session-Instance': inst }, body: JSON.stringify(b) }, { DB: spyDb });
+
+    // First tutor-check executes exactly 1 write (atomic session classification)
+    writeQueries = 0; totalQueries = 0;
+    const t1 = await post('/api/attempts/tutor-check', { examId: 'ex_q__gt_qt', generatedTestId: 'gt_qt', sessionInstanceId: startTutor.clientAttemptId, questionId: 'gt_qt_0', selectedAnswer: 'B' }, startTutor.clientAttemptId);
+    assert.equal(t1.status, 200);
+    assert.equal(writeQueries, 1, 'First tutor-check must perform exactly 1 durable write');
+    const t1Queries = totalQueries;
+
+    // Second tutor-check on already-classified session performs 0 writes and strictly fewer queries
+    writeQueries = 0; totalQueries = 0;
+    const t2 = await post('/api/attempts/tutor-check', { examId: 'ex_q__gt_qt', generatedTestId: 'gt_qt', sessionInstanceId: startTutor.clientAttemptId, questionId: 'gt_qt_1', selectedAnswer: 'A' }, startTutor.clientAttemptId);
+    assert.equal(t2.status, 200);
+    assert.equal(writeQueries, 0, 'Repeated tutor-check on classified session must perform 0 writes');
+    assert.equal(totalQueries, t1Queries - 1);
+
+    // Ordinary competitive submit warms column cache then stays at baseline query count (22 incl. 1-time PRAGMA warm <= 24)
+    const startClean = ((await (await app.request('/api/attempts/start', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Eve-Client': '3' }, body: JSON.stringify({ examId: 'ex_q__gt_qc' }) }, { DB: rawDb })).json()) as any).data;
+    totalQueries = 0;
+    const cleanRes = await post('/api/attempts/submit', { examId: 'ex_q__gt_qc', clientAttemptId: startClean.clientAttemptId, sessionInstanceId: startClean.clientAttemptId, answers: [{ questionId: 'gt_qc_0', selected: 'A' }, { questionId: 'gt_qc_1', selected: 'B' }] }, startClean.clientAttemptId);
+    assert.equal(cleanRes.status, 200);
+    assert.equal(((await cleanRes.json()) as any).data.counted, 1);
+    assert.ok(totalQueries <= 24, `Competitive submit regressed in query count: ${totalQueries}`);
+  } finally {
+    sqlite.close();
+  }
+});

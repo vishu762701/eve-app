@@ -1638,3 +1638,596 @@ test('W2.1A: eligible sessionless generated submission applies test rules & larg
   assert.equal(legacySub.explicitECount, 1);
   assert.equal(legacySub.markingRulesSnapshot.omrFifthOptionEnabled, true);
 });
+
+// ============================================================================
+// W2.2 — Server-Authoritative Tutor Mode Competitive Isolation Regressions
+// ============================================================================
+
+function seedW22Fixtures(sqlite: DatabaseSync) {
+  const now = Date.now();
+  sqlite
+    .prepare(
+      `INSERT INTO exams (
+         id, exam_name, category, question_count, time_limit_minutes, publish_mode,
+         enable_full_tests, enable_topic_tests, enable_pyq_tests, access_rule, free_mock_limit,
+         negative_marking_value, marking_rules_json
+       ) VALUES (?, ?, ?, ?, ?, 'live', 1, 1, 1, ?, ?, ?, ?)`
+    )
+    .run(
+      'ex_w22',
+      'RAS Pre W22',
+      'RAS',
+      4,
+      30,
+      'free',
+      0,
+      0.5,
+      JSON.stringify({
+        marksPerQuestionNum: 2,
+        marksPerQuestionDen: 1,
+        wrongPenaltyNum: 1,
+        wrongPenaltyDen: 3,
+        omrFifthOptionEnabled: true,
+        explicitEPenaltyNum: 0,
+        explicitEPenaltyDen: 1,
+        blankPenaltyNum: 1,
+        blankPenaltyDen: 3,
+        disqualifyBlankPct: 100,
+        extraMinutesForE: 5,
+      })
+    );
+
+  // Build a 4-question paper where B, C, A, D are correct answers.
+  const qs = JSON.stringify([
+    { id: 'raw_0', questionText: 'W22 Q0', optionA: 'A0', optionB: 'B0', optionC: 'C0', optionD: 'D0', correctAnswer: 'B', explanation: 'Exp 0', explanationHi: 'व्याख्या 0', explanationImageUrl: 'https://img.eve.test/e0.png', topic: 'Polity' },
+    { id: 'raw_1', questionText: 'W22 Q1', optionA: 'A1', optionB: 'B1', optionC: 'C1', optionD: 'D1', correctAnswer: 'C', explanation: 'Exp 1', explanationHi: 'व्याख्या 1', topic: 'History' },
+    { id: 'raw_2', questionText: 'W22 Q2', optionA: 'A2', optionB: 'B2', optionC: 'C2', optionD: 'D2', correctAnswer: 'A', explanation: 'Exp 2', explanationHi: 'व्याख्या 2', topic: 'Geography' },
+    { id: 'raw_3', questionText: 'W22 Q3', optionA: 'A3', optionB: 'B3', optionC: 'C3', optionD: 'D3', correctAnswer: 'D', explanation: 'Exp 3', explanationHi: 'व्याख्या 3', topic: 'Economy' },
+  ]);
+
+  const insTest = sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at)
+     VALUES (?, 'ex_w22', 'RAS Pre W22', ?, ?, ?, 'live', 4, 20, ?, ?)`
+  );
+  insTest.run('gt_w22_topic', '1', 'Polity Topic W22', 'topic', qs, now);
+  insTest.run('gt_w22_pyq', '2', 'PYQ 2024 W22', 'pyq', qs, now);
+  insTest.run('gt_w22_full', '3', 'Full Mock W22', 'full', qs, now);
+  insTest.run('gt_w22_topic_2', '4', 'History Topic W22', 'topic', qs, now);
+
+  sqlite
+    .prepare(
+      `INSERT INTO premium_gates (id, free_attempts_per_test, lock_explanations, lock_topic_tests, lock_pyq_tests, updated_at)
+       VALUES ('default', 1, 0, 0, 0, ?)
+       ON CONFLICT(id) DO UPDATE SET free_attempts_per_test = 1, lock_explanations = 0, lock_topic_tests = 0, lock_pyq_tests = 0`
+    )
+    .run(now);
+}
+
+test('W2.2 (01–17, 23–25): Topic/PYQ tutor isolation, full-paper scoring, history, leaderboard/percentile isolation, allowance/bonus/lock preservation, replay, pause/resume & non-tutor counted=0', async () => {
+  const db = new LocalD1();
+  seedW22Fixtures(db.sqlite);
+  const req = makeHarness(db);
+
+  // Seed 10 competitive peers on Topic test so percentile is ready when counted=1 peers >= 10
+  const seedNow = Date.now();
+  const insPeer = db.sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted)
+     VALUES (?, ?, 'Peer', 'ex_w22__gt_w22_topic', 'Polity Topic W22', 'RAS', ?, 4, 2, 0, 2, ?, 60, 1)`
+  );
+  for (let i = 0; i < 10; i++) {
+    const pUid = `peer_w22_${i}`;
+    db.sqlite.prepare(`INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, 'Peer', 1, 1)`).run(pUid, `${pUid}@eve.test`);
+    insPeer.run(`peer_att_${i}`, pUid, i * 0.5, seedNow - 10000 + i);
+  }
+
+  // 04. Full mock tutor request remains forbidden & leaves eligibility unchanged
+  const fullStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_full' }, { clientVersion: '3' })).json()) as any).data;
+  const fullTutorRes = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_full', generatedTestId: 'gt_w22_full', sessionInstanceId: fullStart.clientAttemptId, questionId: fullStart.questions[0].id, selectedAnswer: 'A' },
+    { clientVersion: '3' }
+  );
+  assert.equal(fullTutorRes.status, 403);
+  assert.equal(((await fullTutorRes.json()) as any).code, 'TUTOR_MODE_FORBIDDEN');
+  assert.equal(
+    Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_full'").get() as any).tutor_assisted),
+    0
+  );
+
+  // 03. Competitive attempt WITHOUT tutor assistance remains counted=1 with leaderboard + percentile
+  const fullSubRes = await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_full',
+      clientAttemptId: fullStart.clientAttemptId,
+      sessionInstanceId: fullStart.clientAttemptId,
+      answers: [
+        { questionId: fullStart.questions[0].id, selected: 'B' },
+        { questionId: fullStart.questions[1].id, selected: 'C' },
+        { questionId: fullStart.questions[2].id, selected: 'E' },
+        { questionId: fullStart.questions[3].id, selected: 'E' },
+      ],
+    },
+    { clientVersion: '3' }
+  );
+  assert.equal(fullSubRes.status, 200);
+  const fullSub = ((await fullSubRes.json()) as any).data;
+  assert.equal(fullSub.counted, 1);
+  assert.equal(fullSub.tutorAssisted, false);
+  assert.equal(fullSub.score, 4);
+  assert.equal(Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM leaderboard WHERE exam_id = 'ex_w22__gt_w22_full' AND user_id = 'uid_a'").get() as any).n), 1);
+
+  // 01 & 23. Topic-Wise: rejected tutor check (bad option / unknown question) leaves session unassisted
+  const topicStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { clientVersion: '3' })).json()) as any).data;
+  const badOptTutor = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: topicStart.clientAttemptId, questionId: topicStart.questions[0].id, selectedAnswer: 'E' },
+    { clientVersion: '3' }
+  );
+  assert.equal(badOptTutor.status, 400);
+  const badQTutor = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: topicStart.clientAttemptId, questionId: 'nonexistent_q', selectedAnswer: 'A' },
+    { clientVersion: '3' }
+  );
+  assert.equal(badQTutor.status, 404);
+  assert.equal(
+    Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_topic'").get() as any).tutor_assisted),
+    0
+  );
+
+  // 01, 07, 16. Valid Topic-Wise tutor check persists tutor_assisted=1, repeated call is idempotent, pause/resume preserves it
+  const tutor1Res = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: topicStart.clientAttemptId, questionId: topicStart.questions[0].id, selectedAnswer: 'A' },
+    { clientVersion: '3' }
+  );
+  assert.equal(tutor1Res.status, 200);
+  const tutor1 = ((await tutor1Res.json()) as any).data;
+  assert.equal(tutor1.correctAnswer, 'B');
+  assert.equal(tutor1.tutorAssisted, true);
+  const firstAssistedAt = Number((db.sqlite.prepare("SELECT tutor_assisted_at FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_topic'").get() as any).tutor_assisted_at);
+  assert.ok(firstAssistedAt > 0);
+
+  // Repeated tutor check writes nothing (tutor_assisted_at unchanged and 0 write statements; baseline reads = 9)
+  const qBeforeRepeat = db.queryCount;
+  const tutorRepeatRes = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: topicStart.clientAttemptId, questionId: topicStart.questions[0].id, selectedAnswer: 'B' },
+    { clientVersion: '3' }
+  );
+  assert.equal(tutorRepeatRes.status, 200);
+  assert.equal(
+    Number((db.sqlite.prepare("SELECT tutor_assisted_at FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_topic'").get() as any).tutor_assisted_at),
+    firstAssistedAt
+  );
+  assert.ok(db.queryCount - qBeforeRepeat <= 9, `Expected repeated tutor check to skip write, queries=${db.queryCount - qBeforeRepeat}`);
+
+  // Pause + Resume preserves tutor_assisted=1
+  assert.equal((await req('/api/attempts/pause', { examId: 'ex_w22__gt_w22_topic', sessionInstanceId: topicStart.clientAttemptId }, { clientVersion: '3' })).status, 200);
+  assert.equal(Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_topic'").get() as any).tutor_assisted), 1);
+  assert.equal((await req('/api/attempts/resume', { examId: 'ex_w22__gt_w22_topic', sessionInstanceId: topicStart.clientAttemptId }, { clientVersion: '3' })).status, 200);
+  assert.equal(Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_topic'").get() as any).tutor_assisted), 1);
+
+  // 08–14. Submit ONLY 2 answers (omit Q2, Q3) -> MUST score FULL 4-question paper with frozen negative/blank/Option-E rules!
+  // Q0: 'B' (+2), Q1: 'A' (wrong, -2/3), Q2: omitted blank (-2/3), Q3: 'E' (0) => net = +2 - 4/3 = 2/3 = 0.67
+  const overallBefore = db.sqlite.prepare("SELECT score, tests_taken FROM overall_leaderboard WHERE user_id = 'uid_a'").get() as any;
+  const lbTopicBefore = Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM leaderboard WHERE exam_id = 'ex_w22__gt_w22_topic'").get() as any).n);
+  const analyticsBefore = Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_analytics_exams WHERE exam_id = 'ex_w22__gt_w22_topic'").get() as any).n);
+
+  const assistedSubRes = await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_topic',
+      clientAttemptId: topicStart.clientAttemptId,
+      sessionInstanceId: topicStart.clientAttemptId,
+      answers: [
+        { questionId: topicStart.questions[0].id, selected: 'B' },
+        { questionId: topicStart.questions[1].id, selected: 'A' },
+        { questionId: topicStart.questions[3].id, selected: 'E' },
+      ],
+    },
+    { clientVersion: '3' }
+  );
+  assert.equal(assistedSubRes.status, 200);
+  const assistedSub = ((await assistedSubRes.json()) as any).data;
+  assert.equal(assistedSub.counted, 0);
+  assert.equal(assistedSub.tutorAssisted, true);
+  assert.equal(assistedSub.total, 4, 'Assisted submission must evaluate full paper, not practice subset');
+  assert.equal(assistedSub.correct, 1);
+  assert.equal(assistedSub.wrong, 1);
+  assert.equal(assistedSub.unattempted, 2);
+  assert.equal(assistedSub.explicitECount, 1);
+  assert.equal(assistedSub.unmarkedCount, 1);
+  assert.equal(assistedSub.score, 0.67);
+  assert.equal(assistedSub.percentile, null, 'Assisted attempt must not report misleading competitive percentile');
+  assert.equal(assistedSub.peerCount, 0);
+  assert.equal(assistedSub.percentileReady, false);
+
+  // Zero leaderboard / overall / analytics mutation
+  assert.equal(Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM leaderboard WHERE exam_id = 'ex_w22__gt_w22_topic'").get() as any).n), lbTopicBefore);
+  const overallAfter = db.sqlite.prepare("SELECT score, tests_taken FROM overall_leaderboard WHERE user_id = 'uid_a'").get() as any;
+  assert.deepEqual(overallAfter, overallBefore);
+  assert.equal(Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_analytics_exams WHERE exam_id = 'ex_w22__gt_w22_topic'").get() as any).n), analyticsBefore);
+
+  // 11. Peer percentile for competitive peers is completely unaffected by assisted attempt
+  const peerDetail = ((await (await req('/api/attempts/detail/peer_att_5', undefined, { uid: 'peer_w22_5' })).json()) as any).data;
+  assert.equal(peerDetail.peerCount, 10, 'Assisted attempt must not join percentile peer population');
+
+  // 09, 17. Personal history, detail, and duplicate submit replay stay consistent
+  const hist = ((await (await req('/api/attempts?limit=10')).json()) as any).data;
+  const histRow = hist.find((a: any) => a.id === assistedSub.attemptId);
+  assert.ok(histRow, 'Assisted attempt must appear in personal history');
+  assert.equal(histRow.counted, 0);
+  assert.equal(histRow.tutorAssisted, true);
+  assert.equal(histRow.percentile, null);
+  assert.equal(histRow.percentileReady, false);
+
+  const detailRow = ((await (await req(`/api/attempts/detail/${assistedSub.attemptId}`)).json()) as any).data;
+  assert.equal(detailRow.counted, 0);
+  assert.equal(detailRow.tutorAssisted, true);
+  assert.equal(detailRow.percentile, null);
+
+  const replaySub = ((await (await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_topic',
+      clientAttemptId: topicStart.clientAttemptId,
+      sessionInstanceId: topicStart.clientAttemptId,
+      answers: [
+        { questionId: topicStart.questions[0].id, selected: 'B' },
+        { questionId: topicStart.questions[1].id, selected: 'A' },
+        { questionId: topicStart.questions[3].id, selected: 'E' },
+      ],
+    },
+    { clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(replaySub.replayed, true);
+  assert.equal(replaySub.attemptId, assistedSub.attemptId);
+  assert.equal(replaySub.counted, 0);
+  assert.equal(replaySub.tutorAssisted, true);
+  assert.equal(replaySub.percentile, null);
+
+  // 12, 14, 15. Free competitive allowance unchanged & NO lock created or refreshed
+  assert.equal(Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM attempt_locks WHERE user_id = 'uid_a' AND exam_id = 'ex_w22__gt_w22_topic'").get() as any).n), 0);
+  const lockCheck = ((await (await req('/api/attempts/locks/ex_w22__gt_w22_topic')).json()) as any).data;
+  assert.equal(lockCheck.hasLock, false);
+  assert.equal(lockCheck.timestamp, null);
+  const allLocks = ((await (await req('/api/attempts/locks')).json()) as any).data;
+  assert.ok(!allLocks.includes('ex_w22__gt_w22_topic'));
+
+  // Student can still start & submit a legitimate clean competitive attempt on the same topic test!
+  const cleanStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { clientVersion: '3' })).json()) as any).data;
+  assert.ok(cleanStart.clientAttemptId && cleanStart.clientAttemptId !== topicStart.clientAttemptId);
+  const cleanSub = ((await (await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_topic',
+      clientAttemptId: cleanStart.clientAttemptId,
+      sessionInstanceId: cleanStart.clientAttemptId,
+      answers: [
+        { questionId: cleanStart.questions[0].id, selected: 'B' },
+        { questionId: cleanStart.questions[1].id, selected: 'C' },
+        { questionId: cleanStart.questions[2].id, selected: 'A' },
+        { questionId: cleanStart.questions[3].id, selected: 'D' },
+      ],
+    },
+    { clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(cleanSub.counted, 1);
+  assert.equal(cleanSub.tutorAssisted, false);
+  assert.equal(cleanSub.score, 8);
+  assert.equal(cleanSub.peerCount, 11);
+  assert.equal(Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM attempt_locks WHERE user_id = 'uid_a' AND exam_id = 'ex_w22__gt_w22_topic'").get() as any).n), 1);
+  const lockedNow = ((await (await req('/api/attempts/locks/ex_w22__gt_w22_topic')).json()) as any).data;
+  assert.equal(lockedNow.hasLock, true);
+
+  // 13. Bonus attempt NOT consumed by assisted submission
+  db.sqlite
+    .prepare(
+      `INSERT INTO user_bonus_attempts (id, user_id, exam_id, delta, consumed_count, reason, created_by, created_at)
+       VALUES ('bon_w22', 'uid_a', 'ex_w22__gt_w22_topic', 1, 0, 'support', 'admin', ?)`
+    )
+    .run(Date.now());
+  const bonusStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { clientVersion: '3' })).json()) as any).data;
+  assert.equal(
+    (await req('/api/attempts/tutor-check', { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: bonusStart.clientAttemptId, questionId: bonusStart.questions[0].id, selectedAnswer: 'A' }, { clientVersion: '3' })).status,
+    200
+  );
+  const bonusAssistedSub = ((await (await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_topic',
+      clientAttemptId: bonusStart.clientAttemptId,
+      sessionInstanceId: bonusStart.clientAttemptId,
+      answers: [{ questionId: bonusStart.questions[0].id, selected: 'B' }],
+    },
+    { clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(bonusAssistedSub.counted, 0);
+  assert.equal(bonusAssistedSub.tutorAssisted, true);
+  assert.equal(Number((db.sqlite.prepare("SELECT consumed_count FROM user_bonus_attempts WHERE id = 'bon_w22'").get() as any).consumed_count), 0);
+
+  // 02, 05, 06. PYQ tutor check with explanation lock STILL classifies assistance & protects premium-only content
+  db.sqlite.prepare("UPDATE premium_gates SET lock_explanations = 1, lock_pyq_tests = 0 WHERE id = 'default'").run();
+  const pyqStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_pyq' }, { clientVersion: '3' })).json()) as any).data;
+  const pyqTutor = ((await (await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_pyq', generatedTestId: 'gt_w22_pyq', sessionInstanceId: pyqStart.clientAttemptId, questionId: pyqStart.questions[0].id, selectedAnswer: 'A' },
+    { clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(pyqTutor.correctAnswer, 'B');
+  assert.equal(pyqTutor.explanationsLocked, true);
+  assert.equal(pyqTutor.explanation, '');
+  assert.equal(pyqTutor.explanationHi, '');
+  assert.equal(pyqTutor.explanationImageUrl, '');
+  assert.equal(pyqTutor.tutorAssisted, true);
+  const pyqSub = ((await (await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_pyq',
+      clientAttemptId: pyqStart.clientAttemptId,
+      sessionInstanceId: pyqStart.clientAttemptId,
+      answers: [{ questionId: pyqStart.questions[0].id, selected: 'B' }],
+    },
+    { clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(pyqSub.counted, 0);
+  assert.equal(pyqSub.tutorAssisted, true);
+  assert.equal(pyqSub.explanationsLocked, true);
+  assert.equal(pyqSub.answers[0].explanation, '');
+
+  // Lock PYQ tests completely -> free user gets 403 PREMIUM_REQUIRED
+  db.sqlite.prepare("UPDATE premium_gates SET lock_pyq_tests = 1 WHERE id = 'default'").run();
+  const lockedPyqRes = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_pyq', generatedTestId: 'gt_w22_pyq', questionId: 'gt_w22_pyq_0', selectedAnswer: 'A' },
+    { clientVersion: '3' }
+  );
+  assert.equal(lockedPyqRes.status, 403);
+  assert.equal(((await lockedPyqRes.json()) as any).code, 'PREMIUM_REQUIRED');
+
+  // 24. Existing non-tutor counted=0 (late submission: 20m + 5m extraMinutesForE = 1500s; +61s grace = 1561s) semantics remain intact
+  db.sqlite.prepare("UPDATE premium_gates SET lock_explanations = 0, lock_pyq_tests = 0 WHERE id = 'default'").run();
+  const lateStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic_2' }, { clientVersion: '3' })).json()) as any).data;
+  db.sqlite
+    .prepare("UPDATE attempt_sessions SET accumulated_active_seconds = 1561, last_resumed_at = 0 WHERE id = 'uid_a_ex_w22__gt_w22_topic_2'")
+    .run();
+  const lateSub = ((await (await req(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_topic_2',
+      clientAttemptId: lateStart.clientAttemptId,
+      sessionInstanceId: lateStart.clientAttemptId,
+      answers: [{ questionId: lateStart.questions[0].id, selected: 'B' }],
+    },
+    { clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(lateSub.counted, 0);
+  assert.equal(lateSub.tutorAssisted, false);
+  assert.equal(((await (await req('/api/attempts/locks/ex_w22__gt_w22_topic_2')).json()) as any).data.hasLock, true);
+
+  // 25. Legacy X-Eve-Client: 2 client without sessionInstanceId still works cleanly on active session
+  const legacyStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { uid: 'uid_b', clientVersion: '2' })).json()) as any).data;
+  const legacyTutor = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', questionId: legacyStart.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_b', clientVersion: '2' }
+  );
+  assert.equal(legacyTutor.status, 200);
+  const legacySub = ((await (await req(
+    '/api/attempts/submit',
+    { examId: 'ex_w22__gt_w22_topic', clientAttemptId: legacyStart.clientAttemptId, answers: [{ questionId: legacyStart.questions[0].id, selected: 'B' }] },
+    { uid: 'uid_b', clientVersion: '2' }
+  )).json()) as any).data;
+  assert.equal(legacySub.counted, 0);
+  assert.equal(legacySub.tutorAssisted, true);
+});
+
+test('W2.2 (18–22): Deterministic concurrency barriers, stale session, cross-account isolation & fail-closed DB failure', async () => {
+  const db = new LocalD1();
+  seedW22Fixtures(db.sqlite);
+  const req = makeHarness(db);
+
+  // 21. Cross-account isolation: Bob's tutor check cannot affect Alice's session
+  const aliceStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { uid: 'uid_a', clientVersion: '3' })).json()) as any).data;
+  const bobStart = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { uid: 'uid_b', clientVersion: '3' })).json()) as any).data;
+  const bobCrossTutor = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: aliceStart.clientAttemptId, questionId: aliceStart.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_b', clientVersion: '3' }
+  );
+  assert.equal(bobCrossTutor.status, 409);
+  assert.equal(((await bobCrossTutor.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+  assert.equal(Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_a_ex_w22__gt_w22_topic'").get() as any).tutor_assisted), 0);
+
+  // 22. Failed durable classification returns 500 and NEVER discloses correctAnswer
+  db.failPattern = 'SET tutor_assisted = 1';
+  const failTutor = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: bobStart.clientAttemptId, questionId: bobStart.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_b', clientVersion: '3' }
+  );
+  db.failPattern = '';
+  assert.equal(failTutor.status, 500);
+  const failBody = (await failTutor.json()) as any;
+  assert.equal(failBody.code, 'TUTOR_CLASSIFICATION_FAILED');
+  assert.equal(failBody.data, undefined);
+  assert.equal(Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_b_ex_w22__gt_w22_topic'").get() as any).tutor_assisted), 0);
+
+  // 19. Concurrent duplicate tutor calls on same session: both succeed cleanly with 0 duplicate contamination
+  const [dup1, dup2] = await Promise.all([
+    req('/api/attempts/tutor-check', { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: bobStart.clientAttemptId, questionId: bobStart.questions[0].id, selectedAnswer: 'A' }, { uid: 'uid_b', clientVersion: '3' }),
+    req('/api/attempts/tutor-check', { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: bobStart.clientAttemptId, questionId: bobStart.questions[1].id, selectedAnswer: 'B' }, { uid: 'uid_b', clientVersion: '3' }),
+  ]);
+  assert.equal(dup1.status, 200);
+  assert.equal(dup2.status, 200);
+  assert.equal(Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_b_ex_w22__gt_w22_topic'").get() as any).tutor_assisted), 1);
+
+  // 20. Stale session instance after submit/replacement is rejected with 409 and cannot contaminate replacement session
+  const bobSub1 = ((await (await req(
+    '/api/attempts/submit',
+    { examId: 'ex_w22__gt_w22_topic', clientAttemptId: bobStart.clientAttemptId, sessionInstanceId: bobStart.clientAttemptId, answers: [{ questionId: bobStart.questions[0].id, selected: 'B' }] },
+    { uid: 'uid_b', clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(bobSub1.counted, 0);
+  assert.equal(bobSub1.tutorAssisted, true);
+
+  // Stale request against completed session (no active session now)
+  const staleNoSess = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: bobStart.clientAttemptId, questionId: bobStart.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_b', clientVersion: '3' }
+  );
+  assert.equal(staleNoSess.status, 409);
+  assert.equal(((await staleNoSess.json()) as any).code, 'SESSION_INSTANCE_MISMATCH');
+
+  // Stale request against replacement session
+  const bobStart2 = ((await (await req('/api/attempts/start', { examId: 'ex_w22__gt_w22_topic' }, { uid: 'uid_b', clientVersion: '3' })).json()) as any).data;
+  const staleReplace = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: bobStart.clientAttemptId, questionId: bobStart2.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_b', clientVersion: '3' }
+  );
+  assert.equal(staleReplace.status, 409);
+  assert.equal(Number((db.sqlite.prepare("SELECT tutor_assisted FROM attempt_sessions WHERE id = 'uid_b_ex_w22__gt_w22_topic'").get() as any).tutor_assisted), 0);
+
+  // 18. Deterministic concurrency barrier: submit reads tutor_assisted=0, tutor-check commits tutor_assisted=1 BEFORE submit batch runs.
+  // Submit MUST auto-re-evaluate as assisted (counted=0, tutorAssisted=true, 0 leaderboard rows)!
+  let submitBatchEntered!: () => void;
+  const submitBatchReady = new Promise<void>((r) => { submitBatchEntered = r; });
+  let releaseSubmitBatch!: () => void;
+  const submitBatchGate = new Promise<void>((r) => { releaseSubmitBatch = r; });
+  let gatedOnce = false;
+  const barrierDb: any = {
+    prepare: (sql: string) => db.prepare(sql),
+    async batch(stmts: any[]) {
+      if (!gatedOnce) {
+        gatedOnce = true;
+        submitBatchEntered();
+        await submitBatchGate;
+      }
+      return db.batch(stmts);
+    },
+  };
+  const barrierReq = makeHarness(barrierDb);
+
+  const raceSubmitPromise = barrierReq(
+    '/api/attempts/submit',
+    {
+      examId: 'ex_w22__gt_w22_topic',
+      clientAttemptId: aliceStart.clientAttemptId,
+      sessionInstanceId: aliceStart.clientAttemptId,
+      answers: [
+        { questionId: aliceStart.questions[0].id, selected: 'B' },
+        { questionId: aliceStart.questions[1].id, selected: 'C' },
+      ],
+    },
+    { uid: 'uid_a', clientVersion: '3' }
+  );
+  await submitBatchReady;
+  const raceTutorRes = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: aliceStart.clientAttemptId, questionId: aliceStart.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_a', clientVersion: '3' }
+  );
+  assert.equal(raceTutorRes.status, 200);
+  releaseSubmitBatch();
+  const raceSubRes = await raceSubmitPromise;
+  assert.equal(raceSubRes.status, 200);
+  const raceSub = ((await raceSubRes.json()) as any).data;
+  assert.equal(raceSub.counted, 0, 'Racing submit after tutor commit MUST NOT receive competitive credit');
+  assert.equal(raceSub.tutorAssisted, true);
+  assert.equal(raceSub.percentile, null);
+  assert.equal(Number((db.sqlite.prepare("SELECT COUNT(*) AS n FROM leaderboard WHERE exam_id = 'ex_w22__gt_w22_topic' AND user_id = 'uid_a'").get() as any).n), 0);
+
+  // Reverse race: submit commits FIRST, late tutor-check sees deleted session -> 409 SESSION_INVALID, no answer disclosed!
+  const lateTutorRes = await req(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_w22__gt_w22_topic', generatedTestId: 'gt_w22_topic', sessionInstanceId: aliceStart.clientAttemptId, questionId: aliceStart.questions[0].id, selectedAnswer: 'A' },
+    { uid: 'uid_a', clientVersion: '3' }
+  );
+  assert.equal(lateTutorRes.status, 409);
+  assert.equal(((await lateTutorRes.json()) as any).data, undefined);
+});
+
+test('W2.2 (26 & 28): Pre-0075 historical attempts upgrade cleanly & sessionless tutor taints subsequent /start (plus first_n_free paywall preserved)', async () => {
+  // 26. Build pre-0075 schema, insert historical attempts & active session, then apply 0075
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON');
+  const migDir = new URL('../migrations/', import.meta.url);
+  for (const name of readdirSync(migDir).filter((n) => n.endsWith('.sql') && !n.startsWith('0075_')).sort()) {
+    sqlite.exec(readFileSync(new URL(name, migDir), 'utf8'));
+  }
+  const now = Date.now();
+  sqlite.prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('uid_hist', 'h@eve.test', 'Hist', ?, ?)").run(now, now);
+  sqlite.prepare("INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, publish_mode, access_rule, free_mock_limit, enable_full_tests, enable_topic_tests, enable_pyq_tests) VALUES ('ex_hist', 'Hist Exam', 'RAS', 1, 15, 'live', 'first_n_free', 1, 1, 1, 1)").run();
+  const qs = JSON.stringify([{ id: 'hq0', questionText: 'HQ0', optionA: 'A', optionB: 'B', optionC: 'C', optionD: 'D', correctAnswer: 'A', explanation: 'Exp', topic: 'T' }]);
+  sqlite.prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at) VALUES ('gt_h1', 'ex_hist', 'Hist Exam', '1', 'Topic H1', 'topic', 'live', 1, 15, ?, ?)").run(qs, now);
+  sqlite.prepare("INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at) VALUES ('gt_h2', 'ex_hist', 'Hist Exam', '2', 'Topic H2', 'topic', 'live', 1, 15, ?, ?)").run(qs, now);
+  sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted)
+     VALUES ('hist_att_1', 'uid_hist', 'Hist', 'ex_hist__gt_h1', 'Topic H1', 'RAS', 1, 1, 1, 0, 0, ?, 30, 'hist_c1', 1)`
+  ).run(now - 5000);
+  sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted)
+     VALUES ('hist_att_0', 'uid_hist', 'Hist', 'ex_hist__gt_h1', 'Topic H1', 'RAS', 0, 1, 0, 0, 1, ?, 30, 'hist_c0', 0)`
+  ).run(now - 4000);
+
+  // Apply 0075 migration
+  sqlite.exec(readFileSync(new URL('0075_tutor_attempt_isolation.sql', migDir), 'utf8'));
+  assert.equal(Number((sqlite.prepare("SELECT tutor_assisted FROM attempts WHERE id = 'hist_att_1'").get() as any).tutor_assisted), 0);
+  assert.equal(Number((sqlite.prepare("SELECT tutor_assisted FROM attempts WHERE id = 'hist_att_0'").get() as any).tutor_assisted), 0);
+
+  const histDb: any = {
+    prepare: (sql: string) => ({
+      params: [] as any[],
+      bind(...args: any[]) { this.params = args; return this; },
+      async first() { return sqlite.prepare(sql).get(...this.params) ?? null; },
+      async all() { return { results: sqlite.prepare(sql).all(...this.params), success: true }; },
+      async run() { const r = sqlite.prepare(sql).run(...this.params); return { success: true, meta: { changes: Number(r.changes) } }; },
+      execute() { const r = sqlite.prepare(sql).run(...this.params); return { success: true, meta: { changes: Number(r.changes) } }; },
+    }),
+    async batch(stmts: any[]) {
+      sqlite.exec('BEGIN');
+      try { const out = stmts.map((s) => s.execute()); sqlite.exec('COMMIT'); return out; }
+      catch (e) { sqlite.exec('ROLLBACK'); throw e; }
+    },
+  };
+  const histReq = makeHarness(histDb);
+
+  const d1 = ((await (await histReq('/api/attempts/detail/hist_att_1', undefined, { uid: 'uid_hist' })).json()) as any).data;
+  assert.equal(d1.counted, 1);
+  assert.equal(d1.tutorAssisted, false);
+  const d0 = ((await (await histReq('/api/attempts/detail/hist_att_0', undefined, { uid: 'uid_hist' })).json()) as any).data;
+  assert.equal(d0.counted, 0);
+  assert.equal(d0.tutorAssisted, false);
+
+  // 28. Sessionless tutor-check succeeds (legacy compatibility), records durable taint, and subsequent /start inherits tutor_assisted=1!
+  sqlite.prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('uid_sless', 'sl@eve.test', 'SL', ?, ?)").run(now, now);
+  const slessTutor = await histReq(
+    '/api/attempts/tutor-check',
+    { examId: 'ex_hist__gt_h1', generatedTestId: 'gt_h1', questionId: 'hq0', selectedAnswer: 'B' },
+    { uid: 'uid_sless', clientVersion: '2' }
+  );
+  assert.equal(slessTutor.status, 200);
+  assert.equal(((await slessTutor.json()) as any).data.correctAnswer, 'A');
+  assert.equal(Number((sqlite.prepare("SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = 'uid_sless' AND exam_key = 'ex_hist__gt_h1'").get() as any).n), 1);
+
+  const slessStart = ((await (await histReq('/api/attempts/start', { examId: 'ex_hist__gt_h1' }, { uid: 'uid_sless', clientVersion: '3' })).json()) as any).data;
+  const slessSub = ((await (await histReq(
+    '/api/attempts/submit',
+    { examId: 'ex_hist__gt_h1', clientAttemptId: slessStart.clientAttemptId, sessionInstanceId: slessStart.clientAttemptId, answers: [{ questionId: slessStart.questions[0].id, selected: 'A' }] },
+    { uid: 'uid_sless', clientVersion: '3' }
+  )).json()) as any).data;
+  assert.equal(slessSub.counted, 0, 'Sessionless tutor disclosure followed by /start MUST NOT grant competitive credit');
+  assert.equal(slessSub.tutorAssisted, true);
+  assert.equal(slessSub.percentile, null);
+
+  // first_n_free paywall MUST NOT be bypassed by tutor-assisted attempt on gt_h1
+  const blockedSecond = await histReq('/api/attempts/start', { examId: 'ex_hist__gt_h2' }, { uid: 'uid_sless', clientVersion: '3' });
+  assert.equal(blockedSecond.status, 403);
+  assert.equal(((await blockedSecond.json()) as any).code, 'PREMIUM_REQUIRED');
+
+  sqlite.close();
+});

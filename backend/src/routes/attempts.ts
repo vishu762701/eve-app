@@ -49,6 +49,24 @@ import {
 
 export const attemptRoutes = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
+function isTutorAssistedRow(row: unknown): boolean {
+  return Number((row as { tutor_assisted?: number | boolean } | null)?.tutor_assisted || 0) === 1;
+}
+
+function computeActiveElapsedSeconds(
+  session: Pick<AttemptSessionRow, "accumulated_active_seconds" | "status" | "last_resumed_at" | "started_at">,
+  now: number
+): number {
+  let activeElapsedSeconds = session.accumulated_active_seconds || 0;
+  const lastResumedAt = session.last_resumed_at || 0;
+  if (session.status === "RUNNING" && lastResumedAt > 0) {
+    activeElapsedSeconds += Math.max(0, Math.floor((now - lastResumedAt) / 1000));
+  } else if (!lastResumedAt && session.started_at > 0 && !session.accumulated_active_seconds) {
+    activeElapsedSeconds = Math.max(0, Math.floor((now - session.started_at) / 1000));
+  }
+  return activeElapsedSeconds;
+}
+
 function safeJsonParseObject(raw: unknown): Record<string, unknown> | null {
   if (!raw) return null;
   try {
@@ -172,11 +190,15 @@ async function evaluateStudentAttemptAllowance(
   const countRow =
     resetAfter > 0
       ? await db
-          .prepare("SELECT COUNT(*) AS count FROM attempts WHERE user_id = ? AND exam_id = ? AND timestamp > ?")
+          .prepare(
+            "SELECT COUNT(*) AS count FROM attempts WHERE user_id = ? AND exam_id = ? AND timestamp > ? AND tutor_assisted = 0"
+          )
           .bind(uid, examId, resetAfter)
           .first<{ count: number }>()
       : await db
-          .prepare("SELECT COUNT(*) AS count FROM attempts WHERE user_id = ? AND exam_id = ?")
+          .prepare(
+            "SELECT COUNT(*) AS count FROM attempts WHERE user_id = ? AND exam_id = ? AND tutor_assisted = 0"
+          )
           .bind(uid, examId)
           .first<{ count: number }>();
   const completedSinceReset = Number(countRow?.count || 0);
@@ -804,7 +826,42 @@ attemptRoutes.post("/start", async (c) => {
   const sessionId = `${uid}_${examId}`;
   const now = Date.now();
   const sessionCols = await getTableColumns(db, "attempt_sessions");
-  if (sessionCols.has("marking_rules_snapshot_json")) {
+  const hasSnapshotSessionCol = sessionCols.has("marking_rules_snapshot_json");
+  const hasTutorSessionCol = sessionCols.has("tutor_assisted");
+  if (hasSnapshotSessionCol && hasTutorSessionCol) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO attempt_sessions (
+           id, user_id, exam_key, started_at, time_limit_seconds, accumulated_active_seconds, status, last_resumed_at,
+           questions_json, negative_marking_value, session_instance_id, marking_rules_snapshot_json,
+           tutor_assisted, tutor_assisted_at
+         ) SELECT ?, ?, ?, ?, ?, 0, 'RUNNING', ?, ?, ?, ?, ?,
+                  CASE WHEN EXISTS (SELECT 1 FROM tutor_assistance_records WHERE user_id = ? AND exam_key = ?) THEN 1 ELSE 0 END,
+                  COALESCE((SELECT first_assisted_at FROM tutor_assistance_records WHERE user_id = ? AND exam_key = ? LIMIT 1), 0)
+           WHERE EXISTS (SELECT 1 FROM exams WHERE id = ?) AND (? = '' OR EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?))`
+      )
+      .bind(
+        sessionId,
+        uid,
+        examId,
+        now,
+        effectiveLimitSeconds,
+        now,
+        snapshotQuestionsJson,
+        examRow.negative_marking_value ?? 0,
+        crypto.randomUUID(),
+        sessionSnapshotJson,
+        uid,
+        examId,
+        uid,
+        examId,
+        sourceExamId,
+        generatedTestId || "",
+        generatedTestId || "",
+        sourceExamId
+      )
+      .run();
+  } else if (hasSnapshotSessionCol) {
     await db
       .prepare(
         `INSERT OR IGNORE INTO attempt_sessions (
@@ -1042,17 +1099,25 @@ attemptRoutes.post("/tutor-check", async (c) => {
       .first<any>(),
     db
       .prepare(
-        `SELECT id, status, session_instance_id, questions_json
+        `SELECT id, status, session_instance_id, questions_json, tutor_assisted, tutor_assisted_at
          FROM attempt_sessions WHERE id = ? AND user_id = ? LIMIT 1`
       )
       .bind(`${uid}_${canonicalAttemptKey}`, uid)
-      .first<{ id: string; status?: string; session_instance_id?: string; questions_json?: string }>(),
+      .first<{
+        id: string;
+        status?: string;
+        session_instance_id?: string;
+        questions_json?: string;
+        tutor_assisted?: number;
+        tutor_assisted_at?: number;
+      }>(),
   ]);
 
   if (!examRow || Number(examRow.deleted_at || 0) > 0) {
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
 
+  let serverSessInst = "";
   if (activeSession) {
     if (!isActiveSessionStatus(activeSession.status)) {
       return c.json(
@@ -1060,7 +1125,7 @@ attemptRoutes.post("/tutor-check", async (c) => {
         409
       );
     }
-    const serverSessInst = String(activeSession.session_instance_id || "").trim();
+    serverSessInst = String(activeSession.session_instance_id || "").trim();
     if (serverSessInst) {
       if (requestedSessionInstanceId && requestedSessionInstanceId !== serverSessInst) {
         return c.json(
@@ -1083,6 +1148,15 @@ attemptRoutes.post("/tutor-check", async (c) => {
         );
       }
     }
+  } else if (requestedSessionInstanceId) {
+    return c.json(
+      {
+        success: false,
+        code: "SESSION_INSTANCE_MISMATCH",
+        error: "This tutor request does not match any active test session.",
+      },
+      409
+    );
   }
 
   // R6: Session presence ALONE must NEVER bypass visibility, status, availability, module, or entitlement checks.
@@ -1167,12 +1241,121 @@ attemptRoutes.post("/tutor-check", async (c) => {
     }
   }
 
+  // Durably record tutor assistance BEFORE disclosing any answer (even if explanations are locked).
+  const tutorAssistedAt = Date.now();
+  if (activeSession) {
+    if (!isTutorAssistedRow(activeSession)) {
+      try {
+        const updRes = serverSessInst
+          ? await db
+              .prepare(
+                `UPDATE attempt_sessions
+                 SET tutor_assisted = 1, tutor_assisted_at = ?
+                 WHERE id = ? AND user_id = ? AND session_instance_id = ?
+                   AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED')
+                   AND tutor_assisted = 0`
+              )
+              .bind(tutorAssistedAt, activeSession.id, uid, serverSessInst)
+              .run()
+          : await db
+              .prepare(
+                `UPDATE attempt_sessions
+                 SET tutor_assisted = 1, tutor_assisted_at = ?
+                 WHERE id = ? AND user_id = ?
+                   AND (session_instance_id = '' OR session_instance_id IS NULL)
+                   AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED')
+                   AND tutor_assisted = 0`
+              )
+              .bind(tutorAssistedAt, activeSession.id, uid)
+              .run();
+        if (Number(updRes?.meta?.changes ?? 0) === 0) {
+          const reread = await db
+            .prepare(
+              `SELECT status, session_instance_id, tutor_assisted
+               FROM attempt_sessions WHERE id = ? AND user_id = ? LIMIT 1`
+            )
+            .bind(activeSession.id, uid)
+            .first<{ status?: string; session_instance_id?: string; tutor_assisted?: number }>();
+          if (!reread || !isActiveSessionStatus(reread.status)) {
+            return c.json(
+              { success: false, code: "SESSION_INVALID", error: "This test session is no longer active." },
+              409
+            );
+          }
+          if (String(reread.session_instance_id || "").trim() !== serverSessInst) {
+            return c.json(
+              {
+                success: false,
+                code: "SESSION_INSTANCE_MISMATCH",
+                error: "This tutor request does not match the active test session instance.",
+              },
+              409
+            );
+          }
+          if (!isTutorAssistedRow(reread)) {
+            return c.json(
+              {
+                success: false,
+                code: "TUTOR_CLASSIFICATION_FAILED",
+                error: "Unable to record Tutor Mode state safely. Please try again.",
+              },
+              500
+            );
+          }
+        }
+      } catch {
+        return c.json(
+          {
+            success: false,
+            code: "TUTOR_CLASSIFICATION_FAILED",
+            error: "Unable to record Tutor Mode state safely. Please try again.",
+          },
+          500
+        );
+      }
+    }
+  } else {
+    // Legacy sessionless tutor-check: durably record owner+test assistance so a subsequent
+    // /start cannot gain competitive credit using already-disclosed answers, and taint any
+    // session that raced into existence after our initial read.
+    try {
+      const sessionId = `${uid}_${canonicalAttemptKey}`;
+      await db.batch([
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO tutor_assistance_records (user_id, exam_key, first_assisted_at)
+             VALUES (?, ?, ?)`
+          )
+          .bind(uid, canonicalAttemptKey, tutorAssistedAt),
+        db
+          .prepare(
+            `UPDATE attempt_sessions
+             SET tutor_assisted = 1, tutor_assisted_at = ?
+             WHERE id = ? AND user_id = ?
+               AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED')
+               AND tutor_assisted = 0`
+          )
+          .bind(tutorAssistedAt, sessionId, uid),
+      ]);
+    } catch {
+      return c.json(
+        {
+          success: false,
+          code: "TUTOR_CLASSIFICATION_FAILED",
+          error: "Unable to record Tutor Mode state safely. Please try again.",
+        },
+        500
+      );
+    }
+  }
+
   const responsePayload = {
     questionId,
     selectedAnswer,
     correctAnswer,
     isCorrect,
     explanationsLocked,
+    tutorAssisted: true,
     explanation: String(matched.explanation || ""),
     explanationHi: String(matched.explanation_hi || matched.explanationHi || ""),
     explanationImageUrl: String(matched.explanation_image_url || matched.explanationImageUrl || ""),
@@ -1742,7 +1925,11 @@ attemptRoutes.post("/submit", async (c) => {
           });
         }
       }
-      const cachedPercentile = await safeComputePostSettlementPercentile(db, existing.exam_id, existing.score);
+      const cachedTutorAssisted = isTutorAssistedRow(existing);
+      const cachedCounted = cachedTutorAssisted ? 0 : (existing.counted !== undefined ? existing.counted : 1);
+      const cachedPercentile = cachedTutorAssisted
+        ? { ...UNAVAILABLE_PERCENTILE }
+        : await safeComputePostSettlementPercentile(db, existing.exam_id, existing.score);
       const cachedExplicitECount = (answers || []).reduce(
         (acc, a) => acc + (String(a.selected || "").trim().toUpperCase() === "E" ? 1 : 0),
         0
@@ -1784,7 +1971,8 @@ attemptRoutes.post("/submit", async (c) => {
           disqualifiedBlankRule: Boolean(existing.disqualified_blank_rule),
           ...(cachedRules ? { markingRulesSnapshot: cachedRules } : {}),
           timeTakenSeconds: existing.time_taken_seconds || 0,
-          counted: existing.counted !== undefined ? existing.counted : 1,
+          counted: cachedCounted,
+          tutorAssisted: cachedTutorAssisted,
           percentile: cachedPercentile.percentile,
           peerCount: cachedPercentile.peerCount,
           percentileReady: cachedPercentile.percentileReady,
@@ -2289,6 +2477,7 @@ attemptRoutes.post("/submit", async (c) => {
 
   const clampTimeMax = limitSeconds > 0 ? limitSeconds : 7200;
 
+  let tutorAssisted = !isPractice && isTutorAssistedRow(session);
   let counted = 1;
   let attemptTimeTakenSeconds = 0;
   const now = Date.now();
@@ -2301,17 +2490,15 @@ attemptRoutes.post("/submit", async (c) => {
       totalPicksTime += Math.min(clampTimeMax, pick.timeTakenSeconds);
     }
     attemptTimeTakenSeconds = totalPicksTime;
+  } else if (tutorAssisted) {
+    counted = 0;
+    attemptTimeTakenSeconds = session
+      ? Math.max(0, Math.min(clampTimeMax, computeActiveElapsedSeconds(session, now)))
+      : 0;
   } else if (user.isAdmin) {
     counted = 1;
     if (session) {
-      let activeElapsedSeconds = session.accumulated_active_seconds || 0;
-      const lastResumedAt = session.last_resumed_at || 0;
-      if (session.status === "RUNNING" && lastResumedAt > 0) {
-        activeElapsedSeconds += Math.max(0, Math.floor((now - lastResumedAt) / 1000));
-      } else if (!lastResumedAt && session.started_at > 0 && !session.accumulated_active_seconds) {
-        activeElapsedSeconds = Math.max(0, Math.floor((now - session.started_at) / 1000));
-      }
-      attemptTimeTakenSeconds = Math.max(0, Math.min(clampTimeMax, activeElapsedSeconds));
+      attemptTimeTakenSeconds = Math.max(0, Math.min(clampTimeMax, computeActiveElapsedSeconds(session, now)));
     } else {
       let totalPicksTime = 0;
       for (const pick of submittedPicksMap.values()) {
@@ -2329,13 +2516,7 @@ attemptRoutes.post("/submit", async (c) => {
       }
       attemptTimeTakenSeconds = totalPicksTime;
     } else {
-      let activeElapsedSeconds = session.accumulated_active_seconds || 0;
-      const lastResumedAt = session.last_resumed_at || 0;
-      if (session.status === "RUNNING" && lastResumedAt > 0) {
-        activeElapsedSeconds += Math.max(0, Math.floor((now - lastResumedAt) / 1000));
-      } else if (!lastResumedAt && session.started_at > 0 && !session.accumulated_active_seconds) {
-        activeElapsedSeconds = Math.max(0, Math.floor((now - session.started_at) / 1000));
-      }
+      const activeElapsedSeconds = computeActiveElapsedSeconds(session, now);
       attemptTimeTakenSeconds = Math.max(0, Math.min(clampTimeMax, activeElapsedSeconds));
 
       if (session.time_limit_seconds > 0 && activeElapsedSeconds > session.time_limit_seconds + 60) {
@@ -2433,130 +2614,6 @@ attemptRoutes.post("/submit", async (c) => {
   const unmarkedCount = rationalEval.unmarkedCount;
   const explicitECount = rationalEval.explicitECount;
   const disqualifiedBlankRule = rationalEval.disqualifiedBlankRule;
-  const attemptId = crypto.randomUUID();
-
-  const batchStatements: D1PreparedStatement[] = [];
-  const attemptInsertedGuardSql = "EXISTS (SELECT 1 FROM attempts WHERE id = ?)";
-  const sessionStillMatchesSql = session
-    ? serverSessionId
-      ? "EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ? AND session_instance_id = ?)"
-      : "EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ? AND (session_instance_id = '' OR session_instance_id IS NULL))"
-    : "1 = 1";
-  const sessionStillMatchesBinds = session
-    ? serverSessionId
-      ? [sessionId, serverSessionId]
-      : [sessionId]
-    : [];
-
-  // 1. Insert attempt FIRST, atomically gated on the exact session instance still existing.
-  // If the session was reset/replaced/consumed between read and batch, 0 rows are inserted
-  // and every downstream side effect below is gated on attemptInsertedGuardSql.
-  const attemptCols = await getTableColumns(db, "attempts");
-  const hasSnapshotAttempts = attemptCols.has("marking_rules_snapshot_json");
-  batchStatements.push(
-    hasSnapshotAttempts
-      ? db
-          .prepare(
-            `INSERT INTO attempts (
-               id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted,
-               timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id,
-               marking_rules_snapshot_json, blank_penalty_total, unmarked_count, disqualified_blank_rule
-             ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-               FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
-          )
-          .bind(
-            attemptId,
-            uid,
-            displayName,
-            examId,
-            examName,
-            category,
-            score,
-            total,
-            correct,
-            wrong,
-            unattempted,
-            now,
-            attemptTimeTakenSeconds,
-            clientAttemptId,
-            counted,
-            serverSessionId,
-            markingRulesSnapshotJson,
-            blankPenaltyTotal,
-            unmarkedCount,
-            disqualifiedBlankRule ? 1 : 0,
-            ...sessionStillMatchesBinds
-          )
-      : db
-          .prepare(
-            `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
-          )
-          .bind(
-            attemptId,
-            uid,
-            displayName,
-            examId,
-            examName,
-            category,
-            score,
-            total,
-            correct,
-            wrong,
-            unattempted,
-            now,
-            attemptTimeTakenSeconds,
-            clientAttemptId,
-            counted,
-            serverSessionId,
-            ...sessionStillMatchesBinds
-          )
-  );
-
-  // 2. Consume bonus attempt / write lock ONLY if the attempt row was atomically inserted
-  if (!isPractice && !user.isAdmin && !submitAllowance.isPremium) {
-    if ((accessRule !== "free" || submitAllowance.completedSinceReset >= submitAllowance.baseFreeAttemptLimit) && submitAllowance.nextBonusId) {
-      batchStatements.push(
-        db
-          .prepare(
-            `UPDATE user_bonus_attempts SET consumed_count = consumed_count + 1
-             WHERE id = ? AND reversed_at IS NULL AND consumed_count < delta AND ${attemptInsertedGuardSql}`
-          )
-          .bind(submitAllowance.nextBonusId, attemptId)
-      );
-    }
-    if (submitAllowance.remainingBeforeSubmit - 1 <= 0) {
-      batchStatements.push(
-        db
-          .prepare(
-            `INSERT INTO attempt_locks (id, user_id, exam_id, timestamp, source)
-             SELECT ?, ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
-             ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, source = excluded.source`
-          )
-          .bind(lockKey, uid, examId, now, "submit", attemptId)
-      );
-    }
-  }
-
-  // 3. Remove session row strictly matching the session instance we scored against (and only if attempt inserted)
-  if (session) {
-    if (serverSessionId) {
-      batchStatements.push(
-        db
-          .prepare(`DELETE FROM attempt_sessions WHERE id = ? AND session_instance_id = ? AND ${attemptInsertedGuardSql}`)
-          .bind(sessionId, serverSessionId, attemptId)
-      );
-    } else {
-      batchStatements.push(
-        db
-          .prepare(`DELETE FROM attempt_sessions WHERE id = ? AND (session_instance_id = '' OR session_instance_id IS NULL) AND ${attemptInsertedGuardSql}`)
-          .bind(sessionId, attemptId)
-      );
-    }
-  }
-
-  // 4. Chunked JSON set inserts stay strictly under D1's 2MB bound-string limit inside the SAME atomic batch.
   const storedAnswers = answersData.map((answer) => ({ ...answer, id: crypto.randomUUID(), isBookmarked: answer.isBookmarked ? 1 : 0 }));
   const storedAnswerChunks = buildChunkedJsonPayloads(storedAnswers, MAX_D1_BOUND_UTF8_BYTES);
   if (storedAnswerChunks === null) {
@@ -2569,107 +2626,23 @@ attemptRoutes.post("/submit", async (c) => {
       409
     );
   }
-  for (const chunkJson of storedAnswerChunks) {
-    batchStatements.push(db.prepare(`INSERT INTO attempt_answers (
-      id, attempt_id, question_id, question_number, question_text, selected, selected_text,
-      correct, correct_text, explanation, is_bookmarked, topic,
-      question_text_hi, selected_text_hi, correct_text_hi, explanation_hi, time_taken_seconds
-    ) SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.questionId'),
-      json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.selected'),
-      json_extract(value, '$.selectedText'), json_extract(value, '$.correct'), json_extract(value, '$.correctText'),
-      json_extract(value, '$.explanation'), json_extract(value, '$.isBookmarked'), json_extract(value, '$.topic'),
-      json_extract(value, '$.questionTextHi'), json_extract(value, '$.selectedTextHi'), json_extract(value, '$.correctTextHi'),
-      json_extract(value, '$.explanationHi'), json_extract(value, '$.timeTakenSeconds') FROM json_each(?)
-      WHERE ${attemptInsertedGuardSql}`).bind(attemptId, chunkJson, attemptId));
-  }
-
-  // 5. Leaderboard, overall, and analytics ONLY when counted = 1 AND attempt row was inserted
+  const questionStats = answersData.map((answer) => {
+    const isExplE = answer.selected === "E";
+    return {
+      key: `${examId}_${answer.questionId}`,
+      questionId: answer.questionId,
+      number: answer.number,
+      questionText: answer.questionText,
+      topic: answer.topic,
+      isCorrect: answer.selected !== "" && !isExplE && answer.selected === answer.correct ? 1 : 0,
+      isWrong: answer.selected !== "" && !isExplE && answer.selected !== answer.correct ? 1 : 0,
+      isUnattempted: answer.selected === "" || isExplE ? 1 : 0,
+      timeTakenSeconds: answer.timeTakenSeconds,
+    };
+  });
+  let questionStatsChunks: string[] | null = null;
   if (counted === 1) {
-    const lbKey = `${examId}_${uid}`;
-    batchStatements.push(
-      db
-        .prepare(
-          `INSERT INTO leaderboard (id, user_id, exam_id, exam_name, category, display_name, score, total, timestamp, time_taken_seconds)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
-           ON CONFLICT(id) DO UPDATE SET
-             time_taken_seconds = CASE
-               WHEN excluded.score > leaderboard.score THEN excluded.time_taken_seconds
-               WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.time_taken_seconds
-               ELSE leaderboard.time_taken_seconds END,
-             score = CASE WHEN excluded.score > leaderboard.score THEN excluded.score ELSE leaderboard.score END,
-             total = CASE
-               WHEN excluded.score > leaderboard.score THEN excluded.total
-               WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.total
-               ELSE leaderboard.total END,
-             display_name = excluded.display_name,
-             timestamp = CASE
-               WHEN excluded.score > leaderboard.score THEN excluded.timestamp
-               WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.timestamp
-               ELSE leaderboard.timestamp END`
-        )
-        .bind(lbKey, uid, examId, examName, category, displayName, score, total, now, attemptTimeTakenSeconds, attemptId)
-    );
-
-    batchStatements.push(
-      db
-        .prepare(
-          `INSERT INTO overall_leaderboard (user_id, display_name, score, total_score, total, tests_taken, total_correct, accuracy, timestamp)
-           SELECT ?, ?, ?, ?, ?, 1, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
-           ON CONFLICT(user_id) DO UPDATE SET
-             display_name = excluded.display_name,
-             score = ROUND(overall_leaderboard.score + excluded.score, 2),
-             total_score = ROUND(overall_leaderboard.total_score + excluded.score, 2),
-             total = overall_leaderboard.total + excluded.total,
-             tests_taken = overall_leaderboard.tests_taken + 1,
-             total_correct = overall_leaderboard.total_correct + excluded.total_correct,
-             accuracy = CASE WHEN (overall_leaderboard.total + excluded.total) > 0
-                             THEN ROUND(((overall_leaderboard.total_correct + excluded.total_correct) * 100.0) / (overall_leaderboard.total + excluded.total))
-                             ELSE 0 END,
-             timestamp = excluded.timestamp`
-        )
-        .bind(uid, displayName, score, score, total, correct, total > 0 ? Math.round((correct * 100) / total) : 0, now, attemptId)
-    );
-
-    const examUserMarker = `${examId}_${uid}`;
-    batchStatements.push(
-      db
-        .prepare(
-          `INSERT INTO admin_analytics_exams (exam_id, exam_name, category, attempt_count, unique_users, last_attempt_at)
-           SELECT ?, ?, ?, 1, 1, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
-           ON CONFLICT(exam_id) DO UPDATE SET
-             attempt_count = admin_analytics_exams.attempt_count + 1,
-             last_attempt_at = excluded.last_attempt_at`
-        )
-        .bind(examId, examName, category, now, attemptId)
-    );
-
-    batchStatements.push(
-      db
-        .prepare(
-          `INSERT INTO admin_analytics_exam_users (id, exam_id, user_id, created_at)
-           SELECT ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
-           ON CONFLICT(id) DO NOTHING`
-        )
-        .bind(examUserMarker, examId, uid, now, attemptId)
-    );
-
-    // Upsert admin_analytics_questions per evaluated answer (treat 'E' as unattempted, never wrong).
-    // Project only fields extracted by the SQL query and chunk under D1's 2 MB bound-string limit.
-    const questionStats = answersData.map((answer) => {
-      const isExplE = answer.selected === "E";
-      return {
-        key: `${examId}_${answer.questionId}`,
-        questionId: answer.questionId,
-        number: answer.number,
-        questionText: answer.questionText,
-        topic: answer.topic,
-        isCorrect: answer.selected !== "" && !isExplE && answer.selected === answer.correct ? 1 : 0,
-        isWrong: answer.selected !== "" && !isExplE && answer.selected !== answer.correct ? 1 : 0,
-        isUnattempted: answer.selected === "" || isExplE ? 1 : 0,
-        timeTakenSeconds: answer.timeTakenSeconds,
-      };
-    });
-    const questionStatsChunks = buildChunkedJsonPayloads(questionStats, MAX_D1_BOUND_UTF8_BYTES);
+    questionStatsChunks = buildChunkedJsonPayloads(questionStats, MAX_D1_BOUND_UTF8_BYTES);
     if (questionStatsChunks === null) {
       return c.json(
         {
@@ -2680,45 +2653,319 @@ attemptRoutes.post("/submit", async (c) => {
         409
       );
     }
-    for (const statsChunkJson of questionStatsChunks) {
-      batchStatements.push(db.prepare(`INSERT INTO admin_analytics_questions (
-        id, exam_id, exam_name, question_id, question_number, question_text, topic,
-        attempts, correct, wrong, unattempted, total_time_seconds
-      ) SELECT json_extract(value, '$.key'), ?, ?, json_extract(value, '$.questionId'),
-        json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.topic'),
-        1, json_extract(value, '$.isCorrect'), json_extract(value, '$.isWrong'), json_extract(value, '$.isUnattempted'),
-        json_extract(value, '$.timeTakenSeconds') FROM json_each(?) WHERE ${attemptInsertedGuardSql}
-      ON CONFLICT(id) DO UPDATE SET
-        exam_name = excluded.exam_name, question_number = excluded.question_number,
-        question_text = excluded.question_text, topic = excluded.topic,
-        attempts = admin_analytics_questions.attempts + 1,
-        correct = admin_analytics_questions.correct + excluded.correct,
-        wrong = admin_analytics_questions.wrong + excluded.wrong,
-        unattempted = admin_analytics_questions.unattempted + excluded.unattempted,
-        total_time_seconds = admin_analytics_questions.total_time_seconds + excluded.total_time_seconds
-      `).bind(examId, examName, statsChunkJson, attemptId));
+  }
+
+  const attemptCols = await getTableColumns(db, "attempts");
+  const sessionColsForSubmit = await getTableColumns(db, "attempt_sessions");
+  const hasSnapshotAttempts = attemptCols.has("marking_rules_snapshot_json");
+  const hasTutorAttempts = attemptCols.has("tutor_assisted");
+  const hasTutorSession = sessionColsForSubmit.has("tutor_assisted");
+  const attemptInsertedGuardSql = "EXISTS (SELECT 1 FROM attempts WHERE id = ?)";
+  const sessionStillMatchesBinds = session
+    ? serverSessionId
+      ? [sessionId, serverSessionId]
+      : [sessionId]
+    : [];
+
+  let attemptId = "";
+  let insertedRow: { id: string } | null = null;
+  for (let attemptPass = 0; attemptPass < 2; attemptPass++) {
+    attemptId = crypto.randomUUID();
+    const tutorGuardClause = hasTutorSession ? ` AND tutor_assisted = ${tutorAssisted ? 1 : 0}` : "";
+    const sessionStillMatchesSql = session
+      ? serverSessionId
+        ? `EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ? AND session_instance_id = ?${tutorGuardClause})`
+        : `EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ? AND (session_instance_id = '' OR session_instance_id IS NULL)${tutorGuardClause})`
+      : "1 = 1";
+    const batchStatements: D1PreparedStatement[] = [];
+
+    // 1. Insert attempt FIRST, atomically gated on the exact session instance AND tutor_assisted state.
+    // If the session was reset/replaced/consumed or flipped to tutor_assisted=1 between read and batch,
+    // 0 rows are inserted and every downstream side effect below is gated on attemptInsertedGuardSql.
+    const tutorVal = tutorAssisted ? 1 : 0;
+    batchStatements.push(
+      hasSnapshotAttempts && hasTutorAttempts
+        ? db
+            .prepare(
+              `INSERT INTO attempts (
+                 id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted,
+                 timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id,
+                 marking_rules_snapshot_json, blank_penalty_total, unmarked_count, disqualified_blank_rule, tutor_assisted
+               ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
+            )
+            .bind(
+              attemptId,
+              uid,
+              displayName,
+              examId,
+              examName,
+              category,
+              score,
+              total,
+              correct,
+              wrong,
+              unattempted,
+              now,
+              attemptTimeTakenSeconds,
+              clientAttemptId,
+              counted,
+              serverSessionId,
+              markingRulesSnapshotJson,
+              blankPenaltyTotal,
+              unmarkedCount,
+              disqualifiedBlankRule ? 1 : 0,
+              tutorVal,
+              ...sessionStillMatchesBinds
+            )
+        : hasSnapshotAttempts
+        ? db
+            .prepare(
+              `INSERT INTO attempts (
+                 id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted,
+                 timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id,
+                 marking_rules_snapshot_json, blank_penalty_total, unmarked_count, disqualified_blank_rule
+               ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
+            )
+            .bind(
+              attemptId,
+              uid,
+              displayName,
+              examId,
+              examName,
+              category,
+              score,
+              total,
+              correct,
+              wrong,
+              unattempted,
+              now,
+              attemptTimeTakenSeconds,
+              clientAttemptId,
+              counted,
+              serverSessionId,
+              markingRulesSnapshotJson,
+              blankPenaltyTotal,
+              unmarkedCount,
+              disqualifiedBlankRule ? 1 : 0,
+              ...sessionStillMatchesBinds
+            )
+        : db
+            .prepare(
+              `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, client_attempt_id, counted, server_session_id)
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               FROM (SELECT 1) WHERE ${sessionStillMatchesSql}`
+            )
+            .bind(
+              attemptId,
+              uid,
+              displayName,
+              examId,
+              examName,
+              category,
+              score,
+              total,
+              correct,
+              wrong,
+              unattempted,
+              now,
+              attemptTimeTakenSeconds,
+              clientAttemptId,
+              counted,
+              serverSessionId,
+              ...sessionStillMatchesBinds
+            )
+    );
+
+    // 2. Consume bonus attempt / write lock ONLY for non-practice, non-assisted submissions
+    if (!isPractice && !tutorAssisted && !user.isAdmin && !submitAllowance.isPremium) {
+      if ((accessRule !== "free" || submitAllowance.completedSinceReset >= submitAllowance.baseFreeAttemptLimit) && submitAllowance.nextBonusId) {
+        batchStatements.push(
+          db
+            .prepare(
+              `UPDATE user_bonus_attempts SET consumed_count = consumed_count + 1
+               WHERE id = ? AND reversed_at IS NULL AND consumed_count < delta AND ${attemptInsertedGuardSql}`
+            )
+            .bind(submitAllowance.nextBonusId, attemptId)
+        );
+      }
+      if (submitAllowance.remainingBeforeSubmit - 1 <= 0) {
+        batchStatements.push(
+          db
+            .prepare(
+              `INSERT INTO attempt_locks (id, user_id, exam_id, timestamp, source)
+               SELECT ?, ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
+               ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, source = excluded.source`
+            )
+            .bind(lockKey, uid, examId, now, "submit", attemptId)
+        );
+      }
     }
-  }
 
-  // D1 batch is one transaction: a failed answer/stat write rolls back the attempt too.
-  // The existing unique (user_id, client_attempt_id) index serializes racing retries.
-  try {
-    await db.batch(batchStatements);
-  } catch (err) {
+    // 3. Remove session row strictly matching the session instance we scored against (and only if attempt inserted)
+    if (session) {
+      if (serverSessionId) {
+        batchStatements.push(
+          db
+            .prepare(`DELETE FROM attempt_sessions WHERE id = ? AND session_instance_id = ? AND ${attemptInsertedGuardSql}`)
+            .bind(sessionId, serverSessionId, attemptId)
+        );
+      } else {
+        batchStatements.push(
+          db
+            .prepare(`DELETE FROM attempt_sessions WHERE id = ? AND (session_instance_id = '' OR session_instance_id IS NULL) AND ${attemptInsertedGuardSql}`)
+            .bind(sessionId, attemptId)
+        );
+      }
+    }
+
+    // 4. Chunked JSON set inserts stay strictly under D1's 2MB bound-string limit inside the SAME atomic batch.
+    for (const chunkJson of storedAnswerChunks) {
+      batchStatements.push(db.prepare(`INSERT INTO attempt_answers (
+        id, attempt_id, question_id, question_number, question_text, selected, selected_text,
+        correct, correct_text, explanation, is_bookmarked, topic,
+        question_text_hi, selected_text_hi, correct_text_hi, explanation_hi, time_taken_seconds
+      ) SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.questionId'),
+        json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.selected'),
+        json_extract(value, '$.selectedText'), json_extract(value, '$.correct'), json_extract(value, '$.correctText'),
+        json_extract(value, '$.explanation'), json_extract(value, '$.isBookmarked'), json_extract(value, '$.topic'),
+        json_extract(value, '$.questionTextHi'), json_extract(value, '$.selectedTextHi'), json_extract(value, '$.correctTextHi'),
+        json_extract(value, '$.explanationHi'), json_extract(value, '$.timeTakenSeconds') FROM json_each(?)
+        WHERE ${attemptInsertedGuardSql}`).bind(attemptId, chunkJson, attemptId));
+    }
+
+    // 5. Leaderboard, overall, and analytics ONLY when counted = 1 AND attempt row was inserted
+    if (counted === 1 && questionStatsChunks) {
+      const lbKey = `${examId}_${uid}`;
+      batchStatements.push(
+        db
+          .prepare(
+            `INSERT INTO leaderboard (id, user_id, exam_id, exam_name, category, display_name, score, total, timestamp, time_taken_seconds)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
+             ON CONFLICT(id) DO UPDATE SET
+               time_taken_seconds = CASE
+                 WHEN excluded.score > leaderboard.score THEN excluded.time_taken_seconds
+                 WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.time_taken_seconds
+                 ELSE leaderboard.time_taken_seconds END,
+               score = CASE WHEN excluded.score > leaderboard.score THEN excluded.score ELSE leaderboard.score END,
+               total = CASE
+                 WHEN excluded.score > leaderboard.score THEN excluded.total
+                 WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.total
+                 ELSE leaderboard.total END,
+               display_name = excluded.display_name,
+               timestamp = CASE
+                 WHEN excluded.score > leaderboard.score THEN excluded.timestamp
+                 WHEN excluded.score = leaderboard.score AND (leaderboard.time_taken_seconds = 0 OR excluded.time_taken_seconds < leaderboard.time_taken_seconds) THEN excluded.timestamp
+                 ELSE leaderboard.timestamp END`
+          )
+          .bind(lbKey, uid, examId, examName, category, displayName, score, total, now, attemptTimeTakenSeconds, attemptId)
+      );
+
+      batchStatements.push(
+        db
+          .prepare(
+            `INSERT INTO overall_leaderboard (user_id, display_name, score, total_score, total, tests_taken, total_correct, accuracy, timestamp)
+             SELECT ?, ?, ?, ?, ?, 1, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
+             ON CONFLICT(user_id) DO UPDATE SET
+               display_name = excluded.display_name,
+               score = ROUND(overall_leaderboard.score + excluded.score, 2),
+               total_score = ROUND(overall_leaderboard.total_score + excluded.score, 2),
+               total = overall_leaderboard.total + excluded.total,
+               tests_taken = overall_leaderboard.tests_taken + 1,
+               total_correct = overall_leaderboard.total_correct + excluded.total_correct,
+               accuracy = CASE WHEN (overall_leaderboard.total + excluded.total) > 0
+                               THEN ROUND(((overall_leaderboard.total_correct + excluded.total_correct) * 100.0) / (overall_leaderboard.total + excluded.total))
+                               ELSE 0 END,
+               timestamp = excluded.timestamp`
+          )
+          .bind(uid, displayName, score, score, total, correct, total > 0 ? Math.round((correct * 100) / total) : 0, now, attemptId)
+      );
+
+      const examUserMarker = `${examId}_${uid}`;
+      batchStatements.push(
+        db
+          .prepare(
+            `INSERT INTO admin_analytics_exams (exam_id, exam_name, category, attempt_count, unique_users, last_attempt_at)
+             SELECT ?, ?, ?, 1, 1, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
+             ON CONFLICT(exam_id) DO UPDATE SET
+               attempt_count = admin_analytics_exams.attempt_count + 1,
+               last_attempt_at = excluded.last_attempt_at`
+          )
+          .bind(examId, examName, category, now, attemptId)
+      );
+
+      batchStatements.push(
+        db
+          .prepare(
+            `INSERT INTO admin_analytics_exam_users (id, exam_id, user_id, created_at)
+             SELECT ?, ?, ?, ? FROM (SELECT 1) WHERE ${attemptInsertedGuardSql}
+             ON CONFLICT(id) DO NOTHING`
+          )
+          .bind(examUserMarker, examId, uid, now, attemptId)
+      );
+
+      for (const statsChunkJson of questionStatsChunks) {
+        batchStatements.push(db.prepare(`INSERT INTO admin_analytics_questions (
+          id, exam_id, exam_name, question_id, question_number, question_text, topic,
+          attempts, correct, wrong, unattempted, total_time_seconds
+        ) SELECT json_extract(value, '$.key'), ?, ?, json_extract(value, '$.questionId'),
+          json_extract(value, '$.number'), json_extract(value, '$.questionText'), json_extract(value, '$.topic'),
+          1, json_extract(value, '$.isCorrect'), json_extract(value, '$.isWrong'), json_extract(value, '$.isUnattempted'),
+          json_extract(value, '$.timeTakenSeconds') FROM json_each(?) WHERE ${attemptInsertedGuardSql}
+        ON CONFLICT(id) DO UPDATE SET
+          exam_name = excluded.exam_name, question_number = excluded.question_number,
+          question_text = excluded.question_text, topic = excluded.topic,
+          attempts = admin_analytics_questions.attempts + 1,
+          correct = admin_analytics_questions.correct + excluded.correct,
+          wrong = admin_analytics_questions.wrong + excluded.wrong,
+          unattempted = admin_analytics_questions.unattempted + excluded.unattempted,
+          total_time_seconds = admin_analytics_questions.total_time_seconds + excluded.total_time_seconds
+        `).bind(examId, examName, statsChunkJson, attemptId));
+      }
+    }
+
+    // D1 batch is one transaction: a failed answer/stat write rolls back the attempt too.
+    // The existing unique (user_id, client_attempt_id) index serializes racing retries.
+    try {
+      await db.batch(batchStatements);
+    } catch (err) {
+      const winner = await cachedResult();
+      if (winner) return winner;
+      throw err;
+    }
+
+    // Confirm atomic claim actually succeeded (if session vanished/replaced/flipped to tutor between read and batch,
+    // zero rows were inserted or mutated across attempts, answers, allowance, leaderboard, and analytics).
+    insertedRow = await db
+      .prepare("SELECT id FROM attempts WHERE id = ?")
+      .bind(attemptId)
+      .first<{ id: string }>();
+    if (insertedRow) break;
+
     const winner = await cachedResult();
     if (winner) return winner;
-    throw err;
-  }
 
-  // Confirm atomic claim actually succeeded (if session vanished/replaced between read and batch,
-  // zero rows were inserted or mutated across attempts, answers, allowance, leaderboard, and analytics).
-  const insertedRow = await db
-    .prepare("SELECT id FROM attempts WHERE id = ?")
-    .bind(attemptId)
-    .first<{ id: string }>();
-  if (!insertedRow) {
-    const winner = await cachedResult();
-    if (winner) return winner;
+    // Single bounded re-evaluation when a concurrent tutor-check flipped this exact active session
+    // to tutor_assisted = 1 between our read and batch. Prevents competitive credit AND avoids leaving
+    // Android pending submits stuck in NON_RETRYABLE_REJECTED (409).
+    if (session && !tutorAssisted && hasTutorSession && attemptPass === 0) {
+      const currentSession = await db
+        .prepare("SELECT session_instance_id, status, tutor_assisted FROM attempt_sessions WHERE id = ? LIMIT 1")
+        .bind(sessionId)
+        .first<{ session_instance_id?: string; status?: string; tutor_assisted?: number }>();
+      if (
+        currentSession &&
+        String(currentSession.session_instance_id || "").trim() === serverSessionId &&
+        isActiveSessionStatus(currentSession.status) &&
+        isTutorAssistedRow(currentSession)
+      ) {
+        tutorAssisted = true;
+        counted = 0;
+        continue;
+      }
+    }
+
     return c.json(
       {
         success: false,
@@ -2729,14 +2976,16 @@ attemptRoutes.post("/submit", async (c) => {
     );
   }
 
-  const leaderboardPurgePrefixes = [
-    `/api/leaderboard?examId=${encodeURIComponent(examId)}`,
-    "/api/leaderboard?examId=overall",
-  ];
-  if (sourceExamId && sourceExamId !== examId) {
-    leaderboardPurgePrefixes.push(`/api/leaderboard?examId=${encodeURIComponent(sourceExamId)}`);
+  if (counted === 1) {
+    const leaderboardPurgePrefixes = [
+      `/api/leaderboard?examId=${encodeURIComponent(examId)}`,
+      "/api/leaderboard?examId=overall",
+    ];
+    if (sourceExamId && sourceExamId !== examId) {
+      leaderboardPurgePrefixes.push(`/api/leaderboard?examId=${encodeURIComponent(sourceExamId)}`);
+    }
+    await purgeEdgeCache(c, leaderboardPurgePrefixes);
   }
-  await purgeEdgeCache(c, leaderboardPurgePrefixes);
 
   let explanationsLocked = false;
   let paywall: PremiumRequiredPayload | undefined;
@@ -2758,9 +3007,12 @@ attemptRoutes.post("/submit", async (c) => {
   }
 
   // Bypass single-flight coalescing so a freshly committed attempt never reads a pre-commit percentile.
-  const freshPercentile = await safeComputePostSettlementPercentile(db, examId, score, {
-    bypassCoalesce: true,
-  });
+  // Assisted attempts never receive a misleading competitive percentile.
+  const freshPercentile = tutorAssisted
+    ? { ...UNAVAILABLE_PERCENTILE }
+    : await safeComputePostSettlementPercentile(db, examId, score, {
+        bypassCoalesce: true,
+      });
 
   return c.json({
     success: true,
@@ -2788,6 +3040,7 @@ attemptRoutes.post("/submit", async (c) => {
       leaderboardEnabled: examRow?.enable_leaderboard === undefined ? true : Boolean(examRow.enable_leaderboard),
       timeTakenSeconds: attemptTimeTakenSeconds,
       counted,
+      tutorAssisted,
       percentile: freshPercentile.percentile,
       peerCount: freshPercentile.peerCount,
       percentileReady: freshPercentile.percentileReady,
@@ -2939,6 +3192,7 @@ attemptRoutes.get("/", async (c) => {
   if (attempts.length > 0 && attempts.length <= 200) {
     const scoresByExam = new Map<string, number[]>();
     for (const a of attempts) {
+      if (isTutorAssistedRow(a)) continue;
       const exId = String(a.exam_id || "").trim();
       if (!exId) continue;
       const list = scoresByExam.get(exId) || [];
@@ -2960,6 +3214,10 @@ attemptRoutes.get("/", async (c) => {
       }
     }
     for (const a of attempts) {
+      if (isTutorAssistedRow(a)) {
+        percentileByAttemptId.set(a.id, { ...UNAVAILABLE_PERCENTILE });
+        continue;
+      }
       const exId = String(a.exam_id || "").trim();
       const normScore = normalizePercentileScore(Number(a.score || 0));
       const pct = normScore !== null ? resultByExam.get(exId)?.get(normScore) : undefined;
@@ -2970,7 +3228,10 @@ attemptRoutes.get("/", async (c) => {
   const list = attempts.map((a) => {
     const snapshot = a.marking_rules_snapshot_json ? safeJsonParseObject(a.marking_rules_snapshot_json) : null;
     const explanationsLocked = attemptLockedMap.get(a.id) === true;
-    const pct = percentileByAttemptId.get(a.id) || { percentile: null, peerCount: 0, percentileReady: false };
+    const isTutor = isTutorAssistedRow(a);
+    const pct = isTutor
+      ? { ...UNAVAILABLE_PERCENTILE }
+      : percentileByAttemptId.get(a.id) || { percentile: null, peerCount: 0, percentileReady: false };
     return {
       id: a.id,
       userId: a.user_id,
@@ -2989,7 +3250,8 @@ attemptRoutes.get("/", async (c) => {
       ...(snapshot ? { markingRulesSnapshot: snapshot } : {}),
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
-      counted: a.counted !== undefined ? a.counted : 1,
+      counted: isTutor ? 0 : (a.counted !== undefined ? a.counted : 1),
+      tutorAssisted: isTutor,
       percentile: pct.percentile,
       peerCount: pct.peerCount,
       percentileReady: pct.percentileReady,
@@ -3021,6 +3283,7 @@ attemptRoutes.get("/detail/:attemptId", async (c) => {
   if (!attempt) {
     return c.json({ success: false, error: "Attempt not found" }, 404);
   }
+  const isTutor = isTutorAssistedRow(attempt);
   const [{ results: answers }, entitlementChecker, pct] = await Promise.all([
     db
       .prepare("SELECT * FROM attempt_answers WHERE attempt_id = ? ORDER BY question_number ASC")
@@ -3030,7 +3293,9 @@ attemptRoutes.get("/detail/:attemptId", async (c) => {
       isAdmin: user.isAdmin,
       examIds: [String(attempt.exam_id || "")],
     }),
-    computePeerPercentile(db, String(attempt.exam_id || ""), Number(attempt.score || 0)),
+    isTutor
+      ? Promise.resolve({ ...UNAVAILABLE_PERCENTILE })
+      : computePeerPercentile(db, String(attempt.exam_id || ""), Number(attempt.score || 0)),
   ]);
   const hideExp = entitlementChecker.isLockedForExam(String(attempt.exam_id || ""));
   const snapshot = attempt.marking_rules_snapshot_json ? safeJsonParseObject(attempt.marking_rules_snapshot_json) : null;
@@ -3054,7 +3319,8 @@ attemptRoutes.get("/detail/:attemptId", async (c) => {
       ...(snapshot ? { markingRulesSnapshot: snapshot } : {}),
       timestamp: attempt.timestamp,
       timeTakenSeconds: attempt.time_taken_seconds || 0,
-      counted: attempt.counted !== undefined ? attempt.counted : 1,
+      counted: isTutor ? 0 : (attempt.counted !== undefined ? attempt.counted : 1),
+      tutorAssisted: isTutor,
       percentile: pct.percentile,
       peerCount: pct.peerCount,
       percentileReady: pct.percentileReady,
@@ -3100,7 +3366,7 @@ attemptRoutes.get("/locks", async (c) => {
   const gates = await getPremiumGates(db);
   const limit = Math.max(1, gates.freeAttemptsPerTest);
   const { results } = await db
-    .prepare("SELECT exam_id FROM attempts WHERE user_id = ? GROUP BY exam_id HAVING COUNT(*) >= ?")
+    .prepare("SELECT exam_id FROM attempts WHERE user_id = ? AND tutor_assisted = 0 GROUP BY exam_id HAVING COUNT(*) >= ?")
     .bind(user.uid, limit)
     .all<{ exam_id: string }>();
 
@@ -3125,7 +3391,9 @@ attemptRoutes.get("/locks/:examId", async (c) => {
   }
 
   const countRow = await db
-    .prepare("SELECT COUNT(*) as count, MAX(timestamp) as lastTimestamp FROM attempts WHERE user_id = ? AND exam_id = ?")
+    .prepare(
+      "SELECT COUNT(*) as count, MAX(timestamp) as lastTimestamp FROM attempts WHERE user_id = ? AND exam_id = ? AND tutor_assisted = 0"
+    )
     .bind(user.uid, examId)
     .first<{ count: number; lastTimestamp: number | null }>();
 
