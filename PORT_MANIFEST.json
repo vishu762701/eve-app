@@ -25430,7 +25430,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "662df223bc74cb61b9d882cb7272762a035f3b4b6a2ae9a12d56d1dfc11dc6af"
+      "eve_sha256": "5e630ecaf5d02b0b12a338fbef28c37274b450c8cf58678b7132ef3ad0390f13"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java",

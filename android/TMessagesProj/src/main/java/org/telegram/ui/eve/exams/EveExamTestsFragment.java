@@ -2305,8 +2305,11 @@ public class EveExamTestsFragment extends BaseFragment {
             }
         }
 
+        String compactDuration = "Untimed".equals(durationText)
+                ? "Untimed"
+                : ("Unavailable".equals(durationText) ? "Duration unavailable" : durationText.replace(" min", " Min"));
         String compact = (qCount > 0 ? (qCount + " Questions") : "Questions unavailable")
-                + " \u2022 " + ("Untimed".equals(durationText) ? "Untimed" : ("Unavailable".equals(durationText) ? "Duration unavailable" : durationText))
+                + " \u2022 " + compactDuration
                 + " \u2022 " + ("No Negative".equals(negShort) ? "No Negative" : ("Unavailable".equals(negShort) ? "Marking unavailable" : (negShort + " Negative")));
 
         return new LaunchDialogSpec(
