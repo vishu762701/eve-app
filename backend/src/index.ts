@@ -16,7 +16,7 @@ import { ipRateLimit, pruneExpiredRateLimits, userRateLimit } from "./middleware
 import { adminRoutes } from "./routes/admin";
 import { appContentRoutes, renderLegalHtmlResponse } from "./routes/appContent";
 import { attemptRoutes } from "./routes/attempts";
-import { authRoutes } from "./routes/auth";
+import { authRoutes, pruneExpiredPresenceSessions } from "./routes/auth";
 import { bannerRoutes } from "./routes/banners";
 import { bookmarkRoutes } from "./routes/bookmarks";
 import { broadcastRoutes } from "./routes/broadcasts";
@@ -412,6 +412,9 @@ export default {
       }),
       pruneExpiredWebhookUpdates(env.DB, now).catch((err) => {
         console.warn("Expired telegram_webhook_updates cleanup failed", { name: err?.name || "error" });
+      }),
+      pruneExpiredPresenceSessions(env.DB, now).catch((err) => {
+        console.warn("Expired user_presence_sessions cleanup failed", { name: err?.name || "error" });
       }),
     ];
     if (isDailyCron) {

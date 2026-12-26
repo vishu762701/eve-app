@@ -15,6 +15,7 @@ const ALLOWED_AVATAR_MIMES = new Set([
 ]);
 
 const tableColumnsCache = new WeakMap<object, Map<string, Set<string>>>();
+const inFlightTableColumns = new WeakMap<object, Map<string, Promise<Set<string>>>>();
 
 export async function getTableColumns(
   db: D1Database,
@@ -31,27 +32,52 @@ export async function getTableColumns(
     if (cached && cached.size > 0) {
       return cached;
     }
-  }
-  const cols = new Set<string>();
-  try {
-    const { results } = await db
-      .prepare(`PRAGMA table_info(${safeTable})`)
-      .all<{ name: string }>();
-    for (const row of results || []) {
-      if (row?.name) cols.add(String(row.name).trim());
+    const existingFlight = inFlightTableColumns.get(scope)?.get(safeTable);
+    if (existingFlight) {
+      return existingFlight;
     }
-    if (scope && cols.size > 0) {
-      let dbMap = tableColumnsCache.get(scope);
-      if (!dbMap) {
-        dbMap = new Map<string, Set<string>>();
-        tableColumnsCache.set(scope, dbMap);
+  }
+
+  const loadColumns = async (): Promise<Set<string>> => {
+    const cols = new Set<string>();
+    try {
+      const stmt = db.prepare(`PRAGMA table_info(${safeTable})`);
+      const bound = typeof stmt.bind === "function" ? stmt.bind() : stmt;
+      const { results } = await bound.all<{ name: string }>();
+      for (const row of results || []) {
+        if (row?.name) cols.add(String(row.name).trim());
       }
-      dbMap.set(safeTable, cols);
+      if (scope && cols.size > 0) {
+        let dbMap = tableColumnsCache.get(scope);
+        if (!dbMap) {
+          dbMap = new Map<string, Set<string>>();
+          tableColumnsCache.set(scope, dbMap);
+        }
+        dbMap.set(safeTable, cols);
+      }
+    } catch {
+      // Failed or empty reads must never poison the cache; callers treat empty sets safely.
     }
-  } catch {
-    // Callers treat empty set safely via defensive fallbacks.
+    return cols;
+  };
+
+  if (!scope) {
+    return loadColumns();
   }
-  return cols;
+
+  const flight = loadColumns().finally(() => {
+    const dbFlights = inFlightTableColumns.get(scope);
+    if (dbFlights?.get(safeTable) === flight) {
+      dbFlights.delete(safeTable);
+    }
+  });
+  let dbFlights = inFlightTableColumns.get(scope);
+  if (!dbFlights) {
+    dbFlights = new Map<string, Promise<Set<string>>>();
+    inFlightTableColumns.set(scope, dbFlights);
+  }
+  dbFlights.set(safeTable, flight);
+  return flight;
 }
 
 export function getCachedTableColumns(db: D1Database, tableName: string): Promise<Set<string>> {

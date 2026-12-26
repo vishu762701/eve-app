@@ -10,6 +10,7 @@ import { AuthUser, Env, UserRow } from "../types";
 import {
   buildAvatarProxyUrl,
   extractStorageAvatarKey,
+  getCachedTableColumns,
   parseAvatarUploadPayload,
 } from "../util/avatarMedia";
 import { serveCachedStorageMedia } from "../util/mediaCache";
@@ -38,37 +39,24 @@ interface UsersProfileColumns {
 }
 
 async function getUsersProfileColumns(db: D1Database): Promise<UsersProfileColumns> {
-  try {
-    const { results } = await db.prepare("PRAGMA table_info(users)").bind().all<{ name: string }>();
-    const names = new Set((results || []).map((col) => String(col?.name || "").toLowerCase()));
-    return {
-      hasTelegramUserId: names.has("telegram_user_id"),
-      hasTelegramUsername: names.has("telegram_username"),
-      hasPhone: names.has("phone"),
-      hasPhoneDigits: names.has("phone_digits"),
-      hasUsername: names.has("username"),
-      hasBio: names.has("bio"),
-      hasPwd: names.has("pwd"),
-      hasPhotoUrl: names.has("photo_url"),
-      hasAppVersion: names.has("app_version"),
-      hasSuspensionReason: names.has("suspension_reason"),
-      hasFcmTokenMeta: names.has("fcm_token_updated_at"),
-    };
-  } catch {
-    return {
-      hasTelegramUserId: false,
-      hasTelegramUsername: false,
-      hasPhone: false,
-      hasPhoneDigits: false,
-      hasUsername: false,
-      hasBio: false,
-      hasPwd: false,
-      hasPhotoUrl: false,
-      hasAppVersion: false,
-      hasSuspensionReason: false,
-      hasFcmTokenMeta: false,
-    };
+  const rawCols = await getCachedTableColumns(db, "users");
+  const names = new Set<string>();
+  for (const col of rawCols) {
+    names.add(String(col || "").toLowerCase());
   }
+  return {
+    hasTelegramUserId: names.has("telegram_user_id"),
+    hasTelegramUsername: names.has("telegram_username"),
+    hasPhone: names.has("phone"),
+    hasPhoneDigits: names.has("phone_digits"),
+    hasUsername: names.has("username"),
+    hasBio: names.has("bio"),
+    hasPwd: names.has("pwd"),
+    hasPhotoUrl: names.has("photo_url"),
+    hasAppVersion: names.has("app_version"),
+    hasSuspensionReason: names.has("suspension_reason"),
+    hasFcmTokenMeta: names.has("fcm_token_updated_at"),
+  };
 }
 
 function parseOptionalSyncPhone(
@@ -1022,11 +1010,44 @@ authRoutes.get("/username/check", async (c) => {
 // The app reports short-lived, authenticated foreground leases. No client
 // timestamp or claimed user identity is trusted. Multiple devices are distinct.
 const PRESENCE_TTL_MS = 180_000;
+const PRESENCE_LAST_ACTIVE_THROTTLE_MS = 120_000;
+const PRESENCE_CLEANUP_BATCH = 500;
 const presenceSessionIdPattern =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 export function isValidPresenceSessionId(value: unknown): value is string {
   return typeof value === "string" && presenceSessionIdPattern.test(value);
+}
+
+/**
+ * Deletes a bounded batch of expired presence leases using `idx_presence_expiry`
+ * while preserving all active and concurrently renewed leases.
+ */
+export async function pruneExpiredPresenceSessions(
+  db: D1Database,
+  nowMs: number = Date.now(),
+  batchLimit: number = PRESENCE_CLEANUP_BATCH
+): Promise<number> {
+  const safeLimit = Math.max(1, Math.min(Math.floor(batchLimit || PRESENCE_CLEANUP_BATCH), 2000));
+  try {
+    const res = await db
+      .prepare(
+        `DELETE FROM user_presence_sessions
+         WHERE expires_at <= ?
+           AND (user_id, session_id) IN (
+             SELECT user_id, session_id
+             FROM user_presence_sessions
+             WHERE expires_at <= ?
+             LIMIT ?
+           )`
+      )
+      .bind(nowMs, nowMs, safeLimit)
+      .run();
+    return Number(res?.meta?.changes ?? 0);
+  } catch (err: any) {
+    console.warn("Expired user_presence_sessions cleanup failed", { name: err?.name || "error" });
+    return 0;
+  }
 }
 
 // POST /api/users/presence - Claim one short authenticated foreground lease.
@@ -1038,22 +1059,26 @@ authRoutes.post("/presence", async (c) => {
     return c.json({ success: false, error: "A valid sessionId is required" }, 400);
   }
   const now = Date.now();
+  const nextExpiresAt = now + PRESENCE_TTL_MS;
   const db = c.env.DB;
-  // Safe for a freshly authenticated account before /sync has executed.
-  await db.prepare(
-    `INSERT INTO users (id, email, display_name, created_at, last_active)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET last_active = excluded.last_active`
-  ).bind(user.uid, user.email, user.displayName || "Student", now, now).run();
-  // Bounded cleanup of expired multi-device leases; never delete active ones.
-  await db.prepare("DELETE FROM user_presence_sessions WHERE expires_at <= ?")
-    .bind(now).run();
-  await db.prepare(
-    `INSERT INTO user_presence_sessions (user_id, session_id, expires_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(user_id, session_id) DO UPDATE SET expires_at = excluded.expires_at`
-  ).bind(user.uid, body.sessionId, now + PRESENCE_TTL_MS).run();
-  return c.json({ success: true, data: { expiresAt: now + PRESENCE_TTL_MS } });
+  // Single D1 batch: safe for freshly authenticated users before /sync, throttles last_active
+  // writes to once per 2 minutes (matching authMiddleware), and never shortens a newer valid lease.
+  // Expired-session cleanup runs in scheduled maintenance rather than foreground heartbeats.
+  await db.batch([
+    db.prepare(
+      `INSERT INTO users (id, email, display_name, created_at, last_active)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET last_active = excluded.last_active
+       WHERE (excluded.last_active - COALESCE(users.last_active, 0)) > ?`
+    ).bind(user.uid, user.email, user.displayName || "Student", now, now, PRESENCE_LAST_ACTIVE_THROTTLE_MS),
+    db.prepare(
+      `INSERT INTO user_presence_sessions (user_id, session_id, expires_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id, session_id) DO UPDATE SET expires_at = excluded.expires_at
+       WHERE excluded.expires_at > user_presence_sessions.expires_at`
+    ).bind(user.uid, body.sessionId, nextExpiresAt),
+  ]);
+  return c.json({ success: true, data: { expiresAt: nextExpiresAt } });
 });
 
 // DELETE /api/users/presence - Revoke only this device session on background.
@@ -1111,9 +1136,10 @@ authRoutes.get("/profile", async (c) => {
   }
 
   let username = row?.username;
-  if (!username) {
+  if (!username && cols.hasUsername) {
     username = await getOrAssignUsername(db, user.uid, eveId);
   }
+  username = username || "";
 
   if (!row) {
     return c.json({

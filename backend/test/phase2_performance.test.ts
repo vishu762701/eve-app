@@ -634,3 +634,347 @@ test('W1.6A: attempt submission reuses request-scoped gates, keeps fresh explana
     sqlite.close();
   }
 });
+
+test('W1.6B: getCachedTableColumns coalesces concurrent cold PRAGMAs, isolates DBs, recovers from failure, and caches profile schema', async () => {
+  const { getCachedTableColumns } = await import('../src/util/avatarMedia');
+  const { authRoutes } = await import('../src/routes/auth.ts');
+
+  const mkTrackedDb = (sqlite: DatabaseSync) => {
+    let pragmas = 0;
+    let failNext = false;
+    const db: any = {
+      prepare: (sql: string) => {
+        const make = (params: any[] = []): any => ({
+          bind: (...args: any[]) => make(args),
+          first: async () => sqlite.prepare(sql).get(...params) ?? null,
+          all: async () => {
+            if (/^PRAGMA\s+table_info/i.test(sql.trim())) {
+              pragmas++;
+              if (failNext) {
+                failNext = false;
+                throw new Error('transient metadata failure');
+              }
+              await new Promise((r) => setTimeout(r, 15));
+            }
+            return { results: sqlite.prepare(sql).all(...params) };
+          },
+          run: async () => {
+            const info = sqlite.prepare(sql).run(...params);
+            return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+          },
+          _sql: sql,
+          _params: params,
+        });
+        return make();
+      },
+      batch: async (stmts: any[]) => {
+        const out: any[] = [];
+        sqlite.exec('BEGIN');
+        try {
+          for (const s of stmts) {
+            const info = sqlite.prepare(s._sql).run(...s._params);
+            out.push({ success: true, meta: { changes: Number(info.changes ?? 0) } });
+          }
+          sqlite.exec('COMMIT');
+        } catch (err) {
+          sqlite.exec('ROLLBACK');
+          throw err;
+        }
+        return out;
+      },
+    };
+    return { db, getPragmas: () => pragmas, setFailNext: (v: boolean) => { failNext = v; } };
+  };
+
+  const a = createSqliteD1(true);
+  const b = createSqliteD1(true);
+  const legacy = new DatabaseSync(':memory:');
+  try {
+    // Minimal legacy users table missing optional bio/phone/username columns
+    legacy.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        eve_id TEXT,
+        email TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        dob TEXT DEFAULT '',
+        category TEXT DEFAULT 'General',
+        created_at INTEGER NOT NULL DEFAULT 0,
+        last_active INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE user_presence_sessions (
+        user_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, session_id)
+      );
+    `);
+    const now = Date.now();
+    a.sqlite.prepare("INSERT INTO users (id, eve_id, email, display_name, username, created_at, last_active, disabled) VALUES ('u1','EV-1','u1@t.app','One','one_u',?,?,0)").run(now, now);
+    legacy.prepare("INSERT INTO users (id, eve_id, email, display_name, created_at, last_active) VALUES ('leg','EV-L','leg@t.app','Legacy',?,?)").run(now, now);
+
+    const tA = mkTrackedDb(a.sqlite);
+    const tB = mkTrackedDb(b.sqlite);
+    const tL = mkTrackedDb(legacy);
+
+    // 3. Concurrent cold calls coalesce to 1 PRAGMA
+    const [c1, c2, c3] = await Promise.all([
+      getCachedTableColumns(tA.db, 'users'),
+      getCachedTableColumns(tA.db, 'users'),
+      getCachedTableColumns(tA.db, 'users'),
+    ]);
+    assert.equal(tA.getPragmas(), 1, 'Concurrent cold metadata loads must coalesce');
+    assert.ok(c1.has('bio') && c2.has('phone') && c3.has('username'));
+
+    // 4. Independent DB binding isolation
+    await getCachedTableColumns(tB.db, 'users');
+    assert.equal(tB.getPragmas(), 1, 'Separate DB bindings must not share cache');
+
+    // 5. Failed metadata read does not poison cache and recovers cleanly
+    const cDb = createSqliteD1(true);
+    try {
+      const tC = mkTrackedDb(cDb.sqlite);
+      tC.setFailNext(true);
+      const empty = await getCachedTableColumns(tC.db, 'users');
+      assert.equal(empty.size, 0);
+      const recovered = await getCachedTableColumns(tC.db, 'users');
+      assert.ok(recovered.has('bio'), 'Retry after failed PRAGMA must succeed');
+      assert.equal(tC.getPragmas(), 2);
+      // Warm read hits cache (0 extra PRAGMAs)
+      await getCachedTableColumns(tC.db, 'users');
+      assert.equal(tC.getPragmas(), 2);
+    } finally {
+      cDb.sqlite.close();
+    }
+
+    // 1, 2 & 6. Profile route uses cached metadata across warm requests & tolerates missing optional columns
+    const mkApp = (uid: string, email: string) => {
+      const app = new Hono<any>();
+      app.use('*', async (c, next) => {
+        c.set('user', { uid, email, displayName: 'Student', isAdmin: false });
+        await next();
+      });
+      app.route('/api/users', authRoutes);
+      return app;
+    };
+    const appA = mkApp('u1', 'u1@t.app');
+    const beforeP = tA.getPragmas();
+    assert.equal((await appA.request('/api/users/profile', {}, { DB: tA.db })).status, 200);
+    assert.equal((await appA.request('/api/users/profile', {}, { DB: tA.db })).status, 200);
+    assert.equal((await appA.request('/api/users/profile', {}, { DB: tA.db })).status, 200);
+    assert.equal(tA.getPragmas(), beforeP, 'Warm profile requests must perform 0 PRAGMA queries');
+
+    const appL = mkApp('leg', 'leg@t.app');
+    const legRes = await (await appL.request('/api/users/profile', {}, { DB: tL.db })).json() as any;
+    assert.equal(legRes.success, true);
+    assert.equal(legRes.data.bio, '');
+    assert.equal(legRes.data.phone, '');
+    assert.equal(tL.getPragmas(), 1);
+  } finally {
+    a.sqlite.close();
+    b.sqlite.close();
+    legacy.close();
+  }
+});
+
+test('W1.6B: presence heartbeat batches & throttles writes, excludes expired rows, cleans bounded backlog safely, and preserves scheduled tasks', async () => {
+  const { authRoutes, pruneExpiredPresenceSessions } = await import('../src/routes/auth.ts');
+  const worker = (await import('../src/index.ts')).default;
+  const { db: rawDb, sqlite } = createSqliteD1(true);
+  const realDateNow = Date.now;
+  let fakeNow = 1_800_000_000_000;
+  Date.now = () => fakeNow;
+
+  let roundTrips = 0;
+  let statements: string[] = [];
+  let lastActiveChanges = 0;
+  let failCleanup = false;
+
+  const spyDb: any = {
+    prepare: (sql: string) => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      const make = (params: any[] = []): any => ({
+        bind: (...args: any[]) => make(args),
+        first: async () => {
+          roundTrips++;
+          statements.push(normalized);
+          return sqlite.prepare(sql).get(...params) ?? null;
+        },
+        all: async () => {
+          roundTrips++;
+          statements.push(normalized);
+          return { results: sqlite.prepare(sql).all(...params) };
+        },
+        run: async () => {
+          roundTrips++;
+          statements.push(normalized);
+          if (failCleanup && normalized.includes('DELETE FROM user_presence_sessions')) {
+            throw new Error('D1 transient delete error');
+          }
+          const info = sqlite.prepare(sql).run(...params);
+          return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+        },
+        _sql: normalized,
+        _rawSql: sql,
+        _params: params,
+      });
+      return make();
+    },
+    batch: async (stmts: any[]) => {
+      roundTrips++;
+      sqlite.exec('BEGIN');
+      const results: any[] = [];
+      try {
+        for (const s of stmts) {
+          statements.push(s._sql);
+          const info = sqlite.prepare(s._rawSql).run(...s._params);
+          const changes = Number(info.changes ?? 0);
+          if (s._sql.includes('INSERT INTO users')) {
+            lastActiveChanges += changes;
+          }
+          results.push({ success: true, meta: { changes } });
+        }
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  };
+
+  try {
+    const mkUserApp = (uid: string, email: string, displayName: string) => {
+      const app = new Hono<any>();
+      app.use('*', async (c, next) => {
+        c.set('user', { uid, email, displayName, isAdmin: false });
+        await next();
+      });
+      app.route('/api/users', authRoutes);
+      return app;
+    };
+    const appA = mkUserApp('fresh_u', 'fresh@t.app', 'Fresh');
+    const appB = mkUserApp('other_u', 'other@t.app', 'Other');
+    const dev1 = '11111111-1111-4111-8111-111111111111';
+    const dev2 = '22222222-2222-4222-8222-222222222222';
+    const req = (sessionId: string, method = 'POST') => ({
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    });
+
+    // 7 & 8. Fresh user before sync + repeated heartbeats within 2-min window
+    roundTrips = 0; statements = []; lastActiveChanges = 0;
+    const h1 = await appA.request('/api/users/presence', req(dev1), { DB: spyDb });
+    assert.equal(h1.status, 200);
+    assert.equal(roundTrips, 1, 'Heartbeat must execute in a single D1 batch round trip');
+    assert.equal(statements.length, 2, 'Heartbeat must run only users upsert + presence upsert (no unbounded DELETE)');
+    assert.equal(statements.filter((s) => s.startsWith('DELETE')).length, 0);
+    assert.equal(lastActiveChanges, 1, 'Fresh user must insert users row once');
+
+    // Burst of repeated same-device heartbeats inside 120s throttle window
+    fakeNow += 30_000;
+    roundTrips = 0; statements = []; lastActiveChanges = 0;
+    await appA.request('/api/users/presence', req(dev1), { DB: spyDb });
+    fakeNow += 30_000;
+    await appA.request('/api/users/presence', req(dev1), { DB: spyDb });
+    assert.equal(roundTrips, 2, 'Two heartbeats must use exactly 2 D1 batch round trips');
+    assert.equal(lastActiveChanges, 0, 'Throttled heartbeats within 120s must perform 0 last_active writes');
+
+    // After >120s window elapses, last_active updates once
+    fakeNow += 70_000;
+    lastActiveChanges = 0;
+    await appA.request('/api/users/presence', req(dev1), { DB: spyDb });
+    assert.equal(lastActiveChanges, 1, 'Heartbeat after >120s must refresh last_active once');
+
+    // Stale heartbeat never shortens a newer valid lease
+    const newerExpiry = fakeNow + 180_000;
+    fakeNow -= 60_000;
+    await appA.request('/api/users/presence', req(dev1), { DB: spyDb });
+    assert.equal(
+      Number((sqlite.prepare('SELECT expires_at FROM user_presence_sessions WHERE user_id = ? AND session_id = ?').get('fresh_u', dev1) as any).expires_at),
+      newerExpiry,
+      'Stale heartbeat must not shorten a newer valid lease'
+    );
+    fakeNow += 60_000;
+
+    // 9, 10 & 15. Multi-device isolation, invalid sessionId, and cross-user isolation
+    assert.equal((await appA.request('/api/users/presence', req('not-a-uuid'), { DB: spyDb })).status, 400);
+    await appA.request('/api/users/presence', req(dev2), { DB: spyDb });
+    await appB.request('/api/users/presence', req(dev1), { DB: spyDb });
+    assert.equal((await (await appA.request('/api/users/profile', {}, { DB: spyDb })).json() as any).data.isOnline, true);
+    // User B deleting dev1 must NOT remove User A's dev1
+    await appB.request('/api/users/presence', req(dev1, 'DELETE'), { DB: spyDb });
+    assert.equal(Number((sqlite.prepare("SELECT COUNT(*) AS n FROM user_presence_sessions WHERE user_id = 'fresh_u'").get() as any).n), 2);
+    // Background logout of dev1 leaves dev2 online
+    await appA.request('/api/users/presence', req(dev1, 'DELETE'), { DB: spyDb });
+    assert.equal((await (await appA.request('/api/users/profile', {}, { DB: spyDb })).json() as any).data.isOnline, true);
+
+    // 11. Expired lease is excluded from isOnline even before physical cleanup
+    fakeNow += 200_000;
+    assert.equal((await (await appA.request('/api/users/profile', {}, { DB: spyDb })).json() as any).data.isOnline, false);
+
+    // 12. Large expired backlog (1,200 rows) + 5 active leases drains in bounded batches of 500
+    sqlite.exec('BEGIN');
+    const insUser = sqlite.prepare('INSERT OR IGNORE INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)');
+    const insPres = sqlite.prepare('INSERT OR REPLACE INTO user_presence_sessions (user_id, session_id, expires_at) VALUES (?, ?, ?)');
+    for (let i = 0; i < 1200; i++) {
+      const uid = `exp_u_${i}`;
+      insUser.run(uid, `EV-E${i}`, `${uid}@t.app`, 'Exp', fakeNow, fakeNow);
+      insPres.run(uid, `33333333-3333-4333-8333-${String(i).padStart(12, '0')}`, fakeNow - 1000 - i);
+    }
+    for (let i = 0; i < 5; i++) {
+      const uid = `act_u_${i}`;
+      insUser.run(uid, `EV-A${i}`, `${uid}@t.app`, 'Act', fakeNow, fakeNow);
+      insPres.run(uid, `44444444-4444-4444-8444-${String(i).padStart(12, '0')}`, fakeNow + 180_000);
+    }
+    sqlite.exec('COMMIT');
+
+    // 14. Transient cleanup failure returns 0 and recovers cleanly on retry
+    failCleanup = true;
+    assert.equal(await pruneExpiredPresenceSessions(spyDb, fakeNow, 500), 0);
+    failCleanup = false;
+
+    const batch1 = await pruneExpiredPresenceSessions(spyDb, fakeNow, 500);
+    const batch2 = await pruneExpiredPresenceSessions(spyDb, fakeNow, 500);
+    const batch3 = await pruneExpiredPresenceSessions(spyDb, fakeNow, 500);
+    assert.equal(batch1, 500);
+    assert.equal(batch2, 500);
+    assert.equal(batch3, 201, '1200 seeded expired + 1 expired fresh_u dev2 = 1201');
+    assert.equal(Number((sqlite.prepare('SELECT COUNT(*) AS n FROM user_presence_sessions').get() as any).n), 5, 'All 5 active leases must remain');
+
+    // 13. Outer expires_at <= now guard preserves a lease renewed concurrently before DELETE runs
+    const renewTarget = 'act_u_0';
+    const renewSid = '44444444-4444-4444-8444-000000000000';
+    sqlite.prepare('UPDATE user_presence_sessions SET expires_at = ? WHERE user_id = ? AND session_id = ?').run(fakeNow - 5, renewTarget, renewSid);
+    // Simulate renewal happening before outer DELETE evaluates expires_at <= now
+    const raceCleanupRes = sqlite.prepare(
+      `DELETE FROM user_presence_sessions
+       WHERE expires_at <= ?
+         AND (user_id, session_id) IN (
+           SELECT user_id, session_id FROM user_presence_sessions WHERE expires_at <= ? LIMIT 10
+         )`
+    );
+    sqlite.prepare('UPDATE user_presence_sessions SET expires_at = ? WHERE user_id = ? AND session_id = ?').run(fakeNow + 180_000, renewTarget, renewSid);
+    assert.equal(Number(raceCleanupRes.run(fakeNow, fakeNow).changes), 0);
+    assert.equal(Number((sqlite.prepare('SELECT COUNT(*) AS n FROM user_presence_sessions WHERE user_id = ?').get(renewTarget) as any).n), 1);
+
+    // 16. Account deletion removes target user's presence leases via FK cascade
+    sqlite.prepare("DELETE FROM users WHERE id = 'act_u_1'").run();
+    assert.equal(Number((sqlite.prepare("SELECT COUNT(*) AS n FROM user_presence_sessions WHERE user_id = 'act_u_1'").get() as any).n), 0);
+
+    // 17. Existing scheduled maintenance executes pruneExpiredPresenceSessions without throwing
+    sqlite.prepare('INSERT INTO user_presence_sessions (user_id, session_id, expires_at) VALUES (?, ?, ?)').run('act_u_2', dev1, fakeNow - 10);
+    const waitPromises: Promise<unknown>[] = [];
+    worker.scheduled(
+      { scheduledTime: fakeNow, cron: '*/5 * * * *' } as any,
+      { DB: rawDb } as any,
+      { waitUntil: (p: Promise<unknown>) => waitPromises.push(p) } as any
+    );
+    await Promise.allSettled(waitPromises);
+    assert.equal(Number((sqlite.prepare("SELECT COUNT(*) AS n FROM user_presence_sessions WHERE user_id = 'act_u_2' AND session_id = ?").get(dev1) as any).n), 0);
+  } finally {
+    Date.now = realDateNow;
+    sqlite.close();
+  }
+});
