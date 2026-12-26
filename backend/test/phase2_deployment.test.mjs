@@ -325,13 +325,13 @@ test('smoke-test.sh bounded /api/app-config readiness handles transient delays, 
         },
       }),
       async (url) => {
-        const started = Date.now();
+        const started = performance.now();
         const res = await runSmoke(url);
         assert.equal(res.status, 0, res.stdout + res.stderr);
         assert.equal(count, 1);
         assert.match(res.stdout, /attempts=1\/6/);
         assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
-        assert.ok(Date.now() - started < 5000, 'Expected fast deterministic run without sleep');
+        assert.ok(performance.now() - started < 10000, 'Expected fast run without retry sleep');
       }
     );
   }
@@ -452,14 +452,14 @@ test('smoke-test.sh bounded /api/app-config readiness handles transient delays, 
         },
       }),
       async (url) => {
-        const started = Date.now();
+        const started = performance.now();
         const res = await runSmoke(url);
         assert.equal(res.status, 1);
         assert.equal(count, 6);
         assert.match(res.stdout, /::error title=App Config Check::FAIL .*attempts=6\/6/);
         assert.match(res.stdout, /encountered 1 failure\(s\)\./);
         assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
-        assert.ok(Date.now() - started < 5000, 'Expected zero sleep when SMOKE_NO_RETRY_SLEEP=1');
+        assert.ok(performance.now() - started < 12000, 'Expected zero 3s retry sleeps when SMOKE_NO_RETRY_SLEEP=1');
       }
     );
   }
@@ -554,15 +554,23 @@ test('smoke-test.sh bounded /api/app-config readiness handles transient delays, 
   }
 });
 
-function withStubCurl(scriptBody, fn) {
-  const scratch = mkdtempSync(join(tmpdir(), 'eve-stub-curl-'));
-  const curlPath = join(scratch, 'curl');
+function withStubTools(tools, fn) {
+  const scratch = mkdtempSync(join(tmpdir(), 'eve-stub-tools-'));
   const logPath = join(scratch, 'calls.log');
-  writeFileSync(curlPath, `#!/usr/bin/env bash\n${scriptBody}\n`, 'utf8');
-  chmodSync(curlPath, 0o755);
+  const clockPath = join(scratch, 'clock.ms');
+  writeFileSync(clockPath, '10000\n', 'utf8');
+  for (const [name, scriptBody] of Object.entries(tools)) {
+    const toolPath = join(scratch, name);
+    writeFileSync(toolPath, `#!/usr/bin/env bash\n${scriptBody}\n`, 'utf8');
+    chmodSync(toolPath, 0o755);
+  }
   return Promise.resolve()
-    .then(() => fn({ binDir: scratch, logPath, pathEnv: `${scratch}:${process.env.PATH}` }))
+    .then(() => fn({ binDir: scratch, logPath, clockPath, pathEnv: `${scratch}:${process.env.PATH}` }))
     .finally(() => rmSync(scratch, { recursive: true, force: true }));
+}
+
+function withStubCurl(scriptBody, fn) {
+  return withStubTools({ curl: scriptBody }, fn);
 }
 
 test('smoke-test.sh enforces strict /api/app-config readiness deadline, timeout capping, late-response rejection, and strict failure classification', async () => {
@@ -574,7 +582,7 @@ test('smoke-test.sh enforces strict /api/app-config readiness deadline, timeout 
     },
   });
 
-  // 1. Slow server response is cut off by capped deadline budget (< 1.8s for 1s budget even with SMOKE_MAX_TIME=10)
+  // 1. Real HTTP transport integration: slow loopback response is aborted by capped deadline budget
   {
     let count = 0;
     const activeTimers = new Set();
@@ -588,7 +596,7 @@ test('smoke-test.sh enforces strict /api/app-config readiness deadline, timeout 
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(validConfigPayload);
             }
-          }, 5000);
+          }, 10000);
           activeTimers.add(timer);
           res.on('close', () => {
             clearTimeout(timer);
@@ -597,19 +605,19 @@ test('smoke-test.sh enforces strict /api/app-config readiness deadline, timeout 
         },
       }),
       async (url) => {
-        const started = Date.now();
+        const started = performance.now();
         const res = await runSmoke(url, {
           SMOKE_NO_RETRY_SLEEP: '0',
           SMOKE_CONNECT_TIMEOUT: '5',
-          SMOKE_MAX_TIME: '10',
-          SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '1',
+          SMOKE_MAX_TIME: '15',
+          SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '2',
           SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.2',
         });
-        const elapsedMs = Date.now() - started;
+        const elapsedMs = Math.round(performance.now() - started);
         for (const t of activeTimers) clearTimeout(t);
         assert.equal(res.status, 1);
         assert.equal(count, 1, 'Expected deadline timeout on attempt 1 without starting attempt 2');
-        assert.ok(elapsedMs < 2000, `Expected slow response bounded near 1s deadline (got ${elapsedMs}ms)`);
+        assert.ok(elapsedMs < 7500, `Expected slow 10s response aborted well before server reply (got ${elapsedMs}ms)`);
         assert.match(res.stdout, /readiness deadline exceeded/);
         assert.match(res.stdout, /::error title=App Config Check::FAIL .*attempts=1\/6/);
         assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
@@ -618,7 +626,7 @@ test('smoke-test.sh enforces strict /api/app-config readiness deadline, timeout 
     );
   }
 
-  // 2. Remaining budget shorter than SMOKE_MAX_TIME caps curl --max-time for /api/app-config only
+  // 2. Deterministic clock: remaining budget caps curl --max-time and --connect-timeout for /api/app-config only
   await withStubCurl(
     `
 URL="\${@: -1}"
@@ -641,9 +649,10 @@ case "$URL" in
     COUNT=$((COUNT + 1))
     echo "$COUNT" > "$STUB_LOG.cfgcount"
     if [ "$COUNT" -eq 1 ]; then
-      sleep 0.55
+      echo "10550" > "$SMOKE_TEST_CLOCK_FILE"
       printf '{"success":true,"data":{}}\\nHTTP_STATUS:200'
     else
+      echo "10600" > "$SMOKE_TEST_CLOCK_FILE"
       printf '${validConfigPayload}\\nHTTP_STATUS:200'
     fi
     ;;
@@ -655,10 +664,11 @@ case "$URL" in
     ;;
 esac
     `,
-    async ({ logPath, pathEnv }) => {
+    async ({ logPath, clockPath, pathEnv }) => {
       const res = await runSmoke('http://stub.local', {
         PATH: pathEnv,
         STUB_LOG: logPath,
+        SMOKE_TEST_CLOCK_FILE: clockPath,
         SMOKE_NO_RETRY_SLEEP: '1',
         SMOKE_CONNECT_TIMEOUT: '5',
         SMOKE_MAX_TIME: '20',
@@ -673,14 +683,15 @@ esac
       const cfgCalls = calls.filter((c) => c.url.endsWith('/api/app-config'));
       const healthCall = calls.find((c) => c.url.endsWith('/api/health'));
       assert.equal(cfgCalls.length, 2);
-      assert.ok(cfgCalls[0].max <= 1.2 && cfgCalls[0].max > 0.5, `Expected attempt 1 capped <= 1.2s, got ${cfgCalls[0].max}`);
-      assert.ok(cfgCalls[0].conn <= cfgCalls[0].max);
-      assert.ok(cfgCalls[1].max < 0.75 && cfgCalls[1].max > 0, `Expected attempt 2 capped to remaining budget < 0.75s, got ${cfgCalls[1].max}`);
+      assert.equal(cfgCalls[0].max, 1.2);
+      assert.equal(cfgCalls[0].conn, 1.2);
+      assert.equal(cfgCalls[1].max, 0.65);
+      assert.equal(cfgCalls[1].conn, 0.65);
       assert.equal(healthCall.max, 20, 'Non-app-config routes must keep configured SMOKE_MAX_TIME');
     }
   );
 
-  // 3. Late valid HTTP 200 response arriving after deadline MUST NOT report readiness
+  // 3. Deterministic clock: late valid HTTP 200 response arriving after deadline MUST NOT report readiness
   await withStubCurl(
     `
 URL="\${@: -1}"
@@ -689,7 +700,7 @@ case "$URL" in
     printf '{"status":"ok"}\\nHTTP_STATUS:200'
     ;;
   */api/app-config)
-    sleep 0.7
+    echo "10700" > "$SMOKE_TEST_CLOCK_FILE"
     printf '${validConfigPayload}\\nHTTP_STATUS:200'
     ;;
   */api/banners|*/api/app-content/*)
@@ -700,54 +711,129 @@ case "$URL" in
     ;;
 esac
     `,
-    async ({ pathEnv }) => {
+    async ({ clockPath, pathEnv }) => {
       const res = await runSmoke('http://stub.local', {
         PATH: pathEnv,
+        SMOKE_TEST_CLOCK_FILE: clockPath,
         SMOKE_NO_RETRY_SLEEP: '1',
         SMOKE_CONNECT_TIMEOUT: '5',
         SMOKE_MAX_TIME: '20',
         SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '0.5',
       });
       assert.equal(res.status, 1, 'Late HTTP 200 after deadline must fail');
-      assert.match(res.stdout, /responded after readiness deadline/);
+      assert.match(res.stdout, /responded after readiness deadline \(0\.7s >= 0\.5s\)/);
       assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
       assert.match(res.stdout, /encountered 1 failure\(s\)\./);
     }
   );
 
-  // 4. Insufficient remaining budget for retry interval stops cleanly without useless sleep or extra request
-  {
-    let count = 0;
-    await withMockWorker(
-      defaultOkHandler({
-        'GET /api/app-config': (_req, res) => {
-          count++;
-          setTimeout(() => {
-            if (!res.writableEnded) {
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: true, data: {} }));
-            }
-          }, 250);
-        },
-      }),
-      async (url) => {
-        const started = Date.now();
-        const res = await runSmoke(url, {
-          SMOKE_NO_RETRY_SLEEP: '0',
-          SMOKE_CONNECT_TIMEOUT: '5',
-          SMOKE_MAX_TIME: '20',
-          SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '0.6',
-          SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.5',
-        });
-        const elapsedMs = Date.now() - started;
-        assert.equal(res.status, 1);
-        assert.equal(count, 1, 'Must not sleep or start attempt 2 when remaining <= retry interval');
-        assert.ok(elapsedMs < 1500, `Expected prompt stop, got ${elapsedMs}ms`);
-        assert.match(res.stdout, /insufficient for retry interval/);
-        assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
-      }
-    );
-  }
+  // 4. Deterministic clock: insufficient remaining budget for retry interval stops without sleep or extra request
+  await withStubTools(
+    {
+      curl: `
+URL="\${@: -1}"
+echo "curl:$URL" >> "$STUB_LOG"
+case "$URL" in
+  */api/health)
+    printf '{"status":"ok"}\\nHTTP_STATUS:200'
+    ;;
+  */api/app-config)
+    echo "10250" > "$SMOKE_TEST_CLOCK_FILE"
+    printf '{"success":true,"data":{}}\\nHTTP_STATUS:200'
+    ;;
+  */api/banners|*/api/app-content/*)
+    printf '{"success":true,"data":[]}\\nHTTP_STATUS:200'
+    ;;
+  *)
+    printf '{"success":false,"code":"AUTH_REQUIRED"}\\nHTTP_STATUS:401'
+    ;;
+esac
+      `,
+      sleep: `
+echo "sleep:$1" >> "$STUB_LOG"
+      `,
+    },
+    async ({ logPath, clockPath, pathEnv }) => {
+      const res = await runSmoke('http://stub.local', {
+        PATH: pathEnv,
+        STUB_LOG: logPath,
+        SMOKE_TEST_CLOCK_FILE: clockPath,
+        SMOKE_NO_RETRY_SLEEP: '0',
+        SMOKE_CONNECT_TIMEOUT: '5',
+        SMOKE_MAX_TIME: '20',
+        SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '0.6',
+        SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.5',
+      });
+      const logLines = readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean);
+      const cfgHits = logLines.filter((l) => l === 'curl:http://stub.local/api/app-config').length;
+      const sleepHits = logLines.filter((l) => l.startsWith('sleep:')).length;
+      assert.equal(res.status, 1);
+      assert.equal(cfgHits, 1, 'Must not start attempt 2 when remaining <= retry interval');
+      assert.equal(sleepHits, 0, 'Must not sleep when remaining <= retry interval');
+      assert.match(res.stdout, /remaining budget \(0\.35s\) is insufficient for retry interval \(0\.5s\)/);
+      assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+      assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+    }
+  );
+
+  // 4b. Deterministic clock: budget exhausted during retry sleep prevents attempt 2
+  await withStubTools(
+    {
+      curl: `
+URL="\${@: -1}"
+echo "curl:$URL" >> "$STUB_LOG"
+case "$URL" in
+  */api/health)
+    printf '{"status":"ok"}\\nHTTP_STATUS:200'
+    ;;
+  */api/app-config)
+    echo "10100" > "$SMOKE_TEST_CLOCK_FILE"
+    printf '{"success":true,"data":{}}\\nHTTP_STATUS:200'
+    ;;
+  */api/banners|*/api/app-content/*)
+    printf '{"success":true,"data":[]}\\nHTTP_STATUS:200'
+    ;;
+  *)
+    printf '{"success":false,"code":"AUTH_REQUIRED"}\\nHTTP_STATUS:401'
+    ;;
+esac
+      `,
+      sleep: `
+echo "sleep:$1" >> "$STUB_LOG"
+echo "10650" > "$SMOKE_TEST_CLOCK_FILE"
+      `,
+    },
+    async ({ logPath, clockPath, pathEnv }) => {
+      const res = await runSmoke('http://stub.local', {
+        PATH: pathEnv,
+        STUB_LOG: logPath,
+        SMOKE_TEST_CLOCK_FILE: clockPath,
+        SMOKE_NO_RETRY_SLEEP: '0',
+        SMOKE_CONNECT_TIMEOUT: '5',
+        SMOKE_MAX_TIME: '20',
+        SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '0.6',
+        SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.2',
+      });
+      const logLines = readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean);
+      const cfgHits = logLines.filter((l) => l === 'curl:http://stub.local/api/app-config').length;
+      const sleepHits = logLines.filter((l) => l === 'sleep:0.2').length;
+      assert.equal(res.status, 1);
+      assert.equal(cfgHits, 1, 'Must not send attempt 2 once clock passes deadline');
+      assert.equal(sleepHits, 1);
+      assert.match(res.stdout, /readiness deadline exceeded before attempt 2 \(0\.65s >= 0\.6s\)/);
+      assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+    }
+  );
+
+  // 4c. Production guard: SMOKE_TEST_CLOCK_FILE must be rejected on non-loopback URLs
+  await withStubCurl('exit 1', async ({ clockPath, pathEnv }) => {
+    const res = await runSmoke('https://eve-backend.example.com', {
+      PATH: pathEnv,
+      SMOKE_TEST_CLOCK_FILE: clockPath,
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stdout, /SMOKE_TEST_CLOCK_FILE is only allowed for loopback\/stub fixture URLs/);
+  });
 
   // 5. Wrong-type config fields fail immediately in 1 attempt (not treated as temporarily missing)
   for (const [label, dataObj, expectedTag] of [

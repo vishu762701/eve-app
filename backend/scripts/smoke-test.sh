@@ -38,13 +38,74 @@ LAST_BODY_FILE="$TMP_DIR/body.txt"
 LAST_HTTP_STATUS="000"
 LAST_CURL_EXIT=0
 
-now_ms() {
-  local ts
-  ts="$(date +%s%3N 2>/dev/null || true)"
-  if [[ "$ts" =~ ^[0-9]+$ ]]; then
-    echo "$ts"
-  else
-    node -e 'process.stdout.write(String(Date.now()))'
+# Test-only deterministic clock override: strictly restricted to loopback/stub
+# fixture URLs so it can never alter or weaken production readiness checks.
+TEST_CLOCK_FILE=""
+if [ -n "${SMOKE_TEST_CLOCK_FILE:-}" ]; then
+  case "${WORKER_URL:-}" in
+    http://127.0.0.1*|http://localhost*|http://stub.local*)
+      if [ ! -f "$SMOKE_TEST_CLOCK_FILE" ]; then
+        echo "::error title=Smoke Test Configuration::FAIL (SMOKE_TEST_CLOCK_FILE does not exist)"
+        exit 1
+      fi
+      TEST_CLOCK_FILE="$SMOKE_TEST_CLOCK_FILE"
+      ;;
+    *)
+      echo "::error title=Smoke Test Configuration::FAIL (SMOKE_TEST_CLOCK_FILE is only allowed for loopback/stub fixture URLs)"
+      exit 1
+      ;;
+  esac
+fi
+
+LAST_MONOTONIC_MS=0
+NOW_MS=0
+CLOCK_SOURCE=""
+if [ -n "$TEST_CLOCK_FILE" ]; then
+  CLOCK_SOURCE="test_file"
+elif command -v python3 >/dev/null 2>&1 && python3 -c 'import time; print(int(time.monotonic() * 1000))' >/dev/null 2>&1; then
+  CLOCK_SOURCE="python3_monotonic"
+elif command -v node >/dev/null 2>&1 && node -e 'process.stdout.write(String(process.hrtime.bigint() / 1000000n))' >/dev/null 2>&1; then
+  CLOCK_SOURCE="node_hrtime"
+elif [ -n "${EPOCHREALTIME:-}" ]; then
+  CLOCK_SOURCE="epochrealtime"
+else
+  CLOCK_SOURCE="date"
+fi
+
+read_now_ms() {
+  local cur=""
+  case "$CLOCK_SOURCE" in
+    test_file)
+      IFS= read -r cur < "$TEST_CLOCK_FILE" || true
+      cur="${cur//[[:space:]]/}"
+      ;;
+    python3_monotonic)
+      cur="$(python3 -c 'import time; print(int(time.monotonic() * 1000))' 2>/dev/null || true)"
+      ;;
+    node_hrtime)
+      cur="$(node -e 'process.stdout.write(String(process.hrtime.bigint() / 1000000n))' 2>/dev/null || true)"
+      ;;
+    epochrealtime)
+      if [[ "${EPOCHREALTIME:-}" =~ ^([0-9]+)\.([0-9]{1,3}) ]]; then
+        local frac="${BASH_REMATCH[2]}"
+        while [ "${#frac}" -lt 3 ]; do frac="${frac}0"; done
+        cur="$(( 10#${BASH_REMATCH[1]} * 1000 + 10#$frac ))"
+      fi
+      ;;
+    *)
+      cur="$(date +%s%3N 2>/dev/null || true)"
+      if ! [[ "$cur" =~ ^[0-9]+$ ]]; then
+        cur="$(node -e 'process.stdout.write(String(Date.now()))')"
+      fi
+      ;;
+  esac
+  if [[ "$cur" =~ ^[0-9]+$ ]]; then
+    if [ "$CLOCK_SOURCE" != "test_file" ] && [ "$cur" -lt "$LAST_MONOTONIC_MS" ]; then
+      NOW_MS="$LAST_MONOTONIC_MS"
+    else
+      NOW_MS="$cur"
+      LAST_MONOTONIC_MS="$cur"
+    fi
   fi
 }
 
@@ -214,11 +275,13 @@ if [ "$REQUIRE_APP_CONFIG" = "1" ]; then
     || [ -z "$MAX_TIME_MS" ] || [ "$MAX_TIME_MS" -le 0 ]; then
     APP_CONFIG_LAST_REASON="Invalid readiness timeout/retry configuration"
   else
-    APP_CONFIG_START_MS="$(now_ms)"
+    read_now_ms
+    APP_CONFIG_START_MS="$NOW_MS"
     APP_CONFIG_DEADLINE_MS="$(( APP_CONFIG_START_MS + APP_CONFIG_MAX_WAIT_MS ))"
 
     for attempt in $(seq 1 "$APP_CONFIG_MAX_ATTEMPTS"); do
-      BEFORE_MS="$(now_ms)"
+      read_now_ms
+      BEFORE_MS="$NOW_MS"
       REMAINING_MS="$(( APP_CONFIG_DEADLINE_MS - BEFORE_MS ))"
       if [ "$REMAINING_MS" -le 0 ]; then
         ELAPSED_S="$(format_ms_as_seconds $(( BEFORE_MS - APP_CONFIG_START_MS )))"
@@ -245,7 +308,8 @@ if [ "$REQUIRE_APP_CONFIG" = "1" ]; then
       RETRYABLE="false"
       http_get_with_timeout "$REQ_CONNECT_ARG" "$REQ_MAX_ARG" "$WORKER_URL/api/app-config"
 
-      AFTER_MS="$(now_ms)"
+      read_now_ms
+      AFTER_MS="$NOW_MS"
       ELAPSED_MS="$(( AFTER_MS - APP_CONFIG_START_MS ))"
       ELAPSED_S="$(format_ms_as_seconds "$ELAPSED_MS")"
       REMAINING_MS="$(( APP_CONFIG_DEADLINE_MS - AFTER_MS ))"
