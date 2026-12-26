@@ -693,6 +693,184 @@ public final class EveExamModels {
         }
     }
 
+    public static final class EffectiveMarkingRules {
+        public final boolean hasSnapshot;
+        public final boolean malformed;
+        public final String validationError;
+        public final int questionCount;
+        public final boolean hasQuestionCount;
+        public final double totalMarks;
+        public final boolean hasTotalMarks;
+        public final int marksPerQuestionNum;
+        public final int marksPerQuestionDen;
+        public final boolean hasMarksPerQuestion;
+        public final int wrongPenaltyNum;
+        public final int wrongPenaltyDen;
+        public final String wrongPenaltyText;
+        public final boolean hasWrongPenalty;
+        public final int explicitEPenaltyNum;
+        public final int explicitEPenaltyDen;
+        public final String explicitEPenaltyText;
+        public final boolean hasExplicitEPenalty;
+        public final int blankPenaltyNum;
+        public final int blankPenaltyDen;
+        public final String blankPenaltyText;
+        public final boolean hasBlankPenalty;
+        public final boolean omrFifthOptionEnabled;
+        public final boolean hasOmrFifthOptionEnabled;
+        public final int extraMinutesForE;
+        public final boolean hasExtraMinutesForE;
+        public final double disqualifyBlankPct;
+        public final boolean hasDisqualifyBlankPct;
+
+        public EffectiveMarkingRules(
+                boolean hasSnapshot,
+                boolean malformed,
+                @Nullable String validationError,
+                int questionCount,
+                boolean hasQuestionCount,
+                double totalMarks,
+                boolean hasTotalMarks,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                boolean hasMarksPerQuestion,
+                int wrongPenaltyNum,
+                int wrongPenaltyDen,
+                @Nullable String wrongPenaltyText,
+                boolean hasWrongPenalty,
+                int explicitEPenaltyNum,
+                int explicitEPenaltyDen,
+                @Nullable String explicitEPenaltyText,
+                boolean hasExplicitEPenalty,
+                int blankPenaltyNum,
+                int blankPenaltyDen,
+                @Nullable String blankPenaltyText,
+                boolean hasBlankPenalty,
+                boolean omrFifthOptionEnabled,
+                boolean hasOmrFifthOptionEnabled,
+                int extraMinutesForE,
+                boolean hasExtraMinutesForE,
+                double disqualifyBlankPct,
+                boolean hasDisqualifyBlankPct) {
+            this.hasSnapshot = hasSnapshot;
+            this.malformed = malformed;
+            this.validationError = validationError != null ? validationError.trim() : "";
+            this.questionCount = Math.max(0, questionCount);
+            this.hasQuestionCount = hasQuestionCount;
+            this.totalMarks = totalMarks;
+            this.hasTotalMarks = hasTotalMarks;
+            this.marksPerQuestionNum = marksPerQuestionNum;
+            this.marksPerQuestionDen = marksPerQuestionDen;
+            this.hasMarksPerQuestion = hasMarksPerQuestion;
+            this.wrongPenaltyNum = wrongPenaltyNum;
+            this.wrongPenaltyDen = wrongPenaltyDen;
+            this.wrongPenaltyText = normalizePenaltyLabel(wrongPenaltyText, wrongPenaltyNum, wrongPenaltyDen);
+            this.hasWrongPenalty = hasWrongPenalty;
+            this.explicitEPenaltyNum = explicitEPenaltyNum;
+            this.explicitEPenaltyDen = explicitEPenaltyDen;
+            this.explicitEPenaltyText = normalizePenaltyLabel(explicitEPenaltyText, explicitEPenaltyNum, explicitEPenaltyDen);
+            this.hasExplicitEPenalty = hasExplicitEPenalty;
+            this.blankPenaltyNum = blankPenaltyNum;
+            this.blankPenaltyDen = blankPenaltyDen;
+            this.blankPenaltyText = normalizePenaltyLabel(blankPenaltyText, blankPenaltyNum, blankPenaltyDen);
+            this.hasBlankPenalty = hasBlankPenalty;
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.hasOmrFifthOptionEnabled = hasOmrFifthOptionEnabled;
+            this.extraMinutesForE = (hasOmrFifthOptionEnabled && !omrFifthOptionEnabled) ? 0 : Math.max(0, extraMinutesForE);
+            this.hasExtraMinutesForE = hasExtraMinutesForE;
+            this.disqualifyBlankPct = disqualifyBlankPct;
+            this.hasDisqualifyBlankPct = hasDisqualifyBlankPct;
+        }
+
+        private static String normalizePenaltyLabel(@Nullable String text, int num, int den) {
+            if (text != null && !text.trim().isEmpty()) {
+                return text.trim();
+            }
+            if (den > 0 && num >= 0) {
+                if (num == 0) return "0";
+                return den == 1 ? String.valueOf(num) : (num + "/" + den);
+            }
+            return "0";
+        }
+
+        public static boolean isZeroPenaltyText(@Nullable String raw) {
+            if (raw == null) return false;
+            String t = raw.trim().toLowerCase(java.util.Locale.US);
+            if (t.isEmpty()) return false;
+            if ("0".equals(t) || "0.0".equals(t) || "0.00".equals(t) || "0/1".equals(t) || "none".equals(t)) {
+                return true;
+            }
+            if (t.contains("/")) {
+                String[] parts = t.split("/");
+                if (parts.length == 2) {
+                    try {
+                        double n = Double.parseDouble(parts[0].trim());
+                        double d = Double.parseDouble(parts[1].trim());
+                        return d > 0.0 && Math.abs(n) < 1e-12;
+                    } catch (Throwable ignored) {
+                        return false;
+                    }
+                }
+                return false;
+            }
+            try {
+                double v = Double.parseDouble(t);
+                return !Double.isNaN(v) && !Double.isInfinite(v) && Math.abs(v) < 1e-12;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        public static boolean hasNonZeroPenaltyText(@Nullable String raw) {
+            return raw != null && !raw.trim().isEmpty() && !isZeroPenaltyText(raw);
+        }
+
+        public double getMarksPerQuestion() {
+            if (hasMarksPerQuestion && marksPerQuestionDen > 0 && marksPerQuestionNum > 0) {
+                return (double) marksPerQuestionNum / (double) marksPerQuestionDen;
+            }
+            return 1.0;
+        }
+
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                if (hasQuestionCount) obj.put("questionCount", questionCount);
+                if (hasTotalMarks) obj.put("totalMarks", totalMarks);
+                if (hasMarksPerQuestion) {
+                    obj.put("marksPerQuestionNum", marksPerQuestionNum);
+                    obj.put("marksPerQuestionDen", marksPerQuestionDen);
+                }
+                if (hasWrongPenalty) {
+                    obj.put("wrongPenaltyNum", wrongPenaltyNum);
+                    obj.put("wrongPenaltyDen", wrongPenaltyDen);
+                    obj.put("wrongPenaltyText", wrongPenaltyText);
+                }
+                if (hasExplicitEPenalty) {
+                    obj.put("explicitEPenaltyNum", explicitEPenaltyNum);
+                    obj.put("explicitEPenaltyDen", explicitEPenaltyDen);
+                    obj.put("explicitEPenaltyText", explicitEPenaltyText);
+                }
+                if (hasBlankPenalty) {
+                    obj.put("blankPenaltyNum", blankPenaltyNum);
+                    obj.put("blankPenaltyDen", blankPenaltyDen);
+                    obj.put("blankPenaltyText", blankPenaltyText);
+                }
+                if (hasOmrFifthOptionEnabled) {
+                    obj.put("omrFifthOptionEnabled", omrFifthOptionEnabled);
+                }
+                if (hasExtraMinutesForE) {
+                    obj.put("extraMinutesForE", extraMinutesForE);
+                }
+                if (hasDisqualifyBlankPct) {
+                    obj.put("disqualifyBlankPct", disqualifyBlankPct);
+                }
+            } catch (Throwable ignored) {
+            }
+            return obj;
+        }
+    }
+
     public static final class StartAttemptResult {
         public final boolean alreadySubmitted;
         public final String completedAttemptId;
@@ -710,7 +888,21 @@ public final class EveExamModels {
         public final double marksPerQuestion;
         public final String wrongPenaltyText;
         public final String blankPenaltyText;
+        public final String explicitEPenaltyText;
         public final double disqualifyBlankPct;
+        public final int baseTimeLimitMinutes;
+        public final int effectiveTimeLimitMinutes;
+        public final int effectiveTimeLimitSeconds;
+        public final boolean hasEffectiveTimeLimit;
+        @Nullable public final EffectiveMarkingRules markingRules;
+        public final boolean hasOmrFifthOptionFlag;
+        public final boolean hasWrongPenaltyFlag;
+        public final boolean hasBlankPenaltyFlag;
+        public final boolean hasExplicitEPenaltyFlag;
+        public final boolean hasDisqualifyBlankPctFlag;
+        public final boolean hasMarksPerQuestionFlag;
+        public final boolean hasMalformedMarkingRules;
+        public final String markingRulesError;
 
         public StartAttemptResult(
                 boolean alreadySubmitted,
@@ -722,7 +914,7 @@ public final class EveExamModels {
                 List<TestQuestion> questions) {
             this(alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
                     timeLimitSeconds, remainingSeconds, true, questions,
-                    false, 0, 1.0, "0", "0", 10.0);
+                    false, 0, 1.0, "0", "0", 10.0, null, 0, 0, 0, false);
         }
 
         public StartAttemptResult(
@@ -742,7 +934,7 @@ public final class EveExamModels {
             this(alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
                     timeLimitSeconds, remainingSeconds, true, questions,
                     omrFifthOptionEnabled, extraMinutesForE, marksPerQuestion,
-                    wrongPenaltyText, blankPenaltyText, disqualifyBlankPct);
+                    wrongPenaltyText, blankPenaltyText, disqualifyBlankPct, null, 0, 0, 0, false);
         }
 
         public StartAttemptResult(
@@ -760,6 +952,32 @@ public final class EveExamModels {
                 String wrongPenaltyText,
                 String blankPenaltyText,
                 double disqualifyBlankPct) {
+            this(alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
+                    timeLimitSeconds, remainingSeconds, hasRemainingSeconds, questions,
+                    omrFifthOptionEnabled, extraMinutesForE, marksPerQuestion,
+                    wrongPenaltyText, blankPenaltyText, disqualifyBlankPct, null, 0, 0, 0, false);
+        }
+
+        public StartAttemptResult(
+                boolean alreadySubmitted,
+                String completedAttemptId,
+                String clientAttemptId,
+                long startedAtMs,
+                int timeLimitSeconds,
+                int remainingSeconds,
+                boolean hasRemainingSeconds,
+                List<TestQuestion> questions,
+                boolean omrFifthOptionEnabled,
+                int extraMinutesForE,
+                double marksPerQuestion,
+                String wrongPenaltyText,
+                String blankPenaltyText,
+                double disqualifyBlankPct,
+                @Nullable EffectiveMarkingRules markingRules,
+                int baseTimeLimitMinutes,
+                int effectiveTimeLimitMinutes,
+                int effectiveTimeLimitSeconds,
+                boolean hasEffectiveTimeLimit) {
             this.alreadySubmitted = alreadySubmitted;
             this.completedAttemptId = completedAttemptId != null ? completedAttemptId : "";
             this.clientAttemptId = clientAttemptId != null ? clientAttemptId : "";
@@ -768,12 +986,54 @@ public final class EveExamModels {
             this.remainingSeconds = Math.max(0, remainingSeconds);
             this.hasRemainingSeconds = hasRemainingSeconds;
             this.questions = questions != null ? Collections.unmodifiableList(questions) : Collections.emptyList();
-            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
-            this.extraMinutesForE = omrFifthOptionEnabled ? Math.max(0, extraMinutesForE) : 0;
-            this.marksPerQuestion = marksPerQuestion > 0.0 ? marksPerQuestion : 1.0;
-            this.wrongPenaltyText = wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0";
-            this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
-            this.disqualifyBlankPct = (disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0;
+            this.markingRules = markingRules;
+            this.hasOmrFifthOptionFlag = markingRules != null && markingRules.hasOmrFifthOptionEnabled;
+            this.hasWrongPenaltyFlag = markingRules != null && markingRules.hasWrongPenalty;
+            this.hasBlankPenaltyFlag = markingRules != null && markingRules.hasBlankPenalty;
+            this.hasExplicitEPenaltyFlag = markingRules != null && markingRules.hasExplicitEPenalty;
+            this.hasDisqualifyBlankPctFlag = markingRules != null && markingRules.hasDisqualifyBlankPct;
+            this.hasMarksPerQuestionFlag = markingRules != null && markingRules.hasMarksPerQuestion;
+            this.hasMalformedMarkingRules = markingRules != null && markingRules.malformed;
+            this.markingRulesError = markingRules != null ? markingRules.validationError : "";
+            this.omrFifthOptionEnabled = this.hasOmrFifthOptionFlag ? markingRules.omrFifthOptionEnabled : omrFifthOptionEnabled;
+            this.extraMinutesForE = this.omrFifthOptionEnabled ? Math.max(0, extraMinutesForE) : 0;
+            this.marksPerQuestion = this.hasMarksPerQuestionFlag
+                    ? markingRules.getMarksPerQuestion()
+                    : (marksPerQuestion > 0.0 ? marksPerQuestion : 1.0);
+            this.wrongPenaltyText = this.hasWrongPenaltyFlag
+                    ? markingRules.wrongPenaltyText
+                    : (wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0");
+            this.blankPenaltyText = this.hasBlankPenaltyFlag
+                    ? markingRules.blankPenaltyText
+                    : (blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0");
+            this.explicitEPenaltyText = this.hasExplicitEPenaltyFlag ? markingRules.explicitEPenaltyText : "0";
+            this.disqualifyBlankPct = this.hasDisqualifyBlankPctFlag
+                    ? markingRules.disqualifyBlankPct
+                    : ((disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0);
+            this.baseTimeLimitMinutes = Math.max(0, baseTimeLimitMinutes);
+            this.effectiveTimeLimitMinutes = Math.max(0, effectiveTimeLimitMinutes);
+            this.effectiveTimeLimitSeconds = Math.max(0, effectiveTimeLimitSeconds);
+            this.hasEffectiveTimeLimit = hasEffectiveTimeLimit;
+        }
+
+        public StartAttemptResult withQuestions(List<TestQuestion> newQuestions) {
+            return new StartAttemptResult(
+                    alreadySubmitted, completedAttemptId, clientAttemptId, startedAtMs,
+                    timeLimitSeconds, remainingSeconds, hasRemainingSeconds, newQuestions,
+                    omrFifthOptionEnabled, extraMinutesForE, marksPerQuestion,
+                    wrongPenaltyText, blankPenaltyText, disqualifyBlankPct,
+                    markingRules, baseTimeLimitMinutes, effectiveTimeLimitMinutes,
+                    effectiveTimeLimitSeconds, hasEffectiveTimeLimit);
+        }
+
+        public StartAttemptResult withClientAttemptId(String newClientAttemptId) {
+            return new StartAttemptResult(
+                    alreadySubmitted, completedAttemptId, newClientAttemptId, startedAtMs,
+                    timeLimitSeconds, remainingSeconds, hasRemainingSeconds, questions,
+                    omrFifthOptionEnabled, extraMinutesForE, marksPerQuestion,
+                    wrongPenaltyText, blankPenaltyText, disqualifyBlankPct,
+                    markingRules, baseTimeLimitMinutes, effectiveTimeLimitMinutes,
+                    effectiveTimeLimitSeconds, hasEffectiveTimeLimit);
         }
     }
 
@@ -1070,6 +1330,14 @@ public final class EveExamModels {
         public final double positiveTotal;
         public final double wrongPenaltyTotal;
         public final double blankPenaltyTotal;
+        public final double explicitEPenaltyTotal;
+        public final boolean hasPositiveTotal;
+        public final boolean hasWrongPenaltyTotal;
+        public final boolean hasBlankPenaltyTotal;
+        public final boolean hasExplicitEPenaltyTotal;
+        public final boolean hasExplicitECount;
+        public final boolean hasUnmarkedCount;
+        public final boolean hasAuthoritativeSnapshot;
         public final int unmarkedCount;
         public final int explicitECount;
         public final boolean disqualifiedBlankRule;
@@ -1078,6 +1346,8 @@ public final class EveExamModels {
         public final double marksPerQuestion;
         public final String wrongPenaltyText;
         public final String blankPenaltyText;
+        public final String explicitEPenaltyText;
+        @Nullable public final EffectiveMarkingRules markingRules;
         public final boolean leaderboardEnabled;
         @Nullable public final Double percentile;
         public final int peerCount;
@@ -1102,7 +1372,8 @@ public final class EveExamModels {
                     score, total, correct, wrong, unattempted, timestampMs, timeTakenSeconds, counted, answers,
                     Math.max(0, total), Math.max(0, correct), 0.0, 0.0,
                     Math.max(0, unattempted), 0, false, false, 10.0, 1.0, "0", "0", true,
-                    null, 0, false);
+                    null, 0, false,
+                    0.0, false, false, false, false, false, false, null);
         }
 
         public AttemptResult(
@@ -1138,7 +1409,8 @@ public final class EveExamModels {
                     maxScore, positiveTotal, wrongPenaltyTotal, blankPenaltyTotal,
                     unmarkedCount, explicitECount, disqualifiedBlankRule, omrFifthOptionEnabled,
                     disqualifyBlankPct, marksPerQuestion, wrongPenaltyText, blankPenaltyText, leaderboardEnabled,
-                    null, 0, false);
+                    null, 0, false,
+                    0.0, false, false, false, false, false, false, null);
         }
 
         public AttemptResult(
@@ -1172,6 +1444,54 @@ public final class EveExamModels {
                 @Nullable Double percentile,
                 int peerCount,
                 boolean percentileReady) {
+            this(attemptId, examId, examName, category, displayName,
+                    score, total, correct, wrong, unattempted, timestampMs, timeTakenSeconds, counted, answers,
+                    maxScore, positiveTotal, wrongPenaltyTotal, blankPenaltyTotal,
+                    unmarkedCount, explicitECount, disqualifiedBlankRule, omrFifthOptionEnabled,
+                    disqualifyBlankPct, marksPerQuestion, wrongPenaltyText, blankPenaltyText, leaderboardEnabled,
+                    percentile, peerCount, percentileReady,
+                    0.0, false, false, false, false, false, false, null);
+        }
+
+        public AttemptResult(
+                String attemptId,
+                String examId,
+                String examName,
+                String category,
+                String displayName,
+                double score,
+                int total,
+                int correct,
+                int wrong,
+                int unattempted,
+                long timestampMs,
+                int timeTakenSeconds,
+                int counted,
+                List<AttemptAnswerReview> answers,
+                double maxScore,
+                double positiveTotal,
+                double wrongPenaltyTotal,
+                double blankPenaltyTotal,
+                int unmarkedCount,
+                int explicitECount,
+                boolean disqualifiedBlankRule,
+                boolean omrFifthOptionEnabled,
+                double disqualifyBlankPct,
+                double marksPerQuestion,
+                String wrongPenaltyText,
+                String blankPenaltyText,
+                boolean leaderboardEnabled,
+                @Nullable Double percentile,
+                int peerCount,
+                boolean percentileReady,
+                double explicitEPenaltyTotal,
+                boolean hasPositiveTotal,
+                boolean hasWrongPenaltyTotal,
+                boolean hasBlankPenaltyTotal,
+                boolean hasExplicitEPenaltyTotal,
+                boolean hasExplicitECount,
+                boolean hasUnmarkedCount,
+                @Nullable EffectiveMarkingRules markingRules) {
             this.attemptId = attemptId != null ? attemptId : "";
             this.examId = examId != null ? examId : "";
             this.examName = examName != null ? examName : "";
@@ -1186,18 +1506,40 @@ public final class EveExamModels {
             this.timeTakenSeconds = Math.max(0, timeTakenSeconds);
             this.counted = counted;
             this.answers = answers != null ? Collections.unmodifiableList(answers) : Collections.emptyList();
-            this.marksPerQuestion = marksPerQuestion > 0.0 ? marksPerQuestion : 1.0;
+            this.markingRules = markingRules;
+            this.hasAuthoritativeSnapshot = markingRules != null && markingRules.hasSnapshot;
+            this.marksPerQuestion = (markingRules != null && markingRules.hasMarksPerQuestion)
+                    ? markingRules.getMarksPerQuestion()
+                    : (marksPerQuestion > 0.0 ? marksPerQuestion : 1.0);
             this.maxScore = maxScore > 0.0 ? maxScore : (this.total * this.marksPerQuestion);
             this.positiveTotal = Math.max(0.0, positiveTotal);
             this.wrongPenaltyTotal = Math.max(0.0, wrongPenaltyTotal);
             this.blankPenaltyTotal = Math.max(0.0, blankPenaltyTotal);
+            this.explicitEPenaltyTotal = Math.max(0.0, explicitEPenaltyTotal);
+            this.hasPositiveTotal = hasPositiveTotal;
+            this.hasWrongPenaltyTotal = hasWrongPenaltyTotal;
+            this.hasBlankPenaltyTotal = hasBlankPenaltyTotal;
+            this.hasExplicitEPenaltyTotal = hasExplicitEPenaltyTotal;
+            this.hasExplicitECount = hasExplicitECount;
+            this.hasUnmarkedCount = hasUnmarkedCount;
             this.unmarkedCount = Math.max(0, unmarkedCount);
             this.explicitECount = Math.max(0, explicitECount);
             this.disqualifiedBlankRule = disqualifiedBlankRule;
-            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
-            this.disqualifyBlankPct = (disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0;
-            this.wrongPenaltyText = wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0";
-            this.blankPenaltyText = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
+            this.omrFifthOptionEnabled = (markingRules != null && markingRules.hasOmrFifthOptionEnabled)
+                    ? markingRules.omrFifthOptionEnabled
+                    : omrFifthOptionEnabled;
+            this.disqualifyBlankPct = (markingRules != null && markingRules.hasDisqualifyBlankPct)
+                    ? markingRules.disqualifyBlankPct
+                    : ((disqualifyBlankPct >= 1.0 && disqualifyBlankPct <= 100.0) ? disqualifyBlankPct : 10.0);
+            this.wrongPenaltyText = (markingRules != null && markingRules.hasWrongPenalty)
+                    ? markingRules.wrongPenaltyText
+                    : (wrongPenaltyText != null && !wrongPenaltyText.trim().isEmpty() ? wrongPenaltyText.trim() : "0");
+            this.blankPenaltyText = (markingRules != null && markingRules.hasBlankPenalty)
+                    ? markingRules.blankPenaltyText
+                    : (blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0");
+            this.explicitEPenaltyText = (markingRules != null && markingRules.hasExplicitEPenalty)
+                    ? markingRules.explicitEPenaltyText
+                    : "0";
             this.leaderboardEnabled = leaderboardEnabled;
             this.peerCount = Math.max(0, peerCount);
             this.percentileReady = percentileReady && percentile != null && this.peerCount >= 10;

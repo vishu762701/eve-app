@@ -2224,4 +2224,435 @@ public class EveAttemptReliabilityTest {
                 1.0, 1, 1, 0, 0, 1000L, 10, 1,
                 java.util.Collections.emptyList());
     }
+
+    private static EveExamModels.ExamSummary makeExamSummaryWithRules(
+            String id, boolean omr, String wrongText, String blankText, double mpq, double dqPct, int extraMin) {
+        return new EveExamModels.ExamSummary(
+                id, "Exam " + id, 60, "General", 4, "1", wrongText, "", "live",
+                0L, 1, "Test 1", 0, false, "", "", 0, "", "",
+                java.util.Collections.emptyMap(), 1, "bilingual", 1, 0, "free", 0, "",
+                true, true, true, true, "off", 0, java.util.Collections.emptyMap(), 30,
+                4.0 * mpq, mpq, omr, blankText, dqPct, extraMin);
+    }
+
+    @Test
+    public void w21b_authoritativePresenceDistinguishesExplicitFalseZeroMissingAndMalformed() throws Exception {
+        // Exam defaults: OMR=true, wrong=1/3, blank=1/3, mpq=2, dq=15, extra=10
+        EveExamModels.ExamSummary examOmrOn = makeExamSummaryWithRules("ex_1", true, "1/3", "1/3", 2.0, 15.0, 10);
+        // Exam defaults: OMR=false, wrong=0, blank=0
+        EveExamModels.ExamSummary examOmrOff = makeExamSummaryWithRules("ex_2", false, "0", "0", 1.0, 10.0, 0);
+
+        // 1, 3, 4, 7: Authoritative OMR=false, wrong="0", blank=0 MUST override exam OMR=true, 1/3, 1/3
+        JSONObject startOverrideOff = new JSONObject()
+                .put("clientAttemptId", "cid_off")
+                .put("startedAt", 1000L)
+                .put("timeLimitSeconds", 1800)
+                .put("remainingSeconds", 1800)
+                .put("omrFifthOptionEnabled", false)
+                .put("extraMinutesForE", 0)
+                .put("markingRules", new JSONObject()
+                        .put("questionCount", 4)
+                        .put("totalMarks", 8)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1)
+                        .put("wrongPenaltyNum", 0)
+                        .put("wrongPenaltyDen", 1)
+                        .put("wrongPenaltyText", "0")
+                        .put("blankPenaltyNum", 0)
+                        .put("blankPenaltyDen", 1)
+                        .put("blankPenaltyText", "0")
+                        .put("explicitEPenaltyNum", 0)
+                        .put("explicitEPenaltyDen", 1)
+                        .put("explicitEPenaltyText", "0")
+                        .put("omrFifthOptionEnabled", false)
+                        .put("extraMinutesForE", 0)
+                        .put("disqualifyBlankPct", 10))
+                .put("questions", new JSONArray());
+        EveExamModels.StartAttemptResult parsedOff = EveExamRepository.parseStartAttemptResult(startOverrideOff, "ex_1");
+        assertTrue(parsedOff.hasOmrFifthOptionFlag);
+        assertFalse(parsedOff.omrFifthOptionEnabled);
+        assertTrue(parsedOff.hasWrongPenaltyFlag);
+        assertEquals("0", parsedOff.wrongPenaltyText);
+        assertTrue(parsedOff.hasBlankPenaltyFlag);
+        assertEquals("0", parsedOff.blankPenaltyText);
+        assertFalse(parsedOff.hasMalformedMarkingRules);
+
+        EveTestPlayerFragment.ResolvedPlayerRules resolvedOff =
+                EveTestPlayerFragment.resolvePlayerRules(parsedOff, examOmrOn);
+        assertFalse("explicit server false must override exam OMR=true", resolvedOff.omrFifthOptionEnabled);
+        assertEquals("explicit server zero must override exam blank=1/3", "0", resolvedOff.blankPenaltyText);
+        assertEquals("explicit server zero must override exam wrong=1/3", "0", resolvedOff.wrongPenaltyText);
+        assertEquals(2.0, resolvedOff.marksPerQuestion, 0.0001);
+        assertEquals(10.0, resolvedOff.disqualifyBlankPct, 0.0001);
+
+        // 2, 5, 6: Exam OMR=false -> authoritative test OMR=true, explicitEPenalty=1/4, mpq=2, wrong=1/3
+        JSONObject startOverrideOn = new JSONObject()
+                .put("clientAttemptId", "cid_on")
+                .put("startedAt", 1000L)
+                .put("timeLimitSeconds", 4200)
+                .put("baseTimeLimitMinutes", 60)
+                .put("effectiveTimeLimitMinutes", 70)
+                .put("effectiveTimeLimitSeconds", 4200)
+                .put("remainingSeconds", 4200)
+                .put("omrFifthOptionEnabled", true)
+                .put("extraMinutesForE", 10)
+                .put("markingRules", new JSONObject()
+                        .put("questionCount", 4)
+                        .put("totalMarks", 8)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1)
+                        .put("wrongPenaltyNum", 1)
+                        .put("wrongPenaltyDen", 3)
+                        .put("wrongPenaltyText", "1/3")
+                        .put("explicitEPenaltyNum", 1)
+                        .put("explicitEPenaltyDen", 4)
+                        .put("explicitEPenaltyText", "1/4")
+                        .put("blankPenaltyNum", 1)
+                        .put("blankPenaltyDen", 3)
+                        .put("blankPenaltyText", "1/3")
+                        .put("omrFifthOptionEnabled", true)
+                        .put("extraMinutesForE", 10)
+                        .put("disqualifyBlankPct", 12))
+                .put("questions", new JSONArray());
+        EveExamModels.StartAttemptResult parsedOn = EveExamRepository.parseStartAttemptResult(startOverrideOn, "ex_2");
+        EveTestPlayerFragment.ResolvedPlayerRules resolvedOn =
+                EveTestPlayerFragment.resolvePlayerRules(parsedOn, examOmrOff);
+        assertTrue(resolvedOn.omrFifthOptionEnabled);
+        assertEquals("1/4", resolvedOn.explicitEPenaltyText);
+        assertEquals("1/3", resolvedOn.wrongPenaltyText);
+        assertEquals(2.0, resolvedOn.marksPerQuestion, 0.0001);
+        assertEquals(12.0, resolvedOn.disqualifyBlankPct, 0.0001);
+        // Option E label must show explicit penalty ratio (NOT hardcoded 0 penalty)
+        String labelEn = EveTestPlayerFragment.formatOptionELabel(false, resolvedOn.explicitEPenaltyText);
+        String labelHi = EveTestPlayerFragment.formatOptionELabel(true, resolvedOn.explicitEPenaltyText);
+        assertTrue(labelEn.contains("1/4") && !labelEn.contains("0 penalty"));
+        assertTrue(labelHi.contains("1/4") && !labelHi.contains("0 penalty"));
+
+        // 7: Missing fields on legacy response cleanly fall back to exam defaults
+        JSONObject legacyStart = new JSONObject()
+                .put("clientAttemptId", "cid_legacy")
+                .put("startedAt", 1000L)
+                .put("timeLimitSeconds", 3600)
+                .put("questions", new JSONArray());
+        EveExamModels.StartAttemptResult parsedLegacy = EveExamRepository.parseStartAttemptResult(legacyStart, "ex_1");
+        assertFalse(parsedLegacy.hasOmrFifthOptionFlag);
+        assertFalse(parsedLegacy.hasBlankPenaltyFlag);
+        EveTestPlayerFragment.ResolvedPlayerRules resolvedLegacy =
+                EveTestPlayerFragment.resolvePlayerRules(parsedLegacy, examOmrOn);
+        assertTrue(resolvedLegacy.omrFifthOptionEnabled);
+        assertEquals("1/3", resolvedLegacy.blankPenaltyText);
+
+        // 8: Invalid rational denominator / conflict / malformed boolean MUST flag malformed
+        JSONObject badDen = new JSONObject()
+                .put("wrongPenaltyNum", 1)
+                .put("wrongPenaltyDen", 0);
+        EveExamModels.EffectiveMarkingRules rBadDen = EveExamRepository.parseEffectiveMarkingRules(badDen);
+        assertNotNull(rBadDen);
+        assertTrue(rBadDen.malformed);
+
+        JSONObject badMpqDen = new JSONObject()
+                .put("marksPerQuestionNum", 2)
+                .put("marksPerQuestionDen", -1);
+        assertTrue(EveExamRepository.parseEffectiveMarkingRules(badMpqDen).malformed);
+
+        JSONObject conflictOmr = new JSONObject()
+                .put("clientAttemptId", "cid_bad")
+                .put("omrFifthOptionEnabled", true)
+                .put("markingRules", new JSONObject().put("omrFifthOptionEnabled", false))
+                .put("questions", new JSONArray());
+        assertTrue(EveExamRepository.parseStartAttemptResult(conflictOmr, "ex_1").hasMalformedMarkingRules);
+
+        JSONObject conflictWrong = new JSONObject()
+                .put("wrongPenaltyNum", 1)
+                .put("wrongPenaltyDen", 3)
+                .put("wrongPenaltyText", "0");
+        assertTrue(EveExamRepository.parseEffectiveMarkingRules(conflictWrong).malformed);
+    }
+
+    @Test
+    public void w21b_timerParityOfflineBundlesLegacyCompatAndNoAnswerLeakage() throws Exception {
+        // 9, 14, 17, 22: W2.1A download detail with 60 + 10 = 70m (4200s) + answer keys to be stripped
+        JSONObject w21aDetail = new JSONObject()
+                .put("id", "gt_w21b")
+                .put("timeLimitMinutes", 60)
+                .put("baseTimeLimitMinutes", 60)
+                .put("extraMinutesForE", 10)
+                .put("effectiveTimeLimitMinutes", 70)
+                .put("effectiveTimeLimitSeconds", 4200)
+                .put("omrFifthOptionEnabled", true)
+                .put("markingRules", new JSONObject()
+                        .put("questionCount", 2)
+                        .put("totalMarks", 4)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1)
+                        .put("wrongPenaltyNum", 1)
+                        .put("wrongPenaltyDen", 3)
+                        .put("wrongPenaltyText", "1/3")
+                        .put("explicitEPenaltyNum", 1)
+                        .put("explicitEPenaltyDen", 4)
+                        .put("explicitEPenaltyText", "1/4")
+                        .put("blankPenaltyNum", 1)
+                        .put("blankPenaltyDen", 3)
+                        .put("blankPenaltyText", "1/3")
+                        .put("omrFifthOptionEnabled", true)
+                        .put("extraMinutesForE", 10)
+                        .put("disqualifyBlankPct", 10))
+                .put("questions", new JSONArray()
+                        .put(new JSONObject()
+                                .put("id", "gt_w21b_0")
+                                .put("questionText", "Q1")
+                                .put("optionA", "A").put("optionB", "B").put("optionC", "C").put("optionD", "D")
+                                .put("correctAnswer", "B")
+                                .put("explanation", "Secret explanation"))
+                        .put(new JSONObject()
+                                .put("id", "gt_w21b_1")
+                                .put("questionText", "Q2")
+                                .put("optionA", "A").put("optionB", "B").put("optionC", "C").put("optionD", "D")
+                                .put("correct_answer", "C")
+                                .put("explanationHi", "Secret Hindi")));
+
+        JSONObject bundle = EveExamRepository.buildOfflineBundleJson(
+                "ex_w21b__gt_w21b", "ex_w21b", "gt_w21b", w21aDetail, 45, false, 123456L);
+        assertEquals(4200, bundle.getInt("timeLimitSeconds")); // NOT 4800 (no double extraMinutesForE!)
+        assertEquals(60, bundle.getInt("baseTimeLimitMinutes"));
+        assertEquals(70, bundle.getInt("effectiveTimeLimitMinutes"));
+        assertEquals(4200, bundle.getInt("effectiveTimeLimitSeconds"));
+        assertEquals(true, bundle.getBoolean("omrFifthOptionEnabled"));
+        assertEquals("1/4", bundle.getString("explicitEPenaltyText"));
+        // 22: No answer-key or explanation leakage anywhere in offline payload
+        String bundleStr = bundle.toString();
+        assertFalse(bundleStr.contains("Secret explanation"));
+        assertFalse(bundleStr.contains("Secret Hindi"));
+        assertFalse(bundleStr.contains("correctAnswer"));
+        assertFalse(bundleStr.contains("correct_answer"));
+
+        storage.saveOfflineTest("ex_w21b__gt_w21b", bundleStr);
+        EveBackendClient offlineClient = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+            throw new IOException("offline");
+        });
+        EveExamRepository repo = new EveExamRepository(offlineClient, null, false, cb -> cb.onComplete("tok", ""), storage);
+        repo.setOwnerUidProviderForTest(acc -> "uid_alice");
+        EveExamModels.StartAttemptResult reopened = repo.loadOfflineStartResult("ex_w21b__gt_w21b", "ex_w21b", "gt_w21b");
+        assertNotNull(reopened);
+        assertEquals(4200, reopened.timeLimitSeconds);
+        assertEquals(60, reopened.baseTimeLimitMinutes);
+        assertEquals(70, reopened.effectiveTimeLimitMinutes);
+        assertTrue(reopened.omrFifthOptionEnabled);
+        assertEquals("1/4", reopened.explicitEPenaltyText);
+        assertEquals("gt_w21b_0", reopened.questions.get(0).id);
+        assertEquals("gt_w21b_1", reopened.questions.get(1).id);
+
+        // Reconstruction helpers preserve every field
+        EveExamModels.StartAttemptResult copy = reopened.withClientAttemptId("stable_cid_7");
+        assertEquals("stable_cid_7", copy.clientAttemptId);
+        assertEquals("1/4", copy.explicitEPenaltyText);
+        assertEquals(4200, copy.effectiveTimeLimitSeconds);
+        assertTrue(copy.hasOmrFifthOptionFlag);
+
+        // 10: OMR disabled => extraMinutesForE zeroed and no extra duration added
+        JSONObject disabledDetail = new JSONObject(w21aDetail.toString())
+                .put("id", "gt_dis")
+                .put("baseTimeLimitMinutes", 60)
+                .put("effectiveTimeLimitMinutes", 60)
+                .put("effectiveTimeLimitSeconds", 3600)
+                .put("extraMinutesForE", 0)
+                .put("omrFifthOptionEnabled", false);
+        disabledDetail.getJSONObject("markingRules").put("omrFifthOptionEnabled", false).put("extraMinutesForE", 10);
+        JSONObject disabledBundle = EveExamRepository.buildOfflineBundleJson(
+                "ex_w21b__gt_dis", "ex_w21b", "gt_dis", disabledDetail, 90, true, 123456L);
+        assertEquals(3600, disabledBundle.getInt("timeLimitSeconds"));
+        assertFalse(disabledBundle.getBoolean("omrFifthOptionEnabled"));
+        assertEquals(0, disabledBundle.getInt("extraMinutesForE"));
+
+        // 11: Untimed paper with explicit zero duration must NOT inherit fallbackTimeLimitMinutes
+        JSONObject untimedDetail = new JSONObject(disabledDetail.toString())
+                .put("timeLimitMinutes", 0)
+                .put("baseTimeLimitMinutes", 0)
+                .put("effectiveTimeLimitMinutes", 0)
+                .put("effectiveTimeLimitSeconds", 0);
+        JSONObject untimedBundle = EveExamRepository.buildOfflineBundleJson(
+                "ex_w21b__gt_untimed", "ex_w21b", "gt_untimed", untimedDetail, 60, false, 123456L);
+        assertEquals(0, untimedBundle.getInt("timeLimitSeconds"));
+
+        // 12: Expired session with explicit remainingSeconds = 0 stays 0
+        JSONObject expJson = new JSONObject()
+                .put("clientAttemptId", "cid_zero_rem")
+                .put("timeLimitSeconds", 4200)
+                .put("remainingSeconds", 0)
+                .put("questions", new JSONArray());
+        EveExamModels.StartAttemptResult expRes = EveExamRepository.parseStartAttemptResult(expJson, "ex_w21b");
+        assertEquals(0, EveTestPlayerFragment.resolveInitialRemainingSeconds(
+                expRes.timeLimitSeconds, expRes.remainingSeconds, expRes.hasRemainingSeconds));
+
+        // 15: Legacy v1 offline bundle without nested markingRules remains compatible
+        JSONObject v1Bundle = new JSONObject()
+                .put("attemptKey", "ex_v1__gt_v1")
+                .put("sourceExamId", "ex_v1")
+                .put("generatedTestId", "gt_v1")
+                .put("timeLimitSeconds", 1500)
+                .put("omrFifthOptionEnabled", false)
+                .put("marksPerQuestion", 2.0)
+                .put("wrongPenaltyText", "0")
+                .put("blankPenaltyText", "0")
+                .put("disqualifyBlankPct", 10.0)
+                .put("questions", new JSONArray().put(new JSONObject()
+                        .put("id", "gt_v1_0")
+                        .put("questionText", "V1 Q")
+                        .put("optionA", "A").put("optionB", "B").put("optionC", "C").put("optionD", "D")));
+        storage.saveOfflineTest("ex_v1__gt_v1", v1Bundle.toString());
+        EveExamModels.StartAttemptResult v1Reopened = repo.loadOfflineStartResult("ex_v1__gt_v1", "ex_v1", "gt_v1");
+        assertNotNull(v1Reopened);
+        assertEquals(1500, v1Reopened.timeLimitSeconds);
+        assertFalse(v1Reopened.omrFifthOptionEnabled);
+        assertEquals("0", v1Reopened.wrongPenaltyText);
+        assertEquals(2.0, v1Reopened.marksPerQuestion, 0.0001);
+        assertTrue(v1Reopened.hasOmrFifthOptionFlag);
+
+        // Malformed server markingRules rejected by offline bundle builder
+        JSONObject malformedDetail = new JSONObject(w21aDetail.toString());
+        malformedDetail.getJSONObject("markingRules").put("wrongPenaltyDen", 0);
+        boolean threw = false;
+        try {
+            EveExamRepository.buildOfflineBundleJson(
+                    "ex_w21b__gt_bad", "ex_w21b", "gt_bad", malformedDetail, 60, false, 123456L);
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        assertTrue("malformed rules must not be saved into offline bundle", threw);
+    }
+
+    @Test
+    public void w21b_disabledOptionEDraftIncompatibilityAndSubmitWarnings() {
+        // 16: Restored disabled Option E detected & preserved without silent drop
+        java.util.Map<String, String> picks = new java.util.LinkedHashMap<>();
+        picks.put("gt_1_0", "A");
+        picks.put("gt_1_1", "E");
+        picks.put("gt_1_2", "e");
+        java.util.Set<String> incompat = EveTestPlayerFragment.findIncompatibleOptionEQuestionIds(picks, false);
+        assertEquals(2, incompat.size());
+        assertTrue(incompat.contains("gt_1_1"));
+        assertTrue(incompat.contains("gt_1_2"));
+        assertEquals(3, picks.size()); // original draft map untouched!
+        assertTrue(EveTestPlayerFragment.findIncompatibleOptionEQuestionIds(picks, true).isEmpty());
+
+        // Submit warning distinguishes explicit Option E (non-zero ratio) vs completely blank + strict > limit
+        String warn = EveTestPlayerFragment.buildOmrSubmitWarningText(true, 10, 2, 3, 10.0, "1/3", "1/4");
+        assertTrue(warn.contains("Option E selected on 3 question(s)"));
+        assertTrue(warn.contains("1/4"));
+        assertTrue(warn.contains("OMR Disqualification Warning: 2 question(s)"));
+        assertTrue(warn.contains("1/3"));
+
+        // Exact boundary 10.0% is NOT > 10.0% (strict comparison preserved)
+        String boundaryWarn = EveTestPlayerFragment.buildOmrSubmitWarningText(true, 10, 1, 0, 10.0, "0", "0");
+        assertFalse(boundaryWarn.contains("Disqualification Warning"));
+        assertTrue(boundaryWarn.isEmpty());
+
+        // Zero-penalty explicit E warning
+        String zeroEWarn = EveTestPlayerFragment.buildOmrSubmitWarningText(true, 10, 0, 2, 10.0, "1/3", "0");
+        assertTrue(zeroEWarn.contains("0 penalty"));
+        assertFalse(zeroEWarn.contains("Disqualification Warning"));
+    }
+
+    @Test
+    public void w21b_resultBreakdownSeparatesExplicitEDeductionHonorsZeroAndHandlesLegacy() throws Exception {
+        // 13, 18, 19: Negative score, frozen wrongPenaltyText="0" overrides exam 1/3, separate explicit E & blank deductions
+        EveExamModels.ExamSummary mutatedExam = makeExamSummaryWithRules("ex_mut", true, "1/3", "1/3", 2.0, 10.0, 10);
+        JSONObject negWithE = new JSONObject()
+                .put("attemptId", "att_e")
+                .put("examId", "ex_mut__gt_1")
+                .put("score", -1.67)
+                .put("maxScore", 8.0)
+                .put("positiveTotal", 0.0)
+                .put("wrongPenaltyTotal", 0.67)
+                .put("explicitEPenaltyTotal", 1.0)
+                .put("blankPenaltyTotal", 0.0)
+                .put("total", 4)
+                .put("correct", 0)
+                .put("wrong", 1)
+                .put("unattempted", 3)
+                .put("explicitECount", 2)
+                .put("unmarkedCount", 1)
+                .put("disqualifiedBlankRule", true)
+                .put("markingRulesSnapshot", new JSONObject()
+                        .put("questionCount", 4)
+                        .put("totalMarks", 8)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1)
+                        .put("wrongPenaltyNum", 1)
+                        .put("wrongPenaltyDen", 3)
+                        .put("wrongPenaltyText", "1/3")
+                        .put("explicitEPenaltyNum", 1)
+                        .put("explicitEPenaltyDen", 4)
+                        .put("explicitEPenaltyText", "1/4")
+                        .put("blankPenaltyNum", 0)
+                        .put("blankPenaltyDen", 1)
+                        .put("blankPenaltyText", "0")
+                        .put("omrFifthOptionEnabled", true)
+                        .put("disqualifyBlankPct", 10))
+                .put("answers", new JSONArray());
+        EveExamModels.AttemptResult parsedE = EveExamRepository.parseAttemptResult(
+                negWithE, "ex_mut__gt_1", "Mock", "General", "Alice");
+        assertNotNull(parsedE);
+        assertEquals(-1.67, parsedE.score, 0.0001);
+        assertEquals(1.0, parsedE.explicitEPenaltyTotal, 0.0001);
+        assertTrue(parsedE.hasExplicitEPenaltyTotal);
+        EveResultDetailFragment.MarkingBreakdown mbE = EveResultDetailFragment.computeMarkingBreakdown(parsedE, mutatedExam);
+        assertEquals(0.67, mbE.wrongDeduction, 0.0001);
+        assertEquals(1.0, mbE.explicitEDeduction, 0.0001);
+        assertEquals(0.0, mbE.blankDeduction, 0.0001);
+        assertEquals(1.67, mbE.negativeDeduction, 0.0001);
+        assertTrue(mbE.negativeRuleLabel.contains("-1/4 / Option E"));
+
+        // Frozen wrongPenaltyText="0" must NEVER fall back to mutated exam's negativeMarkingText="1/3"
+        JSONObject frozenZero = new JSONObject(negWithE.toString())
+                .put("score", 0.0)
+                .put("positiveTotal", 0.0)
+                .put("wrongPenaltyTotal", 0.0)
+                .put("explicitEPenaltyTotal", 0.0)
+                .put("blankPenaltyTotal", 0.0)
+                .put("explicitECount", 0)
+                .put("unmarkedCount", 0)
+                .put("disqualifiedBlankRule", false);
+        frozenZero.getJSONObject("markingRulesSnapshot")
+                .put("wrongPenaltyNum", 0)
+                .put("wrongPenaltyDen", 1)
+                .put("wrongPenaltyText", "0")
+                .put("explicitEPenaltyNum", 0)
+                .put("explicitEPenaltyDen", 1)
+                .put("explicitEPenaltyText", "0");
+        EveExamModels.AttemptResult parsedZero = EveExamRepository.parseAttemptResult(
+                frozenZero, "ex_mut__gt_1", "Mock", "General", "Alice");
+        EveResultDetailFragment.MarkingBreakdown mbZero = EveResultDetailFragment.computeMarkingBreakdown(parsedZero, mutatedExam);
+        assertEquals(0.0, mbZero.netScore, 0.0001);
+        assertEquals("No negative marking", mbZero.negativeRuleLabel);
+
+        // 20: Legacy OMR attempt missing explicitEPenaltyTotal & wrongPenaltyTotal must NOT attribute E deduction to wrong
+        JSONObject legacyMissingDed = new JSONObject()
+                .put("attemptId", "att_leg")
+                .put("examId", "ex_mut__gt_1")
+                .put("score", 1.0)
+                .put("total", 4)
+                .put("correct", 1)
+                .put("wrong", 1)
+                .put("unattempted", 2)
+                .put("explicitECount", 2)
+                .put("markingRulesSnapshot", new JSONObject()
+                        .put("omrFifthOptionEnabled", true)
+                        .put("marksPerQuestionNum", 2)
+                        .put("marksPerQuestionDen", 1))
+                .put("answers", new JSONArray());
+        EveExamModels.AttemptResult parsedLeg = EveExamRepository.parseAttemptResult(
+                legacyMissingDed, "ex_mut__gt_1", "Mock", "General", "Alice");
+        EveResultDetailFragment.MarkingBreakdown mbLeg = EveResultDetailFragment.computeMarkingBreakdown(parsedLeg, mutatedExam);
+        assertTrue(mbLeg.isLegacyFallback);
+        assertFalse(mbLeg.hasAuthoritativeExplicitEPenalty);
+        assertEquals(0.0, mbLeg.wrongDeduction, 0.0001);
+
+        // 21: validateAuthoritativeSubmitData rejects negative/NaN explicitEPenaltyTotal while accepting valid 0 & non-zero
+        JSONObject validSubmit = validZeroScoreResponse("ex1", "att_e_ok").getJSONObject("data")
+                .put("explicitEPenaltyTotal", 0.5);
+        assertNull(EveExamRepository.validateAuthoritativeSubmitData(validSubmit, "ex1"));
+        JSONObject badSubmit = new JSONObject(validSubmit.toString()).put("explicitEPenaltyTotal", -0.5);
+        assertNotNull(EveExamRepository.validateAuthoritativeSubmitData(badSubmit, "ex1"));
+    }
 }

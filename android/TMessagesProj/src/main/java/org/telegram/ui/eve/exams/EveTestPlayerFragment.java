@@ -373,6 +373,198 @@ public class EveTestPlayerFragment extends BaseFragment {
     private boolean omrFifthOptionEnabled = false;
     private double disqualifyBlankPct = 10.0;
     private String blankPenaltyText = "0";
+    private String explicitEPenaltyText = "0";
+    private String wrongPenaltyText = "0";
+    private double marksPerQuestion = 1.0;
+    private final Set<String> incompatibleOptionEQuestionIds = new LinkedHashSet<>();
+
+    public static String formatOptionELabel(boolean preferHindi, @Nullable String explicitEPenaltyText) {
+        String cleanPenalty = explicitEPenaltyText != null ? explicitEPenaltyText.trim() : "0";
+        if (EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(cleanPenalty)) {
+            return preferHindi
+                    ? "E. \u092a\u094d\u0930\u0936\u094d\u0928 \u0939\u0932 \u0928\u0939\u0940\u0902 \u0915\u093f\u092f\u093e (Question Not Attempted \u2022 \u0926\u0902\u0921 \u0905\u0928\u0941\u092a\u093e\u0924: " + cleanPenalty + " Q marks)"
+                    : "E. Question Not Attempted (OMR 5th Option \u2022 penalty ratio: " + cleanPenalty + " of Q marks)";
+        }
+        return preferHindi
+                ? "E. \u092a\u094d\u0930\u0936\u094d\u0928 \u0939\u0932 \u0928\u0939\u0940\u0902 \u0915\u093f\u092f\u093e (Question Not Attempted \u2022 0 penalty)"
+                : "E. Question Not Attempted (OMR 5th Option \u2022 0 penalty)";
+    }
+
+    public static int countExplicitOptionESelections(@Nullable Map<String, String> picks) {
+        if (picks == null || picks.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (String v : picks.values()) {
+            if (v != null && "E".equalsIgnoreCase(v.trim())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public static Set<String> findIncompatibleOptionEQuestionIds(
+            @Nullable Map<String, String> picks,
+            boolean omrEnabled) {
+        Set<String> incompatible = new LinkedHashSet<>();
+        if (omrEnabled || picks == null || picks.isEmpty()) {
+            return incompatible;
+        }
+        for (Map.Entry<String, String> entry : picks.entrySet()) {
+            String key = entry.getKey();
+            String val = entry.getValue();
+            if (key != null && !key.trim().isEmpty() && val != null && "E".equalsIgnoreCase(val.trim())) {
+                incompatible.add(key.trim());
+            }
+        }
+        return incompatible;
+    }
+
+    public static String buildOmrSubmitWarningText(
+            boolean omrEnabled,
+            int totalQuestions,
+            int completelyBlankCount,
+            int explicitECount,
+            double disqualifyBlankPct,
+            @Nullable String blankPenaltyText,
+            @Nullable String explicitEPenaltyText) {
+        if (!omrEnabled || totalQuestions <= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        String cleanBlank = blankPenaltyText != null && !blankPenaltyText.trim().isEmpty() ? blankPenaltyText.trim() : "0";
+        String cleanE = explicitEPenaltyText != null && !explicitEPenaltyText.trim().isEmpty() ? explicitEPenaltyText.trim() : "0";
+        boolean hasBlankPen = EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(cleanBlank);
+        boolean hasEPen = EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(cleanE);
+
+        if (explicitECount > 0) {
+            if (hasEPen) {
+                sb.append(String.format(Locale.US,
+                        "\n\nOption E selected on %d question(s) (penalty ratio: %s of question marks).",
+                        explicitECount, cleanE));
+            } else {
+                sb.append(String.format(Locale.US,
+                        "\n\nOption E selected on %d question(s) (0 penalty).",
+                        explicitECount));
+            }
+        }
+
+        double unmarkedPct = (Math.max(0, completelyBlankCount) * 100.0) / totalQuestions;
+        if (unmarkedPct > disqualifyBlankPct) {
+            sb.append(String.format(Locale.US,
+                    "\n\n\u26A0 OMR Disqualification Warning: %d question(s) (%.1f%%) are completely blank (>%.0f%% limit). ",
+                    completelyBlankCount, unmarkedPct, disqualifyBlankPct));
+            if (hasBlankPen) {
+                sb.append(String.format(Locale.US,
+                        "Blank penalty ratio (%s of question marks) + disqualification may apply \u2014 mark Option E for unattempted questions!",
+                        cleanBlank));
+            } else {
+                sb.append("Disqualification may apply \u2014 mark Option E for unattempted questions!");
+            }
+        } else if (completelyBlankCount > 0 && hasBlankPen) {
+            sb.append(String.format(Locale.US,
+                    "\n\nNote: %d completely blank question(s) will incur blank penalty ratio (%s of question marks). Mark Option E to skip safely.",
+                    completelyBlankCount, cleanBlank));
+        }
+        return sb.toString();
+    }
+
+    public static final class ResolvedPlayerRules {
+        public final boolean omrFifthOptionEnabled;
+        public final double disqualifyBlankPct;
+        public final String blankPenaltyText;
+        public final String explicitEPenaltyText;
+        public final String wrongPenaltyText;
+        public final double marksPerQuestion;
+
+        public ResolvedPlayerRules(
+                boolean omrFifthOptionEnabled,
+                double disqualifyBlankPct,
+                String blankPenaltyText,
+                String explicitEPenaltyText,
+                String wrongPenaltyText,
+                double marksPerQuestion) {
+            this.omrFifthOptionEnabled = omrFifthOptionEnabled;
+            this.disqualifyBlankPct = disqualifyBlankPct;
+            this.blankPenaltyText = blankPenaltyText;
+            this.explicitEPenaltyText = explicitEPenaltyText;
+            this.wrongPenaltyText = wrongPenaltyText;
+            this.marksPerQuestion = marksPerQuestion;
+        }
+    }
+
+    /**
+     * Resolves player display rules strictly honoring explicit server false/zero values
+     * and falling back to exam defaults only when the server field is genuinely absent.
+     */
+    public static ResolvedPlayerRules resolvePlayerRules(
+            @NonNull EveExamModels.StartAttemptResult res,
+            @Nullable EveExamModels.ExamSummary exam) {
+        boolean omr = res.hasOmrFifthOptionFlag
+                ? res.omrFifthOptionEnabled
+                : (exam != null && exam.omrFifthOptionEnabled);
+        double dqPct = res.hasDisqualifyBlankPctFlag
+                ? res.disqualifyBlankPct
+                : (exam != null && exam.disqualifyBlankPct >= 1.0 && exam.disqualifyBlankPct <= 100.0
+                        ? exam.disqualifyBlankPct : 10.0);
+        String blankText = res.hasBlankPenaltyFlag
+                ? res.blankPenaltyText
+                : (exam != null && !TextUtils.isEmpty(exam.blankPenaltyText) ? exam.blankPenaltyText.trim() : "0");
+        String explicitEText = res.hasExplicitEPenaltyFlag ? res.explicitEPenaltyText : "0";
+        String wrongText = res.hasWrongPenaltyFlag
+                ? res.wrongPenaltyText
+                : (exam != null && !TextUtils.isEmpty(exam.negativeMarkingText) ? exam.negativeMarkingText.trim() : "0");
+        double mpq = res.hasMarksPerQuestionFlag
+                ? res.marksPerQuestion
+                : (exam != null && exam.marksPerQuestion > 0.0 ? exam.marksPerQuestion : 1.0);
+        return new ResolvedPlayerRules(omr, dqPct, blankText, explicitEText, wrongText, mpq);
+    }
+
+    private boolean applyAuthoritativeMarkingRules(@NonNull EveExamModels.StartAttemptResult res) {
+        if (res.hasMalformedMarkingRules) {
+            String msg = !TextUtils.isEmpty(res.markingRulesError)
+                    ? ("Marking rules for this test are invalid: " + res.markingRulesError)
+                    : "Marking rules for this test are invalid and require administrator repair.";
+            showErrorCard("Invalid Marking Rules", msg, false);
+            return false;
+        }
+        ResolvedPlayerRules resolved = resolvePlayerRules(res, exam);
+        omrFifthOptionEnabled = resolved.omrFifthOptionEnabled;
+        disqualifyBlankPct = resolved.disqualifyBlankPct;
+        blankPenaltyText = resolved.blankPenaltyText;
+        explicitEPenaltyText = resolved.explicitEPenaltyText;
+        wrongPenaltyText = resolved.wrongPenaltyText;
+        marksPerQuestion = resolved.marksPerQuestion;
+        incompatibleOptionEQuestionIds.clear();
+        return true;
+    }
+
+    private void showIncompatibleOptionEDialog() {
+        Activity act = getParentActivity();
+        if (act == null || destroyed || incompatibleOptionEQuestionIds.isEmpty()) return;
+        dismissActiveSubmitDialog();
+        int count = incompatibleOptionEQuestionIds.size();
+        String firstId = incompatibleOptionEQuestionIds.iterator().next();
+        int targetIdx = -1;
+        for (int i = 0; i < allQuestions.size(); i++) {
+            EveExamModels.TestQuestion q = allQuestions.get(i);
+            if (q != null && firstId.equals(q.id)) {
+                targetIdx = i;
+                break;
+            }
+        }
+        final int jumpIdx = targetIdx;
+        AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
+        dlg.setTitle("Review Saved Option E Answer" + (count > 1 ? "s" : ""));
+        dlg.setMessage(count + " question(s) in your saved draft have Option E selected, but Option E is disabled for this test.\n\n"
+                + "Your saved answers have been preserved and were NOT removed or submitted. Please clear or choose A\u2013D before submitting.");
+        if (jumpIdx >= 0) {
+            dlg.setPositiveButton("Review Question", (d, w) -> jumpToFilteredQuestion(jumpIdx, false));
+        }
+        dlg.setNegativeButton("Back", (d, w) -> finishFragment());
+        activeSubmitDialog = dlg.create();
+        showDialog(activeSubmitDialog);
+    }
 
     public static boolean resolveDefaultPreferHindi(
             @Nullable EveExamModels.ExamSummary exam,
@@ -1316,21 +1508,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         offlineAttemptMode = true;
         tutorMode = false;
-        EveExamModels.StartAttemptResult stableOffline = new EveExamModels.StartAttemptResult(
-                offlinePaper.alreadySubmitted,
-                offlinePaper.completedAttemptId,
-                !draft.clientAttemptId.isEmpty() ? draft.clientAttemptId : offlinePaper.clientAttemptId,
-                offlinePaper.startedAtMs,
-                offlinePaper.timeLimitSeconds,
-                offlinePaper.remainingSeconds,
-                offlinePaper.hasRemainingSeconds,
-                offlinePaper.questions,
-                offlinePaper.omrFifthOptionEnabled,
-                offlinePaper.extraMinutesForE,
-                offlinePaper.marksPerQuestion,
-                offlinePaper.wrongPenaltyText,
-                offlinePaper.blankPenaltyText,
-                offlinePaper.disqualifyBlankPct);
+        EveExamModels.StartAttemptResult stableOffline = offlinePaper.withClientAttemptId(
+                !draft.clientAttemptId.isEmpty() ? draft.clientAttemptId : offlinePaper.clientAttemptId);
         applyOfflineOrOnlineStart(stableOffline, true, draft, nowBootCount);
     }
 
@@ -1497,16 +1676,12 @@ public class EveTestPlayerFragment extends BaseFragment {
                     return;
                 }
 
+                if (!applyAuthoritativeMarkingRules(res)) {
+                    return;
+                }
                 clientAttemptId = serverCid;
                 startedAtWallMs = res.startedAtMs > 0L ? res.startedAtMs : System.currentTimeMillis();
                 allQuestions = cleanQuestions;
-                omrFifthOptionEnabled = res.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
-                disqualifyBlankPct = res.disqualifyBlankPct > 0.0
-                        ? res.disqualifyBlankPct
-                        : (exam != null ? exam.disqualifyBlankPct : 10.0);
-                blankPenaltyText = !TextUtils.isEmpty(res.blankPenaltyText) && !"0".equals(res.blankPenaltyText)
-                        ? res.blankPenaltyText
-                        : (exam != null ? exam.blankPenaltyText : "0");
                 activePlayerInstance = this;
                 timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
                 remainingSeconds = resolveInitialRemainingSeconds(
@@ -1551,16 +1726,12 @@ public class EveTestPlayerFragment extends BaseFragment {
                             || capGen != capturedAccountGeneration) {
                         return;
                     }
+                    if (!applyAuthoritativeMarkingRules(newServerRes)) {
+                        return;
+                    }
                     clientAttemptId = newServerRes.clientAttemptId != null ? newServerRes.clientAttemptId.trim() : "";
                     startedAtWallMs = newServerRes.startedAtMs > 0L ? newServerRes.startedAtMs : System.currentTimeMillis();
                     allQuestions = cleanQuestions;
-                    omrFifthOptionEnabled = newServerRes.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
-                    disqualifyBlankPct = newServerRes.disqualifyBlankPct > 0.0
-                            ? newServerRes.disqualifyBlankPct
-                            : (exam != null ? exam.disqualifyBlankPct : 10.0);
-                    blankPenaltyText = !TextUtils.isEmpty(newServerRes.blankPenaltyText) && !"0".equals(newServerRes.blankPenaltyText)
-                            ? newServerRes.blankPenaltyText
-                            : (exam != null ? exam.blankPenaltyText : "0");
                     activePlayerInstance = this;
                     timeLimitSeconds = Math.max(0, newServerRes.timeLimitSeconds);
                     remainingSeconds = resolveInitialRemainingSeconds(
@@ -1721,18 +1892,14 @@ public class EveTestPlayerFragment extends BaseFragment {
             boolean fromOffline,
             @Nullable LoadedDraftInfo preloadedDraft,
             int nowBootCount) {
+        if (!applyAuthoritativeMarkingRules(res)) {
+            return;
+        }
         clientAttemptId = (res.clientAttemptId != null && !res.clientAttemptId.trim().isEmpty())
                 ? res.clientAttemptId.trim()
                 : java.util.UUID.randomUUID().toString();
         startedAtWallMs = res.startedAtMs > 0L ? res.startedAtMs : System.currentTimeMillis();
         allQuestions = new ArrayList<>(res.questions);
-        omrFifthOptionEnabled = res.omrFifthOptionEnabled || (exam != null && exam.omrFifthOptionEnabled);
-        disqualifyBlankPct = res.disqualifyBlankPct > 0.0
-                ? res.disqualifyBlankPct
-                : (exam != null ? exam.disqualifyBlankPct : 10.0);
-        blankPenaltyText = !TextUtils.isEmpty(res.blankPenaltyText) && !"0".equals(res.blankPenaltyText)
-                ? res.blankPenaltyText
-                : (exam != null ? exam.blankPenaltyText : "0");
         activePlayerInstance = this;
         timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
         remainingSeconds = resolveInitialRemainingSeconds(
@@ -2330,9 +2497,13 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (attemptFinalized || submitting) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
+        if ("E".equals(upper) && !omrFifthOptionEnabled) {
+            return;
+        }
         if (!firstSelectedAnswers.containsKey(questionId) && !"E".equals(upper)) {
             firstSelectedAnswers.put(questionId, upper);
         }
+        incompatibleOptionEQuestionIds.remove(questionId);
         Set<String> elim = eliminatedOptions.get(questionId);
         if (elim != null) {
             elim.remove(upper);
@@ -2434,6 +2605,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         EveExamModels.TestQuestion q = currentQuestion();
         if (q == null) return;
         selectedAnswers.remove(q.id);
+        incompatibleOptionEQuestionIds.remove(q.id);
         saveDraftAnswers();
         refreshVisiblePageInPlace(q.id, true);
         syncChromeForCurrentQuestion();
@@ -2572,23 +2744,23 @@ public class EveTestPlayerFragment extends BaseFragment {
             return;
         }
         recordCurrentQuestionTime();
+        if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
+            showIncompatibleOptionEDialog();
+            return;
+        }
         int answered = selectedAnswers.size();
         int marked = markedForReview.size();
         int unanswered = Math.max(0, allQuestions.size() - answered);
+        int explicitECount = countExplicitOptionESelections(selectedAnswers);
         String body = LocaleController.formatString(R.string.EveSubmitConfirmBody, answered, marked, unanswered);
-        if (omrFifthOptionEnabled && !allQuestions.isEmpty()) {
-            double unmarkedPct = (unanswered * 100.0) / allQuestions.size();
-            if (unmarkedPct > disqualifyBlankPct) {
-                body += String.format(Locale.US,
-                        "\n\n\u26A0 OMR Disqualification Warning: %d question(s) (%.1f%%) are completely blank (>%.0f%% limit). "
-                                + "Blank penalty (%s) + disqualification may apply \u2014 mark Option E for unattempted questions!",
-                        unanswered, unmarkedPct, disqualifyBlankPct, blankPenaltyText);
-            } else if (unanswered > 0 && !"0".equals(blankPenaltyText)) {
-                body += String.format(Locale.US,
-                        "\n\nNote: %d completely blank question(s) will incur blank penalty (%s). Mark Option E to skip safely.",
-                        unanswered, blankPenaltyText);
-            }
-        }
+        body += buildOmrSubmitWarningText(
+                omrFifthOptionEnabled,
+                allQuestions.size(),
+                unanswered,
+                explicitECount,
+                disqualifyBlankPct,
+                blankPenaltyText,
+                explicitEPenaltyText);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
         builder.setTitle(LocaleController.getString(R.string.EveSubmitConfirmTitle));
         builder.setMessage(body);
@@ -2872,6 +3044,11 @@ public class EveTestPlayerFragment extends BaseFragment {
             return;
         }
         if (submitting || finishedAttempt) return;
+        if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
+            timerHandler.removeCallbacks(timerRunnable);
+            showIncompatibleOptionEDialog();
+            return;
+        }
         submitting = true;
         if (!attemptFinalized) {
             recordCurrentQuestionTime();
@@ -3523,6 +3700,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                     }
                 }
             }
+            incompatibleOptionEQuestionIds.clear();
+            incompatibleOptionEQuestionIds.addAll(
+                    findIncompatibleOptionEQuestionIds(selectedAnswers, omrFifthOptionEnabled));
             JSONArray reviewArr = root.optJSONArray("review");
             if (reviewArr != null) {
                 for (int i = 0; i < reviewArr.length(); i++) {
@@ -3930,9 +4110,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     if (omrFifthOptionEnabled) {
                         optionTiles[4].setVisibility(View.VISIBLE);
                         optionTexts[4].setTextColor(grayText);
-                        optionTexts[4].setText(preferHindi
-                                ? "E. \u092a\u094d\u0930\u0936\u094d\u0928 \u0939\u0932 \u0928\u0939\u0940\u0902 \u0915\u093f\u092f\u093e (Question Not Attempted \u2022 0 penalty)"
-                                : "E. Question Not Attempted (OMR 5th Option \u2022 0 penalty)");
+                        optionTexts[4].setText(formatOptionELabel(preferHindi, explicitEPenaltyText));
                     } else {
                         optionTiles[4].setVisibility(View.GONE);
                     }

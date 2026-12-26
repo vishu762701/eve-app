@@ -98,12 +98,20 @@ public class EveResultDetailFragment extends BaseFragment {
 
         public final double wrongDeduction;
         public final double blankDeduction;
+        public final double explicitEDeduction;
         public final int unmarkedCount;
         public final int explicitECount;
         public final boolean omrFifthOptionEnabled;
         public final boolean disqualifiedBlankRule;
         public final double disqualifyBlankPct;
         public final double maxScore;
+        public final boolean hasAuthoritativeWrongPenalty;
+        public final boolean hasAuthoritativeBlankPenalty;
+        public final boolean hasAuthoritativeExplicitEPenalty;
+        public final boolean hasExplicitECount;
+        public final boolean hasUnmarkedCount;
+        public final String explicitEPenaltyText;
+        public final boolean isLegacyFallback;
 
         public MarkingBreakdown(
                 int correctCount,
@@ -122,6 +130,38 @@ public class EveResultDetailFragment extends BaseFragment {
                 double netScore,
                 double maxScore,
                 String negativeRuleLabel) {
+            this(correctCount, wrongCount, unattemptedCount, marksPerCorrect, positiveMarks,
+                    totalDeduction, wrongDeduction, blankDeduction, 0.0,
+                    unmarkedCount, explicitECount, omrFifthOptionEnabled, disqualifiedBlankRule,
+                    disqualifyBlankPct, netScore, maxScore, negativeRuleLabel,
+                    true, true, false, true, true, "0", false);
+        }
+
+        public MarkingBreakdown(
+                int correctCount,
+                int wrongCount,
+                int unattemptedCount,
+                double marksPerCorrect,
+                double positiveMarks,
+                double totalDeduction,
+                double wrongDeduction,
+                double blankDeduction,
+                double explicitEDeduction,
+                int unmarkedCount,
+                int explicitECount,
+                boolean omrFifthOptionEnabled,
+                boolean disqualifiedBlankRule,
+                double disqualifyBlankPct,
+                double netScore,
+                double maxScore,
+                String negativeRuleLabel,
+                boolean hasAuthoritativeWrongPenalty,
+                boolean hasAuthoritativeBlankPenalty,
+                boolean hasAuthoritativeExplicitEPenalty,
+                boolean hasExplicitECount,
+                boolean hasUnmarkedCount,
+                @Nullable String explicitEPenaltyText,
+                boolean isLegacyFallback) {
             this.correctCount = correctCount;
             this.wrongCount = wrongCount;
             this.unattemptedCount = unattemptedCount;
@@ -130,6 +170,7 @@ public class EveResultDetailFragment extends BaseFragment {
             this.negativeDeduction = totalDeduction;
             this.wrongDeduction = wrongDeduction;
             this.blankDeduction = blankDeduction;
+            this.explicitEDeduction = explicitEDeduction;
             this.unmarkedCount = unmarkedCount;
             this.explicitECount = explicitECount;
             this.omrFifthOptionEnabled = omrFifthOptionEnabled;
@@ -138,6 +179,15 @@ public class EveResultDetailFragment extends BaseFragment {
             this.netScore = netScore;
             this.maxScore = maxScore;
             this.negativeRuleLabel = negativeRuleLabel != null ? negativeRuleLabel : "";
+            this.hasAuthoritativeWrongPenalty = hasAuthoritativeWrongPenalty;
+            this.hasAuthoritativeBlankPenalty = hasAuthoritativeBlankPenalty;
+            this.hasAuthoritativeExplicitEPenalty = hasAuthoritativeExplicitEPenalty;
+            this.hasExplicitECount = hasExplicitECount;
+            this.hasUnmarkedCount = hasUnmarkedCount;
+            this.explicitEPenaltyText = explicitEPenaltyText != null && !explicitEPenaltyText.trim().isEmpty()
+                    ? explicitEPenaltyText.trim()
+                    : "0";
+            this.isLegacyFallback = isLegacyFallback;
         }
     }
 
@@ -188,34 +238,63 @@ public class EveResultDetailFragment extends BaseFragment {
     public static MarkingBreakdown computeMarkingBreakdown(
             @NonNull EveExamModels.AttemptResult result,
             @Nullable EveExamModels.ExamSummary exam) {
-        double marksPerCorrect = result.marksPerQuestion > 0.0
+        boolean hasSnapshotMpq = result.hasAuthoritativeSnapshot
+                && result.markingRules != null
+                && result.markingRules.hasMarksPerQuestion;
+        double marksPerCorrect = hasSnapshotMpq
                 ? result.marksPerQuestion
-                : (exam != null && exam.marksPerQuestion > 0.0 ? exam.marksPerQuestion : 1.0);
-        double positiveMarks = result.positiveTotal > 0.0 || result.correct == 0
-                ? result.positiveTotal
-                : (result.correct * marksPerCorrect);
+                : (result.marksPerQuestion > 0.0
+                        ? result.marksPerQuestion
+                        : (exam != null && exam.marksPerQuestion > 0.0 ? exam.marksPerQuestion : 1.0));
+        double positiveMarks = result.hasPositiveTotal
+                ? Math.max(0.0, result.positiveTotal)
+                : (result.positiveTotal > 0.0 || result.correct == 0
+                        ? Math.max(0.0, result.positiveTotal)
+                        : (result.correct * marksPerCorrect));
         double blankDed = Math.max(0.0, result.blankPenaltyTotal);
-        double wrongDed = result.wrongPenaltyTotal > 0.0 || result.wrong == 0
-                ? result.wrongPenaltyTotal
-                : Math.max(0.0, positiveMarks - result.score - blankDed);
-        double totalDed = Math.max(0.0, wrongDed + blankDed);
-        if (totalDed < 0.0001 && positiveMarks - result.score > 0.001) {
-            totalDed = positiveMarks - result.score;
-            wrongDed = Math.max(0.0, totalDed - blankDed);
+        double explicitEDed = Math.max(0.0, result.explicitEPenaltyTotal);
+        boolean legacyFallback = false;
+        double wrongDed;
+        if (result.hasWrongPenaltyTotal) {
+            wrongDed = Math.max(0.0, result.wrongPenaltyTotal);
+        } else if (result.wrongPenaltyTotal > 0.0 || result.wrong == 0) {
+            wrongDed = Math.max(0.0, result.wrongPenaltyTotal);
+        } else if (result.omrFifthOptionEnabled && result.explicitECount > 0 && !result.hasExplicitEPenaltyTotal) {
+            // Do not reclassify an unknown Option E deduction as a wrong-answer deduction.
+            wrongDed = 0.0;
+            legacyFallback = true;
+        } else {
+            wrongDed = Math.max(0.0, positiveMarks - result.score - blankDed - explicitEDed);
+            legacyFallback = true;
         }
-        String rawRule = (result.wrongPenaltyText != null && !result.wrongPenaltyText.trim().isEmpty() && !"0".equals(result.wrongPenaltyText))
-                ? result.wrongPenaltyText
-                : (exam != null && exam.negativeMarkingText != null ? exam.negativeMarkingText.trim() : "");
+        double totalDed = Math.max(0.0, wrongDed + blankDed + explicitEDed);
+
+        boolean hasSnapshotWrongRule = result.hasAuthoritativeSnapshot
+                && result.markingRules != null
+                && result.markingRules.hasWrongPenalty;
+        String rawRule;
+        if (hasSnapshotWrongRule) {
+            // Honor frozen authoritative rule strictly (explicit "0" must never fall back to exam defaults).
+            rawRule = result.wrongPenaltyText;
+        } else if (EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(result.wrongPenaltyText)) {
+            rawRule = result.wrongPenaltyText.trim();
+        } else {
+            rawRule = (exam != null && exam.negativeMarkingText != null) ? exam.negativeMarkingText.trim() : "";
+        }
+
         String ruleLabel;
-        if (!rawRule.isEmpty() && !"0".equals(rawRule) && !"0.0".equals(rawRule) && !"none".equalsIgnoreCase(rawRule)) {
+        if (EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(rawRule)) {
             ruleLabel = (rawRule.startsWith("-") ? rawRule : ("-" + rawRule)) + " / wrong";
-        } else if (wrongDed > 0.001 && result.wrong > 0) {
+        } else if (!hasSnapshotWrongRule && wrongDed > 0.001 && result.wrong > 0) {
             ruleLabel = "-" + formatScore(wrongDed / result.wrong) + " / wrong";
         } else {
             ruleLabel = "No negative marking";
         }
-        if (result.omrFifthOptionEnabled && result.blankPenaltyText != null && !result.blankPenaltyText.trim().isEmpty() && !"0".equals(result.blankPenaltyText)) {
+        if (result.omrFifthOptionEnabled && EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(result.blankPenaltyText)) {
             ruleLabel += " \u2022 -" + result.blankPenaltyText + " / blank";
+        }
+        if (result.omrFifthOptionEnabled && EveExamModels.EffectiveMarkingRules.hasNonZeroPenaltyText(result.explicitEPenaltyText)) {
+            ruleLabel += " \u2022 -" + result.explicitEPenaltyText + " / Option E";
         }
         double maxSc = result.getScoreDenominator();
         return new MarkingBreakdown(
@@ -227,6 +306,7 @@ public class EveResultDetailFragment extends BaseFragment {
                 totalDed,
                 wrongDed,
                 blankDed,
+                explicitEDed,
                 result.unmarkedCount,
                 result.explicitECount,
                 result.omrFifthOptionEnabled,
@@ -234,7 +314,14 @@ public class EveResultDetailFragment extends BaseFragment {
                 result.disqualifyBlankPct,
                 result.score,
                 maxSc,
-                ruleLabel);
+                ruleLabel,
+                result.hasWrongPenaltyTotal,
+                result.hasBlankPenaltyTotal,
+                result.hasExplicitEPenaltyTotal,
+                result.hasExplicitECount,
+                result.hasUnmarkedCount,
+                result.explicitEPenaltyText,
+                legacyFallback);
     }
 
     public static HistoricalSummary computeHistoricalSummary(
@@ -808,11 +895,19 @@ public class EveResultDetailFragment extends BaseFragment {
         addKeyValueRow(root, "Correct Answers (" + b.correctCount + " \u00d7 +" + formatScore(b.marksPerCorrect) + ")",
                 "+" + formatScore(b.positiveMarks), green, rp);
         addKeyValueRow(root, "Wrong Answer Penalty (" + b.wrongCount + " wrong)",
-                b.wrongDeduction > 0.001 ? ("-" + formatScore(b.wrongDeduction)) : "0",
+                b.wrongDeduction > 0.001
+                        ? ("-" + formatScore(b.wrongDeduction))
+                        : (b.hasAuthoritativeWrongPenalty || !b.isLegacyFallback || b.wrongCount == 0 ? "0" : "\u2014"),
                 b.wrongDeduction > 0.001 ? red : gray, rp);
-        if (b.omrFifthOptionEnabled || b.blankDeduction > 0.001 || b.explicitECount > 0) {
-            addKeyValueRow(root, "Option E Marked (" + b.explicitECount + ")", "0", gray, rp);
-            addKeyValueRow(root, "Blank / Unmarked Penalty (" + b.unmarkedCount + " blank)",
+        if (b.omrFifthOptionEnabled || b.blankDeduction > 0.001 || b.explicitEDeduction > 0.001 || b.explicitECount > 0) {
+            String eCountLabel = b.hasExplicitECount ? String.valueOf(b.explicitECount) : "\u2014";
+            String eDedLabel = b.explicitEDeduction > 0.001
+                    ? ("-" + formatScore(b.explicitEDeduction))
+                    : (b.hasAuthoritativeExplicitEPenalty || b.explicitECount == 0 ? "0" : "\u2014");
+            addKeyValueRow(root, "Option E Marked (" + eCountLabel + ")", eDedLabel,
+                    b.explicitEDeduction > 0.001 ? red : gray, rp);
+            String uCountLabel = b.hasUnmarkedCount ? String.valueOf(b.unmarkedCount) : "\u2014";
+            addKeyValueRow(root, "Blank / Unmarked Penalty (" + uCountLabel + " blank)",
                     b.blankDeduction > 0.001 ? ("-" + formatScore(b.blankDeduction)) : "0",
                     b.blankDeduction > 0.001 ? red : gray, rp);
             if (b.disqualifiedBlankRule) {

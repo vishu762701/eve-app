@@ -1348,21 +1348,7 @@ public final class EveExamRepository {
                 JSONObject detailData = detailRoot != null ? detailRoot.optJSONObject("data") : null;
                 JSONArray qArr = detailData != null ? detailData.optJSONArray("questions") : null;
                 List<EveExamModels.TestQuestion> fallbackQs = parseQuestionsArray(qArr, sourceExamId, generatedTestId);
-                parsed = new EveExamModels.StartAttemptResult(
-                        false,
-                        parsed.completedAttemptId,
-                        parsed.clientAttemptId,
-                        parsed.startedAtMs,
-                        parsed.timeLimitSeconds,
-                        parsed.remainingSeconds,
-                        fallbackQs,
-                        parsed.omrFifthOptionEnabled,
-                        parsed.extraMinutesForE,
-                        parsed.marksPerQuestion,
-                        parsed.wrongPenaltyText,
-                        parsed.blankPenaltyText,
-                        parsed.disqualifyBlankPct
-                );
+                parsed = parsed.withQuestions(fallbackQs);
             }
             if (parsed.alreadySubmitted) {
                 markSessionCleared(attemptKey);
@@ -2120,6 +2106,16 @@ public final class EveExamRepository {
             int eCount = readStrictNonNegativeInt(rawData, "explicitECount");
             if (eCount < 0 || eCount > u) {
                 return "Server result contains an invalid explicitECount.";
+            }
+        }
+        if (rawData.has("explicitEPenaltyTotal") && !rawData.isNull("explicitEPenaltyTotal")) {
+            Object rawEPen = rawData.opt("explicitEPenaltyTotal");
+            if (!(rawEPen instanceof Number)) {
+                return "Server result contains an invalid explicitEPenaltyTotal.";
+            }
+            double ePen = ((Number) rawEPen).doubleValue();
+            if (Double.isNaN(ePen) || Double.isInfinite(ePen) || ePen < 0.0) {
+                return "Server result contains an invalid explicitEPenaltyTotal.";
             }
         }
         JSONArray answersArr = rawData.optJSONArray("answers");
@@ -4017,6 +4013,475 @@ public final class EveExamRepository {
         }
     }
 
+    public static final class ResolvedDuration {
+        public final int baseTimeLimitMinutes;
+        public final int effectiveTimeLimitMinutes;
+        public final int effectiveTimeLimitSeconds;
+        public final boolean hasEffectiveTimeLimit;
+
+        public ResolvedDuration(
+                int baseTimeLimitMinutes,
+                int effectiveTimeLimitMinutes,
+                int effectiveTimeLimitSeconds,
+                boolean hasEffectiveTimeLimit) {
+            this.baseTimeLimitMinutes = Math.max(0, baseTimeLimitMinutes);
+            this.effectiveTimeLimitMinutes = Math.max(0, effectiveTimeLimitMinutes);
+            this.effectiveTimeLimitSeconds = Math.max(0, effectiveTimeLimitSeconds);
+            this.hasEffectiveTimeLimit = hasEffectiveTimeLimit;
+        }
+    }
+
+    @Nullable
+    private static Boolean readStrictJsonBoolean(@NonNull JSONObject obj, @NonNull String key) {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return null;
+        }
+        Object raw = obj.opt(key);
+        if (raw instanceof Boolean) {
+            return (Boolean) raw;
+        }
+        if (raw instanceof Number) {
+            double d = ((Number) raw).doubleValue();
+            if (d == 1.0) return Boolean.TRUE;
+            if (d == 0.0) return Boolean.FALSE;
+        }
+        throw new IllegalArgumentException(key + " must be a boolean");
+    }
+
+    @Nullable
+    private static Integer readStrictJsonInt(@NonNull JSONObject obj, @NonNull String key) {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return null;
+        }
+        Object raw = obj.opt(key);
+        if (raw instanceof Number) {
+            double d = ((Number) raw).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d) || Math.rint(d) != d || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(key + " must be an integer");
+            }
+            return (int) d;
+        }
+        if (raw instanceof String) {
+            String t = ((String) raw).trim();
+            if (t.isEmpty()) return null;
+            if (!t.matches("-?\\d+")) {
+                throw new IllegalArgumentException(key + " must be an integer");
+            }
+            return Integer.parseInt(t);
+        }
+        throw new IllegalArgumentException(key + " must be an integer");
+    }
+
+    @Nullable
+    private static Double readStrictJsonDouble(@NonNull JSONObject obj, @NonNull String key) {
+        if (!obj.has(key) || obj.isNull(key)) {
+            return null;
+        }
+        Object raw = obj.opt(key);
+        if (raw instanceof Number) {
+            double d = ((Number) raw).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) {
+                throw new IllegalArgumentException(key + " must be a finite number");
+            }
+            return d;
+        }
+        if (raw instanceof String) {
+            String t = ((String) raw).trim();
+            if (t.isEmpty()) return null;
+            try {
+                double d = Double.parseDouble(t);
+                if (Double.isNaN(d) || Double.isInfinite(d)) {
+                    throw new IllegalArgumentException(key + " must be a finite number");
+                }
+                return d;
+            } catch (NumberFormatException nfe) {
+                throw new IllegalArgumentException(key + " must be a finite number");
+            }
+        }
+        throw new IllegalArgumentException(key + " must be a finite number");
+    }
+
+    private static boolean ratiosClose(int n1, int d1, String text) {
+        if (text == null || text.trim().isEmpty() || d1 <= 0) {
+            return true;
+        }
+        String t = text.trim().toLowerCase(java.util.Locale.US);
+        if ("none".equals(t)) {
+            return n1 == 0;
+        }
+        try {
+            double parsed;
+            if (t.contains("/")) {
+                String[] parts = t.split("/");
+                if (parts.length != 2) return false;
+                double pn = Double.parseDouble(parts[0].trim());
+                double pd = Double.parseDouble(parts[1].trim());
+                if (pd <= 0.0 || pn < 0.0) return false;
+                parsed = pn / pd;
+            } else {
+                parsed = Double.parseDouble(t);
+                if (parsed < 0.0) return false;
+            }
+            return Math.abs(((double) n1 / (double) d1) - parsed) <= 0.002;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @Nullable
+    private static int[] parseRatioFromText(@Nullable String text, boolean allowZero) {
+        if (text == null || text.trim().isEmpty()) {
+            return null;
+        }
+        String t = text.trim().toLowerCase(java.util.Locale.US);
+        if ("none".equals(t)) {
+            return allowZero ? new int[] { 0, 1 } : null;
+        }
+        try {
+            if (t.contains("/")) {
+                String[] parts = t.split("/");
+                if (parts.length != 2) return null;
+                int n = Integer.parseInt(parts[0].trim());
+                int d = Integer.parseInt(parts[1].trim());
+                if (d <= 0 || n < (allowZero ? 0 : 1)) return null;
+                return new int[] { n, d };
+            }
+            double val = Double.parseDouble(t);
+            if (Double.isNaN(val) || Double.isInfinite(val) || val < (allowZero ? 0.0 : Double.MIN_VALUE)) {
+                return null;
+            }
+            if (Math.abs(val) < 1e-12) {
+                return allowZero ? new int[] { 0, 1 } : null;
+            }
+            int den = 1000;
+            int num = (int) Math.round(val * den);
+            int g = gcdInt(Math.abs(num), den);
+            return new int[] { num / g, den / g };
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int gcdInt(int a, int b) {
+        while (b != 0) {
+            int t = a % b;
+            a = b;
+            b = t;
+        }
+        return a == 0 ? 1 : a;
+    }
+
+    private static String formatRatioText(int num, int den) {
+        if (num == 0) return "0";
+        return den == 1 ? String.valueOf(num) : (num + "/" + den);
+    }
+
+    /**
+     * Parses a server-supplied markingRules / markingRulesSnapshot JSON object strictly,
+     * preserving presence of explicit false, numeric 0, textual "0", and flagging malformed
+     * or conflicting fields instead of silently falling back to permissive scoring.
+     */
+    @Nullable
+    public static EveExamModels.EffectiveMarkingRules parseEffectiveMarkingRules(@Nullable JSONObject mr) {
+        if (mr == null) {
+            return null;
+        }
+        boolean malformed = false;
+        StringBuilder err = new StringBuilder();
+
+        int qCount = 0;
+        boolean hasQCount = false;
+        try {
+            Integer v = readStrictJsonInt(mr, "questionCount");
+            if (v != null) {
+                if (v < 1 || v > 500) {
+                    malformed = true;
+                    appendError(err, "Invalid questionCount");
+                } else {
+                    qCount = v;
+                    hasQCount = true;
+                }
+            }
+        } catch (IllegalArgumentException ex) {
+            malformed = true;
+            appendError(err, ex.getMessage());
+        }
+
+        double totalMarks = 0.0;
+        boolean hasTotalMarks = false;
+        try {
+            Double v = readStrictJsonDouble(mr, "totalMarks");
+            if (v != null) {
+                if (v <= 0.0 || v > 100000.0) {
+                    malformed = true;
+                    appendError(err, "Invalid totalMarks");
+                } else {
+                    totalMarks = v;
+                    hasTotalMarks = true;
+                }
+            }
+        } catch (IllegalArgumentException ex) {
+            malformed = true;
+            appendError(err, ex.getMessage());
+        }
+
+        int mpqNum = 1, mpqDen = 1;
+        boolean hasMpq = false;
+        try {
+            Integer n = readStrictJsonInt(mr, "marksPerQuestionNum");
+            Integer d = readStrictJsonInt(mr, "marksPerQuestionDen");
+            if (n != null || d != null) {
+                if (n == null || d == null || n <= 0 || d <= 0) {
+                    malformed = true;
+                    appendError(err, "Invalid marksPerQuestion rational");
+                } else {
+                    mpqNum = n;
+                    mpqDen = d;
+                    hasMpq = true;
+                }
+            } else if (mr.has("marksPerQuestion") && !mr.isNull("marksPerQuestion")) {
+                Object raw = mr.opt("marksPerQuestion");
+                int[] parsed = parseRatioFromText(String.valueOf(raw), false);
+                if (parsed == null) {
+                    malformed = true;
+                    appendError(err, "Invalid marksPerQuestion");
+                } else {
+                    mpqNum = parsed[0];
+                    mpqDen = parsed[1];
+                    hasMpq = true;
+                }
+            }
+        } catch (IllegalArgumentException ex) {
+            malformed = true;
+            appendError(err, ex.getMessage());
+        }
+
+        int[] wrong = parsePenaltyFamily(mr, "wrongPenalty", "wrongPenaltyNum", "wrongPenaltyDen", "wrongPenaltyText", "wrongPenalty", err);
+        boolean hasWrong = wrong != null && wrong[2] == 1;
+        if (wrong != null && wrong[2] == -1) malformed = true;
+        int wrongNum = hasWrong ? wrong[0] : 0;
+        int wrongDen = hasWrong ? wrong[1] : 1;
+        String wrongText = hasWrong ? resolvePenaltyLabel(mr, "wrongPenaltyText", "wrongPenalty", wrongNum, wrongDen) : "0";
+
+        int[] explicitE = parsePenaltyFamily(mr, "explicitEPenalty", "explicitEPenaltyNum", "explicitEPenaltyDen", "explicitEPenaltyText", "explicitEPenalty", err);
+        boolean hasExplicitE = explicitE != null && explicitE[2] == 1;
+        if (explicitE != null && explicitE[2] == -1) malformed = true;
+        int explicitENum = hasExplicitE ? explicitE[0] : 0;
+        int explicitEDen = hasExplicitE ? explicitE[1] : 1;
+        String explicitEText = hasExplicitE ? resolvePenaltyLabel(mr, "explicitEPenaltyText", "explicitEPenalty", explicitENum, explicitEDen) : "0";
+
+        int[] blank = parsePenaltyFamily(mr, "blankPenalty", "blankPenaltyNum", "blankPenaltyDen", "blankPenaltyText", "blankPenalty", err);
+        boolean hasBlank = blank != null && blank[2] == 1;
+        if (blank != null && blank[2] == -1) malformed = true;
+        int blankNum = hasBlank ? blank[0] : 0;
+        int blankDen = hasBlank ? blank[1] : 1;
+        String blankText = hasBlank ? resolvePenaltyLabel(mr, "blankPenaltyText", "blankPenalty", blankNum, blankDen) : "0";
+
+        boolean omrEnabled = false;
+        boolean hasOmr = false;
+        try {
+            Boolean v = readStrictJsonBoolean(mr, "omrFifthOptionEnabled");
+            if (v != null) {
+                omrEnabled = v;
+                hasOmr = true;
+            }
+        } catch (IllegalArgumentException ex) {
+            malformed = true;
+            appendError(err, ex.getMessage());
+        }
+
+        int extraMinE = 0;
+        boolean hasExtraMinE = false;
+        try {
+            Integer v = readStrictJsonInt(mr, "extraMinutesForE");
+            if (v != null) {
+                if (v < 0 || v > 60) {
+                    malformed = true;
+                    appendError(err, "Invalid extraMinutesForE");
+                } else {
+                    extraMinE = v;
+                    hasExtraMinE = true;
+                }
+            }
+        } catch (IllegalArgumentException ex) {
+            malformed = true;
+            appendError(err, ex.getMessage());
+        }
+
+        double dqPct = 10.0;
+        boolean hasDqPct = false;
+        try {
+            Double v = readStrictJsonDouble(mr, "disqualifyBlankPct");
+            if (v != null) {
+                if (v < 1.0 || v > 100.0) {
+                    malformed = true;
+                    appendError(err, "Invalid disqualifyBlankPct");
+                } else {
+                    dqPct = v;
+                    hasDqPct = true;
+                }
+            }
+        } catch (IllegalArgumentException ex) {
+            malformed = true;
+            appendError(err, ex.getMessage());
+        }
+
+        return new EveExamModels.EffectiveMarkingRules(
+                true, malformed, err.toString(),
+                qCount, hasQCount,
+                totalMarks, hasTotalMarks,
+                mpqNum, mpqDen, hasMpq,
+                wrongNum, wrongDen, wrongText, hasWrong,
+                explicitENum, explicitEDen, explicitEText, hasExplicitE,
+                blankNum, blankDen, blankText, hasBlank,
+                omrEnabled, hasOmr,
+                extraMinE, hasExtraMinE,
+                dqPct, hasDqPct);
+    }
+
+    /** Returns {num, den, status} where status: 0=absent, 1=valid, -1=malformed. */
+    private static int[] parsePenaltyFamily(
+            @NonNull JSONObject mr,
+            @NonNull String label,
+            @NonNull String numKey,
+            @NonNull String denKey,
+            @NonNull String textKey,
+            @NonNull String valueKey,
+            @NonNull StringBuilder err) {
+        try {
+            Integer n = readStrictJsonInt(mr, numKey);
+            Integer d = readStrictJsonInt(mr, denKey);
+            String rawText = null;
+            if (mr.has(textKey) && !mr.isNull(textKey)) {
+                Object raw = mr.opt(textKey);
+                if (raw instanceof Boolean || raw instanceof JSONObject || raw instanceof JSONArray) {
+                    appendError(err, "Invalid " + textKey);
+                    return new int[] { 0, 1, -1 };
+                }
+                String s = String.valueOf(raw).trim();
+                if (!s.isEmpty() && !"null".equalsIgnoreCase(s)) rawText = s;
+            }
+            String rawVal = null;
+            if (mr.has(valueKey) && !mr.isNull(valueKey)) {
+                Object raw = mr.opt(valueKey);
+                if (raw instanceof Boolean || raw instanceof JSONObject || raw instanceof JSONArray) {
+                    appendError(err, "Invalid " + valueKey);
+                    return new int[] { 0, 1, -1 };
+                }
+                String s = String.valueOf(raw).trim();
+                if (!s.isEmpty() && !"null".equalsIgnoreCase(s)) rawVal = s;
+            }
+
+            if (n != null || d != null) {
+                if (n == null || d == null || n < 0 || d <= 0) {
+                    appendError(err, "Invalid " + label + " rational");
+                    return new int[] { 0, 1, -1 };
+                }
+                if (rawText != null && !ratiosClose(n, d, rawText)) {
+                    appendError(err, "Conflicting " + label + " rational and text");
+                    return new int[] { 0, 1, -1 };
+                }
+                if (rawVal != null && !ratiosClose(n, d, rawVal)) {
+                    appendError(err, "Conflicting " + label + " rational and value");
+                    return new int[] { 0, 1, -1 };
+                }
+                return new int[] { n, d, 1 };
+            }
+            String expr = rawText != null ? rawText : rawVal;
+            if (expr != null) {
+                int[] pair = parseRatioFromText(expr, true);
+                if (pair == null) {
+                    appendError(err, "Invalid " + label + " value");
+                    return new int[] { 0, 1, -1 };
+                }
+                if (rawText != null && rawVal != null && !ratiosClose(pair[0], pair[1], rawVal)) {
+                    appendError(err, "Conflicting " + label + " values");
+                    return new int[] { 0, 1, -1 };
+                }
+                return new int[] { pair[0], pair[1], 1 };
+            }
+            return new int[] { 0, 1, 0 };
+        } catch (IllegalArgumentException ex) {
+            appendError(err, ex.getMessage());
+            return new int[] { 0, 1, -1 };
+        }
+    }
+
+    private static String resolvePenaltyLabel(
+            @NonNull JSONObject mr, @NonNull String textKey, @NonNull String valueKey, int num, int den) {
+        if (num == 0) {
+            return "0";
+        }
+        String rawText = cleanOptString(mr, textKey, "");
+        if (!rawText.isEmpty()) {
+            return rawText;
+        }
+        String rawVal = cleanOptString(mr, valueKey, "");
+        if (!rawVal.isEmpty()) {
+            return rawVal;
+        }
+        return formatRatioText(num, den);
+    }
+
+    private static void appendError(@NonNull StringBuilder sb, @Nullable String msg) {
+        if (msg == null || msg.trim().isEmpty()) return;
+        if (sb.length() > 0) sb.append("; ");
+        sb.append(msg.trim());
+    }
+
+    /**
+     * Resolves base and effective duration from W2.1A payloads without double-applying extraMinutesForE.
+     * Falls back cleanly to legacy timeLimitMinutes for older Workers and preserves explicit untimed (0).
+     */
+    public static ResolvedDuration resolveDurationFromPayload(
+            @Nullable JSONObject data,
+            @Nullable EveExamModels.EffectiveMarkingRules rules,
+            int fallbackBaseMinutes) {
+        int safeFallbackBase = Math.max(0, fallbackBaseMinutes);
+        if (data == null) {
+            return new ResolvedDuration(safeFallbackBase, safeFallbackBase, safeFallbackBase * 60, false);
+        }
+        int extraE = 0;
+        if (rules != null && rules.hasOmrFifthOptionEnabled && rules.omrFifthOptionEnabled && rules.hasExtraMinutesForE) {
+            extraE = Math.max(0, rules.extraMinutesForE);
+        } else if (data.has("extraMinutesForE") && !data.isNull("extraMinutesForE")) {
+            int topExtra = Math.max(0, data.optInt("extraMinutesForE", 0));
+            boolean omrOn = rules != null && rules.hasOmrFifthOptionEnabled
+                    ? rules.omrFifthOptionEnabled
+                    : data.optBoolean("omrFifthOptionEnabled", false);
+            extraE = omrOn ? topExtra : 0;
+        }
+
+        boolean hasBase = data.has("baseTimeLimitMinutes") && !data.isNull("baseTimeLimitMinutes");
+        boolean hasEffMin = data.has("effectiveTimeLimitMinutes") && !data.isNull("effectiveTimeLimitMinutes");
+        boolean hasEffSec = data.has("effectiveTimeLimitSeconds") && !data.isNull("effectiveTimeLimitSeconds");
+
+        if (hasEffSec) {
+            int effSec = Math.max(0, data.optInt("effectiveTimeLimitSeconds", 0));
+            int effMin = hasEffMin ? Math.max(0, data.optInt("effectiveTimeLimitMinutes", 0)) : (effSec > 0 ? Math.round(effSec / 60f) : 0);
+            int baseMin = hasBase
+                    ? Math.max(0, data.optInt("baseTimeLimitMinutes", 0))
+                    : (effMin > 0 ? Math.max(0, effMin - extraE) : 0);
+            return new ResolvedDuration(baseMin, effMin, effSec, true);
+        }
+        if (hasEffMin) {
+            int effMin = Math.max(0, data.optInt("effectiveTimeLimitMinutes", 0));
+            int effSec = effMin * 60;
+            int baseMin = hasBase
+                    ? Math.max(0, data.optInt("baseTimeLimitMinutes", 0))
+                    : (effMin > 0 ? Math.max(0, effMin - extraE) : 0);
+            return new ResolvedDuration(baseMin, effMin, effSec, true);
+        }
+        if (hasBase) {
+            int baseMin = Math.max(0, data.optInt("baseTimeLimitMinutes", 0));
+            int effMin = baseMin > 0 ? baseMin + extraE : 0;
+            return new ResolvedDuration(baseMin, effMin, effMin * 60, true);
+        }
+        int legacyMin = data.optInt("timeLimitMinutes", 0);
+        int chosenMin = legacyMin > 0 ? legacyMin : safeFallbackBase;
+        return new ResolvedDuration(chosenMin, chosenMin, chosenMin * 60, false);
+    }
+
     public static EveExamModels.StartAttemptResult parseStartAttemptResult(JSONObject data, String fallbackExamId) {
         if (data == null) {
             return new EveExamModels.StartAttemptResult(false, "", "", 0L, 0, 0, false, Collections.emptyList(), false, 0, 1.0, "0", "0", 10.0);
@@ -4025,24 +4490,101 @@ public final class EveExamRepository {
         String completedAttemptId = data.optString("completedAttemptId", "");
         String clientAttemptId = data.optString("clientAttemptId", "");
         long startedAt = data.optLong("startedAt", 0L);
-        int timeLimit = Math.max(0, data.optInt("timeLimitSeconds", 0));
+
+        EveExamModels.EffectiveMarkingRules parsedRules = parseEffectiveMarkingRules(data.optJSONObject("markingRules"));
+        boolean omrEnabled = false;
+        boolean hasOmr = parsedRules != null && parsedRules.hasOmrFifthOptionEnabled;
+        int extraMinutesForE = parsedRules != null && parsedRules.hasExtraMinutesForE ? parsedRules.extraMinutesForE : 0;
+        boolean hasExtra = parsedRules != null && parsedRules.hasExtraMinutesForE;
+        boolean topLevelMalformed = false;
+        String topLevelErr = "";
+
+        if (hasOmr) {
+            omrEnabled = parsedRules.omrFifthOptionEnabled;
+        }
+        if (data.has("omrFifthOptionEnabled") && !data.isNull("omrFifthOptionEnabled")) {
+            try {
+                Boolean topOmr = readStrictJsonBoolean(data, "omrFifthOptionEnabled");
+                if (topOmr != null) {
+                    if (hasOmr && omrEnabled != topOmr) {
+                        topLevelMalformed = true;
+                        topLevelErr = "Conflicting omrFifthOptionEnabled values";
+                    } else if (!hasOmr) {
+                        omrEnabled = topOmr;
+                        hasOmr = true;
+                    }
+                }
+            } catch (IllegalArgumentException ex) {
+                topLevelMalformed = true;
+                topLevelErr = ex.getMessage();
+            }
+        }
+        if (data.has("extraMinutesForE") && !data.isNull("extraMinutesForE")) {
+            try {
+                Integer topExtra = readStrictJsonInt(data, "extraMinutesForE");
+                if (topExtra != null) {
+                    if (topExtra < 0 || topExtra > 60) {
+                        topLevelMalformed = true;
+                        topLevelErr = topLevelErr.isEmpty() ? "Invalid extraMinutesForE" : topLevelErr + "; Invalid extraMinutesForE";
+                    } else if (!hasExtra) {
+                        extraMinutesForE = topExtra;
+                        hasExtra = true;
+                    }
+                }
+            } catch (IllegalArgumentException ex) {
+                topLevelMalformed = true;
+                topLevelErr = topLevelErr.isEmpty() ? ex.getMessage() : topLevelErr + "; " + ex.getMessage();
+            }
+        }
+
+        if (parsedRules != null && (topLevelMalformed || (hasOmr && !parsedRules.hasOmrFifthOptionEnabled) || (hasExtra && !parsedRules.hasExtraMinutesForE))) {
+            String combinedErr = parsedRules.validationError;
+            if (!topLevelErr.isEmpty()) {
+                combinedErr = combinedErr.isEmpty() ? topLevelErr : combinedErr + "; " + topLevelErr;
+            }
+            parsedRules = new EveExamModels.EffectiveMarkingRules(
+                    parsedRules.hasSnapshot,
+                    parsedRules.malformed || topLevelMalformed,
+                    combinedErr,
+                    parsedRules.questionCount, parsedRules.hasQuestionCount,
+                    parsedRules.totalMarks, parsedRules.hasTotalMarks,
+                    parsedRules.marksPerQuestionNum, parsedRules.marksPerQuestionDen, parsedRules.hasMarksPerQuestion,
+                    parsedRules.wrongPenaltyNum, parsedRules.wrongPenaltyDen, parsedRules.wrongPenaltyText, parsedRules.hasWrongPenalty,
+                    parsedRules.explicitEPenaltyNum, parsedRules.explicitEPenaltyDen, parsedRules.explicitEPenaltyText, parsedRules.hasExplicitEPenalty,
+                    parsedRules.blankPenaltyNum, parsedRules.blankPenaltyDen, parsedRules.blankPenaltyText, parsedRules.hasBlankPenalty,
+                    omrEnabled, hasOmr,
+                    omrEnabled ? Math.max(0, extraMinutesForE) : 0, hasExtra,
+                    parsedRules.disqualifyBlankPct, parsedRules.hasDisqualifyBlankPct);
+        } else if (parsedRules == null && (hasOmr || hasExtra || topLevelMalformed)) {
+            parsedRules = new EveExamModels.EffectiveMarkingRules(
+                    false, topLevelMalformed, topLevelErr,
+                    0, false, 0.0, false,
+                    1, 1, false,
+                    0, 1, "0", false,
+                    0, 1, "0", false,
+                    0, 1, "0", false,
+                    omrEnabled, hasOmr,
+                    omrEnabled ? Math.max(0, extraMinutesForE) : 0, hasExtra,
+                    10.0, false);
+        }
+
+        ResolvedDuration dur = resolveDurationFromPayload(data, parsedRules, 0);
+        // Online /attempts/start timeLimitSeconds is the session's authoritative frozen limit.
+        int timeLimit;
+        if (data.has("timeLimitSeconds") && !data.isNull("timeLimitSeconds")) {
+            timeLimit = Math.max(0, data.optInt("timeLimitSeconds", 0));
+        } else {
+            timeLimit = dur.effectiveTimeLimitSeconds;
+        }
         boolean hasRemaining = data.has("remainingSeconds") && !data.isNull("remainingSeconds");
         int remaining = hasRemaining ? Math.max(0, data.optInt("remainingSeconds", 0)) : timeLimit;
         List<EveExamModels.TestQuestion> questions = parseQuestionsArray(data.optJSONArray("questions"), fallbackExamId, "");
-        JSONObject mr = data.optJSONObject("markingRules");
-        boolean omrEnabled = data.optBoolean("omrFifthOptionEnabled",
-                mr != null && mr.optBoolean("omrFifthOptionEnabled", false));
-        int extraMinutesForE = data.optInt("extraMinutesForE",
-                mr != null ? mr.optInt("extraMinutesForE", 0) : 0);
-        int mpqNum = mr != null ? mr.optInt("marksPerQuestionNum", 1) : 1;
-        int mpqDen = mr != null ? mr.optInt("marksPerQuestionDen", 1) : 1;
-        double mpq = mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0;
-        if (mpq <= 0.0) {
-            mpq = 1.0;
-        }
-        String wrongText = mr != null ? firstNonEmpty(mr, "wrongPenaltyText", "") : "0";
-        String blankText = mr != null ? firstNonEmpty(mr, "blankPenaltyText", "") : "0";
-        double disqualifyBlankPct = mr != null ? mr.optDouble("disqualifyBlankPct", 10.0) : 10.0;
+
+        double mpq = parsedRules != null && parsedRules.hasMarksPerQuestion ? parsedRules.getMarksPerQuestion() : 1.0;
+        String wrongText = parsedRules != null && parsedRules.hasWrongPenalty ? parsedRules.wrongPenaltyText : "0";
+        String blankText = parsedRules != null && parsedRules.hasBlankPenalty ? parsedRules.blankPenaltyText : "0";
+        double disqualifyBlankPct = parsedRules != null && parsedRules.hasDisqualifyBlankPct ? parsedRules.disqualifyBlankPct : 10.0;
+
         return new EveExamModels.StartAttemptResult(
                 alreadySubmitted,
                 completedAttemptId,
@@ -4053,11 +4595,16 @@ public final class EveExamRepository {
                 hasRemaining,
                 questions,
                 omrEnabled,
-                extraMinutesForE,
+                omrEnabled ? Math.max(0, extraMinutesForE) : 0,
                 mpq,
                 wrongText,
                 blankText,
-                disqualifyBlankPct
+                disqualifyBlankPct,
+                parsedRules,
+                dur.baseTimeLimitMinutes,
+                dur.effectiveTimeLimitMinutes,
+                dur.hasEffectiveTimeLimit ? dur.effectiveTimeLimitSeconds : timeLimit,
+                dur.hasEffectiveTimeLimit
         );
     }
 
@@ -4124,38 +4671,47 @@ public final class EveExamRepository {
         List<EveExamModels.AttemptAnswerReview> answers = parseAnswerReviewList(data.optJSONArray("answers"));
         int total = data.optInt("total", answers.size());
         int correct = data.optInt("correct", 0);
-        JSONObject mr = data.optJSONObject("markingRulesSnapshot");
-        int mpqNum = mr != null ? mr.optInt("marksPerQuestionNum", 1) : 1;
-        int mpqDen = mr != null ? mr.optInt("marksPerQuestionDen", 1) : 1;
-        double mpq = mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0;
-        if (mpq <= 0.0) {
-            mpq = 1.0;
-        }
-        double defaultMax = mr != null ? mr.optDouble("totalMarks", total * mpq) : total * mpq;
+        EveExamModels.EffectiveMarkingRules parsedRules = parseEffectiveMarkingRules(data.optJSONObject("markingRulesSnapshot"));
+        double mpq = parsedRules != null && parsedRules.hasMarksPerQuestion ? parsedRules.getMarksPerQuestion() : 1.0;
+        double defaultMax = parsedRules != null && parsedRules.hasTotalMarks ? parsedRules.totalMarks : total * mpq;
         double maxScore = data.optDouble("maxScore", defaultMax);
         if (Double.isNaN(maxScore) || Double.isInfinite(maxScore) || maxScore <= 0.0) {
             maxScore = Math.max(1, total) * mpq;
         }
-        double positiveTotal = data.optDouble("positiveTotal", correct * mpq);
+        boolean hasPositiveTotal = data.has("positiveTotal") && !data.isNull("positiveTotal");
+        double positiveTotal = hasPositiveTotal ? data.optDouble("positiveTotal", 0.0) : (correct * mpq);
         if (Double.isNaN(positiveTotal) || Double.isInfinite(positiveTotal)) {
             positiveTotal = correct * mpq;
+            hasPositiveTotal = false;
         }
-        double wrongPenaltyTotal = data.optDouble("wrongPenaltyTotal", 0.0);
+        boolean hasWrongPenaltyTotal = data.has("wrongPenaltyTotal") && !data.isNull("wrongPenaltyTotal");
+        double wrongPenaltyTotal = hasWrongPenaltyTotal ? data.optDouble("wrongPenaltyTotal", 0.0) : 0.0;
         if (Double.isNaN(wrongPenaltyTotal) || Double.isInfinite(wrongPenaltyTotal)) {
             wrongPenaltyTotal = 0.0;
+            hasWrongPenaltyTotal = false;
         }
-        double blankPenaltyTotal = data.optDouble("blankPenaltyTotal", 0.0);
+        boolean hasBlankPenaltyTotal = data.has("blankPenaltyTotal") && !data.isNull("blankPenaltyTotal");
+        double blankPenaltyTotal = hasBlankPenaltyTotal ? data.optDouble("blankPenaltyTotal", 0.0) : 0.0;
         if (Double.isNaN(blankPenaltyTotal) || Double.isInfinite(blankPenaltyTotal)) {
             blankPenaltyTotal = 0.0;
+            hasBlankPenaltyTotal = false;
+        }
+        boolean hasExplicitEPenaltyTotal = data.has("explicitEPenaltyTotal") && !data.isNull("explicitEPenaltyTotal");
+        double explicitEPenaltyTotal = hasExplicitEPenaltyTotal ? data.optDouble("explicitEPenaltyTotal", 0.0) : 0.0;
+        if (Double.isNaN(explicitEPenaltyTotal) || Double.isInfinite(explicitEPenaltyTotal)) {
+            explicitEPenaltyTotal = 0.0;
+            hasExplicitEPenaltyTotal = false;
         }
         int unattempted = data.optInt("unattempted", 0);
-        int unmarkedCount = data.optInt("unmarkedCount", unattempted);
-        int explicitECount = data.optInt("explicitECount", 0);
+        boolean hasUnmarkedCount = data.has("unmarkedCount") && !data.isNull("unmarkedCount");
+        int unmarkedCount = hasUnmarkedCount ? data.optInt("unmarkedCount", unattempted) : unattempted;
+        boolean hasExplicitECount = data.has("explicitECount") && !data.isNull("explicitECount");
+        int explicitECount = hasExplicitECount ? data.optInt("explicitECount", 0) : 0;
         boolean disqualifiedBlankRule = data.optBoolean("disqualifiedBlankRule", false);
-        boolean omrEnabled = mr != null && mr.optBoolean("omrFifthOptionEnabled", false);
-        double dqPct = mr != null ? mr.optDouble("disqualifyBlankPct", 10.0) : 10.0;
-        String wrongText = mr != null ? firstNonEmpty(mr, "wrongPenaltyText", "") : "0";
-        String blankText = mr != null ? firstNonEmpty(mr, "blankPenaltyText", "") : "0";
+        boolean omrEnabled = parsedRules != null && parsedRules.hasOmrFifthOptionEnabled && parsedRules.omrFifthOptionEnabled;
+        double dqPct = parsedRules != null && parsedRules.hasDisqualifyBlankPct ? parsedRules.disqualifyBlankPct : 10.0;
+        String wrongText = parsedRules != null && parsedRules.hasWrongPenalty ? parsedRules.wrongPenaltyText : "0";
+        String blankText = parsedRules != null && parsedRules.hasBlankPenalty ? parsedRules.blankPenaltyText : "0";
         boolean lbEnabled = !data.has("leaderboardEnabled") || data.optBoolean("leaderboardEnabled", true);
         int peerCount = data.optInt("peerCount", 0);
         boolean percentileReady = data.optBoolean("percentileReady", false);
@@ -4196,7 +4752,15 @@ public final class EveExamRepository {
                 lbEnabled,
                 percentile,
                 peerCount,
-                percentileReady && percentile != null
+                percentileReady && percentile != null,
+                explicitEPenaltyTotal,
+                hasPositiveTotal,
+                hasWrongPenaltyTotal,
+                hasBlankPenaltyTotal,
+                hasExplicitEPenaltyTotal,
+                hasExplicitECount,
+                hasUnmarkedCount,
+                parsedRules
         );
     }
 
@@ -5260,6 +5824,113 @@ public final class EveExamRepository {
         cachedOfflineTestKeys = null;
     }
 
+    public static JSONObject buildOfflineBundleJson(
+            @NonNull String attemptKey,
+            @NonNull String sourceExamId,
+            @NonNull String generatedTestId,
+            @NonNull JSONObject detailData,
+            int fallbackTimeLimitMinutes,
+            boolean fallbackOmrFifthOption,
+            long downloadedAtMs) throws org.json.JSONException {
+        JSONArray qArr = detailData.optJSONArray("questions");
+        if (qArr == null || qArr.length() == 0) {
+            throw new IllegalStateException("No questions available to download for this test.");
+        }
+        EveExamModels.EffectiveMarkingRules parsedRules = parseEffectiveMarkingRules(detailData.optJSONObject("markingRules"));
+        if (parsedRules != null && parsedRules.malformed) {
+            throw new IllegalStateException("This test has invalid marking rules and cannot be downloaded right now.");
+        }
+        boolean omrEnabled;
+        boolean hasOmr = parsedRules != null && parsedRules.hasOmrFifthOptionEnabled;
+        if (hasOmr) {
+            omrEnabled = parsedRules.omrFifthOptionEnabled;
+        } else if (detailData.has("omrFifthOptionEnabled") && !detailData.isNull("omrFifthOptionEnabled")) {
+            Boolean topOmr = readStrictJsonBoolean(detailData, "omrFifthOptionEnabled");
+            omrEnabled = topOmr != null ? topOmr : fallbackOmrFifthOption;
+            hasOmr = topOmr != null;
+        } else {
+            omrEnabled = fallbackOmrFifthOption;
+        }
+        if (detailData.has("omrFifthOptionEnabled") && !detailData.isNull("omrFifthOptionEnabled") && parsedRules != null && parsedRules.hasOmrFifthOptionEnabled) {
+            Boolean topOmr = readStrictJsonBoolean(detailData, "omrFifthOptionEnabled");
+            if (topOmr != null && topOmr != parsedRules.omrFifthOptionEnabled) {
+                throw new IllegalStateException("This test has conflicting OMR marking rules and cannot be downloaded right now.");
+            }
+        }
+
+        JSONArray sanitized = new JSONArray();
+        for (int i = 0; i < qArr.length(); i++) {
+            JSONObject q = qArr.optJSONObject(i);
+            if (q == null) continue;
+            JSONObject clean = new JSONObject();
+            String qId = cleanOptString(q, "id", generatedTestId.trim() + "_" + i);
+            clean.put("id", qId);
+            clean.put("examId", cleanOptString(q, "examId", sourceExamId));
+            clean.put("questionText", firstNonEmpty(q, "questionText", "question_text"));
+            clean.put("questionTextHi", firstNonEmpty(q, "questionTextHi", "question_text_hi"));
+            clean.put("optionA", firstNonEmpty(q, "optionA", "option_a"));
+            clean.put("optionB", firstNonEmpty(q, "optionB", "option_b"));
+            clean.put("optionC", firstNonEmpty(q, "optionC", "option_c"));
+            clean.put("optionD", firstNonEmpty(q, "optionD", "option_d"));
+            clean.put("optionAHi", firstNonEmpty(q, "optionAHi", "option_a_hi"));
+            clean.put("optionBHi", firstNonEmpty(q, "optionBHi", "option_b_hi"));
+            clean.put("optionCHi", firstNonEmpty(q, "optionCHi", "option_c_hi"));
+            clean.put("optionDHi", firstNonEmpty(q, "optionDHi", "option_d_hi"));
+            clean.put("topic", cleanOptString(q, "topic", ""));
+            String imgUrl = firstNonEmpty(q, "imageUrl", "image_url");
+            if (!imgUrl.isEmpty()) {
+                clean.put("imageUrl", imgUrl);
+            }
+            sanitized.put(clean);
+        }
+        if (sanitized.length() == 0) {
+            throw new IllegalStateException("No questions available to download for this test.");
+        }
+
+        ResolvedDuration dur = resolveDurationFromPayload(detailData, parsedRules, fallbackTimeLimitMinutes);
+        int extraMinutesForE = 0;
+        if (omrEnabled) {
+            if (parsedRules != null && parsedRules.hasExtraMinutesForE) {
+                extraMinutesForE = Math.max(0, parsedRules.extraMinutesForE);
+            } else if (detailData.has("extraMinutesForE") && !detailData.isNull("extraMinutesForE")) {
+                extraMinutesForE = Math.max(0, detailData.optInt("extraMinutesForE", 0));
+            }
+        }
+
+        JSONObject bundle = new JSONObject();
+        bundle.put("bundleVersion", 2);
+        bundle.put("attemptKey", attemptKey.trim());
+        bundle.put("sourceExamId", sourceExamId.trim());
+        bundle.put("generatedTestId", generatedTestId.trim());
+        bundle.put("timeLimitSeconds", dur.effectiveTimeLimitSeconds);
+        bundle.put("baseTimeLimitMinutes", dur.baseTimeLimitMinutes);
+        bundle.put("effectiveTimeLimitMinutes", dur.effectiveTimeLimitMinutes);
+        bundle.put("effectiveTimeLimitSeconds", dur.effectiveTimeLimitSeconds);
+        bundle.put("hasEffectiveTimeLimit", dur.hasEffectiveTimeLimit);
+        bundle.put("omrFifthOptionEnabled", omrEnabled);
+        bundle.put("extraMinutesForE", extraMinutesForE);
+        if (parsedRules != null) {
+            bundle.put("marksPerQuestion", parsedRules.getMarksPerQuestion());
+            bundle.put("wrongPenaltyText", parsedRules.wrongPenaltyText);
+            bundle.put("blankPenaltyText", parsedRules.blankPenaltyText);
+            bundle.put("explicitEPenaltyText", parsedRules.explicitEPenaltyText);
+            bundle.put("disqualifyBlankPct", parsedRules.hasDisqualifyBlankPct ? parsedRules.disqualifyBlankPct : 10.0);
+            JSONObject mrJson = parsedRules.toJson();
+            if (hasOmr && !mrJson.has("omrFifthOptionEnabled")) {
+                mrJson.put("omrFifthOptionEnabled", omrEnabled);
+            }
+            bundle.put("markingRules", mrJson);
+        } else if (hasOmr) {
+            JSONObject mrJson = new JSONObject();
+            mrJson.put("omrFifthOptionEnabled", omrEnabled);
+            mrJson.put("extraMinutesForE", extraMinutesForE);
+            bundle.put("markingRules", mrJson);
+        }
+        bundle.put("downloadedAtMs", downloadedAtMs);
+        bundle.put("questions", sanitized);
+        return bundle;
+    }
+
     public void downloadTestForOffline(
             @NonNull String attemptKey,
             @NonNull String sourceExamId,
@@ -5274,61 +5945,21 @@ public final class EveExamRepository {
         withFreshToken(callback, token -> {
             JSONObject detailRoot = backendClient.getJsonRoot("/api/generated-tests/" + urlEncode(generatedTestId.trim()), token);
             JSONObject detailData = detailRoot != null ? detailRoot.optJSONObject("data") : null;
-            JSONArray qArr = detailData != null ? detailData.optJSONArray("questions") : null;
-            if (qArr == null || qArr.length() == 0) {
+            if (detailData == null) {
                 throw new IllegalStateException("No questions available to download for this test.");
             }
-            JSONArray sanitized = new JSONArray();
-            for (int i = 0; i < qArr.length(); i++) {
-                JSONObject q = qArr.optJSONObject(i);
-                if (q == null) continue;
-                JSONObject clean = new JSONObject();
-                String qId = cleanOptString(q, "id", generatedTestId.trim() + "_" + i);
-                clean.put("id", qId);
-                clean.put("examId", cleanOptString(q, "examId", sourceExamId));
-                clean.put("questionText", firstNonEmpty(q, "questionText", "question_text"));
-                clean.put("questionTextHi", firstNonEmpty(q, "questionTextHi", "question_text_hi"));
-                clean.put("optionA", firstNonEmpty(q, "optionA", "option_a"));
-                clean.put("optionB", firstNonEmpty(q, "optionB", "option_b"));
-                clean.put("optionC", firstNonEmpty(q, "optionC", "option_c"));
-                clean.put("optionD", firstNonEmpty(q, "optionD", "option_d"));
-                clean.put("optionAHi", firstNonEmpty(q, "optionAHi", "option_a_hi"));
-                clean.put("optionBHi", firstNonEmpty(q, "optionBHi", "option_b_hi"));
-                clean.put("optionCHi", firstNonEmpty(q, "optionCHi", "option_c_hi"));
-                clean.put("optionDHi", firstNonEmpty(q, "optionDHi", "option_d_hi"));
-                clean.put("topic", cleanOptString(q, "topic", ""));
-                String imgUrl = firstNonEmpty(q, "imageUrl", "image_url");
-                if (!imgUrl.isEmpty()) {
-                    clean.put("imageUrl", imgUrl);
-                }
-                sanitized.put(clean);
-            }
-            int limitMin = detailData.optInt("timeLimitMinutes", fallbackTimeLimitMinutes);
-            int timeLimitSeconds = Math.max(0, limitMin > 0 ? limitMin * 60 : fallbackTimeLimitMinutes * 60);
-            JSONObject bundle = new JSONObject();
-            bundle.put("attemptKey", attemptKey.trim());
-            bundle.put("sourceExamId", sourceExamId.trim());
-            bundle.put("generatedTestId", generatedTestId.trim());
-            bundle.put("timeLimitSeconds", timeLimitSeconds);
-            bundle.put("omrFifthOptionEnabled", fallbackOmrFifthOption);
-            JSONObject mr = detailData.optJSONObject("markingRules");
-            if (mr != null) {
-                bundle.put("extraMinutesForE", mr.optInt("extraMinutesForE", 0));
-                int mpqNum = mr.optInt("marksPerQuestionNum", 1);
-                int mpqDen = mr.optInt("marksPerQuestionDen", 1);
-                bundle.put("marksPerQuestion", mpqDen > 0 ? ((double) mpqNum / (double) mpqDen) : 1.0);
-                bundle.put("wrongPenaltyText", cleanOptString(mr, "wrongPenaltyText", "0"));
-                bundle.put("blankPenaltyText", cleanOptString(mr, "blankPenaltyText", "0"));
-                bundle.put("disqualifyBlankPct", mr.optDouble("disqualifyBlankPct", 10.0));
-                if (mr.has("omrFifthOptionEnabled")) {
-                    bundle.put("omrFifthOptionEnabled", mr.optBoolean("omrFifthOptionEnabled", fallbackOmrFifthOption));
-                }
-            }
-            bundle.put("downloadedAtMs", System.currentTimeMillis());
-            bundle.put("questions", sanitized);
+            JSONObject bundle = buildOfflineBundleJson(
+                    attemptKey,
+                    sourceExamId,
+                    generatedTestId,
+                    detailData,
+                    fallbackTimeLimitMinutes,
+                    fallbackOmrFifthOption,
+                    System.currentTimeMillis());
+            JSONArray savedQuestions = bundle.optJSONArray("questions");
             storage().saveOfflineTest(attemptKey.trim(), bundle.toString());
             cachedOfflineTestKeys = null;
-            postComplete(callback, sanitized.length(), "");
+            postComplete(callback, savedQuestions != null ? savedQuestions.length() : 0, "");
         });
     }
 
@@ -5347,14 +5978,63 @@ public final class EveExamRepository {
             String testId = root.optString("generatedTestId", fallbackTestId != null ? fallbackTestId : "");
             List<EveExamModels.TestQuestion> qs = parseQuestionsArray(root.optJSONArray("questions"), examId, testId);
             if (qs.isEmpty()) return null;
-            int timeLimitSeconds = Math.max(0, root.optInt("timeLimitSeconds", 0));
-            boolean omr = root.optBoolean("omrFifthOptionEnabled", false);
-            int extraMinE = omr ? Math.max(0, root.optInt("extraMinutesForE", 0)) : 0;
-            double mpq = root.optDouble("marksPerQuestion", 1.0);
+
+            EveExamModels.EffectiveMarkingRules parsedRules = parseEffectiveMarkingRules(root.optJSONObject("markingRules"));
+            boolean omr = parsedRules != null && parsedRules.hasOmrFifthOptionEnabled
+                    ? parsedRules.omrFifthOptionEnabled
+                    : root.optBoolean("omrFifthOptionEnabled", false);
+            int extraMinE = omr
+                    ? Math.max(0, parsedRules != null && parsedRules.hasExtraMinutesForE ? parsedRules.extraMinutesForE : root.optInt("extraMinutesForE", 0))
+                    : 0;
+            double mpq = parsedRules != null && parsedRules.hasMarksPerQuestion
+                    ? parsedRules.getMarksPerQuestion()
+                    : root.optDouble("marksPerQuestion", 1.0);
             if (Double.isNaN(mpq) || Double.isInfinite(mpq) || mpq <= 0.0) mpq = 1.0;
-            String wrongText = cleanOptString(root, "wrongPenaltyText", "0");
-            String blankText = cleanOptString(root, "blankPenaltyText", "0");
-            double dqPct = root.optDouble("disqualifyBlankPct", 10.0);
+            String wrongText = parsedRules != null && parsedRules.hasWrongPenalty
+                    ? parsedRules.wrongPenaltyText
+                    : cleanOptString(root, "wrongPenaltyText", "0");
+            String blankText = parsedRules != null && parsedRules.hasBlankPenalty
+                    ? parsedRules.blankPenaltyText
+                    : cleanOptString(root, "blankPenaltyText", "0");
+            String explicitEText = parsedRules != null && parsedRules.hasExplicitEPenalty
+                    ? parsedRules.explicitEPenaltyText
+                    : cleanOptString(root, "explicitEPenaltyText", "0");
+            double dqPct = parsedRules != null && parsedRules.hasDisqualifyBlankPct
+                    ? parsedRules.disqualifyBlankPct
+                    : root.optDouble("disqualifyBlankPct", 10.0);
+
+            // Legacy v1 offline bundle without nested markingRules: reconstruct presence flags truthfully.
+            if (parsedRules == null) {
+                boolean hasOmr = root.has("omrFifthOptionEnabled") && !root.isNull("omrFifthOptionEnabled");
+                boolean hasExtra = root.has("extraMinutesForE") && !root.isNull("extraMinutesForE");
+                boolean hasMpq = root.has("marksPerQuestion") && !root.isNull("marksPerQuestion");
+                boolean hasWrong = root.has("wrongPenaltyText") && !root.isNull("wrongPenaltyText");
+                boolean hasBlank = root.has("blankPenaltyText") && !root.isNull("blankPenaltyText");
+                boolean hasExplicitE = root.has("explicitEPenaltyText") && !root.isNull("explicitEPenaltyText");
+                boolean hasDq = root.has("disqualifyBlankPct") && !root.isNull("disqualifyBlankPct");
+                int[] mpqPair = hasMpq ? parseRatioFromText(String.valueOf(mpq), false) : null;
+                int[] wrongPair = hasWrong ? parseRatioFromText(wrongText, true) : null;
+                int[] blankPair = hasBlank ? parseRatioFromText(blankText, true) : null;
+                int[] ePair = hasExplicitE ? parseRatioFromText(explicitEText, true) : null;
+                parsedRules = new EveExamModels.EffectiveMarkingRules(
+                        false, false, "",
+                        0, false, 0.0, false,
+                        mpqPair != null ? mpqPair[0] : 1, mpqPair != null ? mpqPair[1] : 1, mpqPair != null,
+                        wrongPair != null ? wrongPair[0] : 0, wrongPair != null ? wrongPair[1] : 1, wrongText, wrongPair != null,
+                        ePair != null ? ePair[0] : 0, ePair != null ? ePair[1] : 1, explicitEText, ePair != null,
+                        blankPair != null ? blankPair[0] : 0, blankPair != null ? blankPair[1] : 1, blankText, blankPair != null,
+                        omr, hasOmr,
+                        extraMinE, hasExtra,
+                        dqPct, hasDq);
+            }
+
+            ResolvedDuration dur = resolveDurationFromPayload(root, parsedRules, 0);
+            int timeLimitSeconds;
+            if (root.has("timeLimitSeconds") && !root.isNull("timeLimitSeconds")) {
+                timeLimitSeconds = Math.max(0, root.optInt("timeLimitSeconds", 0));
+            } else {
+                timeLimitSeconds = dur.effectiveTimeLimitSeconds;
+            }
 
             long nowWall = System.currentTimeMillis();
             long nowElapsed = 0L;
@@ -5428,7 +6108,12 @@ public final class EveExamRepository {
                     mpq,
                     wrongText,
                     blankText,
-                    dqPct
+                    dqPct,
+                    parsedRules,
+                    dur.baseTimeLimitMinutes,
+                    dur.effectiveTimeLimitMinutes,
+                    dur.hasEffectiveTimeLimit ? dur.effectiveTimeLimitSeconds : timeLimitSeconds,
+                    dur.hasEffectiveTimeLimit
             );
         } catch (Throwable t) {
             FileLog.e("EveExamRepository: loadOfflineStartResult failed", t);
