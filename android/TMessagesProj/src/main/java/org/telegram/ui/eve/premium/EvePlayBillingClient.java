@@ -326,7 +326,7 @@ public final class EvePlayBillingClient implements PurchasesUpdatedListener {
         });
     }
 
-    void handleQueryPurchasesResponse(
+    public void handleQueryPurchasesResponse(
             @NonNull BillingResult billingResult,
             @NonNull List<Purchase> purchases,
             @NonNull String productType,

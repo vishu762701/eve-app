@@ -25606,7 +25606,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "7518fbb36f3713b92ab5c5c235cb014cce5d0e4ec9a27532b1ff55f86e2a67da"
+      "eve_sha256": "5b63ae3bd7f9a968637d1cba6ee9e78d652f13ffa3432aeab55e91434b0165f4"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/premium/EvePremiumQrSheet.java",
