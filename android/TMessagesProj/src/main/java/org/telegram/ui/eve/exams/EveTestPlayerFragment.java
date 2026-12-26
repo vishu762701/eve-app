@@ -15,6 +15,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.ShapeDrawable;
@@ -64,6 +65,7 @@ import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.PhotoViewer;
 import org.telegram.ui.Cells.BaseCell;
+import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ButtonBounce;
 import org.telegram.ui.Components.CubicBezierInterpolator;
@@ -419,6 +421,154 @@ public class EveTestPlayerFragment extends BaseFragment {
         return incompatible;
     }
 
+    public static final class SubmitReviewSummary {
+        public final int totalQuestions;
+        public final int answeredADCount;
+        public final int explicitECount;
+        public final int completelyBlankCount;
+        public final int markedForReviewCount;
+        public final int answeredADAndMarkedCount;
+        public final int completelyBlankAndMarkedCount;
+        public final int explicitEAndMarkedCount;
+        public final int notVisitedCount;
+        public final int firstBlankGlobalIdx;
+        public final int firstMarkedGlobalIdx;
+        public final int firstExplicitEGlobalIdx;
+        public final int firstNotVisitedGlobalIdx;
+        public final int invalidSelectionCount;
+        public final boolean blankDisqualificationExceeded;
+        public final String omrWarningText;
+
+        public SubmitReviewSummary(
+                int totalQuestions,
+                int answeredADCount,
+                int explicitECount,
+                int completelyBlankCount,
+                int markedForReviewCount,
+                int answeredADAndMarkedCount,
+                int completelyBlankAndMarkedCount,
+                int explicitEAndMarkedCount,
+                int notVisitedCount,
+                int firstBlankGlobalIdx,
+                int firstMarkedGlobalIdx,
+                int firstExplicitEGlobalIdx,
+                int firstNotVisitedGlobalIdx,
+                int invalidSelectionCount,
+                boolean blankDisqualificationExceeded,
+                @Nullable String omrWarningText) {
+            this.totalQuestions = totalQuestions;
+            this.answeredADCount = answeredADCount;
+            this.explicitECount = explicitECount;
+            this.completelyBlankCount = completelyBlankCount;
+            this.markedForReviewCount = markedForReviewCount;
+            this.answeredADAndMarkedCount = answeredADAndMarkedCount;
+            this.completelyBlankAndMarkedCount = completelyBlankAndMarkedCount;
+            this.explicitEAndMarkedCount = explicitEAndMarkedCount;
+            this.notVisitedCount = notVisitedCount;
+            this.firstBlankGlobalIdx = firstBlankGlobalIdx;
+            this.firstMarkedGlobalIdx = firstMarkedGlobalIdx;
+            this.firstExplicitEGlobalIdx = firstExplicitEGlobalIdx;
+            this.firstNotVisitedGlobalIdx = firstNotVisitedGlobalIdx;
+            this.invalidSelectionCount = invalidSelectionCount;
+            this.blankDisqualificationExceeded = blankDisqualificationExceeded;
+            this.omrWarningText = omrWarningText != null ? omrWarningText : "";
+        }
+    }
+
+    /**
+     * Scaled-integer blank-disqualification check matching backend examScoring.ts:
+     * unmarkedCount * 10_000 > totalQuestions * round(disqualifyBlankPct * 100).
+     */
+    public static boolean isOmrBlankDisqualificationExceeded(
+            boolean omrEnabled,
+            int totalQuestions,
+            int completelyBlankCount,
+            double disqualifyBlankPct) {
+        if (!omrEnabled || totalQuestions <= 0 || completelyBlankCount <= 0) {
+            return false;
+        }
+        long disqScaled = Math.round(Math.max(0.0, Math.min(100.0, disqualifyBlankPct)) * 100.0);
+        return ((long) completelyBlankCount) * 10_000L > ((long) totalQuestions) * disqScaled;
+    }
+
+    @NonNull
+    private static String formatCompactPercent(double value) {
+        String s = String.format(Locale.US, "%.2f", value);
+        while (s.contains(".") && (s.endsWith("0") || s.endsWith("."))) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    @NonNull
+    public static SubmitReviewSummary buildSubmitReviewSummary(
+            @Nullable List<EveExamModels.TestQuestion> questions,
+            @Nullable Map<String, String> answers,
+            @Nullable Set<String> markedIds,
+            @Nullable Set<String> visitedQuestionIds,
+            boolean omrEnabled,
+            double disqualifyBlankPct,
+            @Nullable String blankPenaltyText,
+            @Nullable String explicitEPenaltyText) {
+        int total = questions != null ? questions.size() : 0;
+        int answeredAD = 0;
+        int explicitE = 0;
+        int completelyBlank = 0;
+        int marked = 0;
+        int answeredADAndMarked = 0;
+        int blankAndMarked = 0;
+        int explicitEAndMarked = 0;
+        int notVisited = 0;
+        int invalidCount = 0;
+        int firstBlank = -1;
+        int firstMarked = -1;
+        int firstE = -1;
+        int firstNotVisited = -1;
+
+        for (int i = 0; i < total; i++) {
+            EveExamModels.TestQuestion q = questions.get(i);
+            String qId = q != null && q.id != null ? q.id : "";
+            String rawSel = (!qId.isEmpty() && answers != null) ? answers.get(qId) : null;
+            String upper = rawSel != null ? rawSel.trim().toUpperCase(Locale.US) : "";
+            boolean isAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+            boolean isE = "E".equals(upper);
+            boolean isMarked = !qId.isEmpty() && markedIds != null && markedIds.contains(qId);
+            boolean isVisited = !qId.isEmpty() && visitedQuestionIds != null && visitedQuestionIds.contains(qId);
+
+            if (isAD) {
+                answeredAD++;
+                if (isMarked) answeredADAndMarked++;
+            } else if (isE) {
+                explicitE++;
+                if (isMarked) explicitEAndMarked++;
+                if (firstE < 0) firstE = i;
+            } else {
+                if (!upper.isEmpty()) {
+                    invalidCount++;
+                }
+                completelyBlank++;
+                if (isMarked) blankAndMarked++;
+                if (firstBlank < 0) firstBlank = i;
+            }
+            if (isMarked) {
+                marked++;
+                if (firstMarked < 0) firstMarked = i;
+            }
+            if (!isVisited) {
+                notVisited++;
+                if (firstNotVisited < 0) firstNotVisited = i;
+            }
+        }
+
+        boolean exceeded = isOmrBlankDisqualificationExceeded(omrEnabled, total, completelyBlank, disqualifyBlankPct);
+        String warning = buildOmrSubmitWarningText(
+                omrEnabled, total, completelyBlank, explicitE, disqualifyBlankPct, blankPenaltyText, explicitEPenaltyText);
+        return new SubmitReviewSummary(
+                total, answeredAD, explicitE, completelyBlank, marked,
+                answeredADAndMarked, blankAndMarked, explicitEAndMarked, notVisited,
+                firstBlank, firstMarked, firstE, firstNotVisited, invalidCount, exceeded, warning);
+    }
+
     public static String buildOmrSubmitWarningText(
             boolean omrEnabled,
             int totalQuestions,
@@ -449,21 +599,30 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
 
         double unmarkedPct = (Math.max(0, completelyBlankCount) * 100.0) / totalQuestions;
-        if (unmarkedPct > disqualifyBlankPct) {
+        boolean exceeded = isOmrBlankDisqualificationExceeded(omrEnabled, totalQuestions, completelyBlankCount, disqualifyBlankPct);
+        String pctStr = formatCompactPercent(unmarkedPct);
+        String limitStr = formatCompactPercent(disqualifyBlankPct);
+        if (exceeded) {
             sb.append(String.format(Locale.US,
-                    "\n\n\u26A0 OMR Disqualification Warning: %d question(s) (%.1f%%) are completely blank (>%.0f%% limit). ",
-                    completelyBlankCount, unmarkedPct, disqualifyBlankPct));
+                    "\n\n\u26A0 OMR Disqualification Warning: %d question(s) (%s%%) are completely blank (>%s%% limit). ",
+                    completelyBlankCount, pctStr, limitStr));
             if (hasBlankPen) {
                 sb.append(String.format(Locale.US,
-                        "Blank penalty ratio (%s of question marks) + disqualification may apply \u2014 mark Option E for unattempted questions!",
+                        "Blank penalty ratio (%s of question marks) applies.",
                         cleanBlank));
             } else {
-                sb.append("Disqualification may apply \u2014 mark Option E for unattempted questions!");
+                sb.append("Disqualification limit exceeded under this paper's rules.");
+            }
+            if (!hasEPen) {
+                sb.append(" Option E currently carries 0 penalty under this paper's rules.");
             }
         } else if (completelyBlankCount > 0 && hasBlankPen) {
             sb.append(String.format(Locale.US,
-                    "\n\nNote: %d completely blank question(s) will incur blank penalty ratio (%s of question marks). Mark Option E to skip safely.",
+                    "\n\nNote: %d completely blank question(s) incur blank penalty ratio (%s of question marks).",
                     completelyBlankCount, cleanBlank));
+            if (!hasEPen) {
+                sb.append(" Option E currently carries 0 penalty under this paper's rules.");
+            }
         }
         return sb.toString();
     }
@@ -1079,6 +1238,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private boolean pendingSavedDurably = false;
     private EveExamModels.PendingSubmitState submitState = EveExamModels.PendingSubmitState.IN_PROGRESS;
     @Nullable private android.app.Dialog activeSubmitDialog;
+    @Nullable private TextView activeSubmitTimerView;
     private boolean pendingOfflineSubmit = false;
     private boolean mistakeDrillMode = false;
     private boolean tutorMode = false;
@@ -1140,6 +1300,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     int left = computeSecondsLeft();
                     updateTimerPill(left);
                     if (isExamExpiredNow()) {
+                        dismissActiveSubmitDialog();
                         performSubmit(true);
                         return;
                     }
@@ -2352,6 +2513,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private void dismissActiveSubmitDialog() {
+        activeSubmitTimerView = null;
         if (activeSubmitDialog != null) {
             try {
                 if (activeSubmitDialog.isShowing()) {
@@ -3175,6 +3337,10 @@ public class EveTestPlayerFragment extends BaseFragment {
                 : Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         timerReadoutView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
         timerContainer.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(color, 0.12f)));
+        if (activeSubmitTimerView != null) {
+            activeSubmitTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(secondsLeft));
+            activeSubmitTimerView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        }
     }
 
     private void showReportQuestionDialog(@Nullable EveExamModels.TestQuestion q) {
@@ -3235,14 +3401,107 @@ public class EveTestPlayerFragment extends BaseFragment {
         showDialog(dialog);
     }
 
+    private boolean isSameActiveAccountAndOwner(int accountSlot, @Nullable String ownerUid, long accountGen) {
+        if (accountSlot < 0 || TextUtils.isEmpty(ownerUid)
+                || org.telegram.messenger.UserConfig.selectedAccount != accountSlot) {
+            return false;
+        }
+        EveExamRepository repo = EveExamRepository.getInstance();
+        String liveOwner = repo.resolveOwnerUidForAccount(accountSlot);
+        return !TextUtils.isEmpty(liveOwner)
+                && TextUtils.equals(ownerUid, liveOwner)
+                && repo.resolveAccountGeneration(accountSlot) == accountGen;
+    }
+
+    private boolean isReviewCallbackValid(int accountSlot, @Nullable String ownerUid, long accountGen) {
+        return !destroyed
+                && !finishedAttempt
+                && !attemptFinalized
+                && !finalizationCoordinator.isFinalized()
+                && !submitting
+                && !isExamExpiredNow()
+                && accountSlot == capturedAccountSlot
+                && TextUtils.equals(ownerUid, capturedOwnerUid)
+                && accountGen == capturedAccountGeneration
+                && isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen);
+    }
+
+    private void navigateToReviewTarget(int globalIdx, int accountSlot, @Nullable String ownerUid, long accountGen) {
+        if (!isReviewCallbackValid(accountSlot, ownerUid, accountGen)) {
+            if (!destroyed && !finishedAttempt
+                    && isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen)
+                    && (attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow())) {
+                dismissActiveSubmitDialog();
+                performSubmit(true);
+            }
+            return;
+        }
+        if (globalIdx < 0 || globalIdx >= allQuestions.size()) {
+            return;
+        }
+        dismissActiveSubmitDialog();
+        if (!selectedSection.isEmpty() && !filteredIndices.contains(globalIdx)) {
+            applySectionFilter("");
+            rebuildSectionPills();
+        }
+        jumpToFilteredQuestion(globalIdx, true);
+    }
+
+    private LinearLayout createReviewStatCell(
+            Activity activity, String label, int value, int valueColor, Theme.ResourcesProvider rp) {
+        LinearLayout cell = new LinearLayout(activity);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(dp(8), dp(10), dp(8), dp(10));
+
+        TextView valTv = new TextView(activity);
+        valTv.setText(String.valueOf(value));
+        valTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f);
+        valTv.setTypeface(AndroidUtilities.bold());
+        valTv.setTextColor(valueColor);
+        cell.addView(valTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView lblTv = new TextView(activity);
+        lblTv.setText(label);
+        lblTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        lblTv.setGravity(Gravity.CENTER);
+        lblTv.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        cell.addView(lblTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+        cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        cell.setContentDescription(label + ": " + value);
+        return cell;
+    }
+
+    private void addReviewJumpRow(
+            LinearLayout parent,
+            Activity activity,
+            String label,
+            int iconRes,
+            int color,
+            int targetGlobalIdx,
+            int accountSlot,
+            @Nullable String ownerUid,
+            long accountGen,
+            Theme.ResourcesProvider rp) {
+        BottomSheet.BottomSheetCell cell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        cell.setTextAndIcon(label, iconRes);
+        cell.setTextColor(color);
+        cell.setIconColor(color);
+        cell.setContentDescription(label + ". Tap to jump to question " + (targetGlobalIdx + 1));
+        cell.setOnClickListener(v -> navigateToReviewTarget(targetGlobalIdx, accountSlot, ownerUid, accountGen));
+        parent.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+    }
+
     private void promptSubmitConfirmation() {
         Activity activity = getParentActivity();
-        if (activity == null || submitting || allQuestions.isEmpty()) return;
+        if (activity == null || submitting || finishedAttempt || allQuestions.isEmpty()) return;
         if (mistakeDrillMode) {
             finishMistakeDrill();
             return;
         }
         if (attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow()) {
+            dismissActiveSubmitDialog();
             performSubmit(true);
             return;
         }
@@ -3251,37 +3510,284 @@ public class EveTestPlayerFragment extends BaseFragment {
             showIncompatibleOptionEDialog(false);
             return;
         }
-        int answered = selectedAnswers.size();
-        int marked = markedForReview.size();
-        int unanswered = Math.max(0, allQuestions.size() - answered);
-        int explicitECount = countExplicitOptionESelections(selectedAnswers);
-        String body = LocaleController.formatString(R.string.EveSubmitConfirmBody, answered, marked, unanswered);
-        body += buildOmrSubmitWarningText(
+
+        final SubmitReviewSummary summary = buildSubmitReviewSummary(
+                allQuestions,
+                selectedAnswers,
+                markedForReview,
+                visitedIds,
                 omrFifthOptionEnabled,
-                allQuestions.size(),
-                unanswered,
-                explicitECount,
                 disqualifyBlankPct,
                 blankPenaltyText,
                 explicitEPenaltyText);
-        dismissActiveSubmitDialog();
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity, getResourceProvider());
-        builder.setTitle(LocaleController.getString(R.string.EveSubmitConfirmTitle));
-        builder.setMessage(body);
-        builder.setPositiveButton(LocaleController.getString(R.string.EveSubmitTest), (d, w) -> {
+
+        final Theme.ResourcesProvider rp = getResourceProvider();
+        final int accountSlot = capturedAccountSlot;
+        final String ownerUid = capturedOwnerUid;
+        final long accountGen = capturedAccountGeneration;
+
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int cardBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int textBlack = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int textGray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int dividerColor = Theme.getColor(Theme.key_divider, rp);
+        int accentBlue = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int greenColor = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+        int orangeColor = Theme.getColor(Theme.key_color_orange, rp);
+        int redColor = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int hairlinePx = Math.max(1, dp(0.5f));
+
+        // Telegram 13.x BottomSheet: solid root grayBg, drag handle, ScrollView, transparent body, rounded white cards.
+        LinearLayout outer = new LinearLayout(activity);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(Theme.createRoundRectDrawable(dp(20), dp(20), 0, 0, grayBg));
+
+        View handle = new View(activity);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), ColorUtils.setAlphaComponent(textGray, 90)));
+        outer.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 10, 0, 6));
+
+        ScrollView scrollView = new ScrollView(activity);
+        scrollView.setVerticalScrollBarEnabled(false);
+        scrollView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(4), 0, dp(12));
+
+        // Header: title, paper identity, total questions, and live remaining timer (timed papers only)
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(20), dp(4), dp(20), dp(12));
+
+        TextView titleTv = new TextView(activity);
+        titleTv.setText(LocaleController.getString(R.string.EveSubmitConfirmTitle));
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19f);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(textBlack);
+        header.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        String paperName = test != null && !TextUtils.isEmpty(test.getDisplayTitle())
+                ? test.getDisplayTitle()
+                : (exam != null ? exam.examName : "Test");
+        TextView subTv = new TextView(activity);
+        subTv.setText(paperName + " \u2022 " + summary.totalQuestions + " " + (summary.totalQuestions == 1 ? "Question" : "Questions"));
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        subTv.setTextColor(textGray);
+        header.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 3, 0, 0));
+
+        TextView timerTv = null;
+        if (sessionTimer.getTimeLimitSeconds() > 0) {
+            int left = computeSecondsLeft();
+            timerTv = new TextView(activity);
+            timerTv.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(left));
+            timerTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            timerTv.setTypeface(AndroidUtilities.bold());
+            timerTv.setTextColor(isLowTimeWarning(left, timeLimitSeconds) ? redColor : textGray);
+            header.addView(timerTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+        }
+        body.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Primary mutually exclusive breakdown card: Answered A–D + (Option E) + Blank == totalQuestions
+        LinearLayout summaryCard = new LinearLayout(activity);
+        summaryCard.setOrientation(LinearLayout.VERTICAL);
+        summaryCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+
+        final boolean showOptionE = omrFifthOptionEnabled || summary.explicitECount > 0;
+        LinearLayout statRow = new LinearLayout(activity);
+        statRow.setOrientation(LinearLayout.HORIZONTAL);
+        statRow.addView(createReviewStatCell(activity, LocaleController.getString(R.string.EveSubmitReviewAnswered), summary.answeredADCount, greenColor, rp),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        if (showOptionE) {
+            View d1 = new View(activity);
+            d1.setBackgroundColor(dividerColor);
+            statRow.addView(d1, new LinearLayout.LayoutParams(hairlinePx, LayoutHelper.MATCH_PARENT));
+            statRow.addView(createReviewStatCell(activity, LocaleController.getString(R.string.EveSubmitReviewOptionE), summary.explicitECount, accentBlue, rp),
+                    LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        }
+        View d2 = new View(activity);
+        d2.setBackgroundColor(dividerColor);
+        statRow.addView(d2, new LinearLayout.LayoutParams(hairlinePx, LayoutHelper.MATCH_PARENT));
+        statRow.addView(createReviewStatCell(activity, LocaleController.getString(R.string.EveSubmitReviewBlank), summary.completelyBlankCount, summary.completelyBlankCount > 0 ? orangeColor : textGray, rp),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+        summaryCard.addView(statRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Progressive disclosure for overlapping supplementary categories (Marked & Not Visited)
+        View expDiv = new View(activity);
+        expDiv.setBackgroundColor(dividerColor);
+        summaryCard.addView(expDiv, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, hairlinePx));
+
+        final boolean[] detailsExpanded = new boolean[] { false };
+        TextView detailsToggle = new TextView(activity);
+        detailsToggle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+        detailsToggle.setTypeface(AndroidUtilities.bold());
+        detailsToggle.setTextColor(accentBlue);
+        detailsToggle.setGravity(Gravity.CENTER_VERTICAL);
+        detailsToggle.setMinimumHeight(dp(42));
+        detailsToggle.setPadding(dp(14), dp(8), dp(14), dp(8));
+
+        LinearLayout detailsBox = new LinearLayout(activity);
+        detailsBox.setOrientation(LinearLayout.VERTICAL);
+        detailsBox.setPadding(dp(14), 0, dp(14), dp(12));
+        detailsBox.setVisibility(View.GONE);
+
+        StringBuilder overlapSb = new StringBuilder();
+        overlapSb.append("\u2022 ").append(LocaleController.getString(R.string.EveSubmitReviewMarked)).append(": ").append(summary.markedForReviewCount);
+        if (summary.markedForReviewCount > 0) {
+            overlapSb.append(" (").append(summary.answeredADAndMarkedCount).append(" answered, ")
+                    .append(summary.completelyBlankAndMarkedCount).append(" blank");
+            if (showOptionE && summary.explicitEAndMarkedCount > 0) {
+                overlapSb.append(", ").append(summary.explicitEAndMarkedCount).append(" Option E");
+            }
+            overlapSb.append(")");
+        }
+        overlapSb.append("\n\u2022 ").append(LocaleController.getString(R.string.EveSubmitReviewNotVisited)).append(": ").append(summary.notVisitedCount);
+        overlapSb.append("\n\u2022 ").append(LocaleController.getString(R.string.EveSubmitReviewOverlapNote));
+
+        TextView overlapTv = new TextView(activity);
+        overlapTv.setText(overlapSb.toString());
+        overlapTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+        overlapTv.setLineSpacing(dp(2), 1f);
+        overlapTv.setTextColor(textGray);
+        detailsBox.addView(overlapTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        Runnable syncDetailsToggle = () -> {
+            String base = LocaleController.getString(R.string.EveSubmitReviewDetails);
+            detailsToggle.setText(base + (detailsExpanded[0] ? "  \u25B4" : "  \u25BE"));
+            detailsToggle.setContentDescription(base + (detailsExpanded[0] ? ", expanded. Tap to collapse." : ", collapsed. Tap to expand."));
+            detailsBox.setVisibility(detailsExpanded[0] ? View.VISIBLE : View.GONE);
+        };
+        syncDetailsToggle.run();
+        detailsToggle.setOnClickListener(v -> {
+            detailsExpanded[0] = !detailsExpanded[0];
+            syncDetailsToggle.run();
+        });
+        summaryCard.addView(detailsToggle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        summaryCard.addView(detailsBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        body.addView(summaryCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 4));
+
+        if (!summary.omrWarningText.isEmpty()) {
+            TextInfoPrivacyCell omrWarnCell = new TextInfoPrivacyCell(activity, 20, rp);
+            omrWarnCell.setText(summary.omrWarningText.trim());
+            omrWarnCell.setTextColor(summary.blankDisqualificationExceeded ? redColor : orangeColor);
+            body.addView(omrWarnCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        if (summary.invalidSelectionCount > 0) {
+            TextInfoPrivacyCell invCell = new TextInfoPrivacyCell(activity, 20, rp);
+            invCell.setText("\u26A0 " + summary.invalidSelectionCount + " question(s) have an unrecognized saved selection and are counted as blank.");
+            invCell.setTextColor(redColor);
+            body.addView(invCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        // Targeted review actions (strictly shown only when count > 0)
+        boolean hasAnyJump = summary.firstBlankGlobalIdx >= 0
+                || summary.firstMarkedGlobalIdx >= 0
+                || (showOptionE && summary.firstExplicitEGlobalIdx >= 0)
+                || summary.firstNotVisitedGlobalIdx >= 0;
+        if (hasAnyJump) {
+            LinearLayout jumpCard = new LinearLayout(activity);
+            jumpCard.setOrientation(LinearLayout.VERTICAL);
+            jumpCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+            if (summary.firstBlankGlobalIdx >= 0) {
+                addReviewJumpRow(jumpCard, activity,
+                        LocaleController.getString(R.string.EveSubmitReviewJumpBlank) + " (" + summary.completelyBlankCount + ")",
+                        R.drawable.msg_help, orangeColor, summary.firstBlankGlobalIdx, accountSlot, ownerUid, accountGen, rp);
+            }
+            if (summary.firstMarkedGlobalIdx >= 0) {
+                addReviewJumpRow(jumpCard, activity,
+                        LocaleController.getString(R.string.EveSubmitReviewJumpMarked) + " (" + summary.markedForReviewCount + ")",
+                        R.drawable.msg_fave, accentBlue, summary.firstMarkedGlobalIdx, accountSlot, ownerUid, accountGen, rp);
+            }
+            if (showOptionE && summary.firstExplicitEGlobalIdx >= 0) {
+                addReviewJumpRow(jumpCard, activity,
+                        LocaleController.getString(R.string.EveSubmitReviewJumpOptionE) + " (" + summary.explicitECount + ")",
+                        R.drawable.msg_list, accentBlue, summary.firstExplicitEGlobalIdx, accountSlot, ownerUid, accountGen, rp);
+            }
+            if (summary.firstNotVisitedGlobalIdx >= 0) {
+                addReviewJumpRow(jumpCard, activity,
+                        LocaleController.getString(R.string.EveSubmitReviewJumpNotVisited) + " (" + summary.notVisitedCount + ")",
+                        R.drawable.msg_arrow_forward, textGray, summary.firstNotVisitedGlobalIdx, accountSlot, ownerUid, accountGen, rp);
+            }
+            body.addView(jumpCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 6, 16, 4));
+        }
+
+        // Continue Test & deliberate Final Submit actions
+        LinearLayout actionsCard = new LinearLayout(activity);
+        actionsCard.setOrientation(LinearLayout.VERTICAL);
+        actionsCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+
+        final boolean[] finalSubmitTapped = new boolean[] { false };
+        BottomSheet.BottomSheetCell continueCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        continueCell.setTextAndIcon(LocaleController.getString(R.string.EveSubmitReviewContinue), R.drawable.msg_arrow_back);
+        continueCell.setTextColor(textBlack);
+        continueCell.setIconColor(textGray);
+        continueCell.setOnClickListener(v -> {
+            dismissActiveSubmitDialog();
+            if (!destroyed && !finishedAttempt
+                    && isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen)
+                    && isExamExpiredNow() && !attemptFinalized && !finalizationCoordinator.isFinalized()) {
+                performSubmit(true);
+            }
+        });
+        actionsCard.addView(continueCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+
+        BottomSheet.BottomSheetCell submitCell = new BottomSheet.BottomSheetCell(activity, 0, rp);
+        submitCell.setTextAndIcon(LocaleController.getString(R.string.EveSubmitReviewFinalSubmit), R.drawable.ic_ab_done);
+        submitCell.setTextColor(greenColor);
+        submitCell.setIconColor(greenColor);
+        submitCell.setOnClickListener(v -> {
+            if (finalSubmitTapped[0]) return;
+            if (!isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen)
+                    || accountSlot != capturedAccountSlot
+                    || !TextUtils.equals(ownerUid, capturedOwnerUid)
+                    || accountGen != capturedAccountGeneration
+                    || destroyed || finishedAttempt || submitting) {
+                dismissActiveSubmitDialog();
+                return;
+            }
+            finalSubmitTapped[0] = true;
+            dismissActiveSubmitDialog();
             if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
                 performSubmit(true);
                 return;
             }
             performSubmit(false);
         });
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), (d, w) -> {
-            if (isExamExpiredNow() && !attemptFinalized && !finalizationCoordinator.isFinalized()) {
+        actionsCard.addView(submitCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        body.addView(actionsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 6, 16, 0));
+
+        scrollView.addView(body, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        outer.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 1f));
+
+        BottomSheet sheet = new BottomSheet(activity, false, rp) {
+            {
+                shadowDrawable = new ColorDrawable(Color.TRANSPARENT);
+            }
+        };
+        sheet.setCustomView(outer);
+        sheet.setApplyTopPadding(false);
+        sheet.setApplyBottomPadding(false);
+        sheet.useBackgroundTopPadding = false;
+        sheet.setBackgroundColorKey(Theme.key_windowBackgroundGray);
+        sheet.fixNavigationBarKey(Theme.key_windowBackgroundGray);
+        sheet.setOnDismissListener(d -> {
+            activeSubmitTimerView = null;
+            if (activeSubmitDialog == d) {
+                activeSubmitDialog = null;
+            }
+            if (!finalSubmitTapped[0] && !destroyed && !finishedAttempt
+                    && isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen)
+                    && isExamExpiredNow() && !attemptFinalized && !finalizationCoordinator.isFinalized()) {
                 performSubmit(true);
             }
         });
-        activeSubmitDialog = builder.create();
-        showDialog(activeSubmitDialog);
+
+        dismissActiveSubmitDialog();
+        activeSubmitTimerView = timerTv;
+        activeSubmitDialog = sheet;
+        showDialog(sheet);
     }
 
     private void finishMistakeDrill() {
@@ -3962,7 +4468,11 @@ public class EveTestPlayerFragment extends BaseFragment {
                 }
                 finishFragment();
             } else if (which == 1) {
-                performSubmit(isExamExpiredNow());
+                if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
+                    performSubmit(true);
+                } else {
+                    promptSubmitConfirmation();
+                }
             }
         });
         dismissActiveSubmitDialog();

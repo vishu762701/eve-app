@@ -3317,4 +3317,138 @@ public class EveAttemptReliabilityTest {
         assertTrue(EveExamTestsFragment.buildLaunchDialogMetadata(null, bare).contains("Duration unavailable"));
         assertTrue(EveExamTestsFragment.buildLaunchDialogMetadata(null, bare).contains("Marking unavailable"));
     }
+
+    // ========================================================================
+    // W2.4B — Smart Submit Summary, Exact OMR Thresholds & Review Integrity
+    // ========================================================================
+
+    private static List<EveExamModels.TestQuestion> makeQuestions(int count) {
+        List<EveExamModels.TestQuestion> list = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            list.add(new EveExamModels.TestQuestion(
+                    "wq_" + i, "ex_w24b", i + 1, "Q" + i, "",
+                    "A", "B", "C", "D",
+                    "", "", "", "",
+                    "Sec" + (i % 2)));
+        }
+        return list;
+    }
+
+    @Test
+    public void w24b_submitReviewSummaryCountsOverlapStaleInvalidAndOmrThresholds() {
+        // 01. All answered A–D
+        List<EveExamModels.TestQuestion> qs4 = makeQuestions(4);
+        java.util.Map<String, String> allAD = new java.util.HashMap<>();
+        java.util.Set<String> allVis = new java.util.HashSet<>();
+        for (int i = 0; i < 4; i++) {
+            allAD.put("wq_" + i, "A");
+            allVis.add("wq_" + i);
+        }
+        EveTestPlayerFragment.SubmitReviewSummary sAll = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs4, allAD, Collections.emptySet(), allVis, false, 10.0, "0", "0");
+        assertEquals(4, sAll.totalQuestions);
+        assertEquals(4, sAll.answeredADCount);
+        assertEquals(0, sAll.explicitECount);
+        assertEquals(0, sAll.completelyBlankCount);
+        assertEquals(0, sAll.notVisitedCount);
+        assertEquals(-1, sAll.firstBlankGlobalIdx);
+        assertEquals(sAll.totalQuestions, sAll.answeredADCount + sAll.explicitECount + sAll.completelyBlankCount);
+        assertEquals("", sAll.omrWarningText);
+
+        // 02. All completely blank (never visited)
+        EveTestPlayerFragment.SubmitReviewSummary sBlank = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs4, Collections.emptyMap(), Collections.emptySet(), Collections.emptySet(), true, 10.0, "1/3", "0");
+        assertEquals(4, sBlank.completelyBlankCount);
+        assertEquals(4, sBlank.notVisitedCount);
+        assertEquals(0, sBlank.firstBlankGlobalIdx);
+        assertEquals(0, sBlank.firstNotVisitedGlobalIdx);
+        assertTrue(sBlank.blankDisqualificationExceeded);
+        assertEquals(sBlank.totalQuestions, sBlank.answeredADCount + sBlank.explicitECount + sBlank.completelyBlankCount);
+
+        // 03. All explicitly E
+        java.util.Map<String, String> allE = new java.util.HashMap<>();
+        for (int i = 0; i < 4; i++) allE.put("wq_" + i, "E");
+        EveTestPlayerFragment.SubmitReviewSummary sE = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs4, allE, Collections.emptySet(), allVis, true, 10.0, "1/3", "1/4");
+        assertEquals(4, sE.explicitECount);
+        assertEquals(0, sE.answeredADCount);
+        assertEquals(0, sE.completelyBlankCount);
+        assertEquals(0, sE.firstExplicitEGlobalIdx);
+        assertFalse(sE.blankDisqualificationExceeded);
+        assertTrue(sE.omrWarningText.contains("1/4"));
+        assertFalse("Must never advise Option E as safe when E has non-zero penalty",
+                sE.omrWarningText.toLowerCase(java.util.Locale.US).contains("safe"));
+
+        // 04–10. Mixed A–D, E, blank, invalid, stale IDs, overlapping review marks & not-visited
+        List<EveExamModels.TestQuestion> qs6 = makeQuestions(6);
+        java.util.Map<String, String> mixed = new java.util.HashMap<>();
+        mixed.put("wq_0", "B");
+        mixed.put("wq_1", "C");
+        mixed.put("wq_2", "E");
+        mixed.put("wq_3", " ");
+        mixed.put("wq_5", "Z"); // invalid selection preserved as blank + flagged
+        mixed.put("stale_foreign_id", "A"); // must be ignored!
+        java.util.Set<String> marked = new java.util.HashSet<>(java.util.Arrays.asList("wq_1", "wq_2", "wq_4", "stale_mark_id"));
+        java.util.Set<String> visited = new java.util.HashSet<>(java.util.Arrays.asList("wq_0", "wq_1", "wq_2", "wq_3", "stale_vis_id"));
+
+        EveTestPlayerFragment.SubmitReviewSummary sMix = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs6, mixed, marked, visited, true, 10.0, "1/3", "1/5");
+        assertEquals(6, sMix.totalQuestions);
+        assertEquals(2, sMix.answeredADCount);
+        assertEquals(1, sMix.explicitECount);
+        assertEquals(3, sMix.completelyBlankCount); // wq_3, wq_4, wq_5
+        assertEquals(6, sMix.answeredADCount + sMix.explicitECount + sMix.completelyBlankCount);
+        assertEquals(3, sMix.markedForReviewCount); // wq_1, wq_2, wq_4
+        assertEquals(1, sMix.answeredADAndMarkedCount); // wq_1
+        assertEquals(1, sMix.explicitEAndMarkedCount); // wq_2
+        assertEquals(1, sMix.completelyBlankAndMarkedCount); // wq_4
+        assertEquals(2, sMix.notVisitedCount); // wq_4, wq_5
+        assertEquals(1, sMix.invalidSelectionCount); // wq_5
+        assertEquals(3, sMix.firstBlankGlobalIdx);
+        assertEquals(1, sMix.firstMarkedGlobalIdx);
+        assertEquals(2, sMix.firstExplicitEGlobalIdx);
+        assertEquals(4, sMix.firstNotVisitedGlobalIdx);
+        // Verify original map untouched (invalid selection not dropped)
+        assertEquals("Z", mixed.get("wq_5"));
+
+        // 13 & 14. Exact scaled-integer OMR threshold & fractional boundary (strict >)
+        assertFalse(EveTestPlayerFragment.isOmrBlankDisqualificationExceeded(true, 100, 10, 10.0));
+        assertTrue(EveTestPlayerFragment.isOmrBlankDisqualificationExceeded(true, 100, 11, 10.0));
+        assertFalse(EveTestPlayerFragment.isOmrBlankDisqualificationExceeded(true, 1000, 105, 10.5));
+        assertTrue(EveTestPlayerFragment.isOmrBlankDisqualificationExceeded(true, 1000, 106, 10.5));
+        assertFalse("OMR disabled must never trigger blank disqualification",
+                EveTestPlayerFragment.isOmrBlankDisqualificationExceeded(false, 10, 10, 10.0));
+
+        // Fractional threshold displayed without rounding down to 0 decimals
+        String fracWarn = EveTestPlayerFragment.buildOmrSubmitWarningText(true, 1000, 106, 0, 10.5, "1/3", "0");
+        assertTrue("Must display fractional threshold 10.5%", fracWarn.contains(">10.5% limit"));
+        assertTrue("Must display 10.6%", fracWarn.contains("10.6%"));
+        assertFalse("Must never say 'mark Option E to skip safely'",
+                fracWarn.toLowerCase(java.util.Locale.US).contains("skip safely"));
+
+        // 25. 500-question paper summary satisfies invariant in linear pass
+        List<EveExamModels.TestQuestion> qs500 = makeQuestions(500);
+        java.util.Map<String, String> ans500 = new java.util.HashMap<>();
+        java.util.Set<String> vis500 = new java.util.HashSet<>();
+        java.util.Set<String> mark500 = new java.util.HashSet<>();
+        for (int i = 0; i < 500; i++) {
+            if (i < 250) {
+                ans500.put("wq_" + i, "A");
+                vis500.add("wq_" + i);
+            } else if (i < 350) {
+                ans500.put("wq_" + i, "E");
+                vis500.add("wq_" + i);
+            }
+            if (i % 10 == 0) mark500.add("wq_" + i);
+        }
+        EveTestPlayerFragment.SubmitReviewSummary s500 = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs500, ans500, mark500, vis500, true, 10.0, "1/3", "0");
+        assertEquals(250, s500.answeredADCount);
+        assertEquals(100, s500.explicitECount);
+        assertEquals(150, s500.completelyBlankCount);
+        assertEquals(50, s500.markedForReviewCount);
+        assertEquals(150, s500.notVisitedCount);
+        assertEquals(500, s500.answeredADCount + s500.explicitECount + s500.completelyBlankCount);
+        assertTrue(s500.blankDisqualificationExceeded);
+    }
 }
