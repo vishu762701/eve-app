@@ -1607,6 +1607,7 @@ authRoutes.delete("/account", async (c) => {
     db.prepare("DELETE FROM feedback_post_replies WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM poll_votes WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM attempt_sessions WHERE user_id = ?").bind(uid),
+    db.prepare("DELETE FROM tutor_assistance_records WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM user_presence_sessions WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM user_bonus_attempts WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM student_notifications WHERE user_id = ?").bind(uid),

@@ -1318,25 +1318,63 @@ attemptRoutes.post("/tutor-check", async (c) => {
     // Legacy sessionless tutor-check: durably record owner+test assistance so a subsequent
     // /start cannot gain competitive credit using already-disclosed answers, and taint any
     // session that raced into existence after our initial read.
+    // Never write persistent tutor_assistance_records without a live owning users row, and
+    // bind the write atomically to that exact account instance (id + created_at) so stale
+    // post-deletion or in-flight requests cannot recreate deleted-owner rows or taint a
+    // recreated account. (Broader post-deletion JWT revocation and same-ms delete+recreate
+    // require a dedicated account_generation / revocation tombstone schema change.)
     try {
       const sessionId = `${uid}_${canonicalAttemptKey}`;
-      await db.batch([
+      const ownerRow = await db
+        .prepare("SELECT created_at FROM users WHERE id = ? LIMIT 1")
+        .bind(uid)
+        .first<{ created_at: number }>();
+      if (!ownerRow) {
+        return c.json(
+          {
+            success: false,
+            code: "ACCOUNT_DELETED",
+            error: "An active account is required to use Tutor Mode.",
+          },
+          409
+        );
+      }
+      const ownerCreatedAt = Number(ownerRow.created_at);
+      const batchRes = await db.batch([
         db
           .prepare(
             `INSERT OR IGNORE INTO tutor_assistance_records (user_id, exam_key, first_assisted_at)
-             VALUES (?, ?, ?)`
+             SELECT ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND created_at = ?)`
           )
-          .bind(uid, canonicalAttemptKey, tutorAssistedAt),
+          .bind(uid, canonicalAttemptKey, tutorAssistedAt, uid, ownerCreatedAt),
         db
           .prepare(
             `UPDATE attempt_sessions
              SET tutor_assisted = 1, tutor_assisted_at = ?
              WHERE id = ? AND user_id = ?
                AND UPPER(COALESCE(status, 'RUNNING')) IN ('RUNNING', 'ACTIVE', 'PAUSED')
-               AND tutor_assisted = 0`
+               AND tutor_assisted = 0
+               AND EXISTS (SELECT 1 FROM users WHERE id = ? AND created_at = ?)`
           )
-          .bind(tutorAssistedAt, sessionId, uid),
+          .bind(tutorAssistedAt, sessionId, uid, uid, ownerCreatedAt),
       ]);
+      if (Number(batchRes?.[0]?.meta?.changes ?? 0) === 0) {
+        const stillSameOwner = await db
+          .prepare("SELECT 1 AS ok FROM users WHERE id = ? AND created_at = ? LIMIT 1")
+          .bind(uid, ownerCreatedAt)
+          .first<{ ok: number }>();
+        if (!stillSameOwner) {
+          return c.json(
+            {
+              success: false,
+              code: "ACCOUNT_DELETED",
+              error: "This account was deleted before the request completed.",
+            },
+            409
+          );
+        }
+      }
     } catch {
       return c.json(
         {

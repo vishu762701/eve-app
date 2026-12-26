@@ -488,6 +488,9 @@ test("R4 & R5: Authoritative practice, v3 session binding, header conflict, down
 test("R6 & R7: Tutor-check blocks full mocks, mismatches, draft/locked tests, and sync/questions enforce redaction", async () => {
   const { d1, sqlite } = isolatedD1();
   seedExamAndTests(sqlite);
+  sqlite
+    .prepare("INSERT INTO users (id, email, display_name, telegram_user_id, created_at, last_active) VALUES ('tg:700202', '', 'TG 700202', '700202', 1, 1)")
+    .run();
   // Enable explanation lock gate
   sqlite.prepare("INSERT OR REPLACE INTO premium_gates (id, lock_explanations, updated_at) VALUES ('default', 1, ?)").run(Date.now());
   const stuToken = (await signStudentSessionToken({ telegramUserId: "700202" }, { STUDENT_JWT_SECRET })).token;

@@ -2152,13 +2152,32 @@ test('W2.2 (18–22): Deterministic concurrency barriers, stale session, cross-a
 });
 
 test('W2.2 (26 & 28): Pre-0075 historical attempts upgrade cleanly & sessionless tutor taints subsequent /start (plus first_n_free paywall preserved)', async () => {
-  // 26. Build pre-0075 schema, insert historical attempts & active session, then apply 0075
+  // 26. Build pre-0075 schema strictly through migration 0074 so future append-only migrations (>= 0075) never leak into this fixture.
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON');
   const migDir = new URL('../migrations/', import.meta.url);
-  for (const name of readdirSync(migDir).filter((n) => n.endsWith('.sql') && !n.startsWith('0075_')).sort()) {
+  const isBefore0075 = (name: string) => {
+    const m = /^(\d+)_/.exec(name);
+    return name.endsWith('.sql') && m !== null && Number(m[1]) < 75;
+  };
+  const pre0075Files = readdirSync(migDir).filter(isBefore0075).sort();
+  assert.ok(pre0075Files.includes('0001_initial_schema.sql'));
+  assert.ok(pre0075Files.includes('0074_phase2_performance_indexes.sql'));
+  assert.equal(isBefore0075('0075_tutor_attempt_isolation.sql'), false);
+  assert.equal(isBefore0075('0076_future_migration.sql'), false);
+  for (const name of pre0075Files) {
     sqlite.exec(readFileSync(new URL(name, migDir), 'utf8'));
   }
+  assert.equal(
+    sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tutor_assistance_records'").get(),
+    undefined,
+    'Pre-0075 schema must not contain tutor_assistance_records'
+  );
+  assert.equal(
+    sqlite.prepare('PRAGMA table_info(attempts)').all().some((c: any) => c.name === 'tutor_assisted'),
+    false,
+    'Pre-0075 schema must not contain attempts.tutor_assisted'
+  );
   const now = Date.now();
   sqlite.prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('uid_hist', 'h@eve.test', 'Hist', ?, ?)").run(now, now);
   sqlite.prepare("INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, publish_mode, access_rule, free_mock_limit, enable_full_tests, enable_topic_tests, enable_pyq_tests) VALUES ('ex_hist', 'Hist Exam', 'RAS', 1, 15, 'live', 'first_n_free', 1, 1, 1, 1)").run();

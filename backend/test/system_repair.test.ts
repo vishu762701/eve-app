@@ -936,3 +936,221 @@ test('W1.5: account deletion removes exact UID rate-limit buckets without prefix
   );
   db.sqlite.close();
 });
+
+test('W2.2 privacy closure: exact owner deletion, isolation, rollback, idempotency, concurrent tutor race & recreated-account cleanliness', async () => {
+  const db = new LocalD1();
+  const now = Date.now();
+  const targetUid = 'stu_del_1';
+  const prefixUid = 'stu_del_10';
+  const otherUid = 'stu_other_2';
+  const zeroUid = 'stu_zero_3';
+
+  for (const uid of [targetUid, prefixUid, otherUid, zeroUid]) {
+    db.sqlite
+      .prepare('INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, ?, ?)')
+      .run(uid, `${uid}@eve.test`, uid, now - 10000, now - 10000);
+    db.sqlite
+      .prepare("INSERT INTO premium_orders (id, user_id, plan_name, amount, payment_method, created_at, expires_at) VALUES (?, ?, 'Pro', 99, 'play_billing', 1, 2)")
+      .run(`ord_${uid}`, uid);
+  }
+  db.sqlite
+    .prepare('INSERT INTO admin_audit_log (id, action_type, description, admin_email, timestamp) VALUES (?, ?, ?, ?, ?)')
+    .run('aud_w22p', 'MANUAL_CHECK', 'check', 'owner@eve.test', 1);
+
+  db.sqlite
+    .prepare(
+      `INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, publish_mode, enable_full_tests, enable_topic_tests, enable_pyq_tests)
+       VALUES ('ex_priv', 'Privacy Exam', 'RAS', 1, 15, 'live', 1, 1, 1)`
+    )
+    .run();
+  const qs = JSON.stringify([
+    { id: 'pq0', questionText: 'PQ0', optionA: 'A', optionB: 'B', optionC: 'C', optionD: 'D', correctAnswer: 'A', explanation: 'Exp', topic: 'T' },
+  ]);
+  const insTest = db.sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at)
+     VALUES (?, 'ex_priv', 'Privacy Exam', ?, ?, 'topic', 'live', 1, 15, ?, ?)`
+  );
+  insTest.run('gt_priv_1', '1', 'Topic P1', qs, now);
+  insTest.run('gt_priv_2', '2', 'Topic P2', qs, now);
+
+  // 1, 2, 3. Multiple tutor_assistance_records for deleted owner + identical exam_key for other & prefix-similar users
+  const insTutor = db.sqlite.prepare(
+    'INSERT INTO tutor_assistance_records (user_id, exam_key, first_assisted_at) VALUES (?, ?, ?)'
+  );
+  insTutor.run(targetUid, 'ex_priv__gt_priv_1', now - 5000);
+  insTutor.run(targetUid, 'ex_priv__gt_priv_2', now - 4000);
+  insTutor.run(prefixUid, 'ex_priv__gt_priv_1', now - 3000);
+  insTutor.run(otherUid, 'ex_priv__gt_priv_1', now - 2000);
+
+  const makeUserApp = (uidRef: { uid: string }, failThrow = false) => {
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user', { uid: uidRef.uid, email: `${uidRef.uid}@eve.test`, displayName: uidRef.uid, isAdmin: false });
+      await next();
+    });
+    app.route('/api/users', authRoutes as any);
+    app.route('/api/attempts', attemptRoutes as any);
+    if (failThrow) {
+      app.onError((_e, c) => c.json({ success: false, error: 'Database operation failed' }, 500));
+    }
+    return app;
+  };
+
+  // 6. Injected DB failure inside account-deletion batch rolls back ALL changes (no partial cleanup)
+  const targetActor = { uid: targetUid };
+  const failApp = makeUserApp(targetActor, true);
+  db.failPattern = 'DELETE FROM users WHERE id = ?';
+  const failDelRes = await failApp.request('/api/users/account', { method: 'DELETE' }, envFor(db));
+  db.failPattern = '';
+  assert.equal(failDelRes.status, 500);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?').get(targetUid)!.n, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(targetUid)!.n, 2);
+
+  // 1, 2, 3, 10. Successful deletion removes all targetUid tutor records, preserves prefixUid/otherUid, retains financial & audit rows
+  const delRes = await failApp.request('/api/users/account', { method: 'DELETE' }, envFor(db));
+  assert.equal(delRes.status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?').get(targetUid)!.n, 0);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(targetUid)!.n, 0);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(prefixUid)!.n, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(otherUid)!.n, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM premium_orders WHERE user_id = ?').get(targetUid)!.n, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_audit_log WHERE id = ?').get('aud_w22p')!.n, 1);
+
+  // 5. Repeated deletion remains idempotent & leaves other users untouched
+  const repeatDelRes = await failApp.request('/api/users/account', { method: 'DELETE' }, envFor(db));
+  assert.equal(repeatDelRes.status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(prefixUid)!.n, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(otherUid)!.n, 1);
+
+  // 4. Deletion with zero tutor records succeeds cleanly
+  const zeroApp = makeUserApp({ uid: zeroUid });
+  const zeroDelRes = await zeroApp.request('/api/users/account', { method: 'DELETE' }, envFor(db));
+  assert.equal(zeroDelRes.status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?').get(zeroUid)!.n, 0);
+
+  // 8 & 9. Recreated account does NOT inherit deleted records; fresh clean attempt is competitive (counted=1),
+  //        while W2.2 competitive isolation still marks a new sessionless tutor-check as non-ranked (counted=0)
+  db.sqlite
+    .prepare('INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, ?, ?)')
+    .run(targetUid, `${targetUid}@eve.test`, 'Recreated', now, now);
+  const recStart = ((await (await failApp.request('/api/attempts/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '3' },
+    body: JSON.stringify({ examId: 'ex_priv__gt_priv_1' }),
+  }, envFor(db))).json()) as any).data;
+  const recSub = ((await (await failApp.request('/api/attempts/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '3', 'X-Eve-Session-Instance': recStart.clientAttemptId },
+    body: JSON.stringify({
+      examId: 'ex_priv__gt_priv_1',
+      clientAttemptId: recStart.clientAttemptId,
+      sessionInstanceId: recStart.clientAttemptId,
+      answers: [{ questionId: recStart.questions[0].id, selected: 'A' }],
+    }),
+  }, envFor(db))).json()) as any).data;
+  assert.equal(recSub.counted, 1, 'Recreated account must not inherit deleted tutor assistance taint');
+  assert.equal(recSub.tutorAssisted, false);
+
+  // W2.2 isolation still holds for the recreated account on gt_priv_2
+  const slessRes = await failApp.request('/api/attempts/tutor-check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '2' },
+    body: JSON.stringify({ examId: 'ex_priv__gt_priv_2', generatedTestId: 'gt_priv_2', questionId: 'pq0', selectedAnswer: 'B' }),
+  }, envFor(db));
+  assert.equal(slessRes.status, 200);
+  const t2Start = ((await (await failApp.request('/api/attempts/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '3' },
+    body: JSON.stringify({ examId: 'ex_priv__gt_priv_2' }),
+  }, envFor(db))).json()) as any).data;
+  const t2Sub = ((await (await failApp.request('/api/attempts/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '3', 'X-Eve-Session-Instance': t2Start.clientAttemptId },
+    body: JSON.stringify({
+      examId: 'ex_priv__gt_priv_2',
+      clientAttemptId: t2Start.clientAttemptId,
+      sessionInstanceId: t2Start.clientAttemptId,
+      answers: [{ questionId: t2Start.questions[0].id, selected: 'A' }],
+    }),
+  }, envFor(db))).json()) as any).data;
+  assert.equal(t2Sub.counted, 0);
+  assert.equal(t2Sub.tutorAssisted, true);
+
+  // 7. Concurrent in-flight sessionless tutor-check vs DELETE /api/users/account (deterministic promise barrier, no sleeps)
+  const raceUid = 'stu_race_7';
+  db.sqlite
+    .prepare('INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, ?, ?)')
+    .run(raceUid, `${raceUid}@eve.test`, 'Race', now - 5000, now - 5000);
+  const raceApp = makeUserApp({ uid: raceUid });
+  let tutorBatchEntered!: () => void;
+  const tutorBatchReady = new Promise<void>((r) => { tutorBatchEntered = r; });
+  let releaseTutorBatch!: () => void;
+  const tutorBatchGate = new Promise<void>((r) => { releaseTutorBatch = r; });
+  let gatedOnce = false;
+  const raceDb: any = {
+    prepare: (sql: string) => db.prepare(sql),
+    async batch(stmts: any[]) {
+      if (!gatedOnce) {
+        gatedOnce = true;
+        tutorBatchEntered();
+        await tutorBatchGate;
+      }
+      return db.batch(stmts);
+    },
+  };
+
+  const inFlightTutor = raceApp.request('/api/attempts/tutor-check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '2' },
+    body: JSON.stringify({ examId: 'ex_priv__gt_priv_1', generatedTestId: 'gt_priv_1', questionId: 'pq0', selectedAnswer: 'B' }),
+  }, { ...envFor(db), DB: raceDb });
+  await tutorBatchReady;
+
+  const raceDel = await raceApp.request('/api/users/account', { method: 'DELETE' }, envFor(db));
+  assert.equal(raceDel.status, 200);
+  releaseTutorBatch();
+
+  const raceTutorRes = await inFlightTutor;
+  assert.equal(raceTutorRes.status, 409);
+  const raceTutorBody = (await raceTutorRes.json()) as any;
+  assert.equal(raceTutorBody.code, 'ACCOUNT_DELETED');
+  assert.equal(raceTutorBody.data, undefined);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?').get(raceUid)!.n, 0);
+  assert.equal(
+    db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(raceUid)!.n,
+    0,
+    'In-flight tutor-check must never recreate tutor_assistance_records after account deletion'
+  );
+
+  // R0: Post-deletion stale request with missing users row (worker_student or Firebase) MUST fail closed
+  const postDelTutorRes = await raceApp.request('/api/attempts/tutor-check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '2' },
+    body: JSON.stringify({ examId: 'ex_priv__gt_priv_1', generatedTestId: 'gt_priv_1', questionId: 'pq0', selectedAnswer: 'B' }),
+  }, envFor(db));
+  assert.equal(postDelTutorRes.status, 409);
+  const postDelTutorBody = (await postDelTutorRes.json()) as any;
+  assert.equal(postDelTutorBody.code, 'ACCOUNT_DELETED');
+  assert.equal(postDelTutorBody.data, undefined);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(raceUid)!.n, 0);
+
+  // Reverse interleaving: in-flight tutor-check commits FIRST, DELETE follows -> zero rows remain
+  const race2Uid = 'stu_race_8';
+  db.sqlite
+    .prepare('INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, ?, ?)')
+    .run(race2Uid, `${race2Uid}@eve.test`, 'Race2', now - 5000, now - 5000);
+  const race2App = makeUserApp({ uid: race2Uid });
+  assert.equal(
+    (await race2App.request('/api/attempts/tutor-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Eve-Client': '2' },
+      body: JSON.stringify({ examId: 'ex_priv__gt_priv_1', generatedTestId: 'gt_priv_1', questionId: 'pq0', selectedAnswer: 'B' }),
+    }, envFor(db))).status,
+    200
+  );
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(race2Uid)!.n, 1);
+  assert.equal((await race2App.request('/api/users/account', { method: 'DELETE' }, envFor(db))).status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM tutor_assistance_records WHERE user_id = ?').get(race2Uid)!.n, 0);
+
+  db.sqlite.close();
+});

@@ -75,6 +75,9 @@ test("Pack 10B: tutor-check strictly blocks Full Mocks with 403 TUTOR_MODE_FORBI
 test("Pack 10B: tutor-check reveals correctness and explanation on Topic-Wise test", async () => {
   const { d1, sqlite } = isolatedD1();
   seedTutorFixtures(sqlite);
+  sqlite
+    .prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('stu-10b-2', 'stu2@eve.test', 'Meera', 1, 1)")
+    .run();
   const actor = { user: { uid: "stu-10b-2", email: "stu2@eve.test", displayName: "Meera", isAdmin: false } };
   const { req } = createApp(d1, actor);
 
@@ -101,6 +104,9 @@ test("Pack 10B: tutor-check reveals correctness and explanation on Topic-Wise te
 test("Pack 10B: tutor-check honors Pack 6B explanation gate on PYQ test", async () => {
   const { d1, sqlite } = isolatedD1();
   seedTutorFixtures(sqlite);
+  sqlite
+    .prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('stu-10b-3', 'stu3@eve.test', 'Riya', 1, 1)")
+    .run();
   sqlite
     .prepare(
       `INSERT INTO premium_gates (id, lock_explanations, lock_topic_tests, lock_pyq_tests, updated_at, updated_by)
