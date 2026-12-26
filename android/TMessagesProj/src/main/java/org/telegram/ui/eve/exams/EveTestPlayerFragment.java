@@ -367,7 +367,6 @@ public class EveTestPlayerFragment extends BaseFragment {
     private int pendingRevealAnimatePos = -1;
     private int timeLimitSeconds = 0;
     private int remainingSeconds = 0;
-    private long timerAnchorElapsedMs = 0L;
     private long questionShownElapsedMs = 0L;
     private boolean preferHindi = true;
     private boolean omrFifthOptionEnabled = false;
@@ -691,12 +690,145 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     /**
+     * Monotonic millisecond-precision exam deadline tracker.
+     * Pause/resume transitions never reset the deadline or discard sub-second elapsed time.
+     * Untimed exams (timeLimitSeconds <= 0) never expire.
+     */
+    public static final class SessionTimerState {
+        private int timeLimitSeconds = 0;
+        private long deadlineElapsedMs = 0L;
+        private int fallbackRemainingSeconds = 0;
+        private boolean frozen = false;
+        private int frozenRemainingSeconds = 0;
+
+        public synchronized void start(int timeLimitSeconds, int initialRemainingSeconds, long nowElapsedMs) {
+            this.timeLimitSeconds = Math.max(0, timeLimitSeconds);
+            this.frozen = false;
+            this.frozenRemainingSeconds = 0;
+            int clamped = Math.max(0, initialRemainingSeconds);
+            this.fallbackRemainingSeconds = clamped;
+            if (this.timeLimitSeconds <= 0) {
+                this.deadlineElapsedMs = 0L;
+            } else if (clamped <= 0) {
+                this.deadlineElapsedMs = nowElapsedMs;
+            } else {
+                this.deadlineElapsedMs = nowElapsedMs + ((long) clamped) * 1000L;
+            }
+        }
+
+        public synchronized void clampFromRestored(int restoredRemainingSeconds, long nowElapsedMs) {
+            if (timeLimitSeconds <= 0 || frozen) {
+                return;
+            }
+            int safe = Math.max(0, restoredRemainingSeconds);
+            long candidateDeadline = safe <= 0 ? nowElapsedMs : (nowElapsedMs + ((long) safe) * 1000L);
+            if (deadlineElapsedMs <= 0L || candidateDeadline < deadlineElapsedMs) {
+                deadlineElapsedMs = candidateDeadline;
+            }
+            fallbackRemainingSeconds = Math.min(fallbackRemainingSeconds, safe);
+        }
+
+        public synchronized int freeze(boolean expiredNow, long nowElapsedMs) {
+            if (!frozen) {
+                frozen = true;
+                if (timeLimitSeconds <= 0 || expiredNow) {
+                    frozenRemainingSeconds = 0;
+                } else {
+                    frozenRemainingSeconds = (int) (getRemainingMillis(nowElapsedMs) / 1000L);
+                }
+            }
+            return frozenRemainingSeconds;
+        }
+
+        public synchronized int getTimeLimitSeconds() {
+            return timeLimitSeconds;
+        }
+
+        public synchronized long getDeadlineElapsedMs() {
+            return deadlineElapsedMs;
+        }
+
+        public synchronized long getRemainingMillis(long nowElapsedMs) {
+            if (timeLimitSeconds <= 0) {
+                return 0L;
+            }
+            if (frozen) {
+                return ((long) frozenRemainingSeconds) * 1000L;
+            }
+            if (deadlineElapsedMs <= 0L) {
+                return ((long) Math.max(0, fallbackRemainingSeconds)) * 1000L;
+            }
+            return Math.max(0L, deadlineElapsedMs - nowElapsedMs);
+        }
+
+        public synchronized int getRemainingSecondsForDisplay(long nowElapsedMs) {
+            if (timeLimitSeconds <= 0) {
+                return 0;
+            }
+            long remMs = getRemainingMillis(nowElapsedMs);
+            if (remMs <= 0L) {
+                return 0;
+            }
+            return (int) Math.min(Integer.MAX_VALUE, (remMs + 999L) / 1000L);
+        }
+
+        public synchronized int getConservativeRemainingSecondsForPersistence(long nowElapsedMs) {
+            if (timeLimitSeconds <= 0) {
+                return 0;
+            }
+            return (int) (getRemainingMillis(nowElapsedMs) / 1000L);
+        }
+
+        public synchronized boolean isExpired(long nowElapsedMs) {
+            if (timeLimitSeconds <= 0) {
+                return false;
+            }
+            if (frozen) {
+                return frozenRemainingSeconds <= 0;
+            }
+            if (deadlineElapsedMs <= 0L) {
+                return fallbackRemainingSeconds <= 0;
+            }
+            return nowElapsedMs >= deadlineElapsedMs;
+        }
+    }
+
+    public enum FinalizedDraftStatus {
+        NOT_FINALIZED,
+        SAVING,
+        SAVED_DURABLY,
+        SAVE_FAILED
+    }
+
+    public interface IdentityChecker {
+        boolean matches(int accountSlot, @NonNull String ownerUid, long accountGeneration);
+    }
+
+    public static final class DraftWriteResult {
+        public final long writeSeq;
+        public final boolean ok;
+        public final boolean staleOrCleared;
+        public final String errorMessage;
+
+        public DraftWriteResult(long writeSeq, boolean ok, boolean staleOrCleared, @Nullable String errorMessage) {
+            this.writeSeq = writeSeq;
+            this.ok = ok;
+            this.staleOrCleared = staleOrCleared;
+            this.errorMessage = errorMessage != null ? errorMessage : "";
+        }
+    }
+
+    /**
      * Exact-once finalization state machine shared by manual submit, timer expiry,
-     * retry after serialization failure, and race-condition regression tests.
+     * checked finalized draft persistence, retry after failure, and race-condition tests.
      */
     public static final class FinalizationCoordinator {
         private boolean finalized = false;
         private boolean serializationInFlight = false;
+        private FinalizedDraftStatus draftStatus = FinalizedDraftStatus.NOT_FINALIZED;
+        private long inFlightDraftWriteSeq = -1L;
+        private long confirmedDraftWriteSeq = -1L;
+        private String lastDraftError = "";
         @Nullable private FinalizationSnapshot snapshot;
         @Nullable private JSONArray serializedAnswers;
         private String lastError = "";
@@ -707,6 +839,18 @@ public class EveTestPlayerFragment extends BaseFragment {
 
         public synchronized boolean isSerializationInFlight() {
             return serializationInFlight;
+        }
+
+        public synchronized FinalizedDraftStatus getDraftStatus() {
+            return draftStatus;
+        }
+
+        public synchronized String getLastDraftError() {
+            return lastDraftError;
+        }
+
+        public synchronized long getConfirmedDraftWriteSeq() {
+            return confirmedDraftWriteSeq;
         }
 
         @Nullable
@@ -732,6 +876,54 @@ public class EveTestPlayerFragment extends BaseFragment {
             return snapshot;
         }
 
+        public synchronized boolean tryBeginDraftSave(long writeSeq) {
+            if (!finalized || snapshot == null) {
+                return false;
+            }
+            if (draftStatus == FinalizedDraftStatus.SAVED_DURABLY || draftStatus == FinalizedDraftStatus.SAVING) {
+                return false;
+            }
+            draftStatus = FinalizedDraftStatus.SAVING;
+            inFlightDraftWriteSeq = writeSeq;
+            lastDraftError = "";
+            return true;
+        }
+
+        public synchronized void markDraftSaveUnavailable(@Nullable String error) {
+            if (!finalized || draftStatus == FinalizedDraftStatus.SAVED_DURABLY) {
+                return;
+            }
+            inFlightDraftWriteSeq = -1L;
+            draftStatus = FinalizedDraftStatus.SAVE_FAILED;
+            lastDraftError = error != null && !error.trim().isEmpty() ? error.trim() : "Storage unavailable";
+        }
+
+        /**
+         * Completes an in-flight finalized draft save, ignoring stale callbacks.
+         * Returns true only when this completion transitioned the coordinator state.
+         */
+        public synchronized boolean completeDraftSave(
+                long writeSeq,
+                boolean ok,
+                boolean staleOrCleared,
+                @Nullable String error) {
+            if (draftStatus != FinalizedDraftStatus.SAVING || writeSeq != inFlightDraftWriteSeq) {
+                return false;
+            }
+            inFlightDraftWriteSeq = -1L;
+            if (ok && !staleOrCleared) {
+                draftStatus = FinalizedDraftStatus.SAVED_DURABLY;
+                confirmedDraftWriteSeq = writeSeq;
+                lastDraftError = "";
+            } else {
+                draftStatus = FinalizedDraftStatus.SAVE_FAILED;
+                lastDraftError = staleOrCleared
+                        ? "Session or account state changed before draft could be saved."
+                        : (error != null && !error.trim().isEmpty() ? error.trim() : "Could not save frozen draft.");
+            }
+            return true;
+        }
+
         public synchronized boolean tryBeginSerialization() {
             if (!finalized || snapshot == null || serializedAnswers != null || serializationInFlight) {
                 return false;
@@ -755,7 +947,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private boolean isExamExpiredNow() {
-        return isTimedExamExpired(timeLimitSeconds, remainingSeconds, timerAnchorElapsedMs, SystemClock.elapsedRealtime());
+        return sessionTimer.isExpired(SystemClock.elapsedRealtime());
     }
 
     /**
@@ -784,9 +976,42 @@ public class EveTestPlayerFragment extends BaseFragment {
         int count = incompatibleOptionEQuestionIds.size();
         AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
         if (readOnlyExpired) {
+            FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
+            if (ds == FinalizedDraftStatus.SAVING) {
+                dlg.setTitle("Time Up \u2014 Saving Frozen Draft");
+                dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
+                        + "The exam has ended and all answers are locked read-only. Your frozen draft is currently being saved on this device. "
+                        + "Please wait for confirmation before leaving this screen.");
+                AlertDialog dialog = dlg.create();
+                dialog.setCancelable(false);
+                activeSubmitDialog = dialog;
+                showDialog(dialog);
+                return;
+            }
+            if (ds != FinalizedDraftStatus.SAVED_DURABLY) {
+                String reason = finalizationCoordinator.getLastDraftError();
+                dlg.setTitle("Time Up \u2014 Draft Not Saved");
+                dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
+                        + "The exam has ended and all answers are locked read-only, but your frozen draft could NOT be confirmed saved on this device"
+                        + (!reason.isEmpty() ? (" (" + reason + ")") : "")
+                        + ". Option E was NOT removed, converted to blank, or submitted.\n\n"
+                        + "Do not close this screen until the draft is saved safely.");
+                dlg.setPositiveButton("Retry Save", (d, w) -> {
+                    FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
+                    if (frozen != null) {
+                        persistFinalizedDraftChecked(frozen, true);
+                    }
+                });
+                dlg.setNegativeButton("Stay on Screen", null);
+                AlertDialog dialog = dlg.create();
+                dialog.setCancelable(false);
+                activeSubmitDialog = dialog;
+                showDialog(dialog);
+                return;
+            }
             dlg.setTitle("Time Up \u2014 Reconciliation Required");
             dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
-                    + "The exam has ended and all answers are locked read-only. Your original draft (owner, attempt ID, question IDs, answers including Option E, and timing) is preserved on this device. "
+                    + "The exam has ended and all answers are locked read-only. Your original draft (owner, attempt ID, question IDs, answers including Option E, and timing) is confirmed saved on this device. "
                     + "Option E was NOT removed, converted to blank, or submitted. Authoritative backend reconciliation policy is required to finalize this attempt.");
             dlg.setPositiveButton("Back (Keep Saved Draft)", (d, w) -> finishFragment());
             AlertDialog dialog = dlg.create();
@@ -847,6 +1072,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         return !destroyed && !finishedAttempt && !allQuestions.isEmpty();
     }
 
+    private final SessionTimerState sessionTimer = new SessionTimerState();
     private final FinalizationCoordinator finalizationCoordinator = new FinalizationCoordinator();
     private boolean submitting = false;
     private boolean attemptFinalized = false;
@@ -910,7 +1136,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return;
             }
             if (!submitting) {
-                if (timeLimitSeconds > 0 && timerAnchorElapsedMs > 0L) {
+                if (sessionTimer.getTimeLimitSeconds() > 0) {
                     int left = computeSecondsLeft();
                     updateTimerPill(left);
                     if (isExamExpiredNow()) {
@@ -1420,13 +1646,26 @@ public class EveTestPlayerFragment extends BaseFragment {
     private void updateOfflineBannerVisibility() {
         if (offlineBanner == null) return;
         if (attemptFinalized) {
+            FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
             if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
-                offlineBanner.setText("Time up \u2022 Frozen draft preserved (reconciliation required)");
+                if (ds == FinalizedDraftStatus.SAVING) {
+                    offlineBanner.setText("Time up \u2022 Saving frozen draft on this device...");
+                } else if (ds == FinalizedDraftStatus.SAVED_DURABLY) {
+                    offlineBanner.setText("Time up \u2022 Frozen draft saved (reconciliation required)");
+                } else {
+                    offlineBanner.setText("Time up \u2022 Frozen draft NOT SAVED \u2014 tap Retry Save");
+                }
                 offlineBanner.setVisibility(View.VISIBLE);
                 return;
             }
             if (!pendingSavedDurably) {
-                offlineBanner.setText("Answers finalized \u2014 NOT YET SAVED on this device. Tap Retry.");
+                if (ds == FinalizedDraftStatus.SAVING) {
+                    offlineBanner.setText("Answers finalized \u2022 Saving draft on this device...");
+                } else if (ds == FinalizedDraftStatus.SAVED_DURABLY) {
+                    offlineBanner.setText("Draft saved on device \u2022 Submission NOT queued yet");
+                } else {
+                    offlineBanner.setText("Answers finalized \u2014 NOT YET SAVED on this device. Tap Retry.");
+                }
                 offlineBanner.setVisibility(View.VISIBLE);
                 return;
             }
@@ -1456,11 +1695,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private int computeSecondsLeft() {
-        if (timeLimitSeconds <= 0 || timerAnchorElapsedMs <= 0L) {
-            return remainingSeconds;
-        }
-        long elapsedSec = (SystemClock.elapsedRealtime() - timerAnchorElapsedMs) / 1000L;
-        return Math.max(0, remainingSeconds - (int) elapsedSec);
+        return sessionTimer.getRemainingSecondsForDisplay(SystemClock.elapsedRealtime());
     }
 
     private int getLiveSecondsForQuestion(@Nullable String questionId) {
@@ -1591,7 +1826,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             omrFifthOptionEnabled = false;
             timeLimitSeconds = 0;
             remainingSeconds = 0;
-            timerAnchorElapsedMs = 0L;
+            sessionTimer.start(0, 0, 0L);
             if (timerContainer != null) timerContainer.setVisibility(View.GONE);
             if (actionBar != null) {
                 actionBar.setTitle("Mistake Drill \u2022 1/" + allQuestions.size());
@@ -1945,7 +2180,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
                 remainingSeconds = resolveInitialRemainingSeconds(
                         timeLimitSeconds, res.remainingSeconds, res.hasRemainingSeconds);
-                timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+                sessionTimer.start(timeLimitSeconds, remainingSeconds, SystemClock.elapsedRealtime());
 
                 applyLoadedDraft(loadedDraft, nowBootCount);
                 revealStartedPaper(false);
@@ -1995,7 +2230,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     timeLimitSeconds = Math.max(0, newServerRes.timeLimitSeconds);
                     remainingSeconds = resolveInitialRemainingSeconds(
                             timeLimitSeconds, newServerRes.remainingSeconds, newServerRes.hasRemainingSeconds);
-                    timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+                    sessionTimer.start(timeLimitSeconds, remainingSeconds, SystemClock.elapsedRealtime());
                     revealStartedPaper(false);
                 });
             });
@@ -2163,7 +2398,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
         remainingSeconds = resolveInitialRemainingSeconds(
                 timeLimitSeconds, res.remainingSeconds, res.hasRemainingSeconds);
-        timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+        sessionTimer.start(timeLimitSeconds, remainingSeconds, SystemClock.elapsedRealtime());
         applyLoadedDraft(preloadedDraft, nowBootCount);
         if (fromOffline) {
             // Persist stable offline attempt ID, timer, and boot count off-main and confirm
@@ -3340,14 +3575,13 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerHandler.removeCallbacks(timerRunnable);
         dismissActiveSubmitDialog();
         FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
+        final boolean alreadyFrozen = frozen != null;
         if (frozen == null) {
             recordCurrentQuestionTime();
             if (clientAttemptId == null || clientAttemptId.trim().isEmpty()) {
                 clientAttemptId = java.util.UUID.randomUUID().toString();
             }
-            int frozenRemaining = timeLimitSeconds > 0
-                    ? (expiredNow ? 0 : Math.max(0, computeSecondsLeft()))
-                    : 0;
+            int frozenRemaining = sessionTimer.freeze(expiredNow, SystemClock.elapsedRealtime());
             String frozenExamName = exam != null && !exam.examName.isEmpty()
                     ? exam.examName
                     : (test != null ? test.getDisplayTitle() : "Test");
@@ -3377,25 +3611,34 @@ public class EveTestPlayerFragment extends BaseFragment {
             attemptFinalized = true;
             pendingSavedDurably = false;
             submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
-            // Persist frozen draft snapshot off-main immediately (never drops Option E, never restarts timer).
-            saveDraftAnswers(true);
             if (contentContainer != null && (expiredNow || frozen.hasIncompatibleOptionE)) {
                 contentContainer.setVisibility(View.GONE);
             }
+            // Checked off-main persistence from immutable frozen snapshot (never drops Option E).
+            persistFinalizedDraftChecked(frozen, !omrFifthOptionEnabled && frozen.hasIncompatibleOptionE);
         } else {
             attemptFinalized = true;
             remainingSeconds = frozen.remainingSecondsAtFreeze;
         }
 
-        // Post-expiry incompatible Option E draft: lock read-only, preserve verbatim, never POST invalid Option E.
-        if (!omrFifthOptionEnabled && frozen.hasIncompatibleOptionE) {
+        final boolean isIncompatibleFrozen = !omrFifthOptionEnabled && frozen.hasIncompatibleOptionE;
+        if (isIncompatibleFrozen) {
             submitting = false;
             submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
-            updateOfflineBannerVisibility();
-            if (actionBar != null) {
-                actionBar.setSubtitle("Time up \u2014 reconciliation required");
+            if (alreadyFrozen) {
+                updateOfflineBannerVisibility();
+                if (actionBar != null) {
+                    FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
+                    if (ds == FinalizedDraftStatus.SAVED_DURABLY) {
+                        actionBar.setSubtitle("Time up \u2014 reconciliation required");
+                    } else if (ds == FinalizedDraftStatus.SAVING) {
+                        actionBar.setSubtitle("Time up \u2014 saving frozen draft...");
+                    } else {
+                        actionBar.setSubtitle("Time up \u2014 draft not saved");
+                    }
+                }
+                showIncompatibleOptionEDialog(true);
             }
-            showIncompatibleOptionEDialog(true);
             return;
         }
 
@@ -3643,6 +3886,15 @@ public class EveTestPlayerFragment extends BaseFragment {
             return super.onBackPressed(true);
         }
         if (attemptFinalized) {
+            FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
+            boolean isIncompatibleFrozen = !omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty();
+            if (isIncompatibleFrozen) {
+                if (ds == FinalizedDraftStatus.SAVED_DURABLY) {
+                    return super.onBackPressed(true);
+                }
+                showIncompatibleOptionEDialog(true);
+                return false;
+            }
             if (pendingSavedDurably) {
                 return super.onBackPressed(true);
             }
@@ -3651,13 +3903,27 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return super.onBackPressed(true);
             }
             dismissActiveSubmitDialog();
+            if (ds == FinalizedDraftStatus.SAVING) {
+                AlertDialog.Builder waitDlg = new AlertDialog.Builder(act, getResourceProvider());
+                waitDlg.setTitle("Saving Frozen Answers");
+                waitDlg.setMessage("Your finalized answers are still being saved on this device. Please wait until saving completes.");
+                AlertDialog d = waitDlg.create();
+                d.setCancelable(false);
+                activeSubmitDialog = d;
+                showDialog(d);
+                return false;
+            }
             AlertDialog.Builder warn = new AlertDialog.Builder(act, getResourceProvider());
             warn.setTitle("Answers Not Saved Yet");
-            warn.setMessage("Your finalized answers have not been saved on this device yet. Leaving now may lose them.");
+            warn.setMessage(ds == FinalizedDraftStatus.SAVED_DURABLY
+                    ? "Your draft is saved on this device, but your submission is not queued yet."
+                    : "Your finalized answers have not been saved on this device yet. Do not leave until saving succeeds.");
             warn.setPositiveButton("Retry Save & Submit", (d, w) -> performSubmit(false));
-            warn.setNegativeButton("Leave Without Saving", (d, w) -> finishFragment());
-            activeSubmitDialog = warn.create();
-            showDialog(activeSubmitDialog);
+            warn.setNegativeButton("Stay on Screen", null);
+            AlertDialog dialog = warn.create();
+            dialog.setCancelable(false);
+            activeSubmitDialog = dialog;
+            showDialog(dialog);
             return false;
         }
         Activity activity = getParentActivity();
@@ -3715,9 +3981,6 @@ public class EveTestPlayerFragment extends BaseFragment {
                 performSubmit(true);
                 return;
             }
-            if (timerAnchorElapsedMs <= 0L) {
-                timerAnchorElapsedMs = SystemClock.elapsedRealtime();
-            }
             questionShownElapsedMs = SystemClock.elapsedRealtime();
             timerHandler.removeCallbacks(timerRunnable);
             timerHandler.post(timerRunnable);
@@ -3730,19 +3993,23 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (!finishedAttempt && !allQuestions.isEmpty()) {
             if (!attemptFinalized && !finalizationCoordinator.isFinalized()) {
                 if (isExamExpiredNow()) {
-                    remainingSeconds = 0;
+                    remainingSeconds = sessionTimer.freeze(true, SystemClock.elapsedRealtime());
                     recordCurrentQuestionTime();
                     questionShownElapsedMs = 0L;
                     performSubmit(true);
                     super.onPause();
                     return;
                 }
-                remainingSeconds = computeSecondsLeft();
-                timerAnchorElapsedMs = SystemClock.elapsedRealtime();
+                // Keep sessionTimer's monotonic deadline intact — never floor & reset on pause!
                 recordCurrentQuestionTime();
                 questionShownElapsedMs = 0L;
+                saveDraftAnswers(true);
+            } else {
+                FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
+                if (frozen != null && finalizationCoordinator.getDraftStatus() != FinalizedDraftStatus.SAVED_DURABLY) {
+                    persistFinalizedDraftChecked(frozen, false);
+                }
             }
-            saveDraftAnswers(true);
         }
         super.onPause();
     }
@@ -3762,15 +4029,23 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (!finishedAttempt && !allQuestions.isEmpty()) {
             if (!attemptFinalized && !finalizationCoordinator.isFinalized()) {
                 boolean expiredOnDestroy = isExamExpiredNow();
-                remainingSeconds = expiredOnDestroy ? 0 : computeSecondsLeft();
+                long nowElapsed = SystemClock.elapsedRealtime();
+                remainingSeconds = expiredOnDestroy
+                        ? sessionTimer.freeze(true, nowElapsed)
+                        : sessionTimer.getConservativeRemainingSecondsForPersistence(nowElapsed);
                 recordCurrentQuestionTime();
                 questionShownElapsedMs = 0L;
                 if (expiredOnDestroy) {
                     attemptFinalized = true;
                     submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
                 }
+                saveDraftAnswers(true);
+            } else {
+                FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
+                if (frozen != null && finalizationCoordinator.getDraftStatus() != FinalizedDraftStatus.SAVED_DURABLY) {
+                    persistFinalizedDraftChecked(frozen, false);
+                }
             }
-            saveDraftAnswers(true);
             if (!attemptFinalized && !finalizationCoordinator.isFinalized() && !offlineAttemptMode) {
                 EveExamRepository.getInstance().pauseAttemptForIdentity(
                         capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration, capturedStorage, attemptKey, clientAttemptId);
@@ -3852,7 +4127,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
     }
 
-    private static final class DraftSnapshot {
+    public static final class DraftSnapshot {
         final long writeSeq;
         final String key;
         final String ownerUid;
@@ -3878,7 +4153,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         final Map<String, String> firstPicks;
         final Map<String, List<String>> eliminated;
 
-        DraftSnapshot(
+        public DraftSnapshot(
                 long writeSeq,
                 String key,
                 String ownerUid,
@@ -3940,6 +4215,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (owner.isEmpty()) return null;
         String key = EveExamRepository.buildDraftPrefsKey(owner, attemptKey);
         if (key.isEmpty()) return null;
+        long nowElapsed = SystemClock.elapsedRealtime();
         Map<String, List<String>> elimCopy = new HashMap<>();
         for (Map.Entry<String, Set<String>> entry : eliminatedOptions.entrySet()) {
             if (entry.getValue() != null && !entry.getValue().isEmpty()) {
@@ -3956,9 +4232,13 @@ public class EveTestPlayerFragment extends BaseFragment {
                 currentQuestionIdx,
                 Math.max(savedFurthestGlobalIdx, currentQuestionIdx),
                 Math.max(0, timeLimitSeconds),
-                timeLimitSeconds > 0 ? Math.max(0, attemptFinalized ? remainingSeconds : computeSecondsLeft()) : 0,
+                timeLimitSeconds > 0
+                        ? Math.max(0, attemptFinalized
+                                ? remainingSeconds
+                                : sessionTimer.getConservativeRemainingSecondsForPersistence(nowElapsed))
+                        : 0,
                 startedAtWallMs > 0L ? startedAtWallMs : System.currentTimeMillis(),
-                SystemClock.elapsedRealtime(),
+                nowElapsed,
                 System.currentTimeMillis(),
                 attemptFinalized,
                 pendingSavedDurably,
@@ -3973,87 +4253,233 @@ public class EveTestPlayerFragment extends BaseFragment {
                 elimCopy);
     }
 
-    private void writeDraftSnapshotOffMain(
+    @Nullable
+    private DraftSnapshot buildDraftSnapshotFromFinalized(@NonNull FinalizationSnapshot frozen) {
+        if (ApplicationLoader.applicationContext == null) return null;
+        String owner = frozen.ownerUid != null ? frozen.ownerUid.trim() : "";
+        if (frozen.accountSlot < 0 || owner.isEmpty()) return null;
+        String key = EveExamRepository.buildDraftPrefsKey(owner, frozen.attemptKey);
+        if (key.isEmpty()) return null;
+        Map<String, List<String>> elimCopy = new HashMap<>();
+        for (Map.Entry<String, Set<String>> entry : eliminatedOptions.entrySet()) {
+            if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                elimCopy.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
+        }
+        return new DraftSnapshot(
+                draftWriteSeq.incrementAndGet(),
+                key,
+                owner,
+                frozen.accountSlot,
+                frozen.accountGeneration,
+                frozen.clientAttemptId,
+                currentQuestionIdx,
+                Math.max(savedFurthestGlobalIdx, currentQuestionIdx),
+                Math.max(0, timeLimitSeconds),
+                timeLimitSeconds > 0 ? Math.max(0, frozen.remainingSecondsAtFreeze) : 0,
+                frozen.startedAtWallMs > 0L ? frozen.startedAtWallMs : System.currentTimeMillis(),
+                SystemClock.elapsedRealtime(),
+                System.currentTimeMillis(),
+                true,
+                pendingSavedDurably,
+                submitState.name(),
+                offlineAttemptMode,
+                new HashMap<>(frozen.selectedAnswers),
+                new ArrayList<>(frozen.markedForReview),
+                new ArrayList<>(frozen.bookmarkedIds),
+                new ArrayList<>(visitedIds),
+                new HashMap<>(frozen.perQuestionSeconds),
+                new HashMap<>(frozen.firstSelectedAnswers),
+                elimCopy);
+    }
+
+    /**
+     * Pure storage writer safe to execute off-main on EveStorage serial queue and in unit tests.
+     * Distinguishes durable commit success, commit failure/exception, and stale/cleared/wrong-account skips.
+     */
+    @NonNull
+    public static DraftWriteResult commitDraftSnapshotToStorage(
+            @Nullable Context ctx,
+            @Nullable DraftSnapshot snap,
+            boolean commitSync,
+            @NonNull java.util.function.BooleanSupplier isDraftCleared,
+            @NonNull java.util.concurrent.atomic.AtomicLong lastCommittedSeq,
+            @NonNull IdentityChecker identityChecker,
+            int bootCount) {
+        if (snap == null) {
+            return new DraftWriteResult(-1L, false, false, "Draft snapshot is unavailable.");
+        }
+        if (ctx == null) {
+            return new DraftWriteResult(snap.writeSeq, false, false, "Device storage is unavailable.");
+        }
+        try {
+            if (isDraftCleared.getAsBoolean()) {
+                return new DraftWriteResult(snap.writeSeq, false, true, "Draft already cleared for this session.");
+            }
+            if (snap.writeSeq < lastCommittedSeq.get()) {
+                return new DraftWriteResult(snap.writeSeq, false, true, "Superseded by a newer draft write.");
+            }
+            if (!identityChecker.matches(snap.accountSlot, snap.ownerUid, snap.accountGeneration)) {
+                return new DraftWriteResult(snap.writeSeq, false, true, "Account changed before draft commit.");
+            }
+            JSONObject root = new JSONObject();
+            root.put("ownerUid", snap.ownerUid);
+            root.put("clientAttemptId", snap.clientAttemptId);
+            root.put("currentQuestionIdx", snap.currentQuestionIdx);
+            root.put("furthestRevealedGlobalIdx", snap.furthestRevealedGlobalIdx);
+            root.put("timeLimitSeconds", snap.timeLimitSeconds);
+            root.put("remainingSeconds", snap.remainingSeconds);
+            root.put("startedAtWallMs", snap.startedAtWallMs);
+            root.put("savedAtElapsedMs", snap.savedAtElapsedMs);
+            root.put("savedAtWallMs", snap.savedAtWallMs);
+            root.put("savedBootCount", bootCount);
+            root.put("attemptFinalized", snap.attemptFinalized);
+            root.put("pendingSavedDurably", snap.pendingSavedDurably);
+            root.put("submitState", snap.submitStateName);
+            root.put("offlineAttemptMode", snap.offlineAttemptMode);
+            JSONObject picks = new JSONObject();
+            for (Map.Entry<String, String> entry : snap.picks.entrySet()) {
+                picks.put(entry.getKey(), entry.getValue());
+            }
+            root.put("picks", picks);
+            JSONArray reviewArr = new JSONArray();
+            for (String qId : snap.review) reviewArr.put(qId);
+            root.put("review", reviewArr);
+            JSONArray bookmarkArr = new JSONArray();
+            for (String qId : snap.bookmarks) bookmarkArr.put(qId);
+            root.put("bookmarks", bookmarkArr);
+            JSONArray visitedArr = new JSONArray();
+            for (String qId : snap.visited) visitedArr.put(qId);
+            root.put("visited", visitedArr);
+            JSONObject times = new JSONObject();
+            for (Map.Entry<String, Integer> entry : snap.times.entrySet()) {
+                times.put(entry.getKey(), entry.getValue());
+            }
+            root.put("times", times);
+            JSONObject firstPicksJson = new JSONObject();
+            for (Map.Entry<String, String> entry : snap.firstPicks.entrySet()) {
+                firstPicksJson.put(entry.getKey(), entry.getValue());
+            }
+            root.put("firstPicks", firstPicksJson);
+            JSONObject elimJson = new JSONObject();
+            for (Map.Entry<String, List<String>> entry : snap.eliminated.entrySet()) {
+                JSONArray ea = new JSONArray();
+                for (String l : entry.getValue()) ea.put(l);
+                elimJson.put(entry.getKey(), ea);
+            }
+            root.put("eliminated", elimJson);
+
+            // Final pre-commit recheck prevents resurrecting cleared drafts or mutating switched accounts.
+            if (isDraftCleared.getAsBoolean()
+                    || snap.writeSeq < lastCommittedSeq.get()
+                    || !identityChecker.matches(snap.accountSlot, snap.ownerUid, snap.accountGeneration)) {
+                return new DraftWriteResult(snap.writeSeq, false, true, "Session or account state changed before commit.");
+            }
+            SharedPreferences.Editor editor = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(snap.key, root.toString());
+            boolean ok;
+            if (commitSync) {
+                ok = editor.commit();
+            } else {
+                editor.apply();
+                ok = true;
+            }
+            if (ok) {
+                lastCommittedSeq.accumulateAndGet(snap.writeSeq, Math::max);
+                return new DraftWriteResult(snap.writeSeq, true, false, "");
+            }
+            return new DraftWriteResult(snap.writeSeq, false, false, "Storage commit returned false.");
+        } catch (Throwable t) {
+            FileLog.e("EveTestPlayer: failed to save attempt draft off-main", t);
+            return new DraftWriteResult(snap.writeSeq, false, false, t.getMessage() != null ? t.getMessage() : "Draft save failed.");
+        }
+    }
+
+    private void writeDraftSnapshotOffMainResult(
             @NonNull DraftSnapshot snap,
             boolean commitSync,
-            @Nullable java.util.function.Consumer<Boolean> onMainDone) {
+            @Nullable java.util.function.Consumer<DraftWriteResult> onMainDone) {
         final org.telegram.ui.eve.storage.EveStorage queueStorage = capturedStorage != null
                 ? capturedStorage
                 : org.telegram.ui.eve.storage.EveStorage.getInstance(Math.max(0, snap.accountSlot));
         queueStorage.runOnStorageQueue(() -> {
-            boolean ok = false;
-            try {
-                Context ctx = ApplicationLoader.applicationContext;
-                if (ctx != null
-                        && !draftClearedForSession
-                        && snap.writeSeq >= lastCommittedDraftSeq.get()
-                        && EveExamRepository.getInstance().resolveOwnerUidForAccount(snap.accountSlot).equals(snap.ownerUid)
-                        && EveExamRepository.getInstance().resolveAccountGeneration(snap.accountSlot) == snap.accountGeneration) {
-                    JSONObject root = new JSONObject();
-                    root.put("ownerUid", snap.ownerUid);
-                    root.put("clientAttemptId", snap.clientAttemptId);
-                    root.put("currentQuestionIdx", snap.currentQuestionIdx);
-                    root.put("furthestRevealedGlobalIdx", snap.furthestRevealedGlobalIdx);
-                    root.put("timeLimitSeconds", snap.timeLimitSeconds);
-                    root.put("remainingSeconds", snap.remainingSeconds);
-                    root.put("startedAtWallMs", snap.startedAtWallMs);
-                    root.put("savedAtElapsedMs", snap.savedAtElapsedMs);
-                    root.put("savedAtWallMs", snap.savedAtWallMs);
-                    root.put("savedBootCount", readDeviceBootCountOffMain());
-                    root.put("attemptFinalized", snap.attemptFinalized);
-                    root.put("pendingSavedDurably", snap.pendingSavedDurably);
-                    root.put("submitState", snap.submitStateName);
-                    root.put("offlineAttemptMode", snap.offlineAttemptMode);
-                    JSONObject picks = new JSONObject();
-                    for (Map.Entry<String, String> entry : snap.picks.entrySet()) {
-                        picks.put(entry.getKey(), entry.getValue());
-                    }
-                    root.put("picks", picks);
-                    JSONArray reviewArr = new JSONArray();
-                    for (String qId : snap.review) reviewArr.put(qId);
-                    root.put("review", reviewArr);
-                    JSONArray bookmarkArr = new JSONArray();
-                    for (String qId : snap.bookmarks) bookmarkArr.put(qId);
-                    root.put("bookmarks", bookmarkArr);
-                    JSONArray visitedArr = new JSONArray();
-                    for (String qId : snap.visited) visitedArr.put(qId);
-                    root.put("visited", visitedArr);
-                    JSONObject times = new JSONObject();
-                    for (Map.Entry<String, Integer> entry : snap.times.entrySet()) {
-                        times.put(entry.getKey(), entry.getValue());
-                    }
-                    root.put("times", times);
-                    JSONObject firstPicksJson = new JSONObject();
-                    for (Map.Entry<String, String> entry : snap.firstPicks.entrySet()) {
-                        firstPicksJson.put(entry.getKey(), entry.getValue());
-                    }
-                    root.put("firstPicks", firstPicksJson);
-                    JSONObject elimJson = new JSONObject();
-                    for (Map.Entry<String, List<String>> entry : snap.eliminated.entrySet()) {
-                        JSONArray ea = new JSONArray();
-                        for (String l : entry.getValue()) ea.put(l);
-                        elimJson.put(entry.getKey(), ea);
-                    }
-                    root.put("eliminated", elimJson);
-
-                    SharedPreferences.Editor editor = ctx.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
-                            .edit()
-                            .putString(snap.key, root.toString());
-                    ok = commitSync ? editor.commit() : true;
-                    if (!commitSync) {
-                        editor.apply();
-                    }
-                    if (ok) {
-                        lastCommittedDraftSeq.set(snap.writeSeq);
-                    }
-                }
-            } catch (Throwable t) {
-                FileLog.e("EveTestPlayer: failed to save attempt draft off-main", t);
-                ok = false;
-            }
+            DraftWriteResult result = commitDraftSnapshotToStorage(
+                    ApplicationLoader.applicationContext,
+                    snap,
+                    commitSync,
+                    () -> draftClearedForSession,
+                    lastCommittedDraftSeq,
+                    (slot, ownerUid, gen) ->
+                            EveExamRepository.getInstance().resolveOwnerUidForAccount(slot).equals(ownerUid)
+                                    && EveExamRepository.getInstance().resolveAccountGeneration(slot) == gen,
+                    readDeviceBootCountOffMain());
             if (onMainDone != null) {
-                final boolean result = ok;
                 org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> onMainDone.accept(result));
+            }
+        });
+    }
+
+    private void writeDraftSnapshotOffMain(
+            @NonNull DraftSnapshot snap,
+            boolean commitSync,
+            @Nullable java.util.function.Consumer<Boolean> onMainDone) {
+        writeDraftSnapshotOffMainResult(snap, commitSync,
+                onMainDone != null ? (res -> onMainDone.accept(res.ok && !res.staleOrCleared)) : null);
+    }
+
+    private void persistFinalizedDraftChecked(@NonNull FinalizationSnapshot frozen, boolean showIncompatibleUi) {
+        draftDebounceHandler.removeCallbacksAndMessages(null);
+        draftSaveScheduled = false;
+        FinalizedDraftStatus current = finalizationCoordinator.getDraftStatus();
+        if (current == FinalizedDraftStatus.SAVED_DURABLY || current == FinalizedDraftStatus.SAVING) {
+            if (showIncompatibleUi) {
+                showIncompatibleOptionEDialog(true);
+            }
+            return;
+        }
+        DraftSnapshot snap = buildDraftSnapshotFromFinalized(frozen);
+        if (snap == null) {
+            finalizationCoordinator.markDraftSaveUnavailable("Device storage or account identity is unavailable.");
+            updateOfflineBannerVisibility();
+            if (actionBar != null && showIncompatibleUi) {
+                actionBar.setSubtitle("Time up \u2014 draft not saved");
+            }
+            if (showIncompatibleUi) {
+                showIncompatibleOptionEDialog(true);
+            }
+            return;
+        }
+        if (!finalizationCoordinator.tryBeginDraftSave(snap.writeSeq)) {
+            if (showIncompatibleUi) {
+                showIncompatibleOptionEDialog(true);
+            }
+            return;
+        }
+        updateOfflineBannerVisibility();
+        if (actionBar != null && showIncompatibleUi) {
+            actionBar.setSubtitle("Time up \u2014 saving frozen draft...");
+        }
+        if (showIncompatibleUi) {
+            showIncompatibleOptionEDialog(true);
+        }
+        writeDraftSnapshotOffMainResult(snap, true, res -> {
+            if (!finalizationCoordinator.completeDraftSave(res.writeSeq, res.ok, res.staleOrCleared, res.errorMessage)) {
+                return; // Stale callback ignored.
+            }
+            if (destroyed || getParentActivity() == null) {
+                return;
+            }
+            updateOfflineBannerVisibility();
+            if (actionBar != null && showIncompatibleUi) {
+                if (finalizationCoordinator.getDraftStatus() == FinalizedDraftStatus.SAVED_DURABLY) {
+                    actionBar.setSubtitle("Time up \u2014 reconciliation required");
+                } else {
+                    actionBar.setSubtitle("Time up \u2014 draft not saved");
+                }
+            }
+            if (showIncompatibleUi) {
+                showIncompatibleOptionEDialog(true);
             }
         });
     }
@@ -4104,16 +4530,18 @@ public class EveTestPlayerFragment extends BaseFragment {
                 }
             }
             if (offlineAttemptMode && timeLimitSeconds > 0 && root.has("remainingSeconds")) {
+                long nowElapsed = SystemClock.elapsedRealtime();
                 int restored = computeConservativeRestoredRemainingSeconds(
                         timeLimitSeconds,
                         root.optInt("remainingSeconds", remainingSeconds),
                         root.optLong("savedAtElapsedMs", 0L),
-                        SystemClock.elapsedRealtime(),
+                        nowElapsed,
                         root.optLong("savedAtWallMs", 0L),
                         System.currentTimeMillis(),
                         root.optInt("savedBootCount", -1),
                         nowBootCount);
-                remainingSeconds = Math.min(remainingSeconds, restored);
+                sessionTimer.clampFromRestored(restored, nowElapsed);
+                remainingSeconds = sessionTimer.getConservativeRemainingSecondsForPersistence(nowElapsed);
             }
             JSONObject picks = root.optJSONObject("picks");
             if (picks != null && picks.names() != null) {

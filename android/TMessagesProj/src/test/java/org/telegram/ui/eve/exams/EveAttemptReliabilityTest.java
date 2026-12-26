@@ -2877,4 +2877,228 @@ public class EveAttemptReliabilityTest {
         assertNotEquals(snap.ownerUid, repo.resolveOwnerUidForAccount(snap.accountSlot));
         assertEquals(0, storage.listPendingSubmitRecordsForOwnerAndAttemptChecked("uid_bob", snap.attemptKey).records.size());
     }
+
+    private static EveTestPlayerFragment.DraftSnapshot makeDraftSnapshotForTest(
+            long seq, String key, String owner, long gen, String cid, Map<String, String> picks, boolean finalized) {
+        return new EveTestPlayerFragment.DraftSnapshot(
+                seq, key, owner, 0, gen, cid, 0, 0, 600, 0, 1000L, 2000L, 1000L,
+                finalized, false, "FINALIZED_PENDING", false,
+                picks, Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap());
+    }
+
+    private Context makeControllableDraftContext(
+            final SharedPreferences delegate,
+            final AtomicBoolean failCommit,
+            final AtomicBoolean throwCommit) {
+        return new ContextWrapper(appContext) {
+            @Override
+            public SharedPreferences getSharedPreferences(String name, int mode) {
+                if (!"eve_test_drafts".equals(name)) {
+                    return delegate;
+                }
+                return new SharedPreferences() {
+                    @Override public Map<String, ?> getAll() { return delegate.getAll(); }
+                    @Override public String getString(String key, String defValue) { return delegate.getString(key, defValue); }
+                    @Override public Set<String> getStringSet(String key, Set<String> defValues) { return delegate.getStringSet(key, defValues); }
+                    @Override public int getInt(String key, int defValue) { return delegate.getInt(key, defValue); }
+                    @Override public long getLong(String key, long defValue) { return delegate.getLong(key, defValue); }
+                    @Override public float getFloat(String key, float defValue) { return delegate.getFloat(key, defValue); }
+                    @Override public boolean getBoolean(String key, boolean defValue) { return delegate.getBoolean(key, defValue); }
+                    @Override public boolean contains(String key) { return delegate.contains(key); }
+                    @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { delegate.registerOnSharedPreferenceChangeListener(l); }
+                    @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { delegate.unregisterOnSharedPreferenceChangeListener(l); }
+                    @Override public Editor edit() {
+                        final Editor real = delegate.edit();
+                        return new Editor() {
+                            @Override public Editor putString(String k, String v) { real.putString(k, v); return this; }
+                            @Override public Editor putStringSet(String k, Set<String> v) { real.putStringSet(k, v); return this; }
+                            @Override public Editor putInt(String k, int v) { real.putInt(k, v); return this; }
+                            @Override public Editor putLong(String k, long v) { real.putLong(k, v); return this; }
+                            @Override public Editor putFloat(String k, float v) { real.putFloat(k, v); return this; }
+                            @Override public Editor putBoolean(String k, boolean v) { real.putBoolean(k, v); return this; }
+                            @Override public Editor remove(String k) { real.remove(k); return this; }
+                            @Override public Editor clear() { real.clear(); return this; }
+                            @Override public void apply() { real.apply(); }
+                            @Override public boolean commit() {
+                                if (throwCommit.get()) {
+                                    throw new RuntimeException("Injected SharedPreferences commit exception");
+                                }
+                                if (failCommit.get()) {
+                                    return false;
+                                }
+                                return real.commit();
+                            }
+                        };
+                    }
+                };
+            }
+        };
+    }
+
+    @Test
+    public void w21bClosure_checkedFinalizedDraftDurabilityRetryNullAndExceptions() throws Exception {
+        final SharedPreferences realPrefs = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        realPrefs.edit().clear().commit();
+        final AtomicBoolean failCommit = new AtomicBoolean(true);
+        final AtomicBoolean throwCommit = new AtomicBoolean(false);
+        final AtomicBoolean cleared = new AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicLong lastSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+        final Context ctrlCtx = makeControllableDraftContext(realPrefs, failCommit, throwCommit);
+
+        List<EveExamModels.TestQuestion> qs = Collections.singletonList(
+                new EveExamModels.TestQuestion("gt_d_0", "ex_d", 1, "Q", "", "A", "B", "C", "D", "", "", "", "", "", ""));
+        Map<String, String> picks = new java.util.LinkedHashMap<>();
+        picks.put("gt_d_0", "E");
+        Set<String> incompat = EveTestPlayerFragment.findIncompatibleOptionEQuestionIds(picks, false);
+
+        EveTestPlayerFragment.FinalizationCoordinator coord = new EveTestPlayerFragment.FinalizationCoordinator();
+        EveTestPlayerFragment.FinalizationSnapshot frozen = coord.freezeOnce(
+                new EveTestPlayerFragment.FinalizationSnapshot(
+                        "ex_d__gt_d", "cid_dur_1", "Exam D", "General",
+                        0, "uid_alice", 5L, 1000L, 0, true, true, false,
+                        qs, picks, null, null, null, null, incompat));
+        assertTrue(frozen.hasIncompatibleOptionE);
+
+        // 3: Null snapshot & unavailable storage (ctx == null) report honest failure
+        EveTestPlayerFragment.DraftWriteResult nullSnapRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, null, true, cleared::get, lastSeq, (s, o, g) -> true, 1);
+        assertFalse(nullSnapRes.ok);
+        EveTestPlayerFragment.DraftSnapshot s1 = makeDraftSnapshotForTest(
+                1L, "k_dur", "uid_alice", 5L, "cid_dur_1", frozen.selectedAnswers, true);
+        EveTestPlayerFragment.DraftWriteResult nullCtxRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                null, s1, true, cleared::get, lastSeq, (s, o, g) -> true, 1);
+        assertFalse(nullCtxRes.ok);
+
+        coord.markDraftSaveUnavailable("Storage unavailable");
+        assertEquals(EveTestPlayerFragment.FinalizedDraftStatus.SAVE_FAILED, coord.getDraftStatus());
+
+        // 1, 2, 4: Failed commit returns ok=false -> SAVE_FAILED (never claims saved, Option E preserved!)
+        assertTrue(coord.tryBeginDraftSave(1L));
+        assertEquals(EveTestPlayerFragment.FinalizedDraftStatus.SAVING, coord.getDraftStatus());
+        // 5: Duplicate begin while SAVING rejected; stale completion seq ignored
+        assertFalse(coord.tryBeginDraftSave(2L));
+        assertFalse(coord.completeDraftSave(99L, true, false, ""));
+        assertEquals(EveTestPlayerFragment.FinalizedDraftStatus.SAVING, coord.getDraftStatus());
+
+        EveTestPlayerFragment.DraftWriteResult failRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, s1, true, cleared::get, lastSeq, (s, o, g) -> true, 1);
+        assertFalse(failRes.ok);
+        assertFalse(failRes.staleOrCleared);
+        assertTrue(coord.completeDraftSave(failRes.writeSeq, failRes.ok, failRes.staleOrCleared, failRes.errorMessage));
+        assertEquals(EveTestPlayerFragment.FinalizedDraftStatus.SAVE_FAILED, coord.getDraftStatus());
+        assertEquals("", realPrefs.getString("k_dur", ""));
+        assertTrue(coord.isFinalized());
+        assertEquals("E", coord.getSnapshot().selectedAnswers.get("gt_d_0"));
+
+        // Exception during commit also produces honest SAVE_FAILED
+        throwCommit.set(true);
+        assertTrue(coord.tryBeginDraftSave(2L));
+        EveTestPlayerFragment.DraftSnapshot s2 = makeDraftSnapshotForTest(
+                2L, "k_dur", "uid_alice", 5L, "cid_dur_1", frozen.selectedAnswers, true);
+        EveTestPlayerFragment.DraftWriteResult exRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, s2, true, cleared::get, lastSeq, (s, o, g) -> true, 1);
+        assertFalse(exRes.ok);
+        assertTrue(coord.completeDraftSave(exRes.writeSeq, exRes.ok, exRes.staleOrCleared, exRes.errorMessage));
+        assertEquals(EveTestPlayerFragment.FinalizedDraftStatus.SAVE_FAILED, coord.getDraftStatus());
+
+        // 1, 2: Retry with exact same frozen snapshot/owner/cid succeeds -> SAVED_DURABLY
+        throwCommit.set(false);
+        failCommit.set(false);
+        assertTrue(coord.tryBeginDraftSave(3L));
+        EveTestPlayerFragment.DraftSnapshot s3 = makeDraftSnapshotForTest(
+                3L, "k_dur", "uid_alice", 5L, "cid_dur_1", frozen.selectedAnswers, true);
+        EveTestPlayerFragment.DraftWriteResult okRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, s3, true, cleared::get, lastSeq, (s, o, g) -> true, 1);
+        assertTrue(okRes.ok);
+        assertFalse(okRes.staleOrCleared);
+        assertTrue(coord.completeDraftSave(okRes.writeSeq, okRes.ok, okRes.staleOrCleared, okRes.errorMessage));
+        assertEquals(EveTestPlayerFragment.FinalizedDraftStatus.SAVED_DURABLY, coord.getDraftStatus());
+        assertEquals(3L, coord.getConfirmedDraftWriteSeq());
+
+        JSONObject persisted = new JSONObject(realPrefs.getString("k_dur", "{}"));
+        assertEquals("uid_alice", persisted.getString("ownerUid"));
+        assertEquals("cid_dur_1", persisted.getString("clientAttemptId"));
+        assertTrue(persisted.getBoolean("attemptFinalized"));
+        assertFalse(persisted.getBoolean("pendingSavedDurably")); // strictly distinct!
+        assertEquals("E", persisted.getJSONObject("picks").getString("gt_d_0"));
+    }
+
+    @Test
+    public void w21bClosure_accountSwitchAndClearedDraftBlockStaleAndResurrectingWrites() throws Exception {
+        final SharedPreferences realPrefs = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        realPrefs.edit().clear().commit();
+        final AtomicBoolean failCommit = new AtomicBoolean(false);
+        final AtomicBoolean throwCommit = new AtomicBoolean(false);
+        final Context ctrlCtx = makeControllableDraftContext(realPrefs, failCommit, throwCommit);
+        final java.util.concurrent.atomic.AtomicLong lastSeq = new java.util.concurrent.atomic.AtomicLong(5L);
+
+        // 6: Account switch during persistence -> staleOrCleared=true, zero writes under wrong account
+        EveTestPlayerFragment.DraftSnapshot sSwitch = makeDraftSnapshotForTest(
+                6L, "k_alice", "uid_alice", 10L, "cid_sw", Collections.singletonMap("q0", "A"), true);
+        EveTestPlayerFragment.DraftWriteResult switchRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, sSwitch, true, () -> false, lastSeq,
+                (slot, owner, gen) -> "uid_bob".equals(owner), 1);
+        assertFalse(switchRes.ok);
+        assertTrue(switchRes.staleOrCleared);
+        assertEquals("", realPrefs.getString("k_alice", ""));
+
+        // Stale writeSeq (< lastCommittedSeq) ignored -> never overwrites newer state
+        EveTestPlayerFragment.DraftSnapshot sStale = makeDraftSnapshotForTest(
+                4L, "k_alice", "uid_alice", 10L, "cid_sw", Collections.singletonMap("q0", "B"), true);
+        EveTestPlayerFragment.DraftWriteResult staleRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, sStale, true, () -> false, lastSeq, (s, o, g) -> true, 1);
+        assertFalse(staleRes.ok);
+        assertTrue(staleRes.staleOrCleared);
+        assertEquals("", realPrefs.getString("k_alice", ""));
+
+        // 13: Successful submission cleared draft -> late queued write CANNOT resurrect cleared draft
+        EveTestPlayerFragment.DraftSnapshot sLate = makeDraftSnapshotForTest(
+                10L, "k_alice", "uid_alice", 10L, "cid_sw", Collections.singletonMap("q0", "C"), true);
+        EveTestPlayerFragment.DraftWriteResult clearedRes = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                ctrlCtx, sLate, true, () -> true, lastSeq, (s, o, g) -> true, 1);
+        assertFalse(clearedRes.ok);
+        assertTrue(clearedRes.staleOrCleared);
+        assertEquals("", realPrefs.getString("k_alice", ""));
+    }
+
+    @Test
+    public void w21bClosure_monotonicDeadlineConsumesExact15sAcross20PauseResumeCycles() {
+        // 7, 8: Twenty consecutive 750ms lifecycle intervals MUST consume EXACTLY 15,000ms (15s)
+        EveTestPlayerFragment.SessionTimerState timer = new EveTestPlayerFragment.SessionTimerState();
+        long now = 100_000L;
+        timer.start(60, 60, now);
+        long initialDeadline = timer.getDeadlineElapsedMs();
+        assertEquals(160_000L, initialDeadline);
+
+        for (int i = 0; i < 20; i++) {
+            now += 750L; // pause/resume cycle with sub-second elapsed time
+            assertEquals("deadline must never move on pause/resume", initialDeadline, timer.getDeadlineElapsedMs());
+            assertFalse(timer.isExpired(now));
+        }
+        assertEquals(45_000L, timer.getRemainingMillis(now));
+        assertEquals(45, timer.getRemainingSecondsForDisplay(now));
+        assertEquals(45, timer.getConservativeRemainingSecondsForPersistence(now));
+
+        // 9: Deadline reached during pause -> immediately expired on resume, freeze locks 0
+        now = 160_000L;
+        assertTrue(timer.isExpired(now));
+        assertEquals(0, timer.getRemainingSecondsForDisplay(now));
+        assertEquals(0, timer.freeze(true, now));
+        assertTrue(timer.isExpired(now + 5_000L));
+
+        // 10: Untimed exam remains untimed indefinitely
+        EveTestPlayerFragment.SessionTimerState untimed = new EveTestPlayerFragment.SessionTimerState();
+        untimed.start(0, 0, 10_000L);
+        assertFalse(untimed.isExpired(999_999_999L));
+        assertEquals(0L, untimed.getRemainingMillis(999_999_999L));
+
+        // 11: Process restoration cannot increase remaining time (can only tighten)
+        EveTestPlayerFragment.SessionTimerState restored = new EveTestPlayerFragment.SessionTimerState();
+        restored.start(60, 30, 50_000L); // deadline = 80_000L
+        restored.clampFromRestored(55, 50_000L); // larger restored value ignored!
+        assertEquals(80_000L, restored.getDeadlineElapsedMs());
+        restored.clampFromRestored(12, 50_000L); // smaller restored value tightens deadline!
+        assertEquals(62_000L, restored.getDeadlineElapsedMs());
+    }
 }
