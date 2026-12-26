@@ -634,7 +634,74 @@ public final class EveExamRepository {
     }
 
     public void clearCacheOnSignOut() {
-        clearCacheOnSignOut(false);
+        clearCacheOnSignOut(true);
+    }
+
+    /**
+     * Removes only the proven deleted owner's pending submissions and drafts.
+     * Clears active in-memory/user-scoped exam caches only when {@code clearActiveSessionCaches}
+     * is true so a concurrent switch to another account is never disrupted.
+     * Must be invoked off the main thread.
+     */
+    @NonNull
+    public EveStorage.PendingClearResult clearDeletedOwnerExamData(
+            @Nullable String ownerUid,
+            boolean clearActiveSessionCaches) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()) {
+            return new EveStorage.PendingClearResult(false, 0, new IllegalArgumentException("ownerUid is required"));
+        }
+        String cleanOwner = ownerUid.trim();
+        EveStorage.PendingClearResult pendingRes;
+        try {
+            pendingRes = storage().clearPendingSubmitsForOwnerChecked(cleanOwner);
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "clearDeletedOwnerExamData pending cleanup failed", t);
+            pendingRes = new EveStorage.PendingClearResult(false, 0, t);
+        }
+        boolean draftsOk = clearDraftsForOwner(cleanOwner);
+        if (clearActiveSessionCaches) {
+            clearCacheOnSignOut(true);
+        }
+        if (!pendingRes.ok) {
+            return pendingRes;
+        }
+        if (!draftsOk) {
+            return new EveStorage.PendingClearResult(
+                    false,
+                    pendingRes.deletedCount,
+                    new IllegalStateException("Failed to clear deleted owner exam drafts"));
+        }
+        return pendingRes;
+    }
+
+    public boolean clearDraftsForOwner(@Nullable String ownerUid) {
+        String prefix = buildDraftOwnerPrefix(ownerUid);
+        if (prefix.isEmpty()) {
+            return false;
+        }
+        Context appContext = ApplicationLoader.applicationContext;
+        if (appContext == null) {
+            return false;
+        }
+        try {
+            SharedPreferences prefs = appContext.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+            Map<String, ?> all = prefs.getAll();
+            if (all == null || all.isEmpty()) {
+                return true;
+            }
+            SharedPreferences.Editor editor = prefs.edit();
+            boolean changed = false;
+            for (String key : all.keySet()) {
+                if (key != null && key.startsWith(prefix)) {
+                    editor.remove(key);
+                    changed = true;
+                }
+            }
+            return !changed || editor.commit();
+        } catch (Throwable t) {
+            EveErrorReporter.report("EveExamRepository", "clearDraftsForOwner failed", t);
+            return false;
+        }
     }
 
     public void clearCacheOnSignOut(boolean preservePendingSubmits) {

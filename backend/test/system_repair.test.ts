@@ -12,6 +12,7 @@ import { attemptRoutes } from '../src/routes/attempts';
 import { adminRoutes } from '../src/routes/admin';
 import { questionRoutes } from '../src/routes/questions';
 import { monitoringRoutes } from '../src/routes/monitoring';
+import { authRoutes } from '../src/routes/auth';
 import { operationMonitor } from '../src/middleware/operationMonitor';
 import worker from '../src/index';
 
@@ -866,5 +867,72 @@ test('GET /student-auth serves safe public Telegram Mini App landing page withou
   assert.equal(cfgJson.data.telegramAuthBotUsername, 'eve_media_vault_bot');
   assert.equal(cfgJson.data.telegramAuthWebAppUrl, 'https://eve-backend.anyqueairdrop.workers.dev/student-auth');
   assert.ok(!('STUDENT_JWT_SECRET' in cfgJson.data) && !('TELEGRAM_BOT_TOKEN' in cfgJson.data));
+  db.sqlite.close();
+});
+
+test('W1.5: account deletion removes exact UID rate-limit buckets without prefix collisions or losing financial records', async () => {
+  const db = new LocalD1();
+  const targetUid = 'tg_100';
+  const prefixUid = 'tg_1001';
+  const otherUid = 'tg_200';
+
+  for (const uid of [targetUid, prefixUid, otherUid]) {
+    db.sqlite.prepare('INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, 1, 1)')
+      .run(uid, `${uid}@eve.test`, uid);
+    db.sqlite.prepare("INSERT INTO premium_orders (id, user_id, plan_name, amount, payment_method, created_at, expires_at) VALUES (?, ?, 'Pro', 99, 'play_billing', 1, 2)")
+      .run(`ord_${uid}`, uid);
+    for (const suffix of ['', ':general', ':submit', ':start']) {
+      db.sqlite.prepare('INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 3, 999999)')
+        .run(`uid:${uid}${suffix}`);
+    }
+  }
+  db.sqlite.prepare('INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 5, 999999)')
+    .run('ip:203.0.113.10:general');
+  db.sqlite.prepare('INSERT INTO admin_audit_log (id, action_type, description, admin_email, timestamp) VALUES (?, ?, ?, ?, ?)')
+    .run('aud_w15', 'MANUAL_CHECK', 'check', 'owner@eve.test', 1);
+
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { uid: targetUid, email: `${targetUid}@eve.test`, displayName: targetUid, isAdmin: false });
+    await next();
+  });
+  app.route('/api/users', authRoutes as any);
+
+  const delRes = await app.request('/api/users/account', { method: 'DELETE' }, envFor(db));
+  assert.equal(delRes.status, 200);
+  assert.equal((await delRes.json() as any).success, true);
+
+  for (const suffix of ['', ':general', ':submit', ':start']) {
+    assert.equal(
+      db.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').get(`uid:${targetUid}${suffix}`)!.n,
+      0,
+      `Deleted user bucket uid:${targetUid}${suffix} must be removed`
+    );
+    assert.equal(
+      db.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').get(`uid:${prefixUid}${suffix}`)!.n,
+      1,
+      `Similar prefix bucket uid:${prefixUid}${suffix} must be preserved`
+    );
+    assert.equal(
+      db.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').get(`uid:${otherUid}${suffix}`)!.n,
+      1,
+      `Unrelated user bucket uid:${otherUid}${suffix} must be preserved`
+    );
+  }
+  assert.equal(
+    db.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').get('ip:203.0.113.10:general')!.n,
+    1,
+    'IP-level rate-limit bucket must be preserved'
+  );
+  assert.equal(
+    db.sqlite.prepare('SELECT COUNT(*) AS n FROM premium_orders WHERE user_id = ?').get(targetUid)!.n,
+    1,
+    'Financial order history must be retained'
+  );
+  assert.equal(
+    db.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_audit_log WHERE id = ?').get('aud_w15')!.n,
+    1,
+    'Immutable audit record must be preserved'
+  );
   db.sqlite.close();
 });

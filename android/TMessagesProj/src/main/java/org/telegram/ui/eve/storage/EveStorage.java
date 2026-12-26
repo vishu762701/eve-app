@@ -106,6 +106,18 @@ public class EveStorage extends BaseController {
         }
     }
 
+    public static final class PendingClearResult {
+        public final boolean ok;
+        public final int deletedCount;
+        @Nullable public final Throwable error;
+
+        public PendingClearResult(boolean ok, int deletedCount, @Nullable Throwable error) {
+            this.ok = ok;
+            this.deletedCount = Math.max(0, deletedCount);
+            this.error = error;
+        }
+    }
+
     @NonNull
     public static String buildOwnerScopeToken(@Nullable String ownerUid) {
         String clean = ownerUid != null ? ownerUid.trim() : "";
@@ -532,18 +544,24 @@ public class EveStorage extends BaseController {
     }
 
     /**
-     * Erases pending submissions proven to belong strictly to {@code ownerUid}.
-     * Never deletes another owner's preserved records or unbound legacy v1 rows.
+     * Erases pending submissions proven to belong strictly to {@code ownerUid},
+     * distinguishing genuine zero-row success from unavailable storage or transaction failure.
+     * Covers owner-bound v3, v2, and v1 rows; preserves unrelated owners and unbound/malformed legacy v1 rows.
      */
-    public int clearPendingSubmitsForOwner(@Nullable String ownerUid) {
-        if (ownerUid == null || ownerUid.trim().isEmpty()) return 0;
+    @NonNull
+    public PendingClearResult clearPendingSubmitsForOwnerChecked(@Nullable String ownerUid) {
+        if (ownerUid == null || ownerUid.trim().isEmpty()) {
+            return new PendingClearResult(false, 0, new IllegalArgumentException("ownerUid is required"));
+        }
         final String cleanOwner = ownerUid.trim();
         final String ownerToken = buildOwnerScopeToken(cleanOwner);
         final String v3Prefix = KV_PENDING_SUBMIT_V3_PREFIX + ownerToken + "__";
         final String v2Prefix = KV_PENDING_SUBMIT_V2_PREFIX + ownerToken + "__";
         ensureOpened();
         synchronized (dbLock) {
-            if (driver == null) return 0;
+            if (driver == null) {
+                return new PendingClearResult(false, 0, new IllegalStateException("EveStorage is unavailable"));
+            }
             boolean txActive = false;
             int deleted = 0;
             try {
@@ -577,19 +595,28 @@ public class EveStorage extends BaseController {
                 }
                 txActive = false;
                 commitTransactionCheckedLocked();
-                return deleted;
+                return new PendingClearResult(true, deleted, null);
             } catch (Throwable t) {
-                EveErrorReporter.report("EveStorage", "clearPendingSubmitsForOwner failed", t);
+                EveErrorReporter.report("EveStorage", "clearPendingSubmitsForOwnerChecked failed", t);
                 if (txActive) {
                     try {
                         driver.endTransaction(false);
                     } catch (Throwable rollbackErr) {
-                        EveErrorReporter.report("EveStorage", "clearPendingSubmitsForOwner rollback failed", rollbackErr);
+                        EveErrorReporter.report("EveStorage", "clearPendingSubmitsForOwnerChecked rollback failed", rollbackErr);
                     }
                 }
-                return 0;
+                return new PendingClearResult(false, 0, t);
             }
         }
+    }
+
+    /**
+     * Erases pending submissions proven to belong strictly to {@code ownerUid}.
+     * Never deletes another owner's preserved records or unbound legacy v1 rows.
+     */
+    public int clearPendingSubmitsForOwner(@Nullable String ownerUid) {
+        PendingClearResult res = clearPendingSubmitsForOwnerChecked(ownerUid);
+        return res.ok ? res.deletedCount : 0;
     }
 
     @NonNull

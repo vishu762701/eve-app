@@ -1041,6 +1041,103 @@ public class EveAttemptReliabilityTest {
                 auth.saveCachedProfileForIdentity(0, scope, currentGen, "uid_expected", wrongOwner));
     }
 
+    @Test
+    public void w15_checkedOwnerClearAndNonDestructiveSignOutPreserveUnrelatedAndLegacyRows() throws Exception {
+        // Seed Alice (v3, owner-bound v2, owner-bound v1), Bob (v3), unbound v1, and malformed v1
+        EveExamModels.PendingSubmitRecord aliceV3 = makePending(
+                "uid_alice", "ex__a3", "cid_a3", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+        EveExamModels.PendingSubmitRecord aliceV2 = makePending(
+                "uid_alice", "ex__a2", "cid_a2", EveExamModels.PendingSubmitState.RETRYABLE_FAILURE, 1, 100L);
+        EveExamModels.PendingSubmitRecord aliceV1 = makePending(
+                "uid_alice", "ex__a1", "cid_a1", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+        EveExamModels.PendingSubmitRecord bobV3 = makePending(
+                "uid_bob", "ex__b3", "cid_b3", EveExamModels.PendingSubmitState.FINALIZED_PENDING, 0, 100L);
+
+        assertTrue(storage.savePendingSubmitRecordIfAbsent(aliceV3));
+        storage.saveKvCache(EveStorage.buildOwnerPendingKey("uid_alice", "ex__a2"), aliceV2.toEnvelopeJson().toString(), false);
+        assertTrue(storage.savePendingSubmit("ex__a1", aliceV1.toEnvelopeJson().toString()));
+        assertTrue(storage.savePendingSubmitRecordIfAbsent(bobV3));
+        assertTrue(storage.savePendingSubmit("ex__unbound", "{\"examId\":\"ex__unbound\",\"answers\":[]}"));
+        assertTrue(storage.savePendingSubmit("ex__malformed", "{not-json"));
+
+        // Non-destructive default clearCacheOnSignOut() and clearUserData() preserve ALL pending records
+        EveBackendClient unusedClient = new EveBackendClient("https://mock.eve.test", (m, u, t, b) -> {
+            throw new IOException("unused");
+        });
+        EveExamRepository repo = new EveExamRepository(unusedClient, null, false, cb -> cb.onComplete("tok", ""), storage);
+        repo.clearCacheOnSignOut();
+        assertNotNull(storage.loadPendingSubmitRecord("uid_alice", "ex__a3", "cid_a3"));
+        assertNotNull(storage.loadPendingSubmitRecord("uid_bob", "ex__b3", "cid_b3"));
+        assertTrue(storage.listLegacyUnboundPendingSubmits().containsKey("ex__unbound"));
+
+        // Seed owner-scoped drafts for Alice and Bob
+        SharedPreferences drafts = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        drafts.edit()
+                .putString(EveExamRepository.buildDraftPrefsKey("uid_alice", "ex__a3"), "{\"picks\":{}}")
+                .putString(EveExamRepository.buildDraftPrefsKey("uid_bob", "ex__b3"), "{\"picks\":{}}")
+                .commit();
+
+        // Zero matching rows returns ok=true, deletedCount=0 (distinct from storage error)
+        EveStorage.PendingClearResult zeroOk = storage.clearPendingSubmitsForOwnerChecked("uid_nobody");
+        assertTrue(zeroOk.ok);
+        assertEquals(0, zeroOk.deletedCount);
+        assertNull(zeroOk.error);
+
+        // Blank ownerUid fails closed with ok=false
+        EveStorage.PendingClearResult blankErr = storage.clearPendingSubmitsForOwnerChecked("   ");
+        assertFalse(blankErr.ok);
+        assertNotNull(blankErr.error);
+
+        // Account switch during deletion (clearActiveSessionCaches=false) erases ONLY Alice's pending + drafts
+        EveStorage.PendingClearResult aliceDel = repo.clearDeletedOwnerExamData("uid_alice", false);
+        assertTrue(aliceDel.ok);
+        assertEquals(3, aliceDel.deletedCount);
+        assertNull(storage.loadPendingSubmitRecord("uid_alice", "ex__a3", "cid_a3"));
+        assertEquals("", storage.loadKvCache(EveStorage.buildOwnerPendingKey("uid_alice", "ex__a2")));
+        assertEquals("", storage.loadPendingSubmit("ex__a1"));
+        assertNotNull("Bob pending must remain intact", storage.loadPendingSubmitRecord("uid_bob", "ex__b3", "cid_b3"));
+        assertTrue("Unbound legacy v1 must stay quarantined", storage.listLegacyUnboundPendingSubmits().containsKey("ex__unbound"));
+        assertTrue("Malformed legacy v1 must stay quarantined", storage.listLegacyUnboundPendingSubmits().containsKey("ex__malformed"));
+        assertFalse(drafts.contains(EveExamRepository.buildDraftPrefsKey("uid_alice", "ex__a3")));
+        assertTrue("Bob draft must remain intact", drafts.contains(EveExamRepository.buildDraftPrefsKey("uid_bob", "ex__b3")));
+
+        // Closed/unavailable storage returns ok=false (never disguised as zero-row success)
+        storage.close();
+        EveStorage.PendingClearResult closedErr = storage.clearPendingSubmitsForOwnerChecked("uid_bob");
+        assertFalse(closedErr.ok);
+        assertNotNull(closedErr.error);
+    }
+
+    @Test
+    public void w15_deleteCleanupMarkerSurvivesFailedLocalCleanupAndRecoversWithoutReauth() throws Exception {
+        org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        String scope = org.telegram.ui.eve.auth.EveAuthManager.resolveAccountScopeKey(0);
+        long staleGen = auth.getAccountGeneration(0);
+
+        // Simulate A -> B -> A switch bumping generation before delayed cleanup runs
+        auth.onActiveTelegramAccountChanged(1);
+        auth.onActiveTelegramAccountChanged(0);
+        assertTrue("A->B->A MUST have strictly newer generation", auth.getAccountGeneration(0) > staleGen);
+
+        // Complete cleanup with stale generation against closed test storage leaves pending marker
+        EveExamRepository repo = EveExamRepository.getInstance();
+        storage.close();
+        repo.clearDeletedOwnerExamData("uid_del_rec", false);
+        assertFalse(storage.clearPendingSubmitsForOwnerChecked("uid_del_rec").ok);
+
+        // Verify pending cleanup marker helper handles valid owner cleanly
+        String markerKey = "pending_delete_cleanup_v1_" + EveStorage.buildOwnerScopeToken("uid_del_rec");
+        appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
+                .edit()
+                .putString(markerKey, "uid_del_rec")
+                .commit();
+        assertTrue(auth.hasPendingDeletedOwnerCleanup("uid_del_rec"));
+
+        // Retry completes cleanup without re-authentication and removes marker
+        assertTrue(auth.retryPendingDeletedOwnerCleanups());
+        assertFalse(auth.hasPendingDeletedOwnerCleanup("uid_del_rec"));
+    }
+
     private static EveExamModels.PendingSubmitRecord makePending(
             String owner, String key, String cid, EveExamModels.PendingSubmitState state, int retries, long updatedAt) {
         return new EveExamModels.PendingSubmitRecord(

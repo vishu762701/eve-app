@@ -1587,7 +1587,12 @@ authRoutes.delete("/account", async (c) => {
     db.prepare("DELETE FROM admin_analytics_exam_users WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM premium_entitlement_grants WHERE user_id = ?").bind(uid),
     db.prepare("DELETE FROM premium_entitlements WHERE user_id = ?").bind(uid),
-    db.prepare("DELETE FROM rate_limits WHERE key = ?").bind(`uid:${uid}`),
+    db.prepare("DELETE FROM rate_limits WHERE key IN (?, ?, ?, ?)").bind(
+      `uid:${uid}`,
+      `uid:${uid}:general`,
+      `uid:${uid}:submit`,
+      `uid:${uid}:start`
+    ),
     // Financial premium_orders and immutable audit records are intentionally retained.
     db.prepare("DELETE FROM users WHERE id = ?").bind(uid),
   ]);
