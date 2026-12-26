@@ -3451,4 +3451,131 @@ public class EveAttemptReliabilityTest {
         assertEquals(500, s500.answeredADCount + s500.explicitECount + s500.completelyBlankCount);
         assertTrue(s500.blankDisqualificationExceeded);
     }
+
+    // ========================================================================
+    // W2.5A — Shared Question State, Filters, Invalid Restored Drafts & Span
+    // ========================================================================
+
+    @Test
+    public void w25a_sharedPaletteClassificationFiltersParityAndInvalidAnswers() {
+        // 01. Single-question palette
+        List<EveExamModels.TestQuestion> single = makeQuestions(1);
+        List<EveTestPlayerFragment.PaletteItemState> singleStates =
+                EveTestPlayerFragment.buildPaletteItemStates(
+                        single, Collections.emptyMap(), Collections.emptySet(),
+                        Collections.emptySet(), Collections.emptySet(), 0, false);
+        assertEquals(1, singleStates.size());
+        assertEquals(EveTestPlayerFragment.QuestionPrimaryBucket.BLANK, singleStates.get(0).primaryBucket);
+        assertTrue(singleStates.get(0).current);
+        assertFalse(singleStates.get(0).visited);
+        assertEquals("Question 1, not visited, current question", singleStates.get(0).buildContentDescription());
+
+        // 02–12. Mixed paper: A–D, explicit E, blank, answered+marked, E+marked, bookmarked, invalid, stale
+        List<EveExamModels.TestQuestion> qs8 = makeQuestions(8);
+        java.util.Map<String, String> ans = new java.util.HashMap<>();
+        ans.put("wq_0", "A"); // answered
+        ans.put("wq_1", "B"); // answered + marked + bookmarked
+        ans.put("wq_2", "E"); // explicit E + current
+        ans.put("wq_3", "E"); // explicit E + marked
+        ans.put("wq_4", " "); // visited blank
+        ans.put("wq_6", "Z"); // invalid restored selection + bookmarked (counted in blank bucket + invalid flag)
+        ans.put("stale_id", "X"); // must be ignored in paper-scoped checks
+        java.util.Set<String> marked = new java.util.HashSet<>(java.util.Arrays.asList("wq_1", "wq_3", "wq_5"));
+        java.util.Set<String> visited = new java.util.HashSet<>(java.util.Arrays.asList("wq_0", "wq_1", "wq_2", "wq_3", "wq_4"));
+        java.util.Set<String> bookmarked = new java.util.HashSet<>(java.util.Arrays.asList("wq_1", "wq_6", "stale_bm"));
+
+        List<EveTestPlayerFragment.PaletteItemState> states =
+                EveTestPlayerFragment.buildPaletteItemStates(qs8, ans, marked, visited, bookmarked, 2, true);
+        EveTestPlayerFragment.SubmitReviewSummary summary =
+                EveTestPlayerFragment.buildSubmitReviewSummary(qs8, ans, marked, visited, bookmarked, true, 10.0, "1/3", "0");
+
+        // Primary invariant & W2.4B <-> W2.5A 100% parity across EVERY filter
+        assertEquals(8, summary.answeredADCount + summary.explicitECount + summary.completelyBlankCount);
+        for (EveTestPlayerFragment.PaletteFilter f : EveTestPlayerFragment.PaletteFilter.values()) {
+            List<Integer> matched = EveTestPlayerFragment.filterPaletteIndices(states, f);
+            assertEquals("Filter parity mismatch for " + f,
+                    EveTestPlayerFragment.countForPaletteFilter(summary, f), matched.size());
+        }
+
+        // Exact membership & original global numbering
+        assertEquals(java.util.Arrays.asList(0, 1, 2, 3, 4, 5, 6, 7),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.ALL));
+        assertEquals(java.util.Arrays.asList(0, 1),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.ANSWERED_AD));
+        assertEquals(java.util.Arrays.asList(4, 5, 6, 7),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.BLANK));
+        assertEquals(java.util.Arrays.asList(1, 3, 5),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.MARKED));
+        assertEquals(Collections.singletonList(1),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.ANSWERED_AND_MARKED));
+        assertEquals(java.util.Arrays.asList(5, 6, 7),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.NOT_VISITED));
+        assertEquals(java.util.Arrays.asList(2, 3),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.EXPLICIT_E));
+        assertEquals(java.util.Arrays.asList(1, 6),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.BOOKMARKED));
+        assertEquals(Collections.singletonList(6),
+                EveTestPlayerFragment.filterPaletteIndices(states, EveTestPlayerFragment.PaletteFilter.INVALID));
+
+        // Zero-result filter returns empty list honestly
+        assertTrue(EveTestPlayerFragment.filterPaletteIndices(singleStates, EveTestPlayerFragment.PaletteFilter.BOOKMARKED).isEmpty());
+        assertTrue(EveTestPlayerFragment.filterPaletteIndices(singleStates, EveTestPlayerFragment.PaletteFilter.INVALID).isEmpty());
+
+        // Accessibility descriptions
+        assertEquals("Question 2, answered, marked for review, bookmarked", states.get(1).buildContentDescription());
+        assertEquals("Question 3, Option E selected, current question", states.get(2).buildContentDescription());
+        assertEquals("Question 6, not visited, marked for review", states.get(5).buildContentDescription());
+        assertEquals("Question 7, invalid saved selection, bookmarked", states.get(6).buildContentDescription());
+
+        // Invalid Option E when OMR is disabled flags both incompatibleOptionE and invalidSelection
+        List<EveTestPlayerFragment.PaletteItemState> omrOff =
+                EveTestPlayerFragment.buildPaletteItemStates(qs8, ans, marked, visited, bookmarked, 2, false);
+        assertTrue(omrOff.get(2).invalidSelection && omrOff.get(2).incompatibleOptionE);
+        assertEquals("Question 3, invalid Option E saved, current question", omrOff.get(2).buildContentDescription());
+
+        // Paper-scoped invalid detection ignores stale foreign IDs
+        java.util.Set<String> allInvalid = EveTestPlayerFragment.findInvalidAnswerQuestionIds(ans, true);
+        assertTrue(allInvalid.contains("wq_6") && allInvalid.contains("stale_id"));
+        java.util.Set<String> paperInvalid = EveTestPlayerFragment.findPaperInvalidAnswerQuestionIds(qs8, ans, true);
+        assertEquals(Collections.singleton("wq_6"), paperInvalid);
+
+        // FinalizationSnapshot preserves original invalid selection and flags hasInvalidSelection
+        EveTestPlayerFragment.FinalizationSnapshot snap = new EveTestPlayerFragment.FinalizationSnapshot(
+                "ak_w25a", "cid_w25a", "Exam", "Cat", 0, "u1", 1L, 1000L, 0, true, true, true,
+                qs8, ans, bookmarked, marked, Collections.emptyMap(), Collections.emptyMap(), Collections.emptySet());
+        assertTrue(snap.hasInvalidSelection);
+        assertFalse(snap.hasIncompatibleOptionE);
+        assertEquals(Collections.singleton("wq_6"), snap.invalidSelectionIds);
+        assertEquals("Z", snap.selectedAnswers.get("wq_6"));
+
+        // Responsive column span calculation
+        assertEquals(4, EveTestPlayerFragment.computePaletteSpanCount(200, 58));
+        assertEquals(5, EveTestPlayerFragment.computePaletteSpanCount(0, 58));
+        assertEquals(5, EveTestPlayerFragment.computePaletteSpanCount(312, 58));
+        assertEquals(10, EveTestPlayerFragment.computePaletteSpanCount(900, 58));
+
+        // 500-question mixed paper classification & filter order parity
+        List<EveExamModels.TestQuestion> qs500 = makeQuestions(500);
+        java.util.Map<String, String> ans500 = new java.util.HashMap<>();
+        java.util.Set<String> vis500 = new java.util.HashSet<>();
+        java.util.Set<String> mark500 = new java.util.HashSet<>();
+        java.util.Set<String> bm500 = new java.util.HashSet<>();
+        for (int i = 0; i < 500; i++) {
+            if (i < 200) { ans500.put("wq_" + i, "C"); vis500.add("wq_" + i); }
+            else if (i < 260) { ans500.put("wq_" + i, "E"); vis500.add("wq_" + i); }
+            if (i % 25 == 0) mark500.add("wq_" + i);
+            if (i % 50 == 0) bm500.add("wq_" + i);
+        }
+        List<EveTestPlayerFragment.PaletteItemState> st500 =
+                EveTestPlayerFragment.buildPaletteItemStates(qs500, ans500, mark500, vis500, bm500, 449, true);
+        EveTestPlayerFragment.SubmitReviewSummary sum500 =
+                EveTestPlayerFragment.buildSubmitReviewSummary(qs500, ans500, mark500, vis500, bm500, true, 10.0, "1/3", "0");
+        assertEquals(500, st500.size());
+        assertEquals(Integer.valueOf(0), EveTestPlayerFragment.filterPaletteIndices(st500, EveTestPlayerFragment.PaletteFilter.ALL).get(0));
+        assertEquals(Integer.valueOf(499), EveTestPlayerFragment.filterPaletteIndices(st500, EveTestPlayerFragment.PaletteFilter.ALL).get(499));
+        for (EveTestPlayerFragment.PaletteFilter f : EveTestPlayerFragment.PaletteFilter.values()) {
+            assertEquals(EveTestPlayerFragment.countForPaletteFilter(sum500, f),
+                    EveTestPlayerFragment.filterPaletteIndices(st500, f).size());
+        }
+    }
 }

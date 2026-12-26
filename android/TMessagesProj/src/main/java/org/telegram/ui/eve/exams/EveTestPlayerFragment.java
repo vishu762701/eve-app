@@ -46,6 +46,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.PagerSnapHelper;
+import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONArray;
@@ -122,6 +123,202 @@ public class EveTestPlayerFragment extends BaseFragment {
         ANSWERED,
         MARKED,
         ANSWERED_AND_MARKED
+    }
+
+    public enum QuestionPrimaryBucket {
+        ANSWERED_AD,
+        EXPLICIT_E,
+        BLANK
+    }
+
+    public enum PaletteFilter {
+        ALL,
+        ANSWERED_AD,
+        BLANK,
+        MARKED,
+        ANSWERED_AND_MARKED,
+        NOT_VISITED,
+        EXPLICIT_E,
+        BOOKMARKED,
+        INVALID
+    }
+
+    /**
+     * Single immutable per-question classification shared across the W2.4B submit
+     * review, full recycled question palette, and inline question palette.
+     */
+    public static final class PaletteItemState {
+        public final int globalIdx;
+        public final int questionNumber;
+        public final String questionId;
+        public final QuestionPrimaryBucket primaryBucket;
+        public final DetailedPaletteState detailedState;
+        public final boolean marked;
+        public final boolean visited;
+        public final boolean bookmarked;
+        public final boolean current;
+        public final boolean invalidSelection;
+        public final boolean incompatibleOptionE;
+
+        public PaletteItemState(
+                int globalIdx,
+                int questionNumber,
+                @Nullable String questionId,
+                QuestionPrimaryBucket primaryBucket,
+                DetailedPaletteState detailedState,
+                boolean marked,
+                boolean visited,
+                boolean bookmarked,
+                boolean current,
+                boolean invalidSelection,
+                boolean incompatibleOptionE) {
+            this.globalIdx = globalIdx;
+            this.questionNumber = questionNumber;
+            this.questionId = questionId != null ? questionId : "";
+            this.primaryBucket = primaryBucket;
+            this.detailedState = detailedState;
+            this.marked = marked;
+            this.visited = visited;
+            this.bookmarked = bookmarked;
+            this.current = current;
+            this.invalidSelection = invalidSelection;
+            this.incompatibleOptionE = incompatibleOptionE;
+        }
+
+        public boolean matchesFilter(@NonNull PaletteFilter filter) {
+            switch (filter) {
+                case ALL:
+                    return true;
+                case ANSWERED_AD:
+                    return primaryBucket == QuestionPrimaryBucket.ANSWERED_AD;
+                case BLANK:
+                    return primaryBucket == QuestionPrimaryBucket.BLANK;
+                case MARKED:
+                    return marked;
+                case ANSWERED_AND_MARKED:
+                    return primaryBucket == QuestionPrimaryBucket.ANSWERED_AD && marked;
+                case NOT_VISITED:
+                    return !visited;
+                case EXPLICIT_E:
+                    return primaryBucket == QuestionPrimaryBucket.EXPLICIT_E;
+                case BOOKMARKED:
+                    return bookmarked;
+                case INVALID:
+                    return invalidSelection;
+                default:
+                    return true;
+            }
+        }
+
+        @NonNull
+        public String buildContentDescription() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("Question ").append(questionNumber);
+            if (invalidSelection) {
+                sb.append(incompatibleOptionE
+                        ? ", invalid Option E saved"
+                        : ", invalid saved selection");
+            } else if (primaryBucket == QuestionPrimaryBucket.ANSWERED_AD) {
+                sb.append(", answered");
+            } else if (primaryBucket == QuestionPrimaryBucket.EXPLICIT_E) {
+                sb.append(", Option E selected");
+            } else if (visited) {
+                sb.append(", blank");
+            } else {
+                sb.append(", not visited");
+            }
+            if (marked) {
+                sb.append(", marked for review");
+            }
+            if (bookmarked) {
+                sb.append(", bookmarked");
+            }
+            if (current) {
+                sb.append(", current question");
+            }
+            return sb.toString();
+        }
+    }
+
+    @NonNull
+    public static PaletteItemState classifyQuestionForPalette(
+            int globalIdx,
+            int questionNumber,
+            @Nullable String questionId,
+            @Nullable String rawSelection,
+            boolean marked,
+            boolean visited,
+            boolean bookmarked,
+            boolean current,
+            boolean omrEnabled) {
+        String upper = rawSelection != null ? rawSelection.trim().toUpperCase(Locale.US) : "";
+        boolean isAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+        boolean isE = "E".equals(upper);
+        boolean incompatE = isE && !omrEnabled;
+        boolean invalid = (!upper.isEmpty() && !isAD && !isE) || incompatE;
+
+        QuestionPrimaryBucket bucket;
+        if (isAD) {
+            bucket = QuestionPrimaryBucket.ANSWERED_AD;
+        } else if (isE) {
+            bucket = QuestionPrimaryBucket.EXPLICIT_E;
+        } else {
+            bucket = QuestionPrimaryBucket.BLANK;
+        }
+
+        DetailedPaletteState detailed = resolveDetailedPaletteState(isAD, marked, visited);
+        return new PaletteItemState(
+                globalIdx, questionNumber, questionId, bucket, detailed,
+                marked, visited, bookmarked, current, invalid, incompatE);
+    }
+
+    @NonNull
+    public static List<PaletteItemState> buildPaletteItemStates(
+            @Nullable List<EveExamModels.TestQuestion> questions,
+            @Nullable Map<String, String> answers,
+            @Nullable Set<String> markedIds,
+            @Nullable Set<String> visitedQuestionIds,
+            @Nullable Set<String> bookmarks,
+            int activeGlobalIdx,
+            boolean omrEnabled) {
+        int total = questions != null ? questions.size() : 0;
+        List<PaletteItemState> items = new ArrayList<>(total);
+        for (int i = 0; i < total; i++) {
+            EveExamModels.TestQuestion q = questions.get(i);
+            String qId = q != null && q.id != null ? q.id : "";
+            int qNum = q != null ? q.number : (i + 1);
+            String rawSel = (!qId.isEmpty() && answers != null) ? answers.get(qId) : null;
+            boolean mrk = !qId.isEmpty() && markedIds != null && markedIds.contains(qId);
+            boolean vis = !qId.isEmpty() && visitedQuestionIds != null && visitedQuestionIds.contains(qId);
+            boolean bmk = !qId.isEmpty() && bookmarks != null && bookmarks.contains(qId);
+            items.add(classifyQuestionForPalette(i, qNum, qId, rawSel, mrk, vis, bmk, i == activeGlobalIdx, omrEnabled));
+        }
+        return items;
+    }
+
+    @NonNull
+    public static List<Integer> filterPaletteIndices(
+            @Nullable List<PaletteItemState> items,
+            @NonNull PaletteFilter filter) {
+        List<Integer> out = new ArrayList<>();
+        if (items == null || items.isEmpty()) {
+            return out;
+        }
+        for (int i = 0; i < items.size(); i++) {
+            PaletteItemState item = items.get(i);
+            if (item != null && item.matchesFilter(filter)) {
+                out.add(item.globalIdx);
+            }
+        }
+        return out;
+    }
+
+    public static int computePaletteSpanCount(int availableWidthDp, int minCellDp) {
+        int cell = Math.max(44, minCellDp);
+        if (availableWidthDp <= 0) {
+            return 5;
+        }
+        return Math.max(4, Math.min(10, availableWidthDp / cell));
     }
 
     public static PaletteState resolvePaletteState(boolean answered, boolean marked) {
@@ -378,6 +575,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private String wrongPenaltyText = "0";
     private double marksPerQuestion = 1.0;
     private final Set<String> incompatibleOptionEQuestionIds = new LinkedHashSet<>();
+    private final Set<String> invalidSelectionQuestionIds = new LinkedHashSet<>();
 
     public static String formatOptionELabel(boolean preferHindi, @Nullable String explicitEPenaltyText) {
         String cleanPenalty = explicitEPenaltyText != null ? explicitEPenaltyText.trim() : "0";
@@ -421,6 +619,63 @@ public class EveTestPlayerFragment extends BaseFragment {
         return incompatible;
     }
 
+    public static Set<String> findInvalidAnswerQuestionIds(
+            @Nullable Map<String, String> picks,
+            boolean omrEnabled) {
+        Set<String> invalid = new LinkedHashSet<>();
+        if (picks == null || picks.isEmpty()) {
+            return invalid;
+        }
+        for (Map.Entry<String, String> entry : picks.entrySet()) {
+            String key = entry.getKey();
+            String val = entry.getValue();
+            if (key == null || key.trim().isEmpty() || val == null) {
+                continue;
+            }
+            String upper = val.trim().toUpperCase(Locale.US);
+            if (upper.isEmpty()) {
+                continue;
+            }
+            boolean validAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+            boolean validE = omrEnabled && "E".equals(upper);
+            if (!validAD && !validE) {
+                invalid.add(key.trim());
+            }
+        }
+        return invalid;
+    }
+
+    public static Set<String> findPaperInvalidAnswerQuestionIds(
+            @Nullable List<EveExamModels.TestQuestion> questions,
+            @Nullable Map<String, String> picks,
+            boolean omrEnabled) {
+        Set<String> invalid = new LinkedHashSet<>();
+        if (questions == null || questions.isEmpty() || picks == null || picks.isEmpty()) {
+            return invalid;
+        }
+        for (int i = 0; i < questions.size(); i++) {
+            EveExamModels.TestQuestion q = questions.get(i);
+            String qId = q != null && q.id != null ? q.id.trim() : "";
+            if (qId.isEmpty()) {
+                continue;
+            }
+            String val = picks.get(qId);
+            if (val == null) {
+                continue;
+            }
+            String upper = val.trim().toUpperCase(Locale.US);
+            if (upper.isEmpty()) {
+                continue;
+            }
+            boolean validAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+            boolean validE = omrEnabled && "E".equals(upper);
+            if (!validAD && !validE) {
+                invalid.add(qId);
+            }
+        }
+        return invalid;
+    }
+
     public static final class SubmitReviewSummary {
         public final int totalQuestions;
         public final int answeredADCount;
@@ -431,10 +686,12 @@ public class EveTestPlayerFragment extends BaseFragment {
         public final int completelyBlankAndMarkedCount;
         public final int explicitEAndMarkedCount;
         public final int notVisitedCount;
+        public final int bookmarkedCount;
         public final int firstBlankGlobalIdx;
         public final int firstMarkedGlobalIdx;
         public final int firstExplicitEGlobalIdx;
         public final int firstNotVisitedGlobalIdx;
+        public final int firstInvalidGlobalIdx;
         public final int invalidSelectionCount;
         public final boolean blankDisqualificationExceeded;
         public final String omrWarningText;
@@ -456,6 +713,31 @@ public class EveTestPlayerFragment extends BaseFragment {
                 int invalidSelectionCount,
                 boolean blankDisqualificationExceeded,
                 @Nullable String omrWarningText) {
+            this(totalQuestions, answeredADCount, explicitECount, completelyBlankCount, markedForReviewCount,
+                    answeredADAndMarkedCount, completelyBlankAndMarkedCount, explicitEAndMarkedCount, notVisitedCount,
+                    0, firstBlankGlobalIdx, firstMarkedGlobalIdx, firstExplicitEGlobalIdx, firstNotVisitedGlobalIdx,
+                    -1, invalidSelectionCount, blankDisqualificationExceeded, omrWarningText);
+        }
+
+        public SubmitReviewSummary(
+                int totalQuestions,
+                int answeredADCount,
+                int explicitECount,
+                int completelyBlankCount,
+                int markedForReviewCount,
+                int answeredADAndMarkedCount,
+                int completelyBlankAndMarkedCount,
+                int explicitEAndMarkedCount,
+                int notVisitedCount,
+                int bookmarkedCount,
+                int firstBlankGlobalIdx,
+                int firstMarkedGlobalIdx,
+                int firstExplicitEGlobalIdx,
+                int firstNotVisitedGlobalIdx,
+                int firstInvalidGlobalIdx,
+                int invalidSelectionCount,
+                boolean blankDisqualificationExceeded,
+                @Nullable String omrWarningText) {
             this.totalQuestions = totalQuestions;
             this.answeredADCount = answeredADCount;
             this.explicitECount = explicitECount;
@@ -465,13 +747,30 @@ public class EveTestPlayerFragment extends BaseFragment {
             this.completelyBlankAndMarkedCount = completelyBlankAndMarkedCount;
             this.explicitEAndMarkedCount = explicitEAndMarkedCount;
             this.notVisitedCount = notVisitedCount;
+            this.bookmarkedCount = bookmarkedCount;
             this.firstBlankGlobalIdx = firstBlankGlobalIdx;
             this.firstMarkedGlobalIdx = firstMarkedGlobalIdx;
             this.firstExplicitEGlobalIdx = firstExplicitEGlobalIdx;
             this.firstNotVisitedGlobalIdx = firstNotVisitedGlobalIdx;
+            this.firstInvalidGlobalIdx = firstInvalidGlobalIdx;
             this.invalidSelectionCount = invalidSelectionCount;
             this.blankDisqualificationExceeded = blankDisqualificationExceeded;
             this.omrWarningText = omrWarningText != null ? omrWarningText : "";
+        }
+    }
+
+    public static int countForPaletteFilter(@NonNull SubmitReviewSummary summary, @NonNull PaletteFilter filter) {
+        switch (filter) {
+            case ALL: return summary.totalQuestions;
+            case ANSWERED_AD: return summary.answeredADCount;
+            case BLANK: return summary.completelyBlankCount;
+            case MARKED: return summary.markedForReviewCount;
+            case ANSWERED_AND_MARKED: return summary.answeredADAndMarkedCount;
+            case NOT_VISITED: return summary.notVisitedCount;
+            case EXPLICIT_E: return summary.explicitECount;
+            case BOOKMARKED: return summary.bookmarkedCount;
+            case INVALID: return summary.invalidSelectionCount;
+            default: return summary.totalQuestions;
         }
     }
 
@@ -510,6 +809,22 @@ public class EveTestPlayerFragment extends BaseFragment {
             double disqualifyBlankPct,
             @Nullable String blankPenaltyText,
             @Nullable String explicitEPenaltyText) {
+        return buildSubmitReviewSummary(
+                questions, answers, markedIds, visitedQuestionIds, null,
+                omrEnabled, disqualifyBlankPct, blankPenaltyText, explicitEPenaltyText);
+    }
+
+    @NonNull
+    public static SubmitReviewSummary buildSubmitReviewSummary(
+            @Nullable List<EveExamModels.TestQuestion> questions,
+            @Nullable Map<String, String> answers,
+            @Nullable Set<String> markedIds,
+            @Nullable Set<String> visitedQuestionIds,
+            @Nullable Set<String> bookmarks,
+            boolean omrEnabled,
+            double disqualifyBlankPct,
+            @Nullable String blankPenaltyText,
+            @Nullable String explicitEPenaltyText) {
         int total = questions != null ? questions.size() : 0;
         int answeredAD = 0;
         int explicitE = 0;
@@ -519,36 +834,40 @@ public class EveTestPlayerFragment extends BaseFragment {
         int blankAndMarked = 0;
         int explicitEAndMarked = 0;
         int notVisited = 0;
+        int bookmarkedCount = 0;
         int invalidCount = 0;
         int firstBlank = -1;
         int firstMarked = -1;
         int firstE = -1;
         int firstNotVisited = -1;
+        int firstInvalid = -1;
 
         for (int i = 0; i < total; i++) {
             EveExamModels.TestQuestion q = questions.get(i);
             String qId = q != null && q.id != null ? q.id : "";
+            int qNum = q != null ? q.number : (i + 1);
             String rawSel = (!qId.isEmpty() && answers != null) ? answers.get(qId) : null;
-            String upper = rawSel != null ? rawSel.trim().toUpperCase(Locale.US) : "";
-            boolean isAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
-            boolean isE = "E".equals(upper);
             boolean isMarked = !qId.isEmpty() && markedIds != null && markedIds.contains(qId);
             boolean isVisited = !qId.isEmpty() && visitedQuestionIds != null && visitedQuestionIds.contains(qId);
+            boolean isBookmarked = !qId.isEmpty() && bookmarks != null && bookmarks.contains(qId);
+            PaletteItemState item = classifyQuestionForPalette(
+                    i, qNum, qId, rawSel, isMarked, isVisited, isBookmarked, false, omrEnabled);
 
-            if (isAD) {
+            if (item.primaryBucket == QuestionPrimaryBucket.ANSWERED_AD) {
                 answeredAD++;
                 if (isMarked) answeredADAndMarked++;
-            } else if (isE) {
+            } else if (item.primaryBucket == QuestionPrimaryBucket.EXPLICIT_E) {
                 explicitE++;
                 if (isMarked) explicitEAndMarked++;
                 if (firstE < 0) firstE = i;
             } else {
-                if (!upper.isEmpty()) {
-                    invalidCount++;
-                }
                 completelyBlank++;
                 if (isMarked) blankAndMarked++;
                 if (firstBlank < 0) firstBlank = i;
+            }
+            if (item.invalidSelection) {
+                invalidCount++;
+                if (firstInvalid < 0) firstInvalid = i;
             }
             if (isMarked) {
                 marked++;
@@ -558,6 +877,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 notVisited++;
                 if (firstNotVisited < 0) firstNotVisited = i;
             }
+            if (isBookmarked) {
+                bookmarkedCount++;
+            }
         }
 
         boolean exceeded = isOmrBlankDisqualificationExceeded(omrEnabled, total, completelyBlank, disqualifyBlankPct);
@@ -566,7 +888,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         return new SubmitReviewSummary(
                 total, answeredAD, explicitE, completelyBlank, marked,
                 answeredADAndMarked, blankAndMarked, explicitEAndMarked, notVisited,
-                firstBlank, firstMarked, firstE, firstNotVisited, invalidCount, exceeded, warning);
+                bookmarkedCount, firstBlank, firstMarked, firstE, firstNotVisited, firstInvalid,
+                invalidCount, exceeded, warning);
     }
 
     public static String buildOmrSubmitWarningText(
@@ -694,6 +1017,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         wrongPenaltyText = resolved.wrongPenaltyText;
         marksPerQuestion = resolved.marksPerQuestion;
         incompatibleOptionEQuestionIds.clear();
+        invalidSelectionQuestionIds.clear();
         return true;
     }
 
@@ -750,6 +1074,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         public final boolean expiredAtFreeze;
         public final boolean omrFifthOptionEnabled;
         public final boolean hasIncompatibleOptionE;
+        public final boolean hasInvalidSelection;
         public final List<ImmutableQuestionRef> questions;
         public final Map<String, String> selectedAnswers;
         public final Set<String> bookmarkedIds;
@@ -757,6 +1082,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         public final Map<String, Integer> perQuestionSeconds;
         public final Map<String, String> firstSelectedAnswers;
         public final Set<String> incompatibleOptionEIds;
+        public final Set<String> invalidSelectionIds;
 
         public FinalizationSnapshot(
                 String attemptKey,
@@ -820,6 +1146,25 @@ public class EveTestPlayerFragment extends BaseFragment {
                     ? java.util.Collections.unmodifiableSet(new LinkedHashSet<>(rawIncompatibleEIds))
                     : java.util.Collections.emptySet();
             this.hasIncompatibleOptionE = !this.omrFifthOptionEnabled && !this.incompatibleOptionEIds.isEmpty();
+            Set<String> computedInvalid = new LinkedHashSet<>();
+            for (int i = 0; i < this.questions.size(); i++) {
+                ImmutableQuestionRef qr = this.questions.get(i);
+                if (qr == null || qr.id == null || qr.id.trim().isEmpty()) continue;
+                String val = this.selectedAnswers.get(qr.id);
+                if (val == null) continue;
+                String upper = val.trim().toUpperCase(Locale.US);
+                if (upper.isEmpty()) continue;
+                boolean validAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+                boolean validE = this.omrFifthOptionEnabled && "E".equals(upper);
+                if (!validAD && !validE) {
+                    computedInvalid.add(qr.id.trim());
+                }
+            }
+            if (this.hasIncompatibleOptionE) {
+                computedInvalid.addAll(this.incompatibleOptionEIds);
+            }
+            this.invalidSelectionIds = java.util.Collections.unmodifiableSet(computedInvalid);
+            this.hasInvalidSelection = this.hasIncompatibleOptionE || !this.invalidSelectionIds.isEmpty();
         }
     }
 
@@ -1128,17 +1473,48 @@ public class EveTestPlayerFragment extends BaseFragment {
         showIncompatibleOptionEDialog(isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized());
     }
 
+    private Set<String> currentPaperInvalidIds() {
+        return findPaperInvalidAnswerQuestionIds(allQuestions, selectedAnswers, omrFifthOptionEnabled);
+    }
+
+    private void syncInvalidSelectionTracking() {
+        incompatibleOptionEQuestionIds.clear();
+        incompatibleOptionEQuestionIds.addAll(
+                findIncompatibleOptionEQuestionIds(selectedAnswers, omrFifthOptionEnabled));
+        invalidSelectionQuestionIds.clear();
+        invalidSelectionQuestionIds.addAll(
+                findPaperInvalidAnswerQuestionIds(allQuestions, selectedAnswers, omrFifthOptionEnabled));
+    }
+
+    private boolean hasAnyInvalidDraftAnswer() {
+        return (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty())
+                || !invalidSelectionQuestionIds.isEmpty();
+    }
+
     private void showIncompatibleOptionEDialog(boolean readOnlyExpired) {
         Activity act = getParentActivity();
-        if (act == null || destroyed || incompatibleOptionEQuestionIds.isEmpty()) return;
+        if (act == null || destroyed) return;
+        Set<String> allInvalid = new LinkedHashSet<>();
+        if (!omrFifthOptionEnabled) {
+            allInvalid.addAll(incompatibleOptionEQuestionIds);
+        }
+        allInvalid.addAll(invalidSelectionQuestionIds);
+        if (allInvalid.isEmpty()) return;
+        final boolean onlyOptionE = !omrFifthOptionEnabled
+                && !incompatibleOptionEQuestionIds.isEmpty()
+                && incompatibleOptionEQuestionIds.containsAll(allInvalid);
+        dismissActivePaletteDialog();
         dismissActiveSubmitDialog();
-        int count = incompatibleOptionEQuestionIds.size();
+        int count = allInvalid.size();
         AlertDialog.Builder dlg = new AlertDialog.Builder(act, getResourceProvider());
         if (readOnlyExpired) {
             FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
+            String what = onlyOptionE
+                    ? "have Option E selected, but Option E is disabled for this test."
+                    : "contain an unsupported saved answer option for this test.";
             if (ds == FinalizedDraftStatus.SAVING) {
                 dlg.setTitle("Time Up \u2014 Saving Frozen Draft");
-                dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
+                dlg.setMessage(count + " question(s) in your frozen draft " + what + "\n\n"
                         + "The exam has ended and all answers are locked read-only. Your frozen draft is currently being saved on this device. "
                         + "Please wait for confirmation before leaving this screen.");
                 AlertDialog dialog = dlg.create();
@@ -1150,10 +1526,10 @@ public class EveTestPlayerFragment extends BaseFragment {
             if (ds != FinalizedDraftStatus.SAVED_DURABLY) {
                 String reason = finalizationCoordinator.getLastDraftError();
                 dlg.setTitle("Time Up \u2014 Draft Not Saved");
-                dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
+                dlg.setMessage(count + " question(s) in your frozen draft " + what + "\n\n"
                         + "The exam has ended and all answers are locked read-only, but your frozen draft could NOT be confirmed saved on this device"
                         + (!reason.isEmpty() ? (" (" + reason + ")") : "")
-                        + ". Option E was NOT removed, converted to blank, or submitted.\n\n"
+                        + ". Your saved answers were NOT removed, converted to blank, or submitted.\n\n"
                         + "Do not close this screen until the draft is saved safely.");
                 dlg.setPositiveButton("Retry Save", (d, w) -> {
                     FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
@@ -1169,9 +1545,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return;
             }
             dlg.setTitle("Time Up \u2014 Reconciliation Required");
-            dlg.setMessage(count + " question(s) in your frozen draft have Option E selected, but Option E is disabled for this test.\n\n"
-                    + "The exam has ended and all answers are locked read-only. Your original draft (owner, attempt ID, question IDs, answers including Option E, and timing) is confirmed saved on this device. "
-                    + "Option E was NOT removed, converted to blank, or submitted. Authoritative backend reconciliation policy is required to finalize this attempt.");
+            dlg.setMessage(count + " question(s) in your frozen draft " + what + "\n\n"
+                    + "The exam has ended and all answers are locked read-only. Your original draft (owner, attempt ID, question IDs, saved answers, and timing) is confirmed saved on this device. "
+                    + "Nothing was removed, converted to blank, or submitted. Authoritative backend reconciliation policy is required to finalize this attempt.");
             dlg.setPositiveButton("Back (Keep Saved Draft)", (d, w) -> finishFragment());
             AlertDialog dialog = dlg.create();
             dialog.setCancelable(false);
@@ -1179,7 +1555,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             showDialog(dialog);
             return;
         }
-        String firstId = incompatibleOptionEQuestionIds.iterator().next();
+        String firstId = allInvalid.iterator().next();
         int targetIdx = -1;
         for (int i = 0; i < allQuestions.size(); i++) {
             EveExamModels.TestQuestion q = allQuestions.get(i);
@@ -1189,16 +1565,27 @@ public class EveTestPlayerFragment extends BaseFragment {
             }
         }
         final int jumpIdx = targetIdx;
-        dlg.setTitle("Review Saved Option E Answer" + (count > 1 ? "s" : ""));
-        dlg.setMessage(count + " question(s) in your saved draft have Option E selected, but Option E is disabled for this test.\n\n"
-                + "Your saved answers have been preserved and were NOT removed or submitted. Please clear or choose A\u2013D before submitting.");
+        final int accountSlot = capturedAccountSlot;
+        final String ownerUid = capturedOwnerUid;
+        final long accountGen = capturedAccountGeneration;
+        dlg.setTitle(onlyOptionE
+                ? ("Review Saved Option E Answer" + (count > 1 ? "s" : ""))
+                : ("Review Invalid Saved Answer" + (count > 1 ? "s" : "")));
+        dlg.setMessage(count + " question(s) in your saved draft "
+                + (onlyOptionE
+                ? "have Option E selected, but Option E is disabled for this test.\n\n"
+                : "contain an unsupported saved answer selection.\n\n")
+                + "Your saved answers have been preserved and were NOT removed or submitted. Please clear or choose a valid option before submitting.");
         if (jumpIdx >= 0) {
             dlg.setPositiveButton("Review Question", (d, w) -> {
+                if (!isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen) || destroyed) {
+                    return;
+                }
                 if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
                     performSubmit(true);
                     return;
                 }
-                jumpToFilteredQuestion(jumpIdx, false);
+                navigateToReviewTarget(jumpIdx, accountSlot, ownerUid, accountGen);
             });
         }
         dlg.setNegativeButton("Back", (d, w) -> finishFragment());
@@ -1239,6 +1626,8 @@ public class EveTestPlayerFragment extends BaseFragment {
     private EveExamModels.PendingSubmitState submitState = EveExamModels.PendingSubmitState.IN_PROGRESS;
     @Nullable private android.app.Dialog activeSubmitDialog;
     @Nullable private TextView activeSubmitTimerView;
+    @Nullable private BottomSheet activePaletteDialog;
+    @Nullable private TextView activePaletteTimerView;
     private boolean pendingOfflineSubmit = false;
     private boolean mistakeDrillMode = false;
     private boolean tutorMode = false;
@@ -1300,6 +1689,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     int left = computeSecondsLeft();
                     updateTimerPill(left);
                     if (isExamExpiredNow()) {
+                        dismissActivePaletteDialog();
                         dismissActiveSubmitDialog();
                         performSubmit(true);
                         return;
@@ -1808,7 +2198,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (offlineBanner == null) return;
         if (attemptFinalized) {
             FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
-            if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
+            if (hasAnyInvalidDraftAnswer()) {
                 if (ds == FinalizedDraftStatus.SAVING) {
                     offlineBanner.setText("Time up \u2022 Saving frozen draft on this device...");
                 } else if (ds == FinalizedDraftStatus.SAVED_DURABLY) {
@@ -2525,6 +2915,20 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
     }
 
+    private void dismissActivePaletteDialog() {
+        activePaletteTimerView = null;
+        if (activePaletteDialog != null) {
+            BottomSheet toDismiss = activePaletteDialog;
+            activePaletteDialog = null;
+            try {
+                if (toDismiss.isShowing()) {
+                    toDismiss.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void openExistingSubmittedAttempt(String attemptId) {
         if (destroyed || getParentActivity() == null) return;
         statusMessageView.setText("Loading submitted test result...");
@@ -3153,13 +3557,16 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (!guardAttemptEditable()) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
-        if ("E".equals(upper) && !omrFifthOptionEnabled) {
+        boolean validAD = "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+        boolean validE = "E".equals(upper) && omrFifthOptionEnabled;
+        if (!validAD && !validE) {
             return;
         }
-        if (!firstSelectedAnswers.containsKey(questionId) && !"E".equals(upper)) {
+        if (!firstSelectedAnswers.containsKey(questionId) && validAD) {
             firstSelectedAnswers.put(questionId, upper);
         }
         incompatibleOptionEQuestionIds.remove(questionId);
+        invalidSelectionQuestionIds.remove(questionId);
         Set<String> elim = eliminatedOptions.get(questionId);
         if (elim != null) {
             elim.remove(upper);
@@ -3255,6 +3662,17 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         saveDraftAnswers();
         refreshVisiblePageInPlace(questionId, false);
+        if (inlinePaletteAdapter != null) {
+            for (int i = 0; i < filteredIndices.size(); i++) {
+                int gIdx = filteredIndices.get(i);
+                if (gIdx >= 0 && gIdx < allQuestions.size() && questionId.equals(allQuestions.get(gIdx).id)) {
+                    if (i < inlinePaletteAdapter.getItemCount()) {
+                        inlinePaletteAdapter.notifyItemChanged(i);
+                    }
+                    break;
+                }
+            }
+        }
         if (getParentActivity() != null) {
             BulletinFactory.of(this).createSimpleBulletin(
                     R.raw.info, next ? "Question bookmarked" : "Bookmark removed").show();
@@ -3267,6 +3685,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (q == null) return;
         selectedAnswers.remove(q.id);
         incompatibleOptionEQuestionIds.remove(q.id);
+        invalidSelectionQuestionIds.remove(q.id);
         saveDraftAnswers();
         refreshVisiblePageInPlace(q.id, true);
         syncChromeForCurrentQuestion();
@@ -3340,6 +3759,10 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (activeSubmitTimerView != null) {
             activeSubmitTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(secondsLeft));
             activeSubmitTimerView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        }
+        if (activePaletteTimerView != null) {
+            activePaletteTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(secondsLeft));
+            activePaletteTimerView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
         }
     }
 
@@ -3439,6 +3862,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (globalIdx < 0 || globalIdx >= allQuestions.size()) {
             return;
         }
+        dismissActivePaletteDialog();
         dismissActiveSubmitDialog();
         if (!selectedSection.isEmpty() && !filteredIndices.contains(globalIdx)) {
             applySectionFilter("");
@@ -3506,7 +3930,8 @@ public class EveTestPlayerFragment extends BaseFragment {
             return;
         }
         recordCurrentQuestionTime();
-        if (!omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty()) {
+        dismissActivePaletteDialog();
+        if (hasAnyInvalidDraftAnswer()) {
             showIncompatibleOptionEDialog(false);
             return;
         }
@@ -3516,6 +3941,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 selectedAnswers,
                 markedForReview,
                 visitedIds,
+                bookmarkedIds,
                 omrFifthOptionEnabled,
                 disqualifyBlankPct,
                 blankPenaltyText,
@@ -3907,156 +4333,440 @@ public class EveTestPlayerFragment extends BaseFragment {
         showDialog(b.create());
     }
 
-    private void showFullPaletteLegendSheet() {
-        Activity activity = getParentActivity();
-        if (activity == null || allQuestions.isEmpty()) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
-        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+    private String resolvePaletteFilterLabel(@NonNull PaletteFilter filter) {
+        switch (filter) {
+            case ALL: return LocaleController.getString(R.string.EvePaletteFilterAll);
+            case ANSWERED_AD: return LocaleController.getString(R.string.EvePaletteFilterAnswered);
+            case BLANK: return LocaleController.getString(R.string.EvePaletteFilterBlank);
+            case MARKED: return LocaleController.getString(R.string.EvePaletteFilterMarked);
+            case ANSWERED_AND_MARKED: return LocaleController.getString(R.string.EvePaletteFilterAnsweredMarked);
+            case NOT_VISITED: return LocaleController.getString(R.string.EvePaletteFilterNotVisited);
+            case EXPLICIT_E: return LocaleController.getString(R.string.EvePaletteFilterOptionE);
+            case BOOKMARKED: return LocaleController.getString(R.string.EvePaletteFilterBookmarked);
+            case INVALID: return LocaleController.getString(R.string.EvePaletteFilterInvalid);
+            default: return LocaleController.getString(R.string.EvePaletteFilterAll);
+        }
+    }
+
+    private void bindPaletteCellVisuals(
+            @NonNull TextView numberTv,
+            @NonNull TextView badgeTv,
+            @NonNull View bookmarkDot,
+            @NonNull PaletteItemState item,
+            int cornerDp,
+            int badgeSizeDp,
+            @Nullable Theme.ResourcesProvider rp) {
         int green = Theme.getColor(Theme.key_color_green, rp);
         int markedColor = resolveMarkedReviewColor(rp);
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
         int divider = Theme.getColor(Theme.key_divider, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int orange = Theme.getColor(Theme.key_color_orange, rp);
 
-        int cAnswered = 0;
-        int cMarked = 0;
-        int cAnsweredMarked = 0;
-        int cNotAnswered = 0;
-        int cNotVisited = 0;
-        for (EveExamModels.TestQuestion q : allQuestions) {
-            boolean ans = !TextUtils.isEmpty(selectedAnswers.get(q.id));
-            boolean mrk = markedForReview.contains(q.id);
-            boolean vis = visitedIds.contains(q.id);
-            DetailedPaletteState st = resolveDetailedPaletteState(ans, mrk, vis);
-            if (st == DetailedPaletteState.ANSWERED_AND_MARKED) cAnsweredMarked++;
-            else if (st == DetailedPaletteState.MARKED) cMarked++;
-            else if (st == DetailedPaletteState.ANSWERED) cAnswered++;
-            else if (st == DetailedPaletteState.VISITED) cNotAnswered++;
-            else cNotVisited++;
+        int fill;
+        int txtColor;
+        int stroke = 0;
+        int strokePx = 0;
+        String badgeText = "";
+        int badgeBg = 0;
+
+        if (item.invalidSelection) {
+            fill = Theme.multAlpha(red, 0.14f);
+            txtColor = red;
+            stroke = red;
+            strokePx = Math.max(1, dp(1.5f));
+            badgeText = "!";
+            badgeBg = red;
+        } else if (item.primaryBucket == QuestionPrimaryBucket.EXPLICIT_E) {
+            fill = Theme.multAlpha(accent, 0.18f);
+            txtColor = accent;
+            stroke = item.marked ? markedColor : accent;
+            strokePx = Math.max(1, dp(item.marked ? 2f : 1.25f));
+            badgeText = item.marked ? "E\u2022" : "E";
+            badgeBg = item.marked ? markedColor : accent;
+        } else if (item.primaryBucket == QuestionPrimaryBucket.ANSWERED_AD && item.marked) {
+            fill = markedColor;
+            txtColor = btnText;
+            stroke = green;
+            strokePx = Math.max(2, dp(2f));
+            badgeText = "\u2022";
+            badgeBg = green;
+        } else if (item.marked) {
+            fill = markedColor;
+            txtColor = btnText;
+            badgeText = "\u2022";
+            badgeBg = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        } else if (item.primaryBucket == QuestionPrimaryBucket.ANSWERED_AD) {
+            fill = green;
+            txtColor = btnText;
+        } else if (item.visited) {
+            fill = Theme.multAlpha(accent, 0.14f);
+            txtColor = accent;
+            stroke = Theme.multAlpha(accent, 0.55f);
+            strokePx = Math.max(1, dp(1f));
+        } else {
+            fill = grayBg;
+            txtColor = gray;
+            stroke = Theme.multAlpha(divider, 0.7f);
+            strokePx = Math.max(1, dp(1f));
         }
 
-        BottomSheet.Builder builder = new BottomSheet.Builder(activity, false, rp);
-        LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(12), dp(16), dp(16));
+        if (item.current) {
+            stroke = item.invalidSelection ? red : accent;
+            strokePx = Math.max(2, dp(2.5f));
+        }
+
+        numberTv.setText(String.valueOf(item.questionNumber));
+        numberTv.setTextColor(txtColor);
+        numberTv.setTypeface((item.current || item.invalidSelection) ? AndroidUtilities.bold() : Typeface.DEFAULT);
+        numberTv.setBackground(createRoundedBorderSelectorDrawable(
+                dp(cornerDp), fill, stroke, strokePx, Theme.getColor(Theme.key_listSelector, rp)));
+
+        if (!badgeText.isEmpty()) {
+            badgeTv.setVisibility(View.VISIBLE);
+            badgeTv.setText(badgeText);
+            badgeTv.setTextColor(btnText);
+            badgeTv.setBackground(Theme.createRoundRectDrawable(dp(badgeSizeDp / 2f), badgeBg));
+        } else {
+            badgeTv.setVisibility(View.GONE);
+            badgeTv.setText("");
+            badgeTv.setBackground(null);
+        }
+
+        if (item.bookmarked) {
+            bookmarkDot.setVisibility(View.VISIBLE);
+            bookmarkDot.setBackground(Theme.createRoundRectDrawable(dp(4), orange));
+        } else {
+            bookmarkDot.setVisibility(View.GONE);
+            bookmarkDot.setBackground(null);
+        }
+    }
+
+    private FrameLayout createPaletteBadgeCell(
+            Context ctx, int numberTextSizeDp, int badgeWidthDp, int badgeHeightDp, int dotSizeDp) {
+        FrameLayout wrap = new FrameLayout(ctx);
+
+        TextView numTv = new TextView(ctx);
+        numTv.setGravity(Gravity.CENTER);
+        numTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, numberTextSizeDp);
+        numTv.setMaxLines(1);
+        numTv.setIncludeFontPadding(false);
+        wrap.addView(numTv, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        TextView badgeTv = new TextView(ctx);
+        badgeTv.setGravity(Gravity.CENTER);
+        badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 8.5f);
+        badgeTv.setTypeface(AndroidUtilities.bold());
+        badgeTv.setIncludeFontPadding(false);
+        badgeTv.setPadding(dp(2), 0, dp(2), 0);
+        badgeTv.setVisibility(View.GONE);
+        wrap.addView(badgeTv, LayoutHelper.createFrame(
+                badgeWidthDp, badgeHeightDp, Gravity.TOP | Gravity.END, 0, 1, 1, 0));
+
+        View dot = new View(ctx);
+        dot.setVisibility(View.GONE);
+        wrap.addView(dot, LayoutHelper.createFrame(
+                dotSizeDp, dotSizeDp, Gravity.TOP | Gravity.START, 2, 2, 0, 0));
+
+        wrap.setTag(new PaletteCellViews(numTv, badgeTv, dot));
+        return wrap;
+    }
+
+    private static final class PaletteCellViews {
+        final TextView numberTv;
+        final TextView badgeTv;
+        final View bookmarkDot;
+
+        PaletteCellViews(TextView numberTv, TextView badgeTv, View bookmarkDot) {
+            this.numberTv = numberTv;
+            this.badgeTv = badgeTv;
+            this.bookmarkDot = bookmarkDot;
+        }
+    }
+
+    private void showFullPaletteLegendSheet() {
+        Activity activity = getParentActivity();
+        if (activity == null || destroyed || finishedAttempt || allQuestions.isEmpty()) return;
+        if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
+            dismissActivePaletteDialog();
+            performSubmit(true);
+            return;
+        }
+
+        final Theme.ResourcesProvider rp = getResourceProvider();
+        final int accountSlot = capturedAccountSlot;
+        final String ownerUid = capturedOwnerUid;
+        final long accountGen = capturedAccountGeneration;
+
+        final List<PaletteItemState> allStates = buildPaletteItemStates(
+                allQuestions, selectedAnswers, markedForReview, visitedIds, bookmarkedIds,
+                currentQuestionIdx, omrFifthOptionEnabled);
+        final SubmitReviewSummary summary = buildSubmitReviewSummary(
+                allQuestions, selectedAnswers, markedForReview, visitedIds, bookmarkedIds,
+                omrFifthOptionEnabled, disqualifyBlankPct, blankPenaltyText, explicitEPenaltyText);
+
+        int grayBg = Theme.getColor(Theme.key_windowBackgroundGray, rp);
+        int cardBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int btnText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
+        int red = Theme.getColor(Theme.key_text_RedRegular, rp);
+        int selector = Theme.getColor(Theme.key_listSelector, rp);
+
+        // Telegram 13.x BottomSheet with recycled RecyclerListView + GridLayoutManager.
+        LinearLayout outer = new LinearLayout(activity);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(Theme.createRoundRectDrawable(dp(20), dp(20), 0, 0, grayBg));
+
+        View handle = new View(activity);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), ColorUtils.setAlphaComponent(gray, 90)));
+        outer.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 10, 0, 6));
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(2), dp(20), dp(6));
 
         TextView title = new TextView(activity);
-        title.setText("Question Palette (" + allQuestions.size() + ")");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+        title.setText(LocaleController.getString(R.string.EvePaletteTitle) + " (" + allQuestions.size() + ")");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f);
         title.setTypeface(AndroidUtilities.bold());
         title.setTextColor(black);
-        root.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        header.addView(title, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-        LinearLayout legendRow1 = new LinearLayout(activity);
-        legendRow1.setOrientation(LinearLayout.HORIZONTAL);
-        addLegendBadge(legendRow1, rp, green, 0, "Answered (" + cAnswered + ")", black);
-        addLegendBadge(legendRow1, rp, markedColor, 0, "Marked (" + cMarked + ")", black);
-        root.addView(legendRow1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+        TextView timerTv = null;
+        if (sessionTimer.getTimeLimitSeconds() > 0) {
+            int left = computeSecondsLeft();
+            timerTv = new TextView(activity);
+            timerTv.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(left));
+            timerTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            timerTv.setTypeface(AndroidUtilities.bold());
+            timerTv.setTextColor(isLowTimeWarning(left, timeLimitSeconds) ? red : gray);
+            header.addView(timerTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 8, 0, 0, 0));
+        }
+        outer.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        LinearLayout legendRow2 = new LinearLayout(activity);
-        legendRow2.setOrientation(LinearLayout.HORIZONTAL);
-        addLegendBadge(legendRow2, rp, markedColor, green, "Ans & Marked (" + cAnsweredMarked + ")", black);
-        addLegendBadge(legendRow2, rp, Theme.multAlpha(accent, 0.16f), accent, "Not Answered (" + cNotAnswered + ")", black);
-        root.addView(legendRow2, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
+        TextView legendHint = new TextView(activity);
+        legendHint.setText(LocaleController.getString(R.string.EvePaletteLegendHint));
+        legendHint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        legendHint.setTextColor(gray);
+        legendHint.setPadding(dp(20), 0, dp(20), dp(8));
+        outer.addView(legendHint, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
-        LinearLayout legendRow3 = new LinearLayout(activity);
-        legendRow3.setOrientation(LinearLayout.HORIZONTAL);
-        addLegendBadge(legendRow3, rp, grayBg, divider, "Not Visited (" + cNotVisited + ")", gray);
-        root.addView(legendRow3, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+        // Contextual interactive filter bar (zero state mutation on switch)
+        List<PaletteFilter> availableFilters = new ArrayList<>();
+        availableFilters.add(PaletteFilter.ALL);
+        availableFilters.add(PaletteFilter.ANSWERED_AD);
+        availableFilters.add(PaletteFilter.BLANK);
+        availableFilters.add(PaletteFilter.MARKED);
+        availableFilters.add(PaletteFilter.ANSWERED_AND_MARKED);
+        availableFilters.add(PaletteFilter.NOT_VISITED);
+        if (omrFifthOptionEnabled || summary.explicitECount > 0) {
+            availableFilters.add(PaletteFilter.EXPLICIT_E);
+        }
+        availableFilters.add(PaletteFilter.BOOKMARKED);
+        if (summary.invalidSelectionCount > 0) {
+            availableFilters.add(PaletteFilter.INVALID);
+        }
 
-        ScrollView scroll = new ScrollView(activity);
-        LinearLayout gridWrap = new LinearLayout(activity);
-        gridWrap.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(gridWrap);
+        final PaletteFilter[] activeFilter = new PaletteFilter[] { PaletteFilter.ALL };
+        final List<PaletteItemState> currentFiltered = new ArrayList<>(allStates);
+        final List<TextView> chipViews = new ArrayList<>(availableFilters.size());
 
-        final BottomSheet sheet = builder.setCustomView(root).create();
-        int cols = 5;
-        LinearLayout currentRow = null;
-        for (int i = 0; i < allQuestions.size(); i++) {
-            if (i % cols == 0) {
-                currentRow = new LinearLayout(activity);
-                currentRow.setOrientation(LinearLayout.HORIZONTAL);
-                gridWrap.addView(currentRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        HorizontalScrollView filterScroll = new HorizontalScrollView(activity);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout filterRow = new LinearLayout(activity);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setPadding(dp(16), 0, dp(16), dp(8));
+        filterScroll.addView(filterRow);
+        outer.addView(filterScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        // Grid container inside rounded card surface
+        int screenWidthDp = (int) (activity.getResources().getDisplayMetrics().widthPixels / Math.max(1f, AndroidUtilities.density));
+        int availableGridWidthDp = Math.max(200, screenWidthDp - 32 - 16);
+        final int spanCount = computePaletteSpanCount(availableGridWidthDp, 58);
+        int maxGridHeightPx = Math.min(dp(360), Math.max(dp(180), (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.48f)));
+
+        FrameLayout gridCard = new FrameLayout(activity);
+        gridCard.setBackground(Theme.createRoundRectDrawable(dp(16), cardBg));
+        gridCard.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        final RecyclerListView gridView = new RecyclerListView(activity, rp);
+        final GridLayoutManager glm = new GridLayoutManager(activity, spanCount);
+        gridView.setLayoutManager(glm);
+        gridView.setItemAnimator(null);
+        gridView.setClipToPadding(false);
+        gridView.setVerticalScrollBarEnabled(true);
+        gridView.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        final TextView emptyView = new TextView(activity);
+        emptyView.setText(LocaleController.getString(R.string.EvePaletteEmptyFilter));
+        emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setTextColor(gray);
+        emptyView.setPadding(dp(16), dp(32), dp(16), dp(32));
+        emptyView.setVisibility(View.GONE);
+
+        final FullPaletteAdapter adapter = new FullPaletteAdapter(
+                currentFiltered, accountSlot, ownerUid, accountGen, rp);
+        gridView.setAdapter(adapter);
+        gridCard.addView(gridView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        gridCard.addView(emptyView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        outer.addView(gridCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, maxGridHeightPx, 16, 0, 16, 12));
+
+        Runnable refreshChips = () -> {
+            for (int i = 0; i < availableFilters.size(); i++) {
+                PaletteFilter f = availableFilters.get(i);
+                TextView chip = chipViews.get(i);
+                boolean selected = f == activeFilter[0];
+                int count = countForPaletteFilter(summary, f);
+                String label = resolvePaletteFilterLabel(f) + " (" + count + ")";
+                chip.setText(label);
+                chip.setSelected(selected);
+                chip.setContentDescription(label + (selected ? ", selected" : ""));
+                int bg = selected ? accent : cardBg;
+                int tc = selected ? btnText : (f == PaletteFilter.INVALID && count > 0 ? red : black);
+                chip.setTextColor(tc);
+                chip.setBackground(createRoundedBorderSelectorDrawable(
+                        dp(16), bg, selected ? 0 : Theme.getColor(Theme.key_divider, rp), selected ? 0 : Math.max(1, dp(0.75f)), selector));
             }
-            final int targetIdx = i;
-            EveExamModels.TestQuestion q = allQuestions.get(i);
-            boolean ans = !TextUtils.isEmpty(selectedAnswers.get(q.id));
-            boolean mrk = markedForReview.contains(q.id);
-            boolean vis = visitedIds.contains(q.id);
-            DetailedPaletteState st = resolveDetailedPaletteState(ans, mrk, vis);
+        };
 
-            int fill;
-            int txtColor;
-            int stroke = 0;
-            if (st == DetailedPaletteState.ANSWERED_AND_MARKED) {
-                fill = markedColor;
-                txtColor = btnText;
-                stroke = green;
-            } else if (st == DetailedPaletteState.MARKED) {
-                fill = markedColor;
-                txtColor = btnText;
-            } else if (st == DetailedPaletteState.ANSWERED) {
-                fill = green;
-                txtColor = btnText;
-            } else if (st == DetailedPaletteState.VISITED) {
-                fill = Theme.multAlpha(accent, 0.14f);
-                txtColor = accent;
-                stroke = Theme.multAlpha(accent, 0.55f);
-            } else {
-                fill = grayBg;
-                txtColor = gray;
-                stroke = Theme.multAlpha(divider, 0.7f);
-            }
-
-            TextView cell = new TextView(activity);
-            cell.setText(String.valueOf(q.number));
-            cell.setGravity(Gravity.CENTER);
-            cell.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            cell.setTypeface(targetIdx == currentQuestionIdx ? AndroidUtilities.bold() : Typeface.DEFAULT);
-            cell.setTextColor(txtColor);
-            cell.setBackground(createRoundedBorderSelectorDrawable(
-                    dp(10), fill, stroke, stroke != 0 ? Math.max(1, dp(st == DetailedPaletteState.ANSWERED_AND_MARKED ? 2f : 1f)) : 0,
-                    Theme.getColor(Theme.key_listSelector, rp)));
-            cell.setOnClickListener(v -> {
-                sheet.dismiss();
-                jumpToFilteredQuestion(targetIdx, false);
+        for (int i = 0; i < availableFilters.size(); i++) {
+            final PaletteFilter f = availableFilters.get(i);
+            TextView chip = new TextView(activity);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            chip.setTypeface(AndroidUtilities.bold());
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinimumHeight(dp(34));
+            chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            chip.setOnClickListener(v -> {
+                if (destroyed || finishedAttempt || !isSameActiveAccountAndOwner(accountSlot, ownerUid, accountGen)) {
+                    dismissActivePaletteDialog();
+                    return;
+                }
+                if (isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized()) {
+                    dismissActivePaletteDialog();
+                    performSubmit(true);
+                    return;
+                }
+                activeFilter[0] = f;
+                currentFiltered.clear();
+                for (int k = 0; k < allStates.size(); k++) {
+                    PaletteItemState st = allStates.get(k);
+                    if (st.matchesFilter(f)) {
+                        currentFiltered.add(st);
+                    }
+                }
+                adapter.notifyDataSetChanged();
+                refreshChips.run();
+                boolean empty = currentFiltered.isEmpty();
+                emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
+                gridView.setVisibility(empty ? View.GONE : View.VISIBLE);
+                if (!empty) {
+                    int scrollPos = 0;
+                    for (int k = 0; k < currentFiltered.size(); k++) {
+                        if (currentFiltered.get(k).current) {
+                            scrollPos = k;
+                            break;
+                        }
+                    }
+                    glm.scrollToPositionWithOffset(scrollPos, dp(48));
+                }
+                v.announceForAccessibility(resolvePaletteFilterLabel(f) + ", " + currentFiltered.size() + " questions");
             });
-            currentRow.addView(cell, LayoutHelper.createLinear(0, 44, 1f, 3, 0, 3, 0));
+            chipViews.add(chip);
+            filterRow.addView(chip, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 6, 0));
         }
-        int rem = allQuestions.size() % cols;
-        if (rem != 0 && currentRow != null) {
-            for (int k = rem; k < cols; k++) {
-                View spacer = new View(activity);
-                currentRow.addView(spacer, LayoutHelper.createLinear(0, 44, 1f, 3, 0, 3, 0));
+        refreshChips.run();
+
+        // Reveal current question immediately on open without unnecessary manual scrolling
+        int initialPos = Math.max(0, Math.min(allStates.size() - 1, currentQuestionIdx));
+        gridView.post(() -> glm.scrollToPositionWithOffset(initialPos, dp(56)));
+
+        BottomSheet sheet = new BottomSheet(activity, false, rp) {
+            {
+                shadowDrawable = new ColorDrawable(Color.TRANSPARENT);
             }
-        }
-        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, Math.min(dp(340), dp(52) * ((allQuestions.size() + cols - 1) / cols))));
+        };
+        sheet.setCustomView(outer);
+        sheet.setApplyTopPadding(false);
+        sheet.setApplyBottomPadding(false);
+        sheet.useBackgroundTopPadding = false;
+        sheet.setBackgroundColorKey(Theme.key_windowBackgroundGray);
+        sheet.fixNavigationBarKey(Theme.key_windowBackgroundGray);
+        sheet.setOnDismissListener(d -> {
+            if (activePaletteDialog == d) {
+                activePaletteDialog = null;
+                activePaletteTimerView = null;
+            }
+        });
+
+        dismissActivePaletteDialog();
+        activePaletteTimerView = timerTv;
+        activePaletteDialog = sheet;
         showDialog(sheet);
     }
 
-    private static void addLegendBadge(
-            LinearLayout row,
-            Theme.ResourcesProvider rp,
-            int fillColor,
-            int strokeColor,
-            String label,
-            int textColor) {
-        Context ctx = row.getContext();
-        LinearLayout item = new LinearLayout(ctx);
-        item.setOrientation(LinearLayout.HORIZONTAL);
-        item.setGravity(Gravity.CENTER_VERTICAL);
-        View dot = new View(ctx);
-        dot.setBackground(createRoundedBorderSelectorDrawable(
-                dp(6), fillColor, strokeColor, strokeColor != 0 ? Math.max(1, dp(1.5f)) : 0, 0));
-        item.addView(dot, LayoutHelper.createLinear(12, 12, 0, 0, 6, 0));
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
-        tv.setTextColor(textColor);
-        item.addView(tv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
-        row.addView(item, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 6, 0));
+    private final class FullPaletteAdapter extends RecyclerView.Adapter<FullPaletteAdapter.Holder> {
+        private final List<PaletteItemState> items;
+        private final int accountSlot;
+        private final String ownerUid;
+        private final long accountGen;
+        private final Theme.ResourcesProvider rp;
+
+        FullPaletteAdapter(
+                List<PaletteItemState> items,
+                int accountSlot,
+                String ownerUid,
+                long accountGen,
+                Theme.ResourcesProvider rp) {
+            this.items = items;
+            this.accountSlot = accountSlot;
+            this.ownerUid = ownerUid;
+            this.accountGen = accountGen;
+            this.rp = rp;
+        }
+
+        @NonNull
+        @Override
+        public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+            FrameLayout cell = createPaletteBadgeCell(parent.getContext(), 13, 20, 14, 7);
+            RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(
+                    RecyclerView.LayoutParams.MATCH_PARENT, dp(48));
+            int m = dp(4);
+            lp.setMargins(m, m, m, m);
+            cell.setLayoutParams(lp);
+            return new Holder(cell);
+        }
+
+        @Override
+        public void onBindViewHolder(@NonNull Holder holder, int position) {
+            if (position < 0 || position >= items.size()) return;
+            PaletteItemState item = items.get(position);
+            FrameLayout wrap = (FrameLayout) holder.itemView;
+            PaletteCellViews views = (PaletteCellViews) wrap.getTag();
+            bindPaletteCellVisuals(views.numberTv, views.badgeTv, views.bookmarkDot, item, 10, 14, rp);
+            wrap.setSelected(item.current);
+            wrap.setContentDescription(item.buildContentDescription());
+            final int targetGlobalIdx = item.globalIdx;
+            wrap.setOnClickListener(v -> navigateToReviewTarget(targetGlobalIdx, accountSlot, ownerUid, accountGen));
+        }
+
+        @Override
+        public int getItemCount() {
+            return items.size();
+        }
+
+        final class Holder extends RecyclerView.ViewHolder {
+            Holder(@NonNull View itemView) {
+                super(itemView);
+            }
+        }
     }
 
     private void performSubmit(boolean autoSubmitted) {
@@ -4071,14 +4781,14 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (!finalizationCoordinator.isFinalized()
                 && !attemptFinalized
                 && !expiredNow
-                && !omrFifthOptionEnabled
-                && !incompatibleOptionEQuestionIds.isEmpty()) {
+                && hasAnyInvalidDraftAnswer()) {
             showIncompatibleOptionEDialog(false);
             return;
         }
 
         // Exact-once synchronous freeze before any async work or early return.
         timerHandler.removeCallbacks(timerRunnable);
+        dismissActivePaletteDialog();
         dismissActiveSubmitDialog();
         FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
         final boolean alreadyFrozen = frozen != null;
@@ -4117,17 +4827,17 @@ public class EveTestPlayerFragment extends BaseFragment {
             attemptFinalized = true;
             pendingSavedDurably = false;
             submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
-            if (contentContainer != null && (expiredNow || frozen.hasIncompatibleOptionE)) {
+            if (contentContainer != null && (expiredNow || frozen.hasInvalidSelection)) {
                 contentContainer.setVisibility(View.GONE);
             }
-            // Checked off-main persistence from immutable frozen snapshot (never drops Option E).
-            persistFinalizedDraftChecked(frozen, !omrFifthOptionEnabled && frozen.hasIncompatibleOptionE);
+            // Checked off-main persistence from immutable frozen snapshot (never drops invalid/Option E).
+            persistFinalizedDraftChecked(frozen, frozen.hasInvalidSelection);
         } else {
             attemptFinalized = true;
             remainingSeconds = frozen.remainingSecondsAtFreeze;
         }
 
-        final boolean isIncompatibleFrozen = !omrFifthOptionEnabled && frozen.hasIncompatibleOptionE;
+        final boolean isIncompatibleFrozen = frozen.hasInvalidSelection;
         if (isIncompatibleFrozen) {
             submitting = false;
             submitState = EveExamModels.PendingSubmitState.FINALIZED_PENDING;
@@ -4393,7 +5103,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         if (attemptFinalized) {
             FinalizedDraftStatus ds = finalizationCoordinator.getDraftStatus();
-            boolean isIncompatibleFrozen = !omrFifthOptionEnabled && !incompatibleOptionEQuestionIds.isEmpty();
+            boolean isIncompatibleFrozen = hasAnyInvalidDraftAnswer();
             if (isIncompatibleFrozen) {
                 if (ds == FinalizedDraftStatus.SAVED_DURABLY) {
                     return super.onBackPressed(true);
@@ -4529,6 +5239,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         org.telegram.ui.ActionBar.INavigationLayout layout = getParentLayout();
         destroyed = true;
         startRequestSeq.incrementAndGet();
+        dismissActivePaletteDialog();
         dismissActiveSubmitDialog();
         if (activePlayerInstance == this) {
             activePlayerInstance = null;
@@ -5064,9 +5775,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     }
                 }
             }
-            incompatibleOptionEQuestionIds.clear();
-            incompatibleOptionEQuestionIds.addAll(
-                    findIncompatibleOptionEQuestionIds(selectedAnswers, omrFifthOptionEnabled));
+            syncInvalidSelectionTracking();
             JSONArray reviewArr = root.optJSONArray("review");
             if (reviewArr != null) {
                 for (int i = 0; i < reviewArr.length(); i++) {
@@ -5582,16 +6291,13 @@ public class EveTestPlayerFragment extends BaseFragment {
         @NonNull
         @Override
         public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            TextView tv = new TextView(parent.getContext());
-            tv.setGravity(Gravity.CENTER);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            tv.setTypeface(Typeface.DEFAULT);
+            FrameLayout cell = createPaletteBadgeCell(parent.getContext(), 12, 16, 12, 6);
             int size = dp(36);
             int margin = dp(4);
             RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(size, size);
             lp.setMargins(margin, margin, margin, margin);
-            tv.setLayoutParams(lp);
-            return new Holder(tv);
+            cell.setLayoutParams(lp);
+            return new Holder(cell);
         }
 
         @Override
@@ -5605,54 +6311,31 @@ public class EveTestPlayerFragment extends BaseFragment {
                 return;
             }
             EveExamModels.TestQuestion q = allQuestions.get(globalIdx);
-            TextView tv = (TextView) holder.itemView;
-            tv.setText(String.valueOf(q.number));
+            FrameLayout wrap = (FrameLayout) holder.itemView;
+            PaletteCellViews views = (PaletteCellViews) wrap.getTag();
+            PaletteItemState item = classifyQuestionForPalette(
+                    globalIdx,
+                    q.number,
+                    q.id,
+                    selectedAnswers.get(q.id),
+                    markedForReview.contains(q.id),
+                    visitedIds.contains(q.id),
+                    bookmarkedIds.contains(q.id),
+                    globalIdx == currentQuestionIdx,
+                    omrFifthOptionEnabled);
 
-            boolean current = globalIdx == currentQuestionIdx;
-            boolean answered = !TextUtils.isEmpty(selectedAnswers.get(q.id));
-            boolean review = markedForReview.contains(q.id);
-            boolean visited = visitedIds.contains(q.id);
-            DetailedPaletteState state = resolveDetailedPaletteState(answered, review, visited);
+            bindPaletteCellVisuals(views.numberTv, views.badgeTv, views.bookmarkDot, item, 18, 12, rp);
+            wrap.setSelected(item.current);
+            wrap.setContentDescription(item.buildContentDescription());
 
-            int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-            int buttonText = Theme.getColor(Theme.key_featuredStickers_buttonText, rp);
-            int divider = Theme.getColor(Theme.key_divider, rp);
-            int fillColor;
-            int textColor;
-            int strokeColor = 0;
-            int strokeWidth = 0;
-
-            if (state == DetailedPaletteState.ANSWERED_AND_MARKED || state == DetailedPaletteState.MARKED) {
-                fillColor = resolveMarkedReviewColor(rp);
-                textColor = buttonText;
-            } else if (state == DetailedPaletteState.ANSWERED) {
-                fillColor = Theme.getColor(Theme.key_color_green, rp);
-                textColor = buttonText;
-            } else if (state == DetailedPaletteState.VISITED) {
-                fillColor = Theme.multAlpha(accent, 0.14f);
-                textColor = accent;
-                strokeColor = Theme.multAlpha(accent, 0.45f);
-                strokeWidth = Math.max(1, dp(1f));
-            } else {
-                fillColor = Theme.getColor(Theme.key_windowBackgroundGray, rp);
-                textColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
-                strokeColor = Theme.multAlpha(divider, 0.7f);
-                strokeWidth = Math.max(1, dp(1f));
-            }
-
-            tv.setTypeface(current ? AndroidUtilities.bold() : Typeface.DEFAULT);
-            tv.setTextColor(textColor);
-            tv.setBackground(createRoundedBorderSelectorDrawable(
-                    dp(18), fillColor, strokeColor, strokeWidth, Theme.getColor(Theme.key_listSelector, rp)));
-
-            tv.animate().cancel();
+            wrap.animate().cancel();
             if (position == pendingRevealAnimatePos) {
                 pendingRevealAnimatePos = -1;
-                tv.setAlpha(0f);
-                tv.setTranslationY(dp(4));
-                tv.setScaleX(0.92f);
-                tv.setScaleY(0.92f);
-                tv.animate()
+                wrap.setAlpha(0f);
+                wrap.setTranslationY(dp(4));
+                wrap.setScaleX(0.92f);
+                wrap.setScaleY(0.92f);
+                wrap.animate()
                         .alpha(1f)
                         .translationY(0f)
                         .scaleX(1f)
@@ -5661,13 +6344,26 @@ public class EveTestPlayerFragment extends BaseFragment {
                         .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
                         .start();
             } else {
-                tv.setAlpha(1f);
-                tv.setTranslationY(0f);
-                tv.setScaleX(1f);
-                tv.setScaleY(1f);
+                wrap.setAlpha(1f);
+                wrap.setTranslationY(0f);
+                wrap.setScaleX(1f);
+                wrap.setScaleY(1f);
             }
 
-            tv.setOnClickListener(v -> jumpToFilteredQuestion(globalIdx, false));
+            final int slot = capturedAccountSlot;
+            final String owner = capturedOwnerUid;
+            final long gen = capturedAccountGeneration;
+            wrap.setOnClickListener(v -> {
+                if (!isReviewCallbackValid(slot, owner, gen)) {
+                    if (!destroyed && !finishedAttempt
+                            && isSameActiveAccountAndOwner(slot, owner, gen)
+                            && (attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow())) {
+                        performSubmit(true);
+                    }
+                    return;
+                }
+                jumpToFilteredQuestion(globalIdx, false);
+            });
         }
 
         @Override

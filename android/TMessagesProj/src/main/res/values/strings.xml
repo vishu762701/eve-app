@@ -5842,6 +5842,18 @@
     <string name="EveSubmitReviewJumpNotVisited">Review Not Visited</string>
     <string name="EveSubmitReviewContinue">Continue Test</string>
     <string name="EveSubmitReviewFinalSubmit">Final Submit</string>
+    <string name="EvePaletteTitle">Question Palette</string>
+    <string name="EvePaletteFilterAll">All</string>
+    <string name="EvePaletteFilterAnswered">Answered</string>
+    <string name="EvePaletteFilterBlank">Blank</string>
+    <string name="EvePaletteFilterMarked">Marked</string>
+    <string name="EvePaletteFilterAnsweredMarked">Ans &amp; Marked</string>
+    <string name="EvePaletteFilterNotVisited">Not Visited</string>
+    <string name="EvePaletteFilterOptionE">Option E</string>
+    <string name="EvePaletteFilterBookmarked">Bookmarked</string>
+    <string name="EvePaletteFilterInvalid">Invalid</string>
+    <string name="EvePaletteEmptyFilter">No questions match this filter.</string>
+    <string name="EvePaletteLegendHint">Tap a question to jump. Ring = current, • = marked, ★ = bookmarked, E = Option E, ! = invalid.</string>
     <string name="EveScore">Score</string>
     <string name="EveAccuracy">Accuracy</string>
     <string name="EveCorrect">Correct</string>
