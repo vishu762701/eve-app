@@ -21,6 +21,7 @@ import { runSingleFlight } from "../util/performanceMetrics";
 import { isMaintenanceWindowActive, normalizeAppConfigObject, readAppConfig, toPublicAppConfig } from "../util/appConfig";
 import { isRoomPinActive, isUserEligibleForAudience, resolveStudentAudienceContext } from "../util/audience";
 import { normalizeTestKind } from "../util/questionValidation";
+import { resolveHistoricalAttemptBreakdown } from "../util/examScoring";
 import { fetchActiveBannersPayload } from "./banners";
 import { fetchBookmarksPayload } from "./bookmarks";
 import { fetchBroadcastsPayload } from "./broadcasts";
@@ -198,7 +199,12 @@ async function computeSyncVersion(
     }, db),
     batchReadRows<Record<string, unknown>>(db, [
       db.prepare("SELECT exam_id, COALESCE(pinned_at, 0) AS pa FROM pinned_exams WHERE user_id = ? ORDER BY exam_id ASC").bind(userId),
-      db.prepare("SELECT id, exam_id, timestamp, score, COALESCE(counted, 1) AS c FROM attempts WHERE user_id = ? ORDER BY id ASC").bind(userId),
+      db.prepare(
+        `SELECT id, exam_id, timestamp, score, COALESCE(counted, 1) AS c,
+                COALESCE(tutor_assisted, 0) AS ta, COALESCE(unmarked_count, 0) AS um,
+                COALESCE(disqualified_blank_rule, 0) AS db
+         FROM attempts WHERE user_id = ? ORDER BY id ASC`
+      ).bind(userId),
       db.prepare(
         `SELECT exam_key, COALESCE(status, 'RUNNING') AS st, started_at,
                 COALESCE(last_resumed_at, 0) AS lra,
@@ -260,6 +266,7 @@ async function computeSyncVersion(
   const eligibleRoomPolls = (roomPollsRes.results || []).filter((r) => isUserEligibleForAudience(r as any, audienceCtx));
 
   const fingerprint = JSON.stringify({
+    v: 3,
     role: canManageTests ? "mgr" : includeAdminPrompts ? "adm" : isStaff ? "stf" : "stu",
     e: examsRes.results || [],
     t: testsRes.results || [],
@@ -588,15 +595,8 @@ syncRoutes.get("/", async (c) => {
   }
 
   const attempts = (attemptsResult.results || []).map((a) => {
-    let markingRulesSnapshot: Record<string, unknown> | null = null;
-    if (a.marking_rules_snapshot_json) {
-      try {
-        const parsed = JSON.parse(String(a.marking_rules_snapshot_json));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          markingRulesSnapshot = parsed;
-        }
-      } catch {}
-    }
+    const breakdown = resolveHistoricalAttemptBreakdown(a);
+    const isTutor = Number((a as { tutor_assisted?: number | boolean }).tutor_assisted || 0) === 1;
     const explanationsLocked = attemptLockedMap.get(a.id) === true;
     return {
       id: a.id,
@@ -610,13 +610,11 @@ syncRoutes.get("/", async (c) => {
       correct: a.correct,
       wrong: a.wrong,
       unattempted: a.unattempted,
-      blankPenaltyTotal: Number(a.blank_penalty_total || 0),
-      unmarkedCount: Number(a.unmarked_count || 0),
-      disqualifiedBlankRule: Boolean(a.disqualified_blank_rule),
-      ...(markingRulesSnapshot ? { markingRulesSnapshot } : {}),
+      ...(breakdown || {}),
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
-      counted: a.counted !== undefined ? a.counted : 1,
+      counted: isTutor ? 0 : (a.counted !== undefined ? a.counted : 1),
+      tutorAssisted: isTutor,
       explanationsLocked,
       answers: answersByAttempt.get(a.id) || [],
     };

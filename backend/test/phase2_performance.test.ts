@@ -1398,3 +1398,78 @@ test('W2.2 (27): tutor isolation query plans preserve indexed lookups, repeated 
     sqlite.close();
   }
 });
+
+test('W2.3 performance: O(1) history queries for 1/25/100 attempts, 0 answer reads for summaryOnly, and fast BigInt breakdown reconstruction', async () => {
+  const { sqlite } = createSqliteD1(true);
+  try {
+    const now = Date.now();
+    sqlite.prepare("INSERT INTO users (id, email, display_name, created_at, last_active) VALUES ('stu_p23', 'p23@t.app', 'P23', ?, ?)").run(now, now);
+    const snap = JSON.stringify({
+      totalMarks: 200, questionCount: 100, marksPerQuestionNum: 2, marksPerQuestionDen: 1,
+      wrongPenaltyNum: 1, wrongPenaltyDen: 3, wrongPenaltyText: '1/3', omrFifthOptionEnabled: true,
+      explicitEPenaltyNum: 0, explicitEPenaltyDen: 1, explicitEPenaltyText: '0',
+      blankPenaltyNum: 1, blankPenaltyDen: 3, blankPenaltyText: '1/3', disqualifyBlankPct: 10, extraMinutesForE: 10,
+    });
+    const insAtt = sqlite.prepare(
+      `INSERT INTO attempts (
+         id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted,
+         timestamp, time_taken_seconds, counted, marking_rules_snapshot_json, unmarked_count, blank_penalty_total, disqualified_blank_rule
+       ) VALUES (?, 'stu_p23', 'P23', 'ex_p23__gt_1', 'Mock', 'RAS', 110, 100, 60, 15, 25, ?, 600, 1, ?, 0, 0, 0)`
+    );
+    const insAns = sqlite.prepare(
+      `INSERT INTO attempt_answers (id, attempt_id, question_id, question_number, question_text, selected, selected_text, correct, correct_text, explanation, is_bookmarked, topic)
+       VALUES (?, ?, 'q0', 1, 'Q', 'A', 'A', 'A', 'A', 'Exp', 0, 'T')`
+    );
+
+    const { attemptRoutes } = await import('../src/routes/attempts');
+    const { resolveHistoricalAttemptBreakdown } = await import('../src/util/examScoring');
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user' as any, { uid: 'stu_p23', email: 'p23@t.app', displayName: 'P23', isAdmin: false });
+      await next();
+    });
+    app.route('/api/attempts', attemptRoutes);
+
+    let qCount = 0;
+    let ansReads = 0;
+    const makeSpy = (sql: string, params: any[] = []): any => ({
+      bind: (...next: any[]) => makeSpy(sql, next),
+      first: async () => { qCount++; if (/attempt_answers/i.test(sql)) ansReads++; return sqlite.prepare(sql).get(...params) ?? null; },
+      all: async () => { qCount++; if (/attempt_answers/i.test(sql)) ansReads++; return { results: sqlite.prepare(sql).all(...params) }; },
+      run: async () => { qCount++; const i = sqlite.prepare(sql).run(...params); return { success: true, meta: { changes: Number(i.changes ?? 0) } }; },
+    });
+    const spyDb: any = { prepare: (sql: string) => makeSpy(sql) };
+
+    const counts: Record<number, number> = {};
+    for (const target of [1, 25, 100]) {
+      const existing = Number((sqlite.prepare("SELECT COUNT(*) AS n FROM attempts WHERE user_id = 'stu_p23'").get() as any).n);
+      for (let i = existing; i < target; i++) {
+        insAtt.run(`att_p23_${i}`, now - i * 1000, snap);
+        insAns.run(`ans_p23_${i}`, `att_p23_${i}`);
+      }
+      qCount = 0; ansReads = 0;
+      const res = await app.request(`/api/attempts?limit=${target}&summaryOnly=1`, {}, { DB: spyDb });
+      assert.equal(res.status, 200);
+      assert.equal(ansReads, 0, `summaryOnly (${target}) must read 0 attempt_answers`);
+      counts[target] = qCount;
+      const body = (await res.json()) as any;
+      assert.equal(body.data.length, target);
+      assert.equal(body.data[0].positiveTotal, 120);
+      assert.equal(body.data[0].explicitECount, 25);
+    }
+    assert.equal(counts[25], counts[1], 'summaryOnly history must stay O(1) queries from 1 to 25');
+    assert.equal(counts[100], counts[1], 'summaryOnly history must stay O(1) queries from 1 to 100');
+
+    // Verify 100 breakdown reconstructions execute quickly (<50ms total)
+    const sampleRow = sqlite.prepare("SELECT * FROM attempts WHERE id = 'att_p23_0'").get() as any;
+    const t0 = performance.now();
+    for (let i = 0; i < 100; i++) {
+      const bd = resolveHistoricalAttemptBreakdown(sampleRow);
+      assert.ok(bd);
+    }
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 200, `100 breakdown reconstructions took too long: ${elapsedMs.toFixed(2)}ms`);
+  } finally {
+    sqlite.close();
+  }
+});

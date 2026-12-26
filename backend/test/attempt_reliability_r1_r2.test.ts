@@ -18,9 +18,11 @@ import {
 } from '../src/routes/attempts';
 import { examRoutes } from '../src/routes/exams';
 import { generatedTestRoutes } from '../src/routes/generatedTests';
+import { syncRoutes } from '../src/routes/sync';
 import {
   resolveEffectiveMarkingRulesWithStatus,
   resolveEffectiveTestDuration,
+  resolveHistoricalAttemptBreakdown,
 } from '../src/util/examScoring';
 import { operationMonitor } from '../src/middleware/operationMonitor';
 
@@ -2249,4 +2251,379 @@ test('W2.2 (26 & 28): Pre-0075 historical attempts upgrade cleanly & sessionless
   assert.equal(((await blockedSecond.json()) as any).code, 'PREMIUM_REQUIRED');
 
   sqlite.close();
+});
+
+// ============================================================================
+// W2.3 — Authoritative Historical Result Breakdown & Sync Parity (01–30)
+// ============================================================================
+
+test('W2.3 (01–13): resolveHistoricalAttemptBreakdown matches exact BigInt scoring across all OMR, zero, negative, fractional, threshold & rounding cases', () => {
+  const baseRules = (overrides: Record<string, unknown> = {}) => ({
+    totalMarks: 0,
+    questionCount: 10,
+    marksPerQuestionNum: 2,
+    marksPerQuestionDen: 1,
+    wrongPenaltyNum: 1,
+    wrongPenaltyDen: 3,
+    wrongPenaltyText: '1/3',
+    omrFifthOptionEnabled: true,
+    explicitEPenaltyNum: 0,
+    explicitEPenaltyDen: 1,
+    explicitEPenaltyText: '0',
+    blankPenaltyNum: 1,
+    blankPenaltyDen: 3,
+    blankPenaltyText: '1/3',
+    disqualifyBlankPct: 10,
+    extraMinutesForE: 5,
+    ...overrides,
+  });
+
+  // 01. All-correct with non-unit marks (2 marks/Q, 5 Qs -> 10)
+  const r01 = resolveHistoricalAttemptBreakdown({
+    score: 10, total: 5, correct: 5, wrong: 0, unattempted: 0, unmarked_count: 0,
+    blank_penalty_total: 0, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({ questionCount: 5, totalMarks: 10 })),
+  });
+  assert.ok(r01);
+  assert.equal(r01.maxScore, 10);
+  assert.equal(r01.positiveTotal, 10);
+  assert.equal(r01.wrongPenaltyTotal, 0);
+  assert.equal(r01.explicitECount, 0);
+  assert.equal(r01.explicitEPenaltyTotal, 0);
+  assert.equal(r01.blankPenaltyTotal, 0);
+  assert.equal(r01.disqualifiedBlankRule, false);
+
+  // 02. All-wrong negative score (4 Qs, 2 marks/Q, 1/4 penalty -> -2)
+  const r02 = resolveHistoricalAttemptBreakdown({
+    score: -2, total: 4, correct: 0, wrong: 4, unattempted: 0, unmarked_count: 0,
+    blank_penalty_total: 0, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({ questionCount: 4, totalMarks: 8, wrongPenaltyNum: 1, wrongPenaltyDen: 4, wrongPenaltyText: '1/4' })),
+  });
+  assert.ok(r02);
+  assert.equal(r02.positiveTotal, 0);
+  assert.equal(r02.wrongPenaltyTotal, 2);
+
+  // 03. Genuine zero score (1 correct +2, 4 wrong -0.5 each -> 0)
+  const r03 = resolveHistoricalAttemptBreakdown({
+    score: 0, total: 5, correct: 1, wrong: 4, unattempted: 0, unmarked_count: 0,
+    blank_penalty_total: 0, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({ questionCount: 5, totalMarks: 10, wrongPenaltyNum: 1, wrongPenaltyDen: 4 })),
+  });
+  assert.ok(r03);
+  assert.equal(r03.positiveTotal, 2);
+  assert.equal(r03.wrongPenaltyTotal, 2);
+
+  // 04 & 13. Exact 1/3 wrong + 1/4 Option E + 1/3 blank (independent rounding 2-0.67-0.5-0.67=0.16 vs final rational 1/6=0.17!)
+  const r13 = resolveHistoricalAttemptBreakdown({
+    score: 0.17, total: 4, correct: 1, wrong: 1, unattempted: 2, unmarked_count: 1,
+    blank_penalty_total: 0.67, disqualified_blank_rule: 1,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({
+      questionCount: 4, totalMarks: 8, explicitEPenaltyNum: 1, explicitEPenaltyDen: 4, explicitEPenaltyText: '1/4',
+    })),
+  });
+  assert.ok(r13);
+  assert.equal(r13.maxScore, 8);
+  assert.equal(r13.positiveTotal, 2);
+  assert.equal(r13.wrongPenaltyTotal, 0.67);
+  assert.equal(r13.explicitECount, 1);
+  assert.equal(r13.explicitEPenaltyTotal, 0.5);
+  assert.equal(r13.unmarkedCount, 1);
+  assert.equal(r13.blankPenaltyTotal, 0.67);
+  assert.equal(r13.disqualifiedBlankRule, true);
+
+  // 05 & 07. Explicit zero wrong penalty and zero Option E penalty
+  const r05 = resolveHistoricalAttemptBreakdown({
+    score: 4, total: 4, correct: 2, wrong: 1, unattempted: 1, unmarked_count: 0,
+    blank_penalty_total: 0, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({
+      questionCount: 4, totalMarks: 8, wrongPenaltyNum: 0, wrongPenaltyDen: 1, explicitEPenaltyNum: 0, explicitEPenaltyDen: 1,
+    })),
+  });
+  assert.ok(r05);
+  assert.equal(r05.wrongPenaltyTotal, 0);
+  assert.equal(r05.explicitECount, 1);
+  assert.equal(r05.explicitEPenaltyTotal, 0);
+
+  // 06 & 08. Non-zero Option E penalty + mixed correct/wrong/E/blank
+  const r06 = resolveHistoricalAttemptBreakdown({
+    score: 0.83, total: 6, correct: 2, wrong: 1, unattempted: 3, unmarked_count: 1,
+    blank_penalty_total: 0.67, disqualified_blank_rule: 1,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({
+      questionCount: 6, totalMarks: 12, explicitEPenaltyNum: 1, explicitEPenaltyDen: 2, explicitEPenaltyText: '1/2',
+    })),
+  });
+  // +4 - 2/3 - 2*1 - 2/3 = 4 - 7/3 = 5/3 = 1.67? Wait: 2E * 2 * 1/2 = 2 -> +4 - 0.6667 - 2 - 0.6667 = 0.67!
+  // Verify mismatch guard rejects wrong stored score (0.83) and accepts exact (0.67)
+  assert.equal(r06, null, 'Mismatched stored score must reject reconstruction instead of fabricating totals');
+  const r06Ok = resolveHistoricalAttemptBreakdown({
+    score: 0.67, total: 6, correct: 2, wrong: 1, unattempted: 3, unmarked_count: 1,
+    blank_penalty_total: 0.67, disqualified_blank_rule: 1,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({
+      questionCount: 6, totalMarks: 12, explicitEPenaltyNum: 1, explicitEPenaltyDen: 2, explicitEPenaltyText: '1/2',
+    })),
+  });
+  assert.ok(r06Ok);
+  assert.equal(r06Ok.explicitECount, 2);
+  assert.equal(r06Ok.explicitEPenaltyTotal, 2);
+
+  // 09. Blank disqualification EXACTLY at threshold (1/10 = 10% -> false, strict >)
+  const r09 = resolveHistoricalAttemptBreakdown({
+    score: 17.33, total: 10, correct: 9, wrong: 0, unattempted: 1, unmarked_count: 1,
+    blank_penalty_total: 0.67, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({ questionCount: 10, totalMarks: 20, disqualifyBlankPct: 10 })),
+  });
+  assert.ok(r09);
+  assert.equal(r09.disqualifiedBlankRule, false);
+
+  // 10. Blank disqualification STRICTLY above threshold (2/10 = 20% > 10% -> true)
+  const r10 = resolveHistoricalAttemptBreakdown({
+    score: 14.67, total: 10, correct: 8, wrong: 0, unattempted: 2, unmarked_count: 2,
+    blank_penalty_total: 1.33, disqualified_blank_rule: 1,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({ questionCount: 10, totalMarks: 20, disqualifyBlankPct: 10 })),
+  });
+  assert.ok(r10);
+  assert.equal(r10.disqualifiedBlankRule, true);
+
+  // 11. OMR disabled (unmarked does not incur blank penalty or disqualification; explicitECount must be 0)
+  const r11 = resolveHistoricalAttemptBreakdown({
+    score: 5.5, total: 5, correct: 3, wrong: 1, unattempted: 1, unmarked_count: 1,
+    blank_penalty_total: 0, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({
+      questionCount: 5, totalMarks: 10, wrongPenaltyNum: 1, wrongPenaltyDen: 4, omrFifthOptionEnabled: false,
+    })),
+  });
+  assert.ok(r11);
+  assert.equal(r11.explicitECount, 0);
+  assert.equal(r11.blankPenaltyTotal, 0);
+  assert.equal(r11.disqualifiedBlankRule, false);
+
+  // 12. Fractional marks per question (5/4 = 1.25 marks/Q, 1/3 wrong -> +2.5 - 5/12 = 25/12 = 2.08)
+  const r12 = resolveHistoricalAttemptBreakdown({
+    score: 2.08, total: 4, correct: 2, wrong: 1, unattempted: 1, unmarked_count: 1,
+    blank_penalty_total: 0, disqualified_blank_rule: 0,
+    marking_rules_snapshot_json: JSON.stringify(baseRules({
+      questionCount: 4, totalMarks: 5, marksPerQuestionNum: 5, marksPerQuestionDen: 4, omrFifthOptionEnabled: false,
+    })),
+  });
+  assert.ok(r12);
+  assert.equal(r12.maxScore, 5);
+  assert.equal(r12.positiveTotal, 2.5);
+  assert.equal(r12.wrongPenaltyTotal, 0.42);
+});
+
+test('W2.3 (14–30): Full cross-surface parity (fresh, replay, history, summaryOnly, detail, sync), immutability after edits/deletion, legacy/corrupt honesty, Tutor/late isolation, redaction, cross-owner & 500-Q', async () => {
+  const db = new LocalD1();
+  const now = Date.now();
+
+  db.sqlite.prepare(
+    `INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, publish_mode, enable_full_tests, enable_topic_tests, enable_pyq_tests, marking_rules_json)
+     VALUES ('ex_w23', 'W23 Exam', 'RAS', 4, 20, 'live', 1, 1, 1, ?)`
+  ).run(JSON.stringify({
+    marksPerQuestionNum: 2, marksPerQuestionDen: 1, wrongPenaltyNum: 1, wrongPenaltyDen: 3,
+    omrFifthOptionEnabled: true, explicitEPenaltyNum: 1, explicitEPenaltyDen: 4,
+    blankPenaltyNum: 1, blankPenaltyDen: 3, disqualifyBlankPct: 10, extraMinutesForE: 5,
+  }));
+  const qs = JSON.stringify([
+    { id: 'q0', questionText: 'Q0', optionA: 'A0', optionB: 'B0', optionC: 'C0', optionD: 'D0', correctAnswer: 'A', explanation: 'SecretExp0', explanationHi: 'गोपनीय 0', explanationImageUrl: 'https://img.eve.test/s0.png', topic: 'T' },
+    { id: 'q1', questionText: 'Q1', optionA: 'A1', optionB: 'B1', optionC: 'C1', optionD: 'D1', correctAnswer: 'B', explanation: 'SecretExp1', topic: 'T' },
+    { id: 'q2', questionText: 'Q2', optionA: 'A2', optionB: 'B2', optionC: 'C2', optionD: 'D2', correctAnswer: 'C', explanation: 'SecretExp2', topic: 'T' },
+    { id: 'q3', questionText: 'Q3', optionA: 'A3', optionB: 'B3', optionC: 'C3', optionD: 'D3', correctAnswer: 'D', explanation: 'SecretExp3', topic: 'T' },
+  ]);
+  const insTest = db.sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at)
+     VALUES (?, 'ex_w23', 'W23 Exam', ?, ?, ?, 'live', 4, 20, ?, ?)`
+  );
+  insTest.run('gt_w23_comp', '1', 'Competitive W23', 'full', qs, now);
+  insTest.run('gt_w23_tutor', '2', 'Tutor W23', 'topic', qs, now);
+  insTest.run('gt_w23_late', '3', 'Late W23', 'topic', qs, now);
+
+  // Seed 10 competitive peers for competitive percentile check (20)
+  const insPeer = db.sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted)
+     VALUES (?, ?, 'Peer', 'ex_w23__gt_w23_comp', 'Competitive W23', 'RAS', ?, 4, 1, 0, 3, ?, 60, 1)`
+  );
+  for (let i = 0; i < 10; i++) {
+    const pUid = `w23_peer_${i}`;
+    db.sqlite.prepare('INSERT INTO users (id, email, display_name, created_at, last_active) VALUES (?, ?, ?, 1, 1)').run(pUid, `${pUid}@eve.test`, 'Peer');
+    insPeer.run(`w23_pa_${i}`, pUid, i * 0.5, now - 50000 + i);
+  }
+
+  // Combined harness mounting attempts + sync
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    const uid = c.req.header('X-Test-Uid') || 'uid_a';
+    c.set('user' as any, { uid, email: `${uid}@eve.test`, displayName: uid, isAdmin: false });
+    await next();
+  });
+  app.route('/api/attempts', attemptRoutes as any);
+  app.route('/api/sync', syncRoutes as any);
+  const env = { DB: db, FIREBASE_PROJECT_ID: 'test' } as any;
+  const call = (p: string, b?: any, uid = 'uid_a', inst?: string) =>
+    app.request(p, {
+      method: b ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', 'X-Test-Uid': uid, 'X-Eve-Client': '3', ...(inst ? { 'X-Eve-Session-Instance': inst } : {}) },
+      body: b ? JSON.stringify(b) : undefined,
+    }, env);
+
+  // 18. Competitive attempt (mixed A, A-wrong, E, omitted -> score 0.17)
+  const compStart = ((await (await call('/api/attempts/start', { examId: 'ex_w23__gt_w23_comp' })).json()) as any).data;
+  const compAns = [
+    { questionId: compStart.questions[0].id, selected: 'A' },
+    { questionId: compStart.questions[1].id, selected: 'A' },
+    { questionId: compStart.questions[2].id, selected: 'E' },
+  ];
+  const fresh = ((await (await call('/api/attempts/submit', { examId: 'ex_w23__gt_w23_comp', clientAttemptId: compStart.clientAttemptId, sessionInstanceId: compStart.clientAttemptId, answers: compAns }, 'uid_a', compStart.clientAttemptId)).json()) as any).data;
+
+  // 18 (Tutor Mode assisted attempt)
+  const tutStart = ((await (await call('/api/attempts/start', { examId: 'ex_w23__gt_w23_tutor' })).json()) as any).data;
+  assert.equal((await call('/api/attempts/tutor-check', { examId: 'ex_w23__gt_w23_tutor', generatedTestId: 'gt_w23_tutor', sessionInstanceId: tutStart.clientAttemptId, questionId: tutStart.questions[0].id, selectedAnswer: 'B' }, 'uid_a', tutStart.clientAttemptId)).status, 200);
+  const tutFresh = ((await (await call('/api/attempts/submit', { examId: 'ex_w23__gt_w23_tutor', clientAttemptId: tutStart.clientAttemptId, sessionInstanceId: tutStart.clientAttemptId, answers: [{ questionId: tutStart.questions[0].id, selected: 'A' }] }, 'uid_a', tutStart.clientAttemptId)).json()) as any).data;
+
+  // 19. Ordinary non-tutor counted=0 (late submission)
+  const lateStart = ((await (await call('/api/attempts/start', { examId: 'ex_w23__gt_w23_late' })).json()) as any).data;
+  db.sqlite.prepare("UPDATE attempt_sessions SET accumulated_active_seconds = 1600, last_resumed_at = 0 WHERE id = 'uid_a_ex_w23__gt_w23_late'").run();
+  const lateFresh = ((await (await call('/api/attempts/submit', { examId: 'ex_w23__gt_w23_late', clientAttemptId: lateStart.clientAttemptId, sessionInstanceId: lateStart.clientAttemptId, answers: [{ questionId: lateStart.questions[0].id, selected: 'A' }] }, 'uid_a', lateStart.clientAttemptId)).json()) as any).data;
+
+  // 14 & 15. Edit exam marking rules AND delete original generated_test & exam after submission!
+  db.sqlite.prepare("UPDATE exams SET marking_rules_json = ? WHERE id = 'ex_w23'").run(JSON.stringify({
+    marksPerQuestionNum: 9, marksPerQuestionDen: 1, wrongPenaltyNum: 2, wrongPenaltyDen: 1, omrFifthOptionEnabled: false,
+  }));
+  db.sqlite.prepare("DELETE FROM generated_tests WHERE id = 'gt_w23_comp'").run();
+  db.sqlite.prepare("DELETE FROM exams WHERE id = 'ex_w23'").run();
+
+  // 16, 17, 29, 30. Insert legacy (no snapshot), corrupt JSON, and impossible-count historical attempts alongside valid attempts
+  db.sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted, marking_rules_snapshot_json, unmarked_count, blank_penalty_total, disqualified_blank_rule)
+     VALUES ('legacy_no_snap', 'uid_a', 'Alice', 'old_ex__old_t', 'Old Mock', 'SSC', 7.5, 10, 8, 2, 0, ?, 120, 1, '', 0, 0, 0)`
+  ).run(now - 9000);
+  db.sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted, marking_rules_snapshot_json, unmarked_count, blank_penalty_total, disqualified_blank_rule)
+     VALUES ('corrupt_snap', 'uid_a', 'Alice', 'old_ex__old_c', 'Corrupt Mock', 'SSC', 3, 4, 3, 1, 0, ?, 60, 1, '{not-valid-json', 0, 0, 0)`
+  ).run(now - 8000);
+  db.sqlite.prepare(
+    `INSERT INTO attempts (id, user_id, display_name, exam_id, exam_name, category, score, total, correct, wrong, unattempted, timestamp, time_taken_seconds, counted, marking_rules_snapshot_json, unmarked_count, blank_penalty_total, disqualified_blank_rule)
+     VALUES ('bad_counts', 'uid_a', 'Alice', 'old_ex__old_b', 'Bad Counts', 'SSC', 2, 4, 3, 3, 0, ?, 60, 1, ?, 0, 0, 0)`
+  ).run(now - 7000, JSON.stringify({ marksPerQuestionNum: 1, marksPerQuestionDen: 1, wrongPenaltyNum: 0, wrongPenaltyDen: 1, omrFifthOptionEnabled: false }));
+
+  // 21 & 22. Enable explanation lock AFTER submission -> marks stay intact, explanations redacted across replay/history/detail/sync!
+  db.sqlite.prepare("INSERT OR REPLACE INTO premium_gates (id, lock_explanations, updated_at) VALUES ('default', 1, ?)").run(now);
+
+  // 24. Replay returns exact original immutable breakdown with fresh explanation redaction
+  const replay = ((await (await call('/api/attempts/submit', { examId: 'ex_w23__gt_w23_comp', clientAttemptId: compStart.clientAttemptId, sessionInstanceId: compStart.clientAttemptId, answers: compAns }, 'uid_a', compStart.clientAttemptId)).json()) as any).data;
+
+  // 25. Cursor-paginated history + 26. summaryOnly with ZERO attempt_answers reads
+  const histFull = ((await (await call('/api/attempts?limit=10')).json()) as any);
+  assert.equal(histFull.data.length, 6);
+  const qBeforeSum = db.queryCount;
+  const sumRes = ((await (await call('/api/attempts?limit=2&summaryOnly=1')).json()) as any);
+  assert.equal(sumRes.data.length, 2);
+  assert.equal(sumRes.pagination.hasMore, true);
+  assert.ok(sumRes.pagination.nextCursor);
+  assert.equal(sumRes.data[0].answers.length, 0);
+  // Spy summaryOnly explicitly for attempt_answers reads
+  let sawAnswersRead = false;
+  const spyDb: any = {
+    prepare: (sql: string) => {
+      if (/attempt_answers/i.test(sql)) sawAnswersRead = true;
+      return db.prepare(sql);
+    },
+    batch: (s: any[]) => db.batch(s),
+  };
+  const sumSpyRes = await app.request('/api/attempts?limit=25&summaryOnly=1', { headers: { 'X-Test-Uid': 'uid_a' } }, { DB: spyDb, FIREBASE_PROJECT_ID: 'test' } as any);
+  assert.equal(sumSpyRes.status, 200);
+  assert.equal(sawAnswersRead, false, 'summaryOnly must perform ZERO attempt_answers reads');
+  assert.ok(db.queryCount > qBeforeSum);
+
+  // Detail & Sync
+  const detail = ((await (await call(`/api/attempts/detail/${fresh.attemptId}`)).json()) as any).data;
+  const sync1 = ((await (await call('/api/sync')).json()) as any);
+  assert.ok(sync1.version.startsWith('v2:'));
+  const syncUnchanged = ((await (await call(`/api/sync?sinceVersion=${encodeURIComponent(sync1.version)}`)).json()) as any);
+  assert.equal(syncUnchanged.unchanged, true);
+
+  // 23. Cross-owner detail isolation
+  const crossDetail = await call(`/api/attempts/detail/${fresh.attemptId}`, undefined, 'uid_b');
+  assert.equal(crossDetail.status, 404);
+
+  // Compare ALL authoritative fields across all 6 surfaces
+  const contractFields = (o: any) => ({
+    score: o.score, maxScore: o.maxScore, total: o.total, correct: o.correct, wrong: o.wrong,
+    unattempted: o.unattempted, positiveTotal: o.positiveTotal, wrongPenaltyTotal: o.wrongPenaltyTotal,
+    explicitECount: o.explicitECount, explicitEPenaltyTotal: o.explicitEPenaltyTotal,
+    unmarkedCount: o.unmarkedCount, blankPenaltyTotal: o.blankPenaltyTotal,
+    disqualifiedBlankRule: o.disqualifiedBlankRule, counted: o.counted, tutorAssisted: o.tutorAssisted,
+  });
+  const histComp = histFull.data.find((a: any) => a.id === fresh.attemptId);
+  const sumComp = ((await sumSpyRes.json()) as any).data.find((a: any) => a.id === fresh.attemptId);
+  const syncComp = sync1.attempts.find((a: any) => a.id === fresh.attemptId);
+  const expectedComp = {
+    score: 0.17, maxScore: 8, total: 4, correct: 1, wrong: 1, unattempted: 2,
+    positiveTotal: 2, wrongPenaltyTotal: 0.67, explicitECount: 1, explicitEPenaltyTotal: 0.5,
+    unmarkedCount: 1, blankPenaltyTotal: 0.67, disqualifiedBlankRule: true, counted: 1, tutorAssisted: false,
+  };
+  for (const [label, obj] of [['fresh', fresh], ['replay', replay], ['history', histComp], ['summaryOnly', sumComp], ['detail', detail], ['sync', syncComp]] as const) {
+    assert.deepEqual(contractFields(obj), expectedComp, `${label} must match canonical W2.3 breakdown`);
+  }
+
+  // 20, 21, 22. Competitive percentile preserved + explanations redacted
+  assert.equal(fresh.peerCount, 11);
+  assert.equal(detail.peerCount, 11);
+  assert.equal(replay.explanationsLocked, true);
+  assert.equal(replay.answers[0].explanation, '');
+  assert.equal(detail.explanationsLocked, true);
+  assert.equal(detail.answers[0].explanation, '');
+  assert.equal(detail.answers[0].explanationHi, '');
+  assert.equal(syncComp.explanationsLocked, true);
+  assert.equal(syncComp.answers[0].explanation, '');
+
+  // 18 & 19. Tutor vs ordinary late counted=0 parity across history, detail & sync
+  const histTut = histFull.data.find((a: any) => a.id === tutFresh.attemptId);
+  const syncTut = sync1.attempts.find((a: any) => a.id === tutFresh.attemptId);
+  assert.equal(histTut.tutorAssisted, true);
+  assert.equal(histTut.counted, 0);
+  assert.equal(histTut.percentile, null);
+  assert.equal(syncTut.tutorAssisted, true);
+  assert.equal(syncTut.counted, 0);
+  const histLate = histFull.data.find((a: any) => a.id === lateFresh.attemptId);
+  const syncLate = sync1.attempts.find((a: any) => a.id === lateFresh.attemptId);
+  assert.equal(histLate.tutorAssisted, false);
+  assert.equal(histLate.counted, 0);
+  assert.equal(syncLate.tutorAssisted, false);
+  assert.equal(syncLate.counted, 0);
+
+  // 16, 17, 29, 30. Legacy/corrupt/impossible rows preserve score & identity, NEVER fabricate unavailable fields!
+  for (const badId of ['legacy_no_snap', 'corrupt_snap', 'bad_counts']) {
+    const row = histFull.data.find((a: any) => a.id === badId);
+    assert.ok(row, `${badId} must remain readable without breaking history`);
+    for (const k of ['maxScore', 'positiveTotal', 'wrongPenaltyTotal', 'explicitECount', 'explicitEPenaltyTotal', 'unmarkedCount', 'blankPenaltyTotal', 'disqualifiedBlankRule', 'markingRulesSnapshot']) {
+      assert.equal(k in row, false, `${badId} must NOT fabricate ${k}`);
+    }
+  }
+  assert.equal(histFull.data.find((a: any) => a.id === 'legacy_no_snap').score, 7.5);
+  assert.equal(histFull.data.find((a: any) => a.id === 'corrupt_snap').score, 3);
+  assert.equal(histFull.data.find((a: any) => a.id === 'bad_counts').score, 2);
+
+  // 28. 500-question bilingual attempt breakdown parity across fresh, summaryOnly & detail
+  const qs500 = Array.from({ length: 500 }, (_, i) => makeBilingualQuestion(i));
+  db.sqlite.prepare(
+    `INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, publish_mode, enable_full_tests, marking_rules_json)
+     VALUES ('ex_500_w23', 'Big500', 'RAS', 500, 180, 'live', 1, ?)`
+  ).run(JSON.stringify({ marksPerQuestionNum: 2, marksPerQuestionDen: 1, wrongPenaltyNum: 1, wrongPenaltyDen: 3, omrFifthOptionEnabled: true, explicitEPenaltyNum: 0, explicitEPenaltyDen: 1, blankPenaltyNum: 1, blankPenaltyDen: 3, disqualifyBlankPct: 10, extraMinutesForE: 10 }));
+  db.sqlite.prepare(
+    `INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, test_kind, status, question_count, time_limit_minutes, questions_json, generated_at)
+     VALUES ('gt_500_w23', 'ex_500_w23', 'Big500', '1', 'Big 500', 'full', 'live', 500, 180, ?, ?)`
+  ).run(JSON.stringify(qs500), now);
+  const st500 = ((await (await call('/api/attempts/start', { examId: 'ex_500_w23__gt_500_w23' })).json()) as any).data;
+  const ans500 = st500.questions.slice(0, 400).map((q: any, i: number) => ({
+    questionId: q.id,
+    selected: i < 200 ? 'B' : i < 300 ? 'A' : 'E',
+  }));
+  const f500 = ((await (await call('/api/attempts/submit', { examId: 'ex_500_w23__gt_500_w23', clientAttemptId: st500.clientAttemptId, sessionInstanceId: st500.clientAttemptId, answers: ans500 }, 'uid_a', st500.clientAttemptId)).json()) as any).data;
+  const s500 = ((await (await call('/api/attempts?limit=1&summaryOnly=1')).json()) as any).data[0];
+  const d500 = ((await (await call(`/api/attempts/detail/${f500.attemptId}`)).json()) as any).data;
+  assert.deepEqual(contractFields(s500), contractFields(f500));
+  assert.deepEqual(contractFields(d500), contractFields(f500));
+  assert.equal(f500.total, 500);
+  assert.equal(f500.explicitECount, 100);
+  assert.equal(f500.unmarkedCount, 100);
 });

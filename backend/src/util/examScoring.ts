@@ -1290,19 +1290,197 @@ export interface RationalScoreEvaluation {
   disqualifiedBlankRule: boolean;
 }
 
+export interface RationalCountsInput {
+  correct: number;
+  wrong: number;
+  explicitECount: number;
+  unmarkedCount: number;
+}
+
+export interface HistoricalAttemptRowInput {
+  score?: number | null;
+  total?: number | null;
+  correct?: number | null;
+  wrong?: number | null;
+  unattempted?: number | null;
+  unmarked_count?: number | null;
+  blank_penalty_total?: number | null;
+  disqualified_blank_rule?: number | null;
+  marking_rules_snapshot_json?: string | null;
+}
+
+export interface HistoricalAttemptBreakdownFields {
+  maxScore: number;
+  positiveTotal: number;
+  wrongPenaltyTotal: number;
+  explicitECount: number;
+  explicitEPenaltyTotal: number;
+  unmarkedCount: number;
+  blankPenaltyTotal: number;
+  disqualifiedBlankRule: boolean;
+  markingRulesSnapshot: Record<string, unknown>;
+}
+
+function isSafeNonNegInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isSafePosInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function parseStrictFrozenRules(
+  rawJson: string | null | undefined,
+  attemptTotal: number
+): { snapshot: Record<string, unknown>; rules: CanonicalMarkingRules } | null {
+  if (typeof rawJson !== "string") return null;
+  const trimmed = rawJson.trim();
+  if (!trimmed) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+
+  const mpqNum = obj.marksPerQuestionNum;
+  const mpqDen = obj.marksPerQuestionDen;
+  const wrongNum = obj.wrongPenaltyNum;
+  const wrongDen = obj.wrongPenaltyDen;
+  const omrEnabled = obj.omrFifthOptionEnabled;
+  if (
+    !isSafePosInt(mpqNum) ||
+    !isSafePosInt(mpqDen) ||
+    mpqNum / mpqDen > 1000 ||
+    !isSafeNonNegInt(wrongNum) ||
+    !isSafePosInt(wrongDen) ||
+    wrongNum / wrongDen > 5 ||
+    typeof omrEnabled !== "boolean"
+  ) {
+    return null;
+  }
+
+  let expENum = 0;
+  let expEDen = 1;
+  let blankNum = 0;
+  let blankDen = 1;
+  let disqPct = 10;
+
+  if (omrEnabled) {
+    if (
+      !isSafeNonNegInt(obj.explicitEPenaltyNum) ||
+      !isSafePosInt(obj.explicitEPenaltyDen) ||
+      obj.explicitEPenaltyNum / obj.explicitEPenaltyDen > 5 ||
+      !isSafeNonNegInt(obj.blankPenaltyNum) ||
+      !isSafePosInt(obj.blankPenaltyDen) ||
+      obj.blankPenaltyNum / obj.blankPenaltyDen > 5 ||
+      typeof obj.disqualifyBlankPct !== "number" ||
+      !Number.isFinite(obj.disqualifyBlankPct) ||
+      obj.disqualifyBlankPct < 0 ||
+      obj.disqualifyBlankPct > 100
+    ) {
+      return null;
+    }
+    expENum = obj.explicitEPenaltyNum;
+    expEDen = obj.explicitEPenaltyDen;
+    blankNum = obj.blankPenaltyNum;
+    blankDen = obj.blankPenaltyDen;
+    disqPct = obj.disqualifyBlankPct;
+  } else {
+    if (obj.explicitEPenaltyNum !== undefined || obj.explicitEPenaltyDen !== undefined) {
+      if (
+        !isSafeNonNegInt(obj.explicitEPenaltyNum) ||
+        !isSafePosInt(obj.explicitEPenaltyDen) ||
+        obj.explicitEPenaltyNum / obj.explicitEPenaltyDen > 5
+      ) {
+        return null;
+      }
+      expENum = obj.explicitEPenaltyNum;
+      expEDen = obj.explicitEPenaltyDen;
+    }
+    if (obj.blankPenaltyNum !== undefined || obj.blankPenaltyDen !== undefined) {
+      if (
+        !isSafeNonNegInt(obj.blankPenaltyNum) ||
+        !isSafePosInt(obj.blankPenaltyDen) ||
+        obj.blankPenaltyNum / obj.blankPenaltyDen > 5
+      ) {
+        return null;
+      }
+      blankNum = obj.blankPenaltyNum;
+      blankDen = obj.blankPenaltyDen;
+    }
+    if (obj.disqualifyBlankPct !== undefined) {
+      if (
+        typeof obj.disqualifyBlankPct !== "number" ||
+        !Number.isFinite(obj.disqualifyBlankPct) ||
+        obj.disqualifyBlankPct < 0 ||
+        obj.disqualifyBlankPct > 100
+      ) {
+        return null;
+      }
+      disqPct = obj.disqualifyBlankPct;
+    }
+  }
+
+  let questionCount = attemptTotal > 0 ? attemptTotal : 1;
+  if (obj.questionCount !== undefined) {
+    if (!isSafePosInt(obj.questionCount) || obj.questionCount > 500) {
+      return null;
+    }
+    questionCount = obj.questionCount;
+  }
+
+  const totalMarks =
+    typeof obj.totalMarks === "number" && Number.isFinite(obj.totalMarks) && obj.totalMarks >= 0
+      ? obj.totalMarks
+      : roundBigRationalTo2(BigInt(questionCount) * BigInt(mpqNum), BigInt(mpqDen));
+
+  return {
+    snapshot: obj,
+    rules: {
+      totalMarks,
+      questionCount,
+      marksPerQuestionNum: mpqNum,
+      marksPerQuestionDen: mpqDen,
+      wrongPenaltyNum: wrongNum,
+      wrongPenaltyDen: wrongDen,
+      wrongPenaltyText: typeof obj.wrongPenaltyText === "string" ? obj.wrongPenaltyText : "",
+      omrFifthOptionEnabled: omrEnabled,
+      explicitEPenaltyNum: expENum,
+      explicitEPenaltyDen: expEDen,
+      explicitEPenaltyText: typeof obj.explicitEPenaltyText === "string" ? obj.explicitEPenaltyText : "",
+      blankPenaltyNum: blankNum,
+      blankPenaltyDen: blankDen,
+      blankPenaltyText: typeof obj.blankPenaltyText === "string" ? obj.blankPenaltyText : "",
+      disqualifyBlankPct: disqPct,
+      extraMinutesForE:
+        typeof obj.extraMinutesForE === "number" && Number.isFinite(obj.extraMinutesForE) && obj.extraMinutesForE >= 0
+          ? obj.extraMinutesForE
+          : 0,
+    },
+  };
+}
+
 /**
- * Computes exact rational scoring over 4 OMR states:
+ * Computes exact rational scoring over 4 OMR states from already-tallied counts:
  * 1) A/B/C/D correct -> +marks
  * 2) A/B/C/D wrong -> -(wrongPenalty * marks)
  * 3) E selected (explicit "Question Not Attempted") -> -(explicitEPenalty * marks), default 0
  * 4) Completely unmarked ("") -> -(blankPenalty * marks), plus >disqualifyBlankPct disqualification flag
  * Rounds ONLY once at final 2-decimal precision using exact BigInt ratios.
  */
-export function evaluateAttemptRational(
-  items: ScoredQuestionAnswerInput[],
+export function computeRationalBreakdownFromCounts(
+  counts: RationalCountsInput,
   rules: CanonicalMarkingRules
 ): RationalScoreEvaluation {
-  const total = items.length;
+  const { correct, wrong, explicitECount, unmarkedCount } = counts;
+  const unattempted = explicitECount + unmarkedCount;
+  const total = correct + wrong + unattempted;
+
   const mpqN = BigInt(rules.marksPerQuestionNum);
   const mpqD = BigInt(rules.marksPerQuestionDen);
   const wrongN = BigInt(rules.wrongPenaltyNum);
@@ -1311,27 +1489,6 @@ export function evaluateAttemptRational(
   const expED = BigInt(rules.explicitEPenaltyDen);
   const blankN = BigInt(rules.blankPenaltyNum);
   const blankD = BigInt(rules.blankPenaltyDen);
-
-  let correct = 0;
-  let wrong = 0;
-  let explicitECount = 0;
-  let unmarkedCount = 0;
-
-  for (const item of items) {
-    const sel = String(item.selected || "").trim().toUpperCase();
-    const corr = String(item.correctAnswer || "").trim().toUpperCase();
-    if (!sel) {
-      unmarkedCount++;
-    } else if (sel === "E") {
-      explicitECount++;
-    } else if (sel === corr) {
-      correct++;
-    } else {
-      wrong++;
-    }
-  }
-
-  const unattempted = explicitECount + unmarkedCount;
 
   // Common denominator: mpqD * wrongD * expED * blankD
   const commonDen = mpqD * wrongD * expED * blankD;
@@ -1379,5 +1536,114 @@ export function evaluateAttemptRational(
     explicitEPenaltyTotal,
     blankPenaltyTotal,
     disqualifiedBlankRule,
+  };
+}
+
+/**
+ * Evaluates exact rational scoring over an answer array by tallying the 4 OMR states
+ * and delegating to `computeRationalBreakdownFromCounts` (single scoring source of truth).
+ */
+export function evaluateAttemptRational(
+  items: ScoredQuestionAnswerInput[],
+  rules: CanonicalMarkingRules
+): RationalScoreEvaluation {
+  let correct = 0;
+  let wrong = 0;
+  let explicitECount = 0;
+  let unmarkedCount = 0;
+
+  for (const item of items) {
+    const sel = String(item.selected || "").trim().toUpperCase();
+    const corr = String(item.correctAnswer || "").trim().toUpperCase();
+    if (!sel) {
+      unmarkedCount++;
+    } else if (sel === "E") {
+      explicitECount++;
+    } else if (sel === corr) {
+      correct++;
+    } else {
+      wrong++;
+    }
+  }
+
+  return computeRationalBreakdownFromCounts({ correct, wrong, explicitECount, unmarkedCount }, rules);
+}
+
+/**
+ * Reconstructs immutable historical breakdown strictly from an attempt row's frozen
+ * marking snapshot and persisted counts without reading attempt_answers or fabricating
+ * unavailable legacy fields. Returns null when snapshot is absent, corrupt, or inconsistent
+ * with persisted counts/score/blank metadata.
+ */
+export function resolveHistoricalAttemptBreakdown(
+  row: HistoricalAttemptRowInput | null | undefined
+): HistoricalAttemptBreakdownFields | null {
+  if (!row) return null;
+  const total = row.total;
+  const correct = row.correct;
+  const wrong = row.wrong;
+  const unattempted = row.unattempted;
+  const unmarkedCount = row.unmarked_count;
+  const storedScore = row.score;
+
+  if (
+    !isSafeNonNegInt(total) ||
+    !isSafeNonNegInt(correct) ||
+    !isSafeNonNegInt(wrong) ||
+    !isSafeNonNegInt(unattempted) ||
+    !isSafeNonNegInt(unmarkedCount) ||
+    typeof storedScore !== "number" ||
+    !Number.isFinite(storedScore)
+  ) {
+    return null;
+  }
+
+  if (correct + wrong + unattempted !== total || unmarkedCount > unattempted) {
+    return null;
+  }
+
+  const parsed = parseStrictFrozenRules(row.marking_rules_snapshot_json, total);
+  if (!parsed) return null;
+
+  const explicitECount = unattempted - unmarkedCount;
+  if (!parsed.rules.omrFifthOptionEnabled && explicitECount !== 0) {
+    return null;
+  }
+
+  const computed = computeRationalBreakdownFromCounts(
+    { correct, wrong, explicitECount, unmarkedCount },
+    parsed.rules
+  );
+
+  // Guard against corrupt/tampered snapshots or mismatched persisted totals.
+  if (Math.abs(computed.score - storedScore) > 0.001) {
+    return null;
+  }
+  if (
+    row.blank_penalty_total !== undefined &&
+    row.blank_penalty_total !== null &&
+    (!Number.isFinite(Number(row.blank_penalty_total)) ||
+      Math.abs(computed.blankPenaltyTotal - Number(row.blank_penalty_total)) > 0.001)
+  ) {
+    return null;
+  }
+  if (
+    row.disqualified_blank_rule !== undefined &&
+    row.disqualified_blank_rule !== null &&
+    Boolean(row.disqualified_blank_rule) !== computed.disqualifiedBlankRule
+  ) {
+    return null;
+  }
+
+  return {
+    maxScore: computed.maxScore,
+    positiveTotal: computed.positiveTotal,
+    wrongPenaltyTotal: computed.wrongPenaltyTotal,
+    explicitECount: computed.explicitECount,
+    explicitEPenaltyTotal: computed.explicitEPenaltyTotal,
+    unmarkedCount: computed.unmarkedCount,
+    blankPenaltyTotal: computed.blankPenaltyTotal,
+    disqualifiedBlankRule: computed.disqualifiedBlankRule,
+    markingRulesSnapshot: parsed.snapshot,
   };
 }

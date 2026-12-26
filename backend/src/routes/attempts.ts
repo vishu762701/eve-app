@@ -27,6 +27,7 @@ import {
   resolveCanonicalMarkingRules,
   resolveEffectiveMarkingRulesWithStatus,
   resolveEffectiveTestDuration,
+  resolveHistoricalAttemptBreakdown,
 } from "../util/examScoring";
 import { getPremiumAccess } from "../services/premiumAccess";
 import {
@@ -1946,9 +1947,6 @@ attemptRoutes.post("/submit", async (c) => {
         }
       }
 
-      const cachedRules = existing.marking_rules_snapshot_json
-        ? safeJsonParseObject(existing.marking_rules_snapshot_json)
-        : null;
       const gatesForCached = user.isAdmin ? null : await getPremiumGates(db);
       let cachedExplanationsLocked = false;
       let cachedPaywall: PremiumRequiredPayload | undefined;
@@ -1968,19 +1966,7 @@ attemptRoutes.post("/submit", async (c) => {
       const cachedPercentile = cachedTutorAssisted
         ? { ...UNAVAILABLE_PERCENTILE }
         : await safeComputePostSettlementPercentile(db, existing.exam_id, existing.score);
-      const cachedExplicitECount = (answers || []).reduce(
-        (acc, a) => acc + (String(a.selected || "").trim().toUpperCase() === "E" ? 1 : 0),
-        0
-      );
-      const cachedResolvedRules = cachedRules
-        ? resolveCanonicalMarkingRules(cachedRules, { questionCount: existing.total || (answers || []).length || 1 })
-        : null;
-      const cachedEval = cachedResolvedRules
-        ? evaluateAttemptRational(
-            (answers || []).map((a) => ({ correctAnswer: a.correct, selected: a.selected })),
-            cachedResolvedRules
-          )
-        : null;
+      const cachedBreakdown = resolveHistoricalAttemptBreakdown(existing);
       return c.json({
         success: true,
         data: {
@@ -1991,23 +1977,11 @@ attemptRoutes.post("/submit", async (c) => {
           displayName: existing.display_name,
           timestamp: existing.timestamp,
           score: existing.score,
-          ...(cachedEval
-            ? {
-                maxScore: cachedEval.maxScore,
-                positiveTotal: cachedEval.positiveTotal,
-                wrongPenaltyTotal: cachedEval.wrongPenaltyTotal,
-                explicitEPenaltyTotal: cachedEval.explicitEPenaltyTotal,
-              }
-            : {}),
           total: existing.total,
           correct: existing.correct,
           wrong: existing.wrong,
           unattempted: existing.unattempted,
-          explicitECount: cachedExplicitECount,
-          blankPenaltyTotal: Number(existing.blank_penalty_total || 0),
-          unmarkedCount: Number(existing.unmarked_count || 0),
-          disqualifiedBlankRule: Boolean(existing.disqualified_blank_rule),
-          ...(cachedRules ? { markingRulesSnapshot: cachedRules } : {}),
+          ...(cachedBreakdown || {}),
           timeTakenSeconds: existing.time_taken_seconds || 0,
           counted: cachedCounted,
           tutorAssisted: cachedTutorAssisted,
@@ -3264,7 +3238,7 @@ attemptRoutes.get("/", async (c) => {
   }
 
   const list = attempts.map((a) => {
-    const snapshot = a.marking_rules_snapshot_json ? safeJsonParseObject(a.marking_rules_snapshot_json) : null;
+    const breakdown = resolveHistoricalAttemptBreakdown(a);
     const explanationsLocked = attemptLockedMap.get(a.id) === true;
     const isTutor = isTutorAssistedRow(a);
     const pct = isTutor
@@ -3282,10 +3256,7 @@ attemptRoutes.get("/", async (c) => {
       correct: a.correct,
       wrong: a.wrong,
       unattempted: a.unattempted,
-      blankPenaltyTotal: Number(a.blank_penalty_total || 0),
-      unmarkedCount: Number(a.unmarked_count || 0),
-      disqualifiedBlankRule: Boolean(a.disqualified_blank_rule),
-      ...(snapshot ? { markingRulesSnapshot: snapshot } : {}),
+      ...(breakdown || {}),
       timestamp: a.timestamp,
       timeTakenSeconds: a.time_taken_seconds || 0,
       counted: isTutor ? 0 : (a.counted !== undefined ? a.counted : 1),
@@ -3336,7 +3307,7 @@ attemptRoutes.get("/detail/:attemptId", async (c) => {
       : computePeerPercentile(db, String(attempt.exam_id || ""), Number(attempt.score || 0)),
   ]);
   const hideExp = entitlementChecker.isLockedForExam(String(attempt.exam_id || ""));
-  const snapshot = attempt.marking_rules_snapshot_json ? safeJsonParseObject(attempt.marking_rules_snapshot_json) : null;
+  const breakdown = resolveHistoricalAttemptBreakdown(attempt);
   return c.json({
     success: true,
     data: {
@@ -3351,10 +3322,7 @@ attemptRoutes.get("/detail/:attemptId", async (c) => {
       correct: attempt.correct,
       wrong: attempt.wrong,
       unattempted: attempt.unattempted,
-      blankPenaltyTotal: Number(attempt.blank_penalty_total || 0),
-      unmarkedCount: Number(attempt.unmarked_count || 0),
-      disqualifiedBlankRule: Boolean(attempt.disqualified_blank_rule),
-      ...(snapshot ? { markingRulesSnapshot: snapshot } : {}),
+      ...(breakdown || {}),
       timestamp: attempt.timestamp,
       timeTakenSeconds: attempt.time_taken_seconds || 0,
       counted: isTutor ? 0 : (attempt.counted !== undefined ? attempt.counted : 1),
