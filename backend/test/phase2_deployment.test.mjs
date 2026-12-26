@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -552,4 +552,299 @@ test('smoke-test.sh bounded /api/app-config readiness handles transient delays, 
       }
     );
   }
+});
+
+function withStubCurl(scriptBody, fn) {
+  const scratch = mkdtempSync(join(tmpdir(), 'eve-stub-curl-'));
+  const curlPath = join(scratch, 'curl');
+  const logPath = join(scratch, 'calls.log');
+  writeFileSync(curlPath, `#!/usr/bin/env bash\n${scriptBody}\n`, 'utf8');
+  chmodSync(curlPath, 0o755);
+  return Promise.resolve()
+    .then(() => fn({ binDir: scratch, logPath, pathEnv: `${scratch}:${process.env.PATH}` }))
+    .finally(() => rmSync(scratch, { recursive: true, force: true }));
+}
+
+test('smoke-test.sh enforces strict /api/app-config readiness deadline, timeout capping, late-response rejection, and strict failure classification', async () => {
+  const validConfigPayload = JSON.stringify({
+    success: true,
+    data: {
+      telegramAuthBotUsername: 'eve_media_vault_bot',
+      telegramAuthWebAppUrl: 'https://eve-backend.anyqueairdrop.workers.dev/student-auth',
+    },
+  });
+
+  // 1. Slow server response is cut off by capped deadline budget (< 1.8s for 1s budget even with SMOKE_MAX_TIME=10)
+  {
+    let count = 0;
+    const activeTimers = new Set();
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          const timer = setTimeout(() => {
+            activeTimers.delete(timer);
+            if (!res.writableEnded) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(validConfigPayload);
+            }
+          }, 5000);
+          activeTimers.add(timer);
+          res.on('close', () => {
+            clearTimeout(timer);
+            activeTimers.delete(timer);
+          });
+        },
+      }),
+      async (url) => {
+        const started = Date.now();
+        const res = await runSmoke(url, {
+          SMOKE_NO_RETRY_SLEEP: '0',
+          SMOKE_CONNECT_TIMEOUT: '5',
+          SMOKE_MAX_TIME: '10',
+          SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '1',
+          SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.2',
+        });
+        const elapsedMs = Date.now() - started;
+        for (const t of activeTimers) clearTimeout(t);
+        assert.equal(res.status, 1);
+        assert.equal(count, 1, 'Expected deadline timeout on attempt 1 without starting attempt 2');
+        assert.ok(elapsedMs < 2000, `Expected slow response bounded near 1s deadline (got ${elapsedMs}ms)`);
+        assert.match(res.stdout, /readiness deadline exceeded/);
+        assert.match(res.stdout, /::error title=App Config Check::FAIL .*attempts=1\/6/);
+        assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+        assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+      }
+    );
+  }
+
+  // 2. Remaining budget shorter than SMOKE_MAX_TIME caps curl --max-time for /api/app-config only
+  await withStubCurl(
+    `
+URL="\${@: -1}"
+PREV=""
+CONN_T=""
+MAX_T=""
+for arg in "$@"; do
+  if [ "$PREV" = "--connect-timeout" ]; then CONN_T="$arg"; fi
+  if [ "$PREV" = "--max-time" ]; then MAX_T="$arg"; fi
+  PREV="$arg"
+done
+echo "$URL|$CONN_T|$MAX_T" >> "$STUB_LOG"
+case "$URL" in
+  */api/health)
+    printf '{"status":"ok"}\\nHTTP_STATUS:200'
+    ;;
+  */api/app-config)
+    COUNT=0
+    if [ -f "$STUB_LOG.cfgcount" ]; then COUNT="$(cat "$STUB_LOG.cfgcount")"; fi
+    COUNT=$((COUNT + 1))
+    echo "$COUNT" > "$STUB_LOG.cfgcount"
+    if [ "$COUNT" -eq 1 ]; then
+      sleep 0.55
+      printf '{"success":true,"data":{}}\\nHTTP_STATUS:200'
+    else
+      printf '${validConfigPayload}\\nHTTP_STATUS:200'
+    fi
+    ;;
+  */api/banners|*/api/app-content/*)
+    printf '{"success":true,"data":[]}\\nHTTP_STATUS:200'
+    ;;
+  *)
+    printf '{"success":false,"code":"AUTH_REQUIRED"}\\nHTTP_STATUS:401'
+    ;;
+esac
+    `,
+    async ({ logPath, pathEnv }) => {
+      const res = await runSmoke('http://stub.local', {
+        PATH: pathEnv,
+        STUB_LOG: logPath,
+        SMOKE_NO_RETRY_SLEEP: '1',
+        SMOKE_CONNECT_TIMEOUT: '5',
+        SMOKE_MAX_TIME: '20',
+        SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '1.2',
+        SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.1',
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const calls = readFileSync(logPath, 'utf8').trim().split('\n').map((line) => {
+        const [u, conn, max] = line.split('|');
+        return { url: u, conn: Number(conn), max: Number(max) };
+      });
+      const cfgCalls = calls.filter((c) => c.url.endsWith('/api/app-config'));
+      const healthCall = calls.find((c) => c.url.endsWith('/api/health'));
+      assert.equal(cfgCalls.length, 2);
+      assert.ok(cfgCalls[0].max <= 1.2 && cfgCalls[0].max > 0.5, `Expected attempt 1 capped <= 1.2s, got ${cfgCalls[0].max}`);
+      assert.ok(cfgCalls[0].conn <= cfgCalls[0].max);
+      assert.ok(cfgCalls[1].max < 0.75 && cfgCalls[1].max > 0, `Expected attempt 2 capped to remaining budget < 0.75s, got ${cfgCalls[1].max}`);
+      assert.equal(healthCall.max, 20, 'Non-app-config routes must keep configured SMOKE_MAX_TIME');
+    }
+  );
+
+  // 3. Late valid HTTP 200 response arriving after deadline MUST NOT report readiness
+  await withStubCurl(
+    `
+URL="\${@: -1}"
+case "$URL" in
+  */api/health)
+    printf '{"status":"ok"}\\nHTTP_STATUS:200'
+    ;;
+  */api/app-config)
+    sleep 0.7
+    printf '${validConfigPayload}\\nHTTP_STATUS:200'
+    ;;
+  */api/banners|*/api/app-content/*)
+    printf '{"success":true,"data":[]}\\nHTTP_STATUS:200'
+    ;;
+  *)
+    printf '{"success":false,"code":"AUTH_REQUIRED"}\\nHTTP_STATUS:401'
+    ;;
+esac
+    `,
+    async ({ pathEnv }) => {
+      const res = await runSmoke('http://stub.local', {
+        PATH: pathEnv,
+        SMOKE_NO_RETRY_SLEEP: '1',
+        SMOKE_CONNECT_TIMEOUT: '5',
+        SMOKE_MAX_TIME: '20',
+        SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '0.5',
+      });
+      assert.equal(res.status, 1, 'Late HTTP 200 after deadline must fail');
+      assert.match(res.stdout, /responded after readiness deadline/);
+      assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+      assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+    }
+  );
+
+  // 4. Insufficient remaining budget for retry interval stops cleanly without useless sleep or extra request
+  {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          setTimeout(() => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: true, data: {} }));
+            }
+          }, 250);
+        },
+      }),
+      async (url) => {
+        const started = Date.now();
+        const res = await runSmoke(url, {
+          SMOKE_NO_RETRY_SLEEP: '0',
+          SMOKE_CONNECT_TIMEOUT: '5',
+          SMOKE_MAX_TIME: '20',
+          SMOKE_APP_CONFIG_MAX_WAIT_SECONDS: '0.6',
+          SMOKE_APP_CONFIG_RETRY_INTERVAL: '0.5',
+        });
+        const elapsedMs = Date.now() - started;
+        assert.equal(res.status, 1);
+        assert.equal(count, 1, 'Must not sleep or start attempt 2 when remaining <= retry interval');
+        assert.ok(elapsedMs < 1500, `Expected prompt stop, got ${elapsedMs}ms`);
+        assert.match(res.stdout, /insufficient for retry interval/);
+        assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+      }
+    );
+  }
+
+  // 5. Wrong-type config fields fail immediately in 1 attempt (not treated as temporarily missing)
+  for (const [label, dataObj, expectedTag] of [
+    ['number bot', { telegramAuthBotUsername: 123, telegramAuthWebAppUrl: 'https://eve.example.com/auth' }, 'invalid_type(bot=number,url=string)'],
+    ['boolean url', { telegramAuthBotUsername: 'eve_media_vault_bot', telegramAuthWebAppUrl: true }, 'invalid_type(bot=string,url=boolean)'],
+    ['null bot', { telegramAuthBotUsername: null, telegramAuthWebAppUrl: 'https://eve.example.com/auth' }, 'invalid_type(bot=null,url=string)'],
+    ['array url', { telegramAuthBotUsername: 'eve_media_vault_bot', telegramAuthWebAppUrl: [] }, 'invalid_type(bot=string,url=array)'],
+  ]) {
+    let count = 0;
+    await withMockWorker(
+      defaultOkHandler({
+        'GET /api/app-config': (_req, res) => {
+          count++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, data: dataObj }));
+        },
+      }),
+      async (url) => {
+        const res = await runSmoke(url);
+        assert.equal(res.status, 1, label);
+        assert.equal(count, 1, `Expected wrong-type (${label}) not to be retried`);
+        assert.ok(res.stdout.includes(expectedTag), `Expected ${expectedTag} in stdout for ${label}`);
+        assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+        assert.match(res.stdout, /encountered 1 failure\(s\)\./);
+      }
+    );
+  }
+
+  // 6. Deterministic curl config errors and permanent TLS certificate errors fail immediately in 1 attempt
+  for (const [exitCode, expectedLabel] of [
+    [3, 'CURL_CONFIG_ERROR (curl exit 3)'],
+    [60, 'TLS_CERT_ERROR (curl exit 60)'],
+    [77, 'TLS_CERT_ERROR (curl exit 77)'],
+  ]) {
+    await withStubCurl(
+      `
+URL="\${@: -1}"
+if [[ "$URL" == */api/app-config ]]; then
+  echo "hit" >> "$STUB_LOG"
+  exit ${exitCode}
+fi
+case "$URL" in
+  */api/health)
+    printf '{"status":"ok"}\\nHTTP_STATUS:200'
+    ;;
+  */api/banners|*/api/app-content/*)
+    printf '{"success":true,"data":[]}\\nHTTP_STATUS:200'
+    ;;
+  *)
+    printf '{"success":false,"code":"AUTH_REQUIRED"}\\nHTTP_STATUS:401'
+    ;;
+esac
+      `,
+      async ({ logPath, pathEnv }) => {
+        const res = await runSmoke('http://stub.local', { PATH: pathEnv, STUB_LOG: logPath });
+        const hits = readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).length;
+        assert.equal(res.status, 1);
+        assert.equal(hits, 1, `Expected curl exit ${exitCode} not to be retried`);
+        assert.ok(res.stdout.includes(expectedLabel), `Expected ${expectedLabel} in stdout`);
+        assert.equal((res.stdout.match(/::error title=App Config Check::/g) || []).length, 1);
+      }
+    );
+  }
+
+  // 7. Genuine transient curl timeout (exit 28) still retries and recovers
+  await withStubCurl(
+    `
+URL="\${@: -1}"
+if [[ "$URL" == */api/app-config ]]; then
+  COUNT=0
+  if [ -f "$STUB_LOG" ]; then COUNT="$(cat "$STUB_LOG")"; fi
+  COUNT=$((COUNT + 1))
+  echo "$COUNT" > "$STUB_LOG"
+  if [ "$COUNT" -eq 1 ]; then
+    exit 28
+  fi
+  printf '${validConfigPayload}\\nHTTP_STATUS:200'
+  exit 0
+fi
+case "$URL" in
+  */api/health)
+    printf '{"status":"ok"}\\nHTTP_STATUS:200'
+    ;;
+  */api/banners|*/api/app-content/*)
+    printf '{"success":true,"data":[]}\\nHTTP_STATUS:200'
+    ;;
+  *)
+    printf '{"success":false,"code":"AUTH_REQUIRED"}\\nHTTP_STATUS:401'
+    ;;
+esac
+    `,
+    async ({ logPath, pathEnv }) => {
+      const res = await runSmoke('http://stub.local', { PATH: pathEnv, STUB_LOG: logPath });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.equal(readFileSync(logPath, 'utf8').trim(), '2');
+      assert.match(res.stdout, /NETWORK_TIMEOUT \(curl exit 28\)/);
+      assert.doesNotMatch(res.stdout, /::error title=App Config Check::/);
+    }
+  );
 });
