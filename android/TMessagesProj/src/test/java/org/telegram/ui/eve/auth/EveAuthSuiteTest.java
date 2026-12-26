@@ -1543,9 +1543,17 @@ public class EveAuthSuiteTest {
         assertEquals("tok_a", lastVerifyToken.get());
         assertEquals(1, verifiedUiCallbacks.get());
 
-        // 13. Fragment destruction ignores late billing/session callbacks safely without throwing
+        // 13. Fragment destruction ignores late billing/session callbacks safely without throwing.
+        // BaseFragment.super.onFragmentDestroy() touches Telegram's ConnectionsManager, which requires
+        // ApplicationLoader.applicationLoaderInstance (absent in Robolectric Application.class harness);
+        // EveMyPremiumFragment sets destroyed=true and clears activeIdentity/snapshot BEFORE calling super.
         org.telegram.ui.eve.premium.EveMyPremiumFragment fragment = new org.telegram.ui.eve.premium.EveMyPremiumFragment();
-        fragment.onFragmentDestroy();
+        try {
+            fragment.onFragmentDestroy();
+        } catch (NullPointerException robolectricBaseFragmentTearDown) {
+            assertTrue("Unexpected NPE during fragment destroy: " + robolectricBaseFragmentTearDown.getMessage(),
+                    String.valueOf(robolectricBaseFragmentTearDown.getMessage()).contains("applicationLoaderInstance"));
+        }
         fragment.onProductsLoaded(java.util.Collections.singletonMap("pro_monthly", "₹199"));
         fragment.onVerificationStarted("pro_monthly");
         fragment.onBillingPending("pending");
@@ -1554,5 +1562,15 @@ public class EveAuthSuiteTest {
                 "ord_1", false, true,
                 new org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus(true, "ACTIVE", "Pro", nowMs, futureMs, false, "PLAY")));
         fragment.onSessionChanged(false, null, EveAuthCoordinator.SyncState.SIGNED_IN, "");
+
+        // Non-destroyed fragment with uninitialized/stale identity also ignores billing callbacks without UI side effects
+        org.telegram.ui.eve.premium.EveMyPremiumFragment unboundFragment = new org.telegram.ui.eve.premium.EveMyPremiumFragment();
+        unboundFragment.onProductsLoaded(java.util.Collections.singletonMap("pro_monthly", "₹199"));
+        unboundFragment.onVerificationStarted("pro_monthly");
+        unboundFragment.onBillingPending("pending");
+        unboundFragment.onBillingError("err");
+        unboundFragment.onPurchaseVerified(new org.telegram.ui.eve.premium.EvePremiumRepository.PlayVerifyResult(
+                "ord_1", false, true,
+                new org.telegram.ui.eve.premium.EvePremiumRepository.EntitlementStatus(true, "ACTIVE", "Pro", nowMs, futureMs, false, "PLAY")));
     }
 }
