@@ -75,9 +75,70 @@ export interface RevokeOrderGrantResult {
   revoked: boolean;
   alreadyRevoked: boolean;
   notFound: boolean;
+  conflict?: boolean;
+  code?: string;
+  error?: string;
+  pendingSettlementRecorded?: boolean;
+  alreadyRecorded?: boolean;
   orderId: string;
   grantId?: string;
   userId?: string;
+}
+
+/**
+ * Checks durable payment-event evidence for a full refund or voided purchase
+ * targeting this exact commercial orderId (or a token-only refund lacking orderId).
+ * Never swallows DB errors so callers fail closed on D1 outages.
+ */
+export async function hasDurableRefundTombstone(
+  db: D1Database,
+  orderId: string,
+  purchaseTokenHash: string = ""
+): Promise<boolean> {
+  const cleanOrderId = String(orderId || "").trim();
+  const cleanTokenHash = String(purchaseTokenHash || "").trim();
+  if (!cleanOrderId && !cleanTokenHash) return false;
+  const row = await db
+    .prepare(
+      `SELECT id FROM premium_payment_events
+       WHERE event_type IN ('RTDN_VOIDED_PURCHASE', 'ORDER_REFUNDED')
+         AND status_to IN ('REFUNDED', 'REFUND_PENDING_SETTLEMENT')
+         AND (
+           (? != '' AND order_id = ?)
+           OR (
+             (order_id IS NULL OR order_id = '')
+             AND ? != ''
+             AND json_extract(payload_json, '$.purchaseTokenHash') = ?
+           )
+         )
+       LIMIT 1`
+    )
+    .bind(cleanOrderId, cleanOrderId, cleanTokenHash, cleanTokenHash)
+    .first<{ id: string }>();
+  return Boolean(row);
+}
+
+/**
+ * Checks whether a subscription token was irreversibly revoked subscription-wide
+ * via Play RTDN_SUB_12 (distinct from an order-scoped historical refund).
+ */
+export async function hasTokenWideSubscriptionRevocation(
+  db: D1Database,
+  purchaseTokenHash: string
+): Promise<boolean> {
+  const cleanTokenHash = String(purchaseTokenHash || "").trim();
+  if (!cleanTokenHash) return false;
+  const row = await db
+    .prepare(
+      `SELECT id FROM premium_payment_events
+       WHERE event_type = 'RTDN_SUB_12'
+         AND status_to = 'REFUNDED'
+         AND json_extract(payload_json, '$.purchaseTokenHash') = ?
+       LIMIT 1`
+    )
+    .bind(cleanTokenHash)
+    .first<{ id: string }>();
+  return Boolean(row);
 }
 
 function isUniqueConstraintError(err: unknown): boolean {
@@ -209,6 +270,18 @@ export async function settlePremiumOrder(
     }
   }
 
+  // Reject before settling if durable full-refund evidence already exists for this order
+  if (await hasDurableRefundTombstone(db, input.orderId, purchaseTokenHash)) {
+    return {
+      settled: false,
+      deduplicated: false,
+      conflict: false,
+      code: "ORDER_REFUNDED",
+      error: "Order has already been refunded",
+      orderId: input.orderId,
+    };
+  }
+
   // Load user's existing grants (includes legacy fallback) for scope-aware queuing & derived cache
   const existingGrants = await loadUserGrantRows(db, input.userId);
   const sameScopeActive = existingGrants.filter(
@@ -219,8 +292,9 @@ export async function settlePremiumOrder(
       (Number(g.is_lifetime || 0) === 1 || g.expires_at === null || Number(g.expires_at || 0) > now)
   );
 
-  const hasLifetimeSameScope = sameScopeActive.some((g) => Number(g.is_lifetime || 0) === 1);
-  const effectiveIsLifetime = input.isLifetime || hasLifetimeSameScope ? 1 : 0;
+  // Every grant preserves its own purchased lifetime flag and duration;
+  // an existing lifetime grant must never convert a separate timed purchase into lifetime.
+  const effectiveIsLifetime = input.isLifetime ? 1 : 0;
 
   let startsAt = now;
   let expiresAt: number | null = null;
@@ -232,7 +306,8 @@ export async function settlePremiumOrder(
     startsAt = now;
     expiresAt = Number(input.overrideExpiresAt);
   } else {
-    const latestExpiry = sameScopeActive.reduce(
+    const timedSameScopeActive = sameScopeActive.filter((g) => Number(g.is_lifetime || 0) !== 1);
+    const latestExpiry = timedSameScopeActive.reduce(
       (max, g) => Math.max(max, Number(g.expires_at || 0)),
       0
     );
@@ -259,13 +334,32 @@ export async function settlePremiumOrder(
     updated_at: now,
   };
 
-  // STATEMENT #1: Atomic settlement lock. Any duplicate order_id, provider_payment_id,
+  // STATEMENT #1: Atomic settlement lock guarded at the D1 mutation boundary against
+  // concurrent full-refund tombstones. Any duplicate order_id, provider_payment_id,
   // or purchase_token_hash throws a UNIQUE constraint error and rolls back the batch.
   const settlementStmt = db
     .prepare(
       `INSERT INTO premium_settlements (
          id, order_id, provider, provider_payment_id, purchase_token_hash, settled_at, settled_by
-       ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM premium_orders
+         WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED'
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM premium_payment_events
+         WHERE event_type IN ('RTDN_VOIDED_PURCHASE', 'ORDER_REFUNDED')
+           AND status_to IN ('REFUNDED', 'REFUND_PENDING_SETTLEMENT')
+           AND (
+             order_id = ?
+             OR (
+               (order_id IS NULL OR order_id = '')
+               AND ? != ''
+               AND json_extract(payload_json, '$.purchaseTokenHash') = ?
+             )
+           )
+       )`
     )
     .bind(
       `STL_${crypto.randomUUID()}`,
@@ -274,7 +368,11 @@ export async function settlePremiumOrder(
       settlementPaymentId,
       settlementPurchaseTokenHash,
       now,
-      input.settledBy
+      input.settledBy,
+      input.orderId,
+      input.orderId,
+      purchaseTokenHash,
+      purchaseTokenHash
     );
 
   // STATEMENT #2: Order state transition (or insert for Play verify / RTDN / Admin Grant)
@@ -291,7 +389,9 @@ export async function settlePremiumOrder(
                provider_event_id = COALESCE(NULLIF(?, ''), provider_event_id),
                plan_snapshot_json = CASE WHEN COALESCE(plan_snapshot_json, '{}') != '{}' THEN plan_snapshot_json ELSE ? END,
                is_test = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(is_test, 0) END
-           WHERE id = ? AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')`
+           WHERE id = ?
+             AND UPPER(COALESCE(status, '')) NOT IN ('SUCCESS', 'REFUNDED')
+             AND EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)`
         )
         .bind(
           providerPaymentId,
@@ -302,6 +402,7 @@ export async function settlePremiumOrder(
           providerEventId,
           input.planSnapshotJson || "{}",
           input.isTest ? 1 : 0,
+          input.orderId,
           input.orderId
         )
     : db
@@ -312,7 +413,9 @@ export async function settlePremiumOrder(
              status, created_at, expires_at, paid_at, metadata_json,
              amount_paise, original_amount_paise, discount_paise, coupon_code,
              plan_snapshot_json, google_play_product_id, purchase_token_hash, provider_event_id, is_test
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           )
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)`
         )
         .bind(
           input.orderId,
@@ -339,7 +442,8 @@ export async function settlePremiumOrder(
           input.googlePlayProductId || "",
           purchaseTokenHash,
           providerEventId,
-          input.isTest ? 1 : 0
+          input.isTest ? 1 : 0,
+          input.orderId
         );
 
   // STATEMENT #3: Insert multi-grant entitlement row
@@ -349,7 +453,9 @@ export async function settlePremiumOrder(
          id, user_id, plan_id, plan_name, scope_type, scope_exam_id,
          starts_at, expires_at, is_lifetime, status, source,
          order_id, purchase_token_hash, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)`
     )
     .bind(
       newGrantRow.id,
@@ -365,7 +471,8 @@ export async function settlePremiumOrder(
       newGrantRow.order_id,
       newGrantRow.purchase_token_hash,
       newGrantRow.created_at,
-      newGrantRow.updated_at
+      newGrantRow.updated_at,
+      input.orderId
     );
 
   const batch: D1PreparedStatement[] = [settlementStmt, orderStmt, grantStmt];
@@ -375,6 +482,7 @@ export async function settlePremiumOrder(
   const derivedStmt = prepareDerivedGlobalCacheStatement(db, input.userId, mergedGrants, now, {
     fallbackProviderId: input.legacyProviderIdOverride || providerPaymentId || input.settledBy,
     legacySourceOverride: input.legacySourceOverride,
+    requireOrderIdSettled: input.orderId,
   });
   if (derivedStmt) {
     batch.push(derivedStmt);
@@ -404,7 +512,9 @@ export async function settlePremiumOrder(
            previous_is_premium, previous_plan_name, previous_expires_at, previous_lifetime,
            new_is_premium, new_plan_name, new_expires_at, new_lifetime,
            batch_id, actor_uid, actor_email, reason, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`
+         )
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)`
       )
       .bind(
         crypto.randomUUID(),
@@ -423,7 +533,8 @@ export async function settlePremiumOrder(
         input.settledBy,
         input.userEmail || input.settledBy,
         `${scopeType}${scopeExamId ? `:${scopeExamId}` : ""} (${input.provider})`,
-        now
+        now,
+        input.orderId
       )
   );
 
@@ -434,7 +545,9 @@ export async function settlePremiumOrder(
         `INSERT INTO premium_payment_events (
            id, order_id, provider, provider_event_id, event_type,
            status_from, status_to, payload_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?)`
+         )
+         SELECT ?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?
+         WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)`
       )
       .bind(
         `PEV_${crypto.randomUUID()}`,
@@ -444,7 +557,8 @@ export async function settlePremiumOrder(
         input.eventType || "ORDER_SETTLED",
         existingOrder?.status || "NEW",
         input.payloadJson || "{}",
-        now
+        now,
+        input.orderId
       )
   );
 
@@ -458,8 +572,9 @@ export async function settlePremiumOrder(
     batch.push(...input.extraStatements);
   }
 
+  let batchResults: D1Result<unknown>[] = [];
   try {
-    await db.batch(batch);
+    batchResults = await db.batch(batch);
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       // Distinguish idempotent replay on the same order/user vs cross-order/cross-user conflict
@@ -577,6 +692,17 @@ export async function settlePremiumOrder(
     throw err;
   }
 
+  if (Number(batchResults[0]?.meta?.changes || 0) === 0) {
+    return {
+      settled: false,
+      deduplicated: false,
+      conflict: false,
+      code: "ORDER_REFUNDED",
+      error: "Order was refunded before settlement completed",
+      orderId: input.orderId,
+    };
+  }
+
   const legacyEntitlement: PremiumEntitlementRow = {
     user_id: input.userId,
     plan_id: newGrantRow.plan_id,
@@ -615,6 +741,7 @@ export async function revokeOrderGrant(
   options?: {
     grantStatus?: "REFUNDED" | "REVOKED" | "EXPIRED";
     markOrderRefunded?: boolean;
+    persistIfMissing?: boolean;
     provider?: string;
     providerEventId?: string;
     eventType?: string;
@@ -626,44 +753,129 @@ export async function revokeOrderGrant(
   const now = options?.now ?? Date.now();
   const grantStatus = options?.grantStatus || "REFUNDED";
   const markOrderRefunded = options?.markOrderRefunded ?? grantStatus === "REFUNDED";
+  const explicitOrderId = String(target.orderId || "").trim();
+  const tokenHash = String(target.purchaseTokenHash || "").trim();
 
   let grantRow: PremiumEntitlementGrantRow | null = null;
   if (target.grantId) {
     grantRow = await db
       .prepare("SELECT * FROM premium_entitlement_grants WHERE id = ?")
       .bind(target.grantId)
-      .first<PremiumEntitlementGrantRow>()
-      .catch(() => null);
+      .first<PremiumEntitlementGrantRow>();
   }
-  if (!grantRow && target.orderId) {
+  if (!grantRow && explicitOrderId) {
     grantRow = await db
       .prepare("SELECT * FROM premium_entitlement_grants WHERE order_id = ? LIMIT 1")
-      .bind(target.orderId)
-      .first<PremiumEntitlementGrantRow>()
-      .catch(() => null);
+      .bind(explicitOrderId)
+      .first<PremiumEntitlementGrantRow>();
   }
-  if (!grantRow && target.purchaseTokenHash) {
+  // Never fall back to another grant sharing the purchase token when an explicit orderId was given
+  if (!grantRow && !explicitOrderId && !target.grantId && tokenHash) {
     grantRow = await db
       .prepare(
         `SELECT * FROM premium_entitlement_grants
          WHERE purchase_token_hash = ?
          ORDER BY created_at DESC LIMIT 1`
       )
-      .bind(target.purchaseTokenHash)
-      .first<PremiumEntitlementGrantRow>()
-      .catch(() => null);
+      .bind(tokenHash)
+      .first<PremiumEntitlementGrantRow>();
   }
 
-  const effectiveOrderId = String(target.orderId || grantRow?.order_id || "").trim();
+  const effectiveOrderId = String(explicitOrderId || grantRow?.order_id || "").trim();
   const orderRow = effectiveOrderId
     ? await db
         .prepare("SELECT * FROM premium_orders WHERE id = ?")
         .bind(effectiveOrderId)
         .first<PremiumOrderRow>()
-        .catch(() => null)
     : null;
 
+  // Validate consistency across orderId, purchaseTokenHash, and owner identity
+  if (
+    tokenHash &&
+    ((grantRow?.purchase_token_hash && grantRow.purchase_token_hash !== tokenHash) ||
+      (orderRow?.purchase_token_hash && orderRow.purchase_token_hash !== tokenHash))
+  ) {
+    return {
+      revoked: false,
+      alreadyRevoked: false,
+      notFound: false,
+      conflict: true,
+      code: "REFUND_IDENTITY_MISMATCH",
+      error: "Refund order ID and purchase token do not match",
+      orderId: effectiveOrderId,
+    };
+  }
+  if (grantRow && orderRow && grantRow.user_id !== orderRow.user_id) {
+    return {
+      revoked: false,
+      alreadyRevoked: false,
+      notFound: false,
+      conflict: true,
+      code: "REFUND_IDENTITY_MISMATCH",
+      error: "Grant and order ownership do not match",
+      orderId: effectiveOrderId,
+    };
+  }
+
   if (!grantRow && !orderRow) {
+    if (options?.persistIfMissing) {
+      const existingPending = await hasDurableRefundTombstone(db, effectiveOrderId, tokenHash);
+      const basePayload = (() => {
+        try {
+          const parsed = options.payloadJson ? JSON.parse(options.payloadJson) : {};
+          return JSON.stringify({
+            ...(parsed && typeof parsed === "object" ? parsed : {}),
+            orderId: effectiveOrderId || undefined,
+            purchaseTokenHash: tokenHash || undefined,
+          });
+        } catch {
+          return JSON.stringify({
+            reason,
+            orderId: effectiveOrderId || undefined,
+            purchaseTokenHash: tokenHash || undefined,
+          });
+        }
+      })();
+      try {
+        await db
+          .prepare(
+            `INSERT INTO premium_payment_events (
+               id, order_id, provider, provider_event_id, event_type,
+               status_from, status_to, payload_json, created_at
+             ) VALUES (?, ?, ?, ?, ?, 'MISSING', 'REFUND_PENDING_SETTLEMENT', ?, ?)`
+          )
+          .bind(
+            `PEV_${crypto.randomUUID()}`,
+            effectiveOrderId,
+            options.provider || "PLAY_BILLING",
+            options.providerEventId || "",
+            options.eventType || "RTDN_VOIDED_PURCHASE",
+            basePayload,
+            now
+          )
+          .run();
+        return {
+          revoked: false,
+          alreadyRevoked: false,
+          notFound: true,
+          pendingSettlementRecorded: true,
+          alreadyRecorded: existingPending,
+          orderId: effectiveOrderId,
+        };
+      } catch (err) {
+        if (isUniqueConstraintError(err)) {
+          return {
+            revoked: false,
+            alreadyRevoked: false,
+            notFound: true,
+            pendingSettlementRecorded: true,
+            alreadyRecorded: true,
+            orderId: effectiveOrderId,
+          };
+        }
+        throw err;
+      }
+    }
     return {
       revoked: false,
       alreadyRevoked: false,
@@ -705,7 +917,11 @@ export async function revokeOrderGrant(
   if (grantRow) {
     batch.push(
       db
-        .prepare("UPDATE premium_entitlement_grants SET status = ?, updated_at = ? WHERE id = ?")
+        .prepare(
+          `UPDATE premium_entitlement_grants
+           SET status = ?, updated_at = ?
+           WHERE id = ? AND UPPER(COALESCE(status, '')) != 'REFUNDED'`
+        )
         .bind(grantStatus, now, grantRow.id)
     );
 
@@ -756,17 +972,20 @@ export async function revokeOrderGrant(
         )
     );
   } else if (userId) {
-    // Fallback for legacy orders without a grant row
+    // Fallback for legacy orders without a grant row (guarded strictly by payment_order_id)
     const legacyEnt = await db
       .prepare("SELECT * FROM premium_entitlements WHERE user_id = ? AND payment_order_id = ?")
       .bind(userId, effectiveOrderId)
-      .first<PremiumEntitlementRow>()
-      .catch(() => null);
+      .first<PremiumEntitlementRow>();
     if (legacyEnt) {
       batch.push(
         db
-          .prepare("UPDATE premium_entitlements SET status = 'REVOKED', updated_at = ? WHERE user_id = ?")
-          .bind(now, userId)
+          .prepare(
+            `UPDATE premium_entitlements
+             SET status = 'REVOKED', updated_at = ?
+             WHERE user_id = ? AND payment_order_id = ?`
+          )
+          .bind(now, userId, effectiveOrderId)
       );
     }
   }
@@ -834,7 +1053,7 @@ export interface ReconcileSubscriptionTokenInput {
 export async function reconcileSubscriptionGrantsByToken(
   db: D1Database,
   input: ReconcileSubscriptionTokenInput
-): Promise<{ updated: number; alreadySynced: boolean; orderId: string }> {
+): Promise<{ updated: number; alreadySynced: boolean; skippedDueToRefund?: boolean; orderId: string }> {
   const now = input.now ?? Date.now();
   const allGrants = await loadUserGrantRows(db, input.userId);
   const tokenGrants = allGrants.filter(
@@ -907,9 +1126,27 @@ export async function reconcileSubscriptionGrantsByToken(
         .prepare(
           `UPDATE premium_entitlement_grants
            SET status = ?, expires_at = ?, updated_at = ?
-           WHERE id = ? AND user_id = ?`
+           WHERE id = ? AND user_id = ?
+             AND UPPER(COALESCE(status, '')) != 'REFUNDED'
+             AND (
+               ? != 'ACTIVE'
+               OR (
+                 NOT EXISTS (
+                   SELECT 1 FROM premium_orders
+                   WHERE id = premium_entitlement_grants.order_id
+                     AND UPPER(COALESCE(status, '')) = 'REFUNDED'
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM premium_payment_events
+                   WHERE event_type IN ('RTDN_VOIDED_PURCHASE', 'ORDER_REFUNDED')
+                     AND status_to IN ('REFUNDED', 'REFUND_PENDING_SETTLEMENT')
+                     AND order_id = premium_entitlement_grants.order_id
+                     AND order_id != ''
+                 )
+               )
+             )`
         )
-        .bind(input.targetStatus, nextExpiresAt, now, g.id, input.userId)
+        .bind(input.targetStatus, nextExpiresAt, now, g.id, input.userId, input.targetStatus)
     );
   }
 
@@ -927,12 +1164,15 @@ export async function reconcileSubscriptionGrantsByToken(
     return { ...g, status: input.targetStatus, expires_at: nextExpiresAt, updated_at: now };
   });
 
+  const updateStartIdx = batch.length - effectiveGrantsToUpdate.length;
   if (effectiveGrantsToUpdate.length > 0) {
-    const derivedStmt = prepareDerivedGlobalCacheStatement(db, input.userId, updatedAllGrants, now);
+    const sample = effectiveGrantsToUpdate[effectiveGrantsToUpdate.length - 1];
+    const derivedStmt = prepareDerivedGlobalCacheStatement(db, input.userId, updatedAllGrants, now, {
+      requireGrantNotRefundedId: input.targetStatus === "ACTIVE" ? sample.id : undefined,
+    });
     if (derivedStmt) {
       batch.push(derivedStmt);
     }
-    const sample = effectiveGrantsToUpdate[effectiveGrantsToUpdate.length - 1];
     const hasGlobalActiveNow = updatedAllGrants.some(
       (g) =>
         String(g.scope_type || "GLOBAL").toUpperCase() === "GLOBAL" &&
@@ -1003,10 +1243,19 @@ export async function reconcileSubscriptionGrantsByToken(
       )
   );
 
-  await db.batch(batch);
+  const batchResults = await db.batch(batch);
+  let actualUpdated = 0;
+  for (let i = 0; i < effectiveGrantsToUpdate.length; i++) {
+    actualUpdated += Number(batchResults[updateStartIdx + i]?.meta?.changes || 0);
+  }
+  const skippedDueToRefund =
+    input.targetStatus === "ACTIVE" &&
+    effectiveGrantsToUpdate.length > 0 &&
+    actualUpdated < effectiveGrantsToUpdate.length;
   return {
-    updated: effectiveGrantsToUpdate.length,
+    updated: actualUpdated,
     alreadySynced: effectiveGrantsToUpdate.length === 0,
+    skippedDueToRefund: skippedDueToRefund || undefined,
     orderId: refOrderId,
   };
 }

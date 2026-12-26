@@ -354,6 +354,8 @@ export function prepareDerivedGlobalCacheStatement(
   options?: {
     fallbackProviderId?: string;
     legacySourceOverride?: string;
+    requireOrderIdSettled?: string;
+    requireGrantNotRefundedId?: string;
   }
 ): D1PreparedStatement | null {
   const globalRows = allUserGrants.filter(
@@ -382,12 +384,25 @@ export function prepareDerivedGlobalCacheStatement(
         (a, b) => Number(b.expires_at || 0) - Number(a.expires_at || 0) || Number(b.updated_at || 0) - Number(a.updated_at || 0)
       )[0];
 
+    const guardClause = options?.requireOrderIdSettled
+      ? "WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)"
+      : options?.requireGrantNotRefundedId
+      ? "WHERE NOT EXISTS (SELECT 1 FROM premium_entitlement_grants WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED')"
+      : "WHERE 1=1";
+    const guardBinds = options?.requireOrderIdSettled
+      ? [options.requireOrderIdSettled]
+      : options?.requireGrantNotRefundedId
+      ? [options.requireGrantNotRefundedId]
+      : [];
+
     return db
       .prepare(
         `INSERT INTO premium_entitlements (
            user_id, plan_id, plan_name, payment_order_id, payment_provider_id,
            activated_at, expires_at, is_lifetime, status, source, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)
+         )
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?
+         ${guardClause}
          ON CONFLICT(user_id) DO UPDATE SET
            plan_id = excluded.plan_id,
            plan_name = excluded.plan_name,
@@ -411,7 +426,8 @@ export function prepareDerivedGlobalCacheStatement(
         isLifetime,
         options?.legacySourceOverride || rep.source || "PAYMENT",
         Math.min(...globalRows.map((g) => Number(g.created_at || now))),
-        now
+        now,
+        ...guardBinds
       );
   }
 
@@ -422,12 +438,25 @@ export function prepareDerivedGlobalCacheStatement(
   const rawStatus = String(latest.status || "EXPIRED").toUpperCase();
   const legacyStatus = rawStatus === "REFUNDED" ? "REVOKED" : rawStatus === "ACTIVE" ? "EXPIRED" : rawStatus;
 
+  const termGuardClause = options?.requireOrderIdSettled
+    ? "WHERE EXISTS (SELECT 1 FROM premium_settlements WHERE order_id = ?)"
+    : options?.requireGrantNotRefundedId
+    ? "WHERE NOT EXISTS (SELECT 1 FROM premium_entitlement_grants WHERE id = ? AND UPPER(COALESCE(status, '')) = 'REFUNDED')"
+    : "WHERE 1=1";
+  const termGuardBinds = options?.requireOrderIdSettled
+    ? [options.requireOrderIdSettled]
+    : options?.requireGrantNotRefundedId
+    ? [options.requireGrantNotRefundedId]
+    : [];
+
   return db
     .prepare(
       `INSERT INTO premium_entitlements (
          user_id, plan_id, plan_name, payment_order_id, payment_provider_id,
          activated_at, expires_at, is_lifetime, status, source, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       ${termGuardClause}
        ON CONFLICT(user_id) DO UPDATE SET
          plan_id = excluded.plan_id,
          plan_name = excluded.plan_name,
@@ -452,6 +481,7 @@ export function prepareDerivedGlobalCacheStatement(
       legacyStatus,
       latest.source || "PAYMENT",
       Number(latest.created_at || now),
-      now
+      now,
+      ...termGuardBinds
     );
 }

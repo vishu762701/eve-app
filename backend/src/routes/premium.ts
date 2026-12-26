@@ -25,6 +25,8 @@ import {
 import { getPremiumGates } from "../services/premiumGates";
 import {
   GrantSource,
+  hasDurableRefundTombstone,
+  hasTokenWideSubscriptionRevocation,
   reconcileSubscriptionGrantsByToken,
   revokeOrderGrant,
   settlePremiumOrder,
@@ -675,16 +677,6 @@ export function createPremiumRoutes(deps?: {
         );
       }
       const existingGrantStatus = String(existingTokenGrant.status || "").toUpperCase();
-      if (existingGrantStatus === "REFUNDED") {
-        return c.json(
-          {
-            success: false,
-            code: "ORDER_REFUNDED",
-            error: "This purchase has already been refunded or revoked",
-          },
-          409
-        );
-      }
       if (existingGrantStatus === "REVOKED") {
         existingTokenIsRecoverable = await isRecoverableTokenSuspension(db, existingTokenGrant);
         if (!existingTokenIsRecoverable) {
@@ -705,27 +697,15 @@ export function createPremiumRoutes(deps?: {
       .bind(purchaseTokenHash)
       .first<{ id: string; user_id: string; status: string }>()
       .catch(() => null);
-    if (existingTokenOrder) {
-      if (existingTokenOrder.user_id !== user.uid) {
-        return c.json(
-          {
-            success: false,
-            code: "DUPLICATE_PROVIDER_PAYMENT",
-            error: "This purchase token has already been claimed by another account",
-          },
-          409
-        );
-      }
-      if (String(existingTokenOrder.status || "").toUpperCase() === "REFUNDED") {
-        return c.json(
-          {
-            success: false,
-            code: "ORDER_REFUNDED",
-            error: "This purchase has already been refunded",
-          },
-          409
-        );
-      }
+    if (existingTokenOrder && existingTokenOrder.user_id !== user.uid) {
+      return c.json(
+        {
+          success: false,
+          code: "DUPLICATE_PROVIDER_PAYMENT",
+          error: "This purchase token has already been claimed by another account",
+        },
+        409
+      );
     }
 
     const kind: "product" | "subscription" =
@@ -829,6 +809,26 @@ export function createPremiumRoutes(deps?: {
       kind === "subscription"
         ? verification.orderId
         : verification.orderId || `PLAY_${purchaseTokenHash.slice(0, 20)}`;
+
+    // Check exact commercial order refund tombstone (or token-wide RTDN_SUB_12 revocation)
+    // before settlement or acknowledgement; never block a separate legitimate renewal order.
+    let isOrderOrTokenRevoked = false;
+    try {
+      isOrderOrTokenRevoked =
+        (await hasDurableRefundTombstone(db, playOrderId, purchaseTokenHash)) ||
+        (kind === "subscription" && (await hasTokenWideSubscriptionRevocation(db, purchaseTokenHash)));
+    } catch {
+      return c.json(
+        { success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure checking refund status" },
+        500
+      );
+    }
+    if (isOrderOrTokenRevoked) {
+      return c.json(
+        { success: false, code: "ORDER_REFUNDED", error: "This purchase has already been refunded or revoked" },
+        409
+      );
+    }
 
     const isSubscriptionRenewal =
       kind === "subscription" &&
@@ -1093,27 +1093,138 @@ export function createPremiumRoutes(deps?: {
       return c.json({ success: true, data: { eventType: "RTDN_TEST" } });
     }
 
-    // Handle voided purchases (refunds / chargebacks)
+    // Handle voided purchases (refunds / chargebacks) with durable refund-before-settlement & partial-refund safety
     if (rtdn.voidedPurchaseNotification) {
       const vp = rtdn.voidedPurchaseNotification;
       const tokenHash = vp.purchaseToken ? await sha256Hex(String(vp.purchaseToken)) : "";
       const targetOrderId = String(vp.orderId || "").trim();
-      const revoked = await revokeOrderGrant(
-        db,
-        { orderId: targetOrderId || undefined, purchaseTokenHash: tokenHash || undefined },
-        `Google Play voided purchase (type=${vp.refundType ?? "unknown"})`,
-        "play_rtdn",
-        {
-          grantStatus: "REFUNDED",
-          markOrderRefunded: true,
-          provider: "PLAY_BILLING",
-          providerEventId,
-          eventType: "RTDN_VOIDED_PURCHASE",
-          payloadJson: JSON.stringify({ orderId: targetOrderId, productType: vp.productType, refundType: vp.refundType }),
-          now,
+      const refundType = vp.refundType;
+
+      if (!targetOrderId && !tokenHash) {
+        return c.json({ success: false, error: "Missing voided purchase identity" }, 400);
+      }
+
+      // Google Play refundType = 2 (QUANTITY_BASED_PARTIAL_REFUND):
+      // EVE products are single-quantity only; record evidence for review without revoking full access.
+      if (refundType === 2) {
+        try {
+          const rec = await recordRtdnEventSafely(db, {
+            orderId: targetOrderId,
+            providerEventId,
+            eventType: "RTDN_VOIDED_PARTIAL_REFUND",
+            statusFrom: "",
+            statusTo: "PARTIAL_REFUND_RECORDED",
+            payloadJson: JSON.stringify({
+              orderId: targetOrderId || undefined,
+              purchaseTokenHash: tokenHash || undefined,
+              productType: vp.productType,
+              refundType: 2,
+              requiresReview: true,
+            }),
+            now,
+          });
+          return c.json({
+            success: true,
+            deduplicated: rec.deduplicated || undefined,
+            data: {
+              eventType: "RTDN_VOIDED_PURCHASE",
+              refundType: 2,
+              partialRefund: true,
+              revoked: false,
+              recordedForReview: true,
+            },
+          });
+        } catch {
+          return c.json({ success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure recording partial refund" }, 500);
         }
-      );
-      return c.json({ success: true, data: { eventType: "RTDN_VOIDED_PURCHASE", revoked: revoked.revoked } });
+      }
+
+      // Unknown refund types are preserved for review without blind full revocation.
+      if (refundType !== undefined && refundType !== null && Number(refundType) !== 1) {
+        try {
+          const rec = await recordRtdnEventSafely(db, {
+            orderId: targetOrderId,
+            providerEventId,
+            eventType: "RTDN_VOIDED_PURCHASE",
+            statusFrom: "",
+            statusTo: "REFUND_REVIEW_REQUIRED",
+            payloadJson: JSON.stringify({
+              orderId: targetOrderId || undefined,
+              purchaseTokenHash: tokenHash || undefined,
+              productType: vp.productType,
+              refundType,
+              requiresReview: true,
+            }),
+            now,
+          });
+          return c.json({
+            success: true,
+            deduplicated: rec.deduplicated || undefined,
+            data: {
+              eventType: "RTDN_VOIDED_PURCHASE",
+              refundType,
+              revoked: false,
+              recordedForReview: true,
+            },
+          });
+        } catch {
+          return c.json({ success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure recording refund" }, 500);
+        }
+      }
+
+      let revoked;
+      try {
+        revoked = await revokeOrderGrant(
+          db,
+          { orderId: targetOrderId || undefined, purchaseTokenHash: tokenHash || undefined },
+          `Google Play voided purchase (type=${refundType ?? 1})`,
+          "play_rtdn",
+          {
+            grantStatus: "REFUNDED",
+            markOrderRefunded: true,
+            persistIfMissing: true,
+            provider: "PLAY_BILLING",
+            providerEventId,
+            eventType: "RTDN_VOIDED_PURCHASE",
+            payloadJson: JSON.stringify({
+              orderId: targetOrderId || undefined,
+              purchaseTokenHash: tokenHash || undefined,
+              productType: vp.productType,
+              refundType: refundType ?? 1,
+            }),
+            now,
+          }
+        );
+      } catch {
+        return c.json({ success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure processing refund" }, 500);
+      }
+
+      if (revoked.conflict) {
+        return c.json(
+          { success: false, code: revoked.code || "REFUND_IDENTITY_MISMATCH", error: revoked.error || "Refund identity mismatch" },
+          409
+        );
+      }
+      if (revoked.pendingSettlementRecorded) {
+        return c.json({
+          success: true,
+          deduplicated: revoked.alreadyRecorded || undefined,
+          data: {
+            eventType: "RTDN_VOIDED_PURCHASE",
+            revoked: false,
+            pendingSettlementRecorded: true,
+          },
+        });
+      }
+      return c.json({
+        success: true,
+        deduplicated: revoked.alreadyRevoked || undefined,
+        data: {
+          eventType: "RTDN_VOIDED_PURCHASE",
+          revoked: revoked.revoked,
+          alreadyRevoked: revoked.alreadyRevoked || undefined,
+        },
+      });
     }
 
     // Handle subscription lifecycle events strictly via authoritative Google Play verification
@@ -1208,6 +1319,7 @@ export function createPremiumRoutes(deps?: {
       const payloadJson = JSON.stringify({
         notificationType, subscriptionId: verified.productId || subProductId, basePlanId: verified.basePlanId || undefined,
         subscriptionState: verifiedState, orderId: verifiedOrderId || undefined, expiryTimeMillis: verifiedExpiry ?? undefined,
+        purchaseTokenHash: tokenHash,
       });
 
       const latestActiveGrant = priorGrants
@@ -1230,6 +1342,9 @@ export function createPremiumRoutes(deps?: {
           const res = await reconcileSubscriptionGrantsByToken(db, {
             userId, purchaseTokenHash: tokenHash, eventType, providerEventId, actor: "play_rtdn", payloadJson, now, ...opts,
           });
+          if (res.skippedDueToRefund) {
+            return c.json({ success: false, code: "ORDER_REFUNDED", error: "Order was refunded before reconciliation completed" }, 409);
+          }
           return c.json({ success: true, data: buildData(res.updated) });
         } catch (err) {
           if (isUniqueConstraintErr(err)) return c.json({ success: true, deduplicated: true });
@@ -1274,10 +1389,18 @@ export function createPremiumRoutes(deps?: {
           return c.json({ success: false, code: "PLAY_VERIFICATION_INCOMPLETE", error: "Subscription verification is missing authoritative order identity" }, 502);
         }
 
-        const anyRefundedOrder = priorOrder && String(priorOrder.status || "").toUpperCase() === "REFUNDED";
-        const anyRefundedGrant = priorGrants.some((g) => String(g.status || "").toUpperCase() === "REFUNDED");
-        if (anyRefundedOrder || anyRefundedGrant) {
-          return c.json({ success: false, code: "ORDER_REFUNDED", error: "Refunded subscription cannot be reactivated" }, 409);
+        // Block only if this exact order is refunded (or the subscription token was revoked via RTDN_SUB_12).
+        // A historical refunded order must never block a separate legitimate renewal order.
+        let orderOrTokenRevoked = false;
+        try {
+          orderOrTokenRevoked =
+            (await hasDurableRefundTombstone(db, verifiedOrderId, tokenHash)) ||
+            (await hasTokenWideSubscriptionRevocation(db, tokenHash));
+        } catch {
+          return c.json({ success: false, code: "SETTLEMENT_FAILED", error: "Temporary database failure checking refund status" }, 500);
+        }
+        if (orderOrTokenRevoked) {
+          return c.json({ success: false, code: "ORDER_REFUNDED", error: "Refunded subscription order cannot be reactivated" }, 409);
         }
 
         const existingGrantForOrder = await db

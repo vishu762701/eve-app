@@ -1670,3 +1670,327 @@ test("W1.3: RTDN verification fail-closed, exactly-once renewal, concurrency, li
   const eventsDump = JSON.stringify(sqlite.prepare("SELECT * FROM premium_payment_events").all());
   assert.ok(!eventsDump.includes(token));
 });
+
+function buildVoidedRtdnBody(messageId, voidedPurchaseNotification, packageName = PLAY_PACKAGE) {
+  const data = Buffer.from(
+    JSON.stringify({
+      version: "1.0",
+      packageName,
+      eventTimeMillis: String(Date.now()),
+      voidedPurchaseNotification,
+    })
+  ).toString("base64");
+  return JSON.stringify({ message: { data, messageId } });
+}
+
+test("W1.4 Package B: refund-before-settlement, exact transaction revocation, concurrency barriers, partial refund & independent lifetime/timed grants", async (t) => {
+  const { sqlite, d1 } = isolatedD1();
+  t.after(() => sqlite.close());
+  seedCoreFixtures(sqlite);
+
+  const now = Date.now();
+  let ackCount = 0;
+  let mockOrderId = "GPA.W14.EARLY";
+  let mockExpiry = now + 30 * 86_400_000;
+  let mockKind = "product";
+  let mockSubState = "SUBSCRIPTION_STATE_ACTIVE";
+  let mockUid = "stu-1";
+
+  const fakeProvider = {
+    name: "PLAY_BILLING",
+    isConfigured: () => true,
+    async verifyPurchase(_env, params) {
+      return {
+        valid: true,
+        kind: params.kind || mockKind,
+        packageName: PLAY_PACKAGE,
+        productId: params.productId,
+        basePlanId: params.kind === "subscription" ? "monthly-base" : undefined,
+        orderId: mockOrderId,
+        orderIdSource: "line_item",
+        purchaseState: "PURCHASED",
+        acknowledgementState: "UNACKNOWLEDGED",
+        obfuscatedExternalAccountId: mockUid,
+        expiryTimeMillis: params.kind === "subscription" ? mockExpiry : null,
+        rawState: params.kind === "subscription" ? mockSubState : "0",
+      };
+    },
+    async acknowledgePurchase() {
+      ackCount++;
+      return { acknowledged: true };
+    },
+  };
+
+  const userRef = { current: { uid: "stu-1", email: "stu1@eve.app", displayName: "Aarav", isAdmin: false } };
+  const req = makeApp(d1, userRef, {}, { playProvider: fakeProvider });
+  const sendVoid = (msgId, payload) =>
+    req(`/api/premium/play/rtdn?token=${RTDN_TOKEN}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: buildVoidedRtdnBody(msgId, payload),
+    });
+
+  const earlyTok = "tok-w14-early-raw-secret";
+  const earlyTokHash = await sha256Hex(earlyTok);
+
+  // 10 & 11. D1 failure during refund-before-settlement returns 500 without consuming event; retry succeeds
+  sqlite.exec("CREATE TRIGGER w14_fail_pev BEFORE INSERT ON premium_payment_events BEGIN SELECT RAISE(ABORT, 'temp pev write failure'); END");
+  const failVoidRes = await sendVoid("msg-w14-early-1", {
+    purchaseToken: earlyTok, orderId: "GPA.W14.EARLY", productType: 2, refundType: 1,
+  });
+  assert.equal(failVoidRes.status, 500);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_payment_events WHERE provider_event_id = 'msg-w14-early-1'").get().c, 0);
+  sqlite.exec("DROP TRIGGER w14_fail_pev");
+
+  // 1. Refund before initial settlement persists durable tombstone (zero order/grant/student/raw token)
+  const earlyVoidRes = await sendVoid("msg-w14-early-1", {
+    purchaseToken: earlyTok, orderId: "GPA.W14.EARLY", productType: 2, refundType: 1,
+  });
+  assert.equal(earlyVoidRes.status, 200);
+  assert.equal((await earlyVoidRes.json()).data.pendingSettlementRecorded, true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_orders WHERE id = 'GPA.W14.EARLY'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.EARLY'").get().c, 0);
+  const tomb = sqlite.prepare("SELECT status_to, payload_json FROM premium_payment_events WHERE provider_event_id = 'msg-w14-early-1'").get();
+  assert.equal(tomb.status_to, "REFUND_PENDING_SETTLEMENT");
+  assert.ok(!tomb.payload_json.includes(earlyTok));
+  assert.equal(JSON.parse(tomb.payload_json).purchaseTokenHash, earlyTokHash);
+
+  // 3 & 4. Duplicate same messageId and different messageId for same refund are harmless & idempotent
+  const dupSame = await sendVoid("msg-w14-early-1", {
+    purchaseToken: earlyTok, orderId: "GPA.W14.EARLY", productType: 2, refundType: 1,
+  });
+  assert.equal(dupSame.status, 200);
+  assert.equal((await dupSame.json()).deduplicated, true);
+  const dupDiff = await sendVoid("msg-w14-early-2", {
+    purchaseToken: earlyTok, orderId: "GPA.W14.EARLY", productType: 2, refundType: 1,
+  });
+  assert.equal(dupDiff.status, 200);
+  assert.equal((await dupDiff.json()).deduplicated, true);
+
+  // 2. Delayed verification after refund-before-settlement returns 409 ORDER_REFUNDED with zero grant & zero ack
+  mockOrderId = "GPA.W14.EARLY";
+  const delayedVerify = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_exam_upsc_30d", purchaseToken: earlyTok }),
+  });
+  assert.equal(delayedVerify.status, 409);
+  assert.equal((await delayedVerify.json()).code, "ORDER_REFUNDED");
+  assert.equal(ackCount, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.EARLY'").get().c, 0);
+
+  // 5 & 6. Historical renewal refund preserves later renewal AND allows new renewal; unknown explicit order does NOT hit active renewal
+  const subTok = "tok-w14-sub-hist";
+  const subTokHash = await sha256Hex(subTok);
+  await settlePremiumOrder(d1, {
+    orderId: "GPA.W14.S0", userId: "stu-1", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.W14.S0",
+    purchaseTokenHash: subTokHash, googlePlayProductId: "eve_global_monthly",
+    grantSource: "PLAY_BILLING", settledBy: "test", createOrderIfMissing: true,
+    overrideExpiresAt: now + 30 * 86_400_000, now: now - 100,
+  });
+  await settlePremiumOrder(d1, {
+    orderId: "GPA.W14.S1", userId: "stu-1", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.W14.S1",
+    purchaseTokenHash: subTokHash, settlementPurchaseTokenHash: "", isSubscriptionRenewal: true,
+    googlePlayProductId: "eve_global_monthly", grantSource: "PLAY_BILLING", settledBy: "test",
+    createOrderIfMissing: true, overrideExpiresAt: now + 60 * 86_400_000, now: now - 50,
+  });
+
+  // Refund ONLY historical S0 -> S1 stays ACTIVE
+  const histRefund = await sendVoid("msg-w14-hist-s0", {
+    purchaseToken: subTok, orderId: "GPA.W14.S0", productType: 1, refundType: 1,
+  });
+  assert.equal(histRefund.status, 200);
+  assert.equal((await histRefund.json()).data.revoked, true);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.S0'").get().status, "REFUNDED");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.S1'").get().status, "ACTIVE");
+  assert.equal(await isUserPremium(d1, "stu-1"), true);
+
+  // Explicit unknown order sharing S1's token must NOT revoke S1
+  const unknownOrderRefund = await sendVoid("msg-w14-unknown-ord", {
+    purchaseToken: subTok, orderId: "GPA.W14.UNKNOWN", productType: 1, refundType: 1,
+  });
+  assert.equal(unknownOrderRefund.status, 200);
+  assert.equal((await unknownOrderRefund.json()).data.pendingSettlementRecorded, true);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.S1'").get().status, "ACTIVE");
+
+  // Legitimate separate renewal S2 on the same token succeeds even though S0 was refunded!
+  mockOrderId = "GPA.W14.S2";
+  mockExpiry = now + 90 * 86_400_000;
+  mockKind = "subscription";
+  mockSubState = "SUBSCRIPTION_STATE_ACTIVE";
+  const s2Verify = await req("/api/premium/play/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ productId: "eve_global_monthly", purchaseToken: subTok, kind: "subscription" }),
+  });
+  assert.equal(s2Verify.status, 200);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.S2'").get().status, "ACTIVE");
+
+  // 7. Inconsistent order ID and purchase token fails closed with 409 REFUND_IDENTITY_MISMATCH
+  const mismatchRefund = await sendVoid("msg-w14-mismatch", {
+    purchaseToken: "completely-different-token", orderId: "GPA.W14.S1", productType: 1, refundType: 1,
+  });
+  assert.equal(mismatchRefund.status, 409);
+  assert.equal((await mismatchRefund.json()).code, "REFUND_IDENTITY_MISMATCH");
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.S1'").get().status, "ACTIVE");
+
+  // 17. Partial refund (refundType = 2) records evidence without revoking full access or storing raw token
+  const partialRes = await sendVoid("msg-w14-partial", {
+    purchaseToken: subTok, orderId: "GPA.W14.S2", productType: 2, refundType: 2,
+  });
+  assert.equal(partialRes.status, 200);
+  const partialJson = await partialRes.json();
+  assert.equal(partialJson.data.partialRefund, true);
+  assert.equal(partialJson.data.revoked, false);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.S2'").get().status, "ACTIVE");
+  const partialEvent = sqlite.prepare("SELECT status_to, payload_json FROM premium_payment_events WHERE provider_event_id = 'msg-w14-partial'").get();
+  assert.equal(partialEvent.status_to, "PARTIAL_REFUND_RECORDED");
+  assert.ok(!partialEvent.payload_json.includes(subTok));
+
+  // 8. Refund racing between pre-check read and settlement db.batch -> mutation-boundary guard writes ZERO rows
+  let injectedRefund = false;
+  const racingD1 = {
+    ...d1,
+    async batch(statements) {
+      if (!injectedRefund) {
+        injectedRefund = true;
+        await revokeOrderGrant(
+          d1,
+          { orderId: "GPA.W14.RACE_SETTLE", purchaseTokenHash: await sha256Hex("tok-w14-race-settle") },
+          "Concurrent refund before batch",
+          "play_rtdn",
+          { persistIfMissing: true, provider: "PLAY_BILLING", providerEventId: "msg-w14-race-settle", now }
+        );
+      }
+      return d1.batch(statements);
+    },
+  };
+  const raceSettleRes = await settlePremiumOrder(racingD1, {
+    orderId: "GPA.W14.RACE_SETTLE", userId: "stu-2", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.W14.RACE_SETTLE",
+    purchaseTokenHash: await sha256Hex("tok-w14-race-settle"), grantSource: "PLAY_BILLING", settledBy: "test",
+    createOrderIfMissing: true, now,
+  });
+  assert.equal(raceSettleRes.settled, false);
+  assert.equal(raceSettleRes.code, "ORDER_REFUNDED");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_settlements WHERE order_id = 'GPA.W14.RACE_SETTLE'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_orders WHERE id = 'GPA.W14.RACE_SETTLE'").get().c, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.RACE_SETTLE'").get().c, 0);
+
+  // 9. Refund racing between read and recovery reconciliation -> terminal REFUNDED never overwritten
+  const recTokHash = await sha256Hex("tok-w14-race-rec");
+  await settlePremiumOrder(d1, {
+    orderId: "GPA.W14.RACE_REC", userId: "stu-2", planId: "plan_global_30", planName: "Global Monthly",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.W14.RACE_REC",
+    purchaseTokenHash: recTokHash, grantSource: "PLAY_BILLING", settledBy: "test",
+    createOrderIfMissing: true, overrideExpiresAt: now + 30 * 86_400_000, now,
+  });
+  await d1.prepare("UPDATE premium_entitlement_grants SET status = 'REVOKED' WHERE order_id = 'GPA.W14.RACE_REC'").run();
+  let injectedRecRefund = false;
+  const { reconcileSubscriptionGrantsByToken } = await import("../src/services/premiumSettlement.ts");
+  const racingRecD1 = {
+    ...d1,
+    async batch(statements) {
+      if (!injectedRecRefund) {
+        injectedRecRefund = true;
+        await revokeOrderGrant(d1, { orderId: "GPA.W14.RACE_REC", purchaseTokenHash: recTokHash }, "Refund wins race", "play_rtdn", {
+          provider: "PLAY_BILLING", providerEventId: "msg-w14-rec-refund", now: now + 5,
+        });
+      }
+      return d1.batch(statements);
+    },
+  };
+  const recRaceRes = await reconcileSubscriptionGrantsByToken(racingRecD1, {
+    userId: "stu-2", purchaseTokenHash: recTokHash, orderId: "GPA.W14.RACE_REC",
+    targetStatus: "ACTIVE", eventStatusTo: "RECOVERED", eventType: "RTDN_SUB_1",
+    providerEventId: "msg-w14-rec-win", reason: "Recovery attempt", actor: "play_rtdn",
+    expiryTimeMillis: now + 60 * 86_400_000, now: now + 6,
+  });
+  assert.equal(recRaceRes.skippedDueToRefund, true);
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'GPA.W14.RACE_REC'").get().status, "REFUNDED");
+
+  // 12, 13, 14 & 15. Independent lifetime + timed + exam grants preserve own duration & lifetime flag
+  const lifeSettle = await settlePremiumOrder(d1, {
+    orderId: "ORD_W14_LIFE", userId: "stu-2", planId: "admin_grant", planName: "Lifetime Global",
+    scopeType: "GLOBAL", durationDays: 0, isLifetime: true, amount: 0, amountPaise: 0,
+    paymentMethod: "admin_grant", provider: "ADMIN_GRANT", settlementPaymentId: "",
+    grantSource: "ADMIN_GRANTED", settledBy: OWNER_EMAIL, createOrderIfMissing: true, now,
+  });
+  assert.equal(lifeSettle.settled, true);
+  const timedSettle = await settlePremiumOrder(d1, {
+    orderId: "ORD_W14_TIMED", userId: "stu-2", planId: "plan_global_30", planName: "Global 30d",
+    scopeType: "GLOBAL", durationDays: 30, isLifetime: false, amount: 99, amountPaise: 9900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.W14.TIMED",
+    purchaseTokenHash: await sha256Hex("tok-w14-timed"), grantSource: "PLAY_BILLING", settledBy: "test",
+    createOrderIfMissing: true, now,
+  });
+  assert.equal(timedSettle.grant.isLifetime, false, "Timed purchase must NEVER inherit lifetime flag");
+  assert.equal(timedSettle.grant.expiresAt, now + 30 * 86_400_000);
+  await settlePremiumOrder(d1, {
+    orderId: "ORD_W14_EXAM", userId: "stu-2", planId: "plan_ssc_30", planName: "SSC Pass",
+    scopeType: "EXAM", scopeExamId: "exam_ssc", durationDays: 30, isLifetime: false, amount: 49, amountPaise: 4900,
+    paymentMethod: "play_billing", provider: "PLAY_BILLING", providerPaymentId: "GPA.W14.EXAM",
+    purchaseTokenHash: await sha256Hex("tok-w14-exam"), grantSource: "PLAY_BILLING", settledBy: "test",
+    createOrderIfMissing: true, now,
+  });
+
+  // Refund lifetime -> timed global grant and exam grant remain ACTIVE with real expiry
+  await revokeOrderGrant(d1, { orderId: "ORD_W14_LIFE" }, "Refund lifetime", OWNER_EMAIL, { now });
+  assert.equal(await isUserPremium(d1, "stu-2"), true);
+  const derivedAfterLifeRefund = sqlite.prepare("SELECT is_lifetime, expires_at, status FROM premium_entitlements WHERE user_id = 'stu-2'").get();
+  assert.equal(derivedAfterLifeRefund.status, "ACTIVE");
+  assert.equal(derivedAfterLifeRefund.is_lifetime, 0);
+  assert.equal(derivedAfterLifeRefund.expires_at, now + 30 * 86_400_000);
+  assert.equal((await getPremiumAccess(d1, "stu-2", "exam_ssc", "attempt", { now })).hasAccess, true);
+
+  // Restore fresh lifetime on stu-2, refund timed -> lifetime stays ACTIVE
+  await settlePremiumOrder(d1, {
+    orderId: "ORD_W14_LIFE2", userId: "stu-2", planId: "admin_grant", planName: "Lifetime Global 2",
+    scopeType: "GLOBAL", durationDays: 0, isLifetime: true, amount: 0, amountPaise: 0,
+    paymentMethod: "admin_grant", provider: "ADMIN_GRANT", settlementPaymentId: "",
+    grantSource: "ADMIN_GRANTED", settledBy: OWNER_EMAIL, createOrderIfMissing: true, now,
+  });
+  await revokeOrderGrant(d1, { orderId: "ORD_W14_TIMED" }, "Refund timed", "play_rtdn", { now });
+  assert.equal(await isUserPremium(d1, "stu-2"), true);
+  assert.equal(sqlite.prepare("SELECT is_lifetime, status FROM premium_entitlements WHERE user_id = 'stu-2'").get().is_lifetime, 1);
+
+  // Refund exam -> global lifetime stays ACTIVE
+  await revokeOrderGrant(d1, { orderId: "ORD_W14_EXAM" }, "Refund exam", "play_rtdn", { now: now + 30 });
+  assert.equal((await getPremiumAccess(d1, "stu-2", "exam_ssc", "attempt", { now })).hasAccess, true); // Covered by global lifetime
+  assert.equal(sqlite.prepare("SELECT status FROM premium_entitlement_grants WHERE order_id = 'ORD_W14_EXAM'").get().status, "REFUNDED");
+
+  // 16. Legacy order replaced before mutation -> exact payment_order_id guard preserves replacement
+  sqlite.prepare("DELETE FROM premium_entitlement_grants WHERE user_id = 'stu-2'").run();
+  sqlite.prepare(
+    `INSERT INTO premium_orders (id, user_id, plan_name, amount, payment_method, status, created_at, expires_at)
+     VALUES ('ORD_LEG_OLD', 'stu-2', 'Legacy Old', 99, 'upi', 'SUCCESS', ?, ?)`
+  ).run(now, now + 86_400_000);
+  sqlite.prepare(
+    `INSERT OR REPLACE INTO premium_entitlements (
+       user_id, plan_id, plan_name, payment_order_id, payment_provider_id,
+       activated_at, expires_at, is_lifetime, status, source, created_at, updated_at
+     ) VALUES ('stu-2', 'default', 'Legacy Old', 'ORD_LEG_OLD', 'PAY_OLD', ?, ?, 0, 'ACTIVE', 'PAYMENT', ?, ?)`
+  ).run(now, now + 86_400_000, now, now);
+
+  let swappedLegacy = false;
+  const racingLegacyD1 = {
+    ...d1,
+    async batch(statements) {
+      if (!swappedLegacy) {
+        swappedLegacy = true;
+        sqlite.prepare("UPDATE premium_entitlements SET payment_order_id = 'ORD_LEG_NEW', plan_name = 'Replacement' WHERE user_id = 'stu-2'").run();
+      }
+      return d1.batch(statements);
+    },
+  };
+  await revokeOrderGrant(racingLegacyD1, { orderId: "ORD_LEG_OLD" }, "Late refund of old legacy order", "legacy_webhook", { now: now + 50 });
+  const legAfter = sqlite.prepare("SELECT payment_order_id, status FROM premium_entitlements WHERE user_id = 'stu-2'").get();
+  assert.equal(legAfter.payment_order_id, "ORD_LEG_NEW");
+  assert.equal(legAfter.status, "ACTIVE", "Replacement legacy order must NOT be revoked");
+});
