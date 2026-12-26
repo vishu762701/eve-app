@@ -22,6 +22,23 @@ export interface PremiumGrantSummary {
   updatedAt: number;
 }
 
+export type StudentGrantRow = Pick<
+  PremiumEntitlementGrantRow,
+  | "id"
+  | "plan_id"
+  | "plan_name"
+  | "scope_type"
+  | "scope_exam_id"
+  | "starts_at"
+  | "expires_at"
+  | "is_lifetime"
+  | "status"
+  | "source"
+  | "order_id"
+  | "created_at"
+  | "updated_at"
+>;
+
 export interface PremiumAccessResult {
   hasAccess: boolean;
   scope: "PRIVILEGED" | "GLOBAL" | "EXAM" | "NONE";
@@ -44,6 +61,19 @@ export interface GlobalEntitlementView {
 
 const GLOBAL_ONLY_FEATURES = new Set(["global", "emoji", "emojis", "stickers", "banners"]);
 
+const STUDENT_GRANT_COLUMNS = `id, plan_id, plan_name, scope_type, scope_exam_id,
+  starts_at, expires_at, is_lifetime, status, source, order_id, created_at, updated_at`;
+
+const FULL_GRANT_COLUMNS = `${STUDENT_GRANT_COLUMNS}, user_id, purchase_token_hash`;
+
+const LEGACY_ENTITLEMENT_COLUMNS = `user_id, plan_id, plan_name, payment_order_id,
+  activated_at, expires_at, is_lifetime, status, source, created_at, updated_at`;
+
+function isMissingTableError(err: unknown, tableName: string): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return new RegExp(`no such table:\\s*${tableName}\\b`, "i").test(msg);
+}
+
 export async function getAdminOrOwnerPremiumAccess(
   db: D1Database,
   user?: Pick<AuthUser, "email" | "isAdmin"> | null,
@@ -63,7 +93,7 @@ export async function getAdminOrOwnerPremiumAccess(
   return { isPrivileged: false, isOwner: false };
 }
 
-export function toGrantSummary(row: PremiumEntitlementGrantRow, now: number = Date.now()): PremiumGrantSummary {
+export function toGrantSummary(row: StudentGrantRow, now: number = Date.now()): PremiumGrantSummary {
   const upperStatus = String(row.status || "ACTIVE").toUpperCase();
   const isLifetime = Number(row.is_lifetime || 0) === 1;
   const startsAt = Number(row.starts_at || 0);
@@ -98,7 +128,9 @@ export function toGrantSummary(row: PremiumEntitlementGrantRow, now: number = Da
   };
 }
 
-function legacyRowToGrantRow(row: PremiumEntitlementRow): PremiumEntitlementGrantRow {
+function legacyRowToGrantRow(
+  row: Omit<PremiumEntitlementRow, "payment_provider_id">
+): PremiumEntitlementGrantRow {
   const upperStatus = String(row.status || "ACTIVE").toUpperCase();
   const normalizedStatus: PremiumEntitlementGrantRow["status"] =
     upperStatus === "REVOKED" || upperStatus === "REFUNDED" || upperStatus === "EXPIRED"
@@ -123,52 +155,187 @@ function legacyRowToGrantRow(row: PremiumEntitlementRow): PremiumEntitlementGran
   };
 }
 
-export async function loadUserGrantRows(db: D1Database, userId: string): Promise<PremiumEntitlementGrantRow[]> {
+async function loadGrantRowsWithColumns<T>(
+  db: D1Database,
+  userId: string,
+  columns: string
+): Promise<T[]> {
   if (!userId) return [];
   try {
     const { results } = await db
       .prepare(
-        `SELECT * FROM premium_entitlement_grants
+        `SELECT ${columns} FROM premium_entitlement_grants
          WHERE user_id = ?
          ORDER BY starts_at ASC, created_at ASC`
       )
       .bind(userId)
-      .all<PremiumEntitlementGrantRow>();
+      .all<T>();
     if (results && results.length > 0) {
       return results;
     }
-  } catch {
-    // Table may not exist in minimal unit test DBs before migration 0060; fall back below.
+  } catch (err) {
+    // Only fall back when the multi-grant table genuinely does not exist yet (pre-0060 test DBs).
+    // Genuine database errors MUST fail closed instead of falling back to legacy entitlements.
+    if (!isMissingTableError(err, "premium_entitlement_grants")) {
+      throw err;
+    }
   }
 
   try {
     const legacy = await db
-      .prepare("SELECT * FROM premium_entitlements WHERE user_id = ?")
+      .prepare(`SELECT ${LEGACY_ENTITLEMENT_COLUMNS} FROM premium_entitlements WHERE user_id = ?`)
       .bind(userId)
-      .first<PremiumEntitlementRow>();
+      .first<Omit<PremiumEntitlementRow, "payment_provider_id">>();
     if (legacy) {
-      return [legacyRowToGrantRow(legacy)];
+      return [legacyRowToGrantRow(legacy) as unknown as T];
     }
-  } catch {}
+  } catch (err) {
+    if (!isMissingTableError(err, "premium_entitlements")) {
+      throw err;
+    }
+  }
   return [];
 }
 
-async function resolveMatchingExamIds(db: D1Database, examId?: string | null): Promise<Set<string>> {
-  const out = new Set<string>();
-  const clean = String(examId || "").trim();
-  if (!clean) return out;
-  out.add(clean);
-  const baseId = clean.includes("__") ? clean.split("__")[0].trim() : clean;
-  if (baseId) out.add(baseId);
+/**
+ * Narrow student entitlement loader omitting sensitive payment metadata (e.g. purchase_token_hash).
+ */
+export async function loadStudentGrantRows(db: D1Database, userId: string): Promise<StudentGrantRow[]> {
+  return loadGrantRowsWithColumns<StudentGrantRow>(db, userId, STUDENT_GRANT_COLUMNS);
+}
+
+/**
+ * Full grant loader for settlement and administrative workflows requiring purchase_token_hash.
+ */
+export async function loadUserGrantRows(db: D1Database, userId: string): Promise<PremiumEntitlementGrantRow[]> {
+  return loadGrantRowsWithColumns<PremiumEntitlementGrantRow>(db, userId, FULL_GRANT_COLUMNS);
+}
+
+async function resolveParentExamId(db: D1Database, baseId: string): Promise<string> {
+  if (!baseId) return "";
   try {
     const examRow = await db
       .prepare("SELECT parent_exam_id FROM exams WHERE id = ?")
       .bind(baseId)
       .first<{ parent_exam_id?: string | null }>();
-    const parentId = String(examRow?.parent_exam_id || "").trim();
-    if (parentId) out.add(parentId);
-  } catch {}
-  return out;
+    return String(examRow?.parent_exam_id || "").trim();
+  } catch (err) {
+    if (!isMissingTableError(err, "exams")) {
+      throw err;
+    }
+    return "";
+  }
+}
+
+async function evaluateAccessFromSummaries(
+  db: D1Database,
+  summaries: PremiumGrantSummary[],
+  examId?: string | null,
+  feature?: string | null
+): Promise<PremiumAccessResult> {
+  const activeGrants = summaries.filter((g) => g.effectiveStatus === "ACTIVE");
+  const globalActive = activeGrants.some((g) => g.scopeType === "GLOBAL");
+
+  const normalizedFeature = String(feature || "").trim().toLowerCase();
+  const forceGlobalOnly = GLOBAL_ONLY_FEATURES.has(normalizedFeature);
+
+  let examActive = false;
+  const cleanExamId = String(examId || "").trim();
+  if (!forceGlobalOnly && cleanExamId) {
+    const activeExamGrants = activeGrants.filter(
+      (g) => g.scopeType === "EXAM" && Boolean(g.scopeExamId)
+    );
+    if (activeExamGrants.length > 0) {
+      const baseId = cleanExamId.includes("__") ? cleanExamId.split("__")[0].trim() : cleanExamId;
+      examActive = activeExamGrants.some(
+        (g) => g.scopeExamId === cleanExamId || (Boolean(baseId) && g.scopeExamId === baseId)
+      );
+      if (!examActive && baseId) {
+        // Resolve parent_exam_id only when active exam-scoped grants exist and direct/base match missed.
+        const parentId = await resolveParentExamId(db, baseId);
+        if (parentId) {
+          examActive = activeExamGrants.some((g) => g.scopeExamId === parentId);
+        }
+      }
+    }
+  }
+
+  const hasAccess = forceGlobalOnly ? globalActive : globalActive || examActive;
+  const scope: PremiumAccessResult["scope"] = globalActive ? "GLOBAL" : examActive && hasAccess ? "EXAM" : "NONE";
+
+  return {
+    hasAccess,
+    scope,
+    activeGrants,
+    globalActive,
+    examActive,
+    isPrivileged: false,
+    isOwner: false,
+  };
+}
+
+function buildLegacyViewFromGrants(grants: PremiumGrantSummary[]): GlobalEntitlementView {
+  const globalGrants = grants.filter((g) => g.scopeType === "GLOBAL");
+
+  if (globalGrants.length === 0) {
+    return {
+      isPremium: false,
+      status: "NONE",
+      planName: "",
+      activatedAt: 0,
+      expiresAt: null,
+      isLifetime: false,
+      source: "",
+    };
+  }
+
+  const liveGlobals = globalGrants.filter((g) => g.effectiveStatus === "ACTIVE" || g.effectiveStatus === "QUEUED");
+  const activeNow = globalGrants.filter((g) => g.effectiveStatus === "ACTIVE");
+
+  if (activeNow.length > 0) {
+    const isLifetime = liveGlobals.some((g) => g.isLifetime);
+    const maxExpiresAt = isLifetime
+      ? null
+      : Math.max(...liveGlobals.map((g) => Number(g.expiresAt || 0)));
+    const earliestStart = Math.min(...activeNow.map((g) => Number(g.startsAt || 0)));
+    const representative =
+      liveGlobals.find((g) => g.isLifetime) ||
+      [...activeNow].sort((a, b) => Number(b.expiresAt || 0) - Number(a.expiresAt || 0) || b.updatedAt - a.updatedAt)[0];
+
+    return {
+      isPremium: true,
+      status: "ACTIVE",
+      planName: representative.planName,
+      activatedAt: earliestStart,
+      expiresAt: maxExpiresAt,
+      isLifetime,
+      source: representative.source,
+    };
+  }
+
+  if (liveGlobals.length > 0) {
+    const rep = liveGlobals[0];
+    return {
+      isPremium: false,
+      status: "NONE",
+      planName: rep.planName,
+      activatedAt: rep.startsAt,
+      expiresAt: rep.expiresAt,
+      isLifetime: rep.isLifetime,
+      source: rep.source,
+    };
+  }
+
+  const latestTerminal = [...globalGrants].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)[0];
+  return {
+    isPremium: false,
+    status: latestTerminal.status,
+    planName: latestTerminal.planName,
+    activatedAt: latestTerminal.startsAt,
+    expiresAt: latestTerminal.expiresAt,
+    isLifetime: latestTerminal.isLifetime,
+    source: latestTerminal.source,
+  };
 }
 
 /**
@@ -214,35 +381,9 @@ export async function getPremiumAccess(
     };
   }
 
-  const rows = await loadUserGrantRows(db, userId);
+  const rows = await loadStudentGrantRows(db, userId);
   const summaries = rows.map((r) => toGrantSummary(r, now));
-  const activeGrants = summaries.filter((g) => g.effectiveStatus === "ACTIVE");
-
-  const globalActive = activeGrants.some((g) => g.scopeType === "GLOBAL");
-
-  const normalizedFeature = String(feature || "").trim().toLowerCase();
-  const forceGlobalOnly = GLOBAL_ONLY_FEATURES.has(normalizedFeature);
-
-  let examActive = false;
-  if (!forceGlobalOnly && examId && String(examId).trim()) {
-    const matchingExamIds = await resolveMatchingExamIds(db, examId);
-    examActive = activeGrants.some(
-      (g) => g.scopeType === "EXAM" && Boolean(g.scopeExamId) && matchingExamIds.has(g.scopeExamId)
-    );
-  }
-
-  const hasAccess = forceGlobalOnly ? globalActive : globalActive || examActive;
-  const scope: PremiumAccessResult["scope"] = globalActive ? "GLOBAL" : examActive && hasAccess ? "EXAM" : "NONE";
-
-  return {
-    hasAccess,
-    scope,
-    activeGrants,
-    globalActive,
-    examActive,
-    isPrivileged: false,
-    isOwner: false,
-  };
+  return evaluateAccessFromSummaries(db, summaries, examId, feature);
 }
 
 /**
@@ -256,89 +397,35 @@ export async function isUserPremium(db: D1Database, uid: string): Promise<boolea
 }
 
 /**
+ * Single request-scoped evaluation deriving legacy global entitlement view,
+ * grant breakdown, and scope-aware access from one consistent DB read and timestamp.
+ */
+export async function getStudentPremiumStatusAndAccess(
+  db: D1Database,
+  userId: string,
+  examId?: string | null,
+  options?: { now?: number }
+): Promise<{ legacy: GlobalEntitlementView; grants: PremiumGrantSummary[]; access: PremiumAccessResult }> {
+  const now = options?.now ?? Date.now();
+  const rows = await loadStudentGrantRows(db, userId);
+  const grants = rows.map((r) => toGrantSummary(r, now));
+  const legacy = buildLegacyViewFromGrants(grants);
+  const access = await evaluateAccessFromSummaries(db, grants, examId, undefined);
+  return { legacy, grants, access };
+}
+
+/**
  * Builds the legacy global entitlement view (strictly GLOBAL grants only)
- * plus the full grants list for GET /api/premium/status.
+ * plus the full grants list for callers that do not need exam-scoped access evaluation.
  */
 export async function getStudentPremiumStatusPayload(
   db: D1Database,
   userId: string,
   now: number = Date.now()
 ): Promise<{ legacy: GlobalEntitlementView; grants: PremiumGrantSummary[] }> {
-  const rows = await loadUserGrantRows(db, userId);
+  const rows = await loadStudentGrantRows(db, userId);
   const grants = rows.map((r) => toGrantSummary(r, now));
-  const globalGrants = grants.filter((g) => g.scopeType === "GLOBAL");
-
-  if (globalGrants.length === 0) {
-    return {
-      legacy: {
-        isPremium: false,
-        status: "NONE",
-        planName: "",
-        activatedAt: 0,
-        expiresAt: null,
-        isLifetime: false,
-        source: "",
-      },
-      grants,
-    };
-  }
-
-  const liveGlobals = globalGrants.filter((g) => g.effectiveStatus === "ACTIVE" || g.effectiveStatus === "QUEUED");
-  const activeNow = globalGrants.filter((g) => g.effectiveStatus === "ACTIVE");
-
-  if (activeNow.length > 0) {
-    const isLifetime = liveGlobals.some((g) => g.isLifetime);
-    const maxExpiresAt = isLifetime
-      ? null
-      : Math.max(...liveGlobals.map((g) => Number(g.expiresAt || 0)));
-    const earliestStart = Math.min(...activeNow.map((g) => Number(g.startsAt || 0)));
-    const representative =
-      liveGlobals.find((g) => g.isLifetime) ||
-      [...activeNow].sort((a, b) => Number(b.expiresAt || 0) - Number(a.expiresAt || 0) || b.updatedAt - a.updatedAt)[0];
-
-    return {
-      legacy: {
-        isPremium: true,
-        status: "ACTIVE",
-        planName: representative.planName,
-        activatedAt: earliestStart,
-        expiresAt: maxExpiresAt,
-        isLifetime,
-        source: representative.source,
-      },
-      grants,
-    };
-  }
-
-  if (liveGlobals.length > 0) {
-    const rep = liveGlobals[0];
-    return {
-      legacy: {
-        isPremium: false,
-        status: "NONE",
-        planName: rep.planName,
-        activatedAt: rep.startsAt,
-        expiresAt: rep.expiresAt,
-        isLifetime: rep.isLifetime,
-        source: rep.source,
-      },
-      grants,
-    };
-  }
-
-  const latestTerminal = [...globalGrants].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)[0];
-  return {
-    legacy: {
-      isPremium: false,
-      status: latestTerminal.status,
-      planName: latestTerminal.planName,
-      activatedAt: latestTerminal.startsAt,
-      expiresAt: latestTerminal.expiresAt,
-      isLifetime: latestTerminal.isLifetime,
-      source: latestTerminal.source,
-    },
-    grants,
-  };
+  return { legacy: buildLegacyViewFromGrants(grants), grants };
 }
 
 /**

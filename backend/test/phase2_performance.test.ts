@@ -260,3 +260,377 @@ test('attemptHistory cursor helpers reject malformed cursors and clamp bounds', 
   assert.equal(decodeAttemptCursor('notts:id'), null);
   assert.equal(decodeAttemptCursor('123:has space'), null);
 });
+
+test('W1.6A: premium status executes one narrow grant read, skips unnecessary parent-exam lookups, and fails closed on DB error', async () => {
+  const { createPremiumRoutes } = await import('../src/routes/premium.ts');
+  const { db: rawDb, sqlite } = createSqliteD1(true);
+  const now = Date.now();
+  let queries: string[] = [];
+  let failGrantTable = false;
+  const spyDb: any = {
+    prepare: (sql: string) => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      const wrap = (st: any): any => ({
+        bind: (...args: any[]) => wrap(st.bind(...args)),
+        first: async () => {
+          queries.push(normalized);
+          if (failGrantTable && normalized.includes('premium_entitlement_grants')) {
+            throw new Error('D1_ERROR: transient read failure');
+          }
+          return st.first();
+        },
+        all: async () => {
+          queries.push(normalized);
+          if (failGrantTable && normalized.includes('premium_entitlement_grants')) {
+            throw new Error('D1_ERROR: transient read failure');
+          }
+          return st.all();
+        },
+        run: async () => {
+          queries.push(normalized);
+          return st.run();
+        },
+        _sql: st._sql,
+        _params: st._params,
+      });
+      return wrap(rawDb.prepare(sql));
+    },
+    batch: (stmts: any[]) => rawDb.batch(stmts),
+    exec: (sql: string) => rawDb.exec(sql),
+  };
+
+  try {
+    sqlite.prepare("INSERT INTO admins (email, created_at, is_owner) VALUES ('owner@eve.app', ?, 1)").run(now);
+    const insUser = sqlite.prepare(
+      'INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)'
+    );
+    for (const [id, eveId, email, name] of [
+      ['free1', 'EV-1', 'free1@t.app', 'Free'],
+      ['glob1', 'EV-2', 'glob1@t.app', 'Glob'],
+      ['exam_ok', 'EV-3', 'examok@t.app', 'ExamOk'],
+      ['exam_exp', 'EV-4', 'examexp@t.app', 'ExamExp'],
+      ['leg1', 'EV-5', 'leg1@t.app', 'Leg'],
+      ['life1', 'EV-6', 'life1@t.app', 'Life'],
+      ['term1', 'EV-7', 'term1@t.app', 'Term'],
+      ['own1', 'EV-O', 'owner@eve.app', 'Owner'],
+    ]) {
+      insUser.run(id, eveId, email, name, now, now);
+    }
+
+    sqlite.prepare(
+      "INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, publish_mode, access_rule, free_mock_limit) VALUES ('parent_ex', 'Parent', 30, 'UPSC', 1, 'live', 'premium', 0)"
+    ).run();
+    sqlite.prepare(
+      "INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, publish_mode, access_rule, free_mock_limit, parent_exam_id) VALUES ('child_ex', 'Child', 30, 'UPSC', 1, 'live', 'premium', 0, 'parent_ex')"
+    ).run();
+
+    const insGrant = sqlite.prepare(
+      `INSERT INTO premium_entitlement_grants
+       (id, user_id, plan_id, plan_name, scope_type, scope_exam_id, starts_at, expires_at, is_lifetime, status, source, order_id, purchase_token_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insGrant.run('g_glob', 'glob1', 'p_g', 'Pro', 'GLOBAL', '', now - 1000, now + 86_400_000, 0, 'ACTIVE', 'PLAY', 'ord_g', 'hash_secret_g', now, now);
+    insGrant.run('g_exam', 'exam_ok', 'p_e', 'UPSC Pack', 'EXAM', 'parent_ex', now - 1000, now + 86_400_000, 0, 'ACTIVE', 'PLAY', 'ord_e', 'hash_secret_e', now, now);
+    insGrant.run('g_exp_exam', 'exam_exp', 'p_e', 'Old Pack', 'EXAM', 'parent_ex', now - 10_000, now - 1000, 0, 'EXPIRED', 'PLAY', 'ord_ee', 'hash_secret_ee', now - 10_000, now - 1000);
+    insGrant.run('g_life', 'life1', 'p_l', 'Lifetime', 'GLOBAL', '', now - 5000, null, 1, 'ACTIVE', 'PLAY', 'ord_l', 'hash_secret_l', now - 5000, now - 5000);
+    insGrant.run('g_timed', 'life1', 'p_t', 'Monthly', 'GLOBAL', '', now - 1000, now + 86_400_000, 0, 'ACTIVE', 'PLAY', 'ord_t', 'hash_secret_t', now - 1000, now - 1000);
+    insGrant.run('g_rev', 'term1', 'p_r', 'Refunded', 'GLOBAL', '', now - 5000, now + 86_400_000, 0, 'REFUNDED', 'PLAY', 'ord_r', 'hash_secret_r', now - 5000, now - 1000);
+    insGrant.run('g_rvk', 'term1', 'p_v', 'Revoked', 'GLOBAL', '', now - 8000, now + 86_400_000, 0, 'REVOKED', 'ADMIN', 'ord_v', 'hash_secret_v', now - 8000, now - 2000);
+
+    sqlite.prepare(
+      `INSERT INTO premium_entitlements
+       (user_id, plan_id, plan_name, payment_order_id, payment_provider_id, activated_at, expires_at, is_lifetime, status, source, created_at, updated_at)
+       VALUES ('leg1', 'p_leg', 'Legacy Pro', 'ord_leg', 'prov_secret', ?, ?, 0, 'ACTIVE', 'PAYMENT', ?, ?)`
+    ).run(now - 1000, now + 86_400_000, now, now);
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('user', {
+        uid: c.req.header('x-uid') || '',
+        email: c.req.header('x-email') || '',
+        isAdmin: c.req.header('x-admin') === '1',
+      });
+      await next();
+    });
+    app.route('/api/premium', createPremiumRoutes());
+
+    const callStatus = async (uid: string, email: string, examId?: string, isAdmin = false) => {
+      queries = [];
+      const q = examId ? `?examId=${encodeURIComponent(examId)}` : '';
+      const res = await app.request(
+        `/api/premium/status${q}`,
+        { headers: { 'x-uid': uid, 'x-email': email, ...(isAdmin ? { 'x-admin': '1' } : {}) } },
+        { DB: spyDb, OWNER_EMAILS: 'owner@eve.app' }
+      );
+      const body = (await res.json()) as any;
+      return {
+        status: res.status,
+        body,
+        grantReads: queries.filter((s) => s.includes('FROM premium_entitlement_grants')).length,
+        legacyReads: queries.filter((s) => s.includes('FROM premium_entitlements')).length,
+        examReads: queries.filter((s) => s.includes('FROM exams')).length,
+        selectStar: queries.filter((s) => s.includes('SELECT *')).length,
+        tokenHashReads: queries.filter((s) => s.includes('purchase_token_hash')).length,
+      };
+    };
+
+    // 1. Free student
+    const freeRes = await callStatus('free1', 'free1@t.app', 'child_ex');
+    assert.equal(freeRes.status, 200);
+    assert.equal(freeRes.body.data.isPremium, false);
+    assert.equal(freeRes.body.data.hasAccess, false);
+    assert.equal(freeRes.grantReads, 1);
+    assert.equal(freeRes.legacyReads, 1);
+    assert.equal(freeRes.examReads, 0);
+    assert.equal(freeRes.selectStar, 0);
+    assert.equal(freeRes.tokenHashReads, 0);
+
+    // 2. Global student (no parent-exam lookup!)
+    const globRes = await callStatus('glob1', 'glob1@t.app', 'child_ex');
+    assert.equal(globRes.status, 200);
+    assert.equal(globRes.body.data.isPremium, true);
+    assert.equal(globRes.body.data.hasAccess, true);
+    assert.equal(globRes.grantReads, 1);
+    assert.equal(globRes.legacyReads, 0);
+    assert.equal(globRes.examReads, 0);
+    assert.equal(globRes.selectStar, 0);
+    assert.equal(globRes.tokenHashReads, 0);
+
+    // 3. Direct exam match + generated test base ID match (zero parent lookup!)
+    const directRes = await callStatus('exam_ok', 'examok@t.app', 'parent_ex__gt1');
+    assert.equal(directRes.body.data.isPremium, false);
+    assert.equal(directRes.body.data.examActive, true);
+    assert.equal(directRes.body.data.hasAccess, true);
+    assert.equal(directRes.grantReads, 1);
+    assert.equal(directRes.examReads, 0);
+
+    // 4. Non-matching exam grant resolves parent once and denies cleanly
+    const missRes = await callStatus('exam_ok', 'examok@t.app', 'other_ex');
+    assert.equal(missRes.body.data.examActive, false);
+    assert.equal(missRes.body.data.hasAccess, false);
+    assert.equal(missRes.grantReads, 1);
+    assert.equal(missRes.examReads, 1);
+
+    // 5. Parent + generated child exam entitlement
+    const parentRes = await callStatus('exam_ok', 'examok@t.app', 'child_ex__gt9');
+    assert.equal(parentRes.body.data.examActive, true);
+    assert.equal(parentRes.body.data.hasAccess, true);
+    assert.equal(parentRes.grantReads, 1);
+    assert.equal(parentRes.examReads, 1);
+
+    // 6. Expired exam grant skips parent-exam lookup
+    const expExamRes = await callStatus('exam_exp', 'examexp@t.app', 'child_ex');
+    assert.equal(expExamRes.body.data.hasAccess, false);
+    assert.equal(expExamRes.grantReads, 1);
+    assert.equal(expExamRes.examReads, 0);
+
+    // 7. Legacy-only entitlement works with single grant + single legacy read and zero SELECT *
+    const legRes = await callStatus('leg1', 'leg1@t.app', 'child_ex');
+    assert.equal(legRes.body.data.isPremium, true);
+    assert.equal(legRes.body.data.hasAccess, true);
+    assert.equal(legRes.grantReads, 1);
+    assert.equal(legRes.legacyReads, 1);
+    assert.equal(legRes.examReads, 0);
+    assert.equal(legRes.selectStar, 0);
+
+    // 8. Refunded & revoked access denied
+    const termRes = await callStatus('term1', 'term1@t.app', 'child_ex');
+    assert.equal(termRes.body.data.isPremium, false);
+    assert.equal(termRes.body.data.status, 'REFUNDED');
+    assert.equal(termRes.body.data.hasAccess, false);
+    assert.equal(termRes.grantReads, 1);
+    assert.equal(termRes.examReads, 0);
+
+    // 9. Lifetime + timed coexistence preserves lifetime
+    const lifeRes = await callStatus('life1', 'life1@t.app');
+    assert.equal(lifeRes.body.data.isPremium, true);
+    assert.equal(lifeRes.body.data.isLifetime, true);
+    assert.equal(lifeRes.body.data.expiresAt, null);
+    assert.equal(lifeRes.body.data.grants.length, 2);
+    assert.equal(lifeRes.grantReads, 1);
+
+    // 10. Owner short-circuits with zero grant/legacy/exam queries
+    const ownRes = await callStatus('own1', 'owner@eve.app', 'child_ex', true);
+    assert.equal(ownRes.body.data.isPremium, true);
+    assert.equal(ownRes.body.data.source, 'OWNER');
+    assert.equal(ownRes.grantReads, 0);
+    assert.equal(ownRes.legacyReads, 0);
+    assert.equal(ownRes.examReads, 0);
+
+    // 14. Concurrent requests from distinct students stay strictly isolated
+    const [cFree, cGlob, cExam] = await Promise.all([
+      app.request('/api/premium/status?examId=child_ex', { headers: { 'x-uid': 'free1', 'x-email': 'free1@t.app' } }, { DB: rawDb, OWNER_EMAILS: 'owner@eve.app' }).then((r) => r.json() as Promise<any>),
+      app.request('/api/premium/status?examId=child_ex', { headers: { 'x-uid': 'glob1', 'x-email': 'glob1@t.app' } }, { DB: rawDb, OWNER_EMAILS: 'owner@eve.app' }).then((r) => r.json() as Promise<any>),
+      app.request('/api/premium/status?examId=child_ex', { headers: { 'x-uid': 'exam_ok', 'x-email': 'examok@t.app' } }, { DB: rawDb, OWNER_EMAILS: 'owner@eve.app' }).then((r) => r.json() as Promise<any>),
+    ]);
+    assert.equal(cFree.data.hasAccess, false);
+    assert.equal(cGlob.data.isPremium, true);
+    assert.equal(cExam.data.isPremium, false);
+    assert.equal(cExam.data.examActive, true);
+
+    // 15. Genuine DB error on premium_entitlement_grants fails closed (500) and NEVER falls back to active legacy row
+    failGrantTable = true;
+    const errRes = await callStatus('leg1', 'leg1@t.app', 'child_ex');
+    assert.equal(errRes.status, 500);
+    assert.equal(errRes.legacyReads, 0, 'Genuine DB error must never fall back to legacy premium_entitlements');
+    failGrantTable = false;
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('W1.6A: attempt submission reuses request-scoped gates, keeps fresh explanation recheck, and redacts on replay or concurrent revocation', async () => {
+  const { attemptRoutes } = await import('../src/routes/attempts.ts');
+  const { db: rawDb, sqlite } = createSqliteD1(true);
+  const now = Date.now();
+  let queries: string[] = [];
+  let revokeOnInsert = false;
+  let targetRevokeGrantId = '';
+  const spyDb: any = {
+    prepare: (sql: string) => {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      const wrap = (st: any): any => ({
+        bind: (...args: any[]) => wrap(st.bind(...args)),
+        first: async () => { queries.push(normalized); return st.first(); },
+        all: async () => { queries.push(normalized); return st.all(); },
+        run: async () => { queries.push(normalized); return st.run(); },
+        _sql: st._sql,
+        _params: st._params,
+      });
+      return wrap(rawDb.prepare(sql));
+    },
+    batch: async (stmts: any[]) => {
+      const res = await rawDb.batch(stmts);
+      if (revokeOnInsert && targetRevokeGrantId) {
+        // Simulate concurrent revocation committing right after atomic attempt insert, before explanation response
+        revokeOnInsert = false;
+        sqlite.prepare("UPDATE premium_entitlement_grants SET status = 'REVOKED', updated_at = ? WHERE id = ?").run(Date.now(), targetRevokeGrantId);
+      }
+      return res;
+    },
+    exec: (sql: string) => rawDb.exec(sql),
+  };
+
+  try {
+    sqlite.prepare(
+      'INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)'
+    ).run('p_stu', 'EV-P', 'p@t.app', 'Prem', now, now);
+    sqlite.prepare(
+      'INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)'
+    ).run('f_stu', 'EV-F', 'f@t.app', 'Free', now, now);
+    sqlite.prepare(
+      'INSERT INTO users (id, eve_id, email, display_name, created_at, last_active, disabled) VALUES (?, ?, ?, ?, ?, ?, 0)'
+    ).run('r_stu', 'EV-R', 'r@t.app', 'Race', now, now);
+    sqlite.prepare(
+      "INSERT INTO exams (id, exam_name, time_limit_minutes, category, question_count, publish_mode, access_rule, free_mock_limit) VALUES ('ex_w16', 'W16 Exam', 30, 'UPSC', 1, 'live', 'free', 0)"
+    ).run();
+    const qsJson = JSON.stringify([
+      { id: 'gt1_0', number: 1, questionText: '2+2?', optionA: '3', optionB: '4', optionC: '5', optionD: '6', correctAnswer: 'B', explanation: 'SECRET_EXP_2PLUS2', topic: 'Math' },
+    ]);
+    sqlite.prepare(
+      "INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, questions_json) VALUES ('gt1', 'ex_w16', 'W16 Exam', 'Test 1', 'Mock 1', ?, 'live', 1, ?)"
+    ).run(now, qsJson);
+    sqlite.prepare(
+      `INSERT INTO premium_entitlement_grants
+       (id, user_id, plan_id, plan_name, scope_type, scope_exam_id, starts_at, expires_at, is_lifetime, status, source, order_id, purchase_token_hash, created_at, updated_at)
+       VALUES ('g_p', 'p_stu', 'p', 'Pro', 'GLOBAL', '', ?, ?, 0, 'ACTIVE', 'PLAY', 'o_p', 'h_p', ?, ?)`
+    ).run(now - 1000, now + 86_400_000, now, now);
+    sqlite.prepare(
+      `INSERT INTO premium_entitlement_grants
+       (id, user_id, plan_id, plan_name, scope_type, scope_exam_id, starts_at, expires_at, is_lifetime, status, source, order_id, purchase_token_hash, created_at, updated_at)
+       VALUES ('g_r', 'r_stu', 'p', 'Pro', 'GLOBAL', '', ?, ?, 0, 'ACTIVE', 'PLAY', 'o_r', 'h_r', ?, ?)`
+    ).run(now - 1000, now + 86_400_000, now, now);
+    sqlite.prepare(
+      "INSERT OR REPLACE INTO premium_gates (id, free_attempts_per_test, lock_topic_tests, lock_pyq_tests, lock_explanations, lock_rank_analytics, lock_cutoff_analytics, updated_at, updated_by) VALUES ('default', 3, 0, 0, 1, 0, 0, ?, 'admin')"
+    ).run(now);
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('user', { uid: c.req.header('x-uid') || '', email: c.req.header('x-email') || '', isAdmin: false });
+      await next();
+    });
+    app.route('/api/attempts', attemptRoutes);
+
+    const startSession = async (uid: string, email: string) => {
+      const startRes = await app.request(
+        '/api/attempts/start',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-uid': uid, 'x-email': email },
+          body: JSON.stringify({ examId: 'ex_w16__gt1', forceNew: true }),
+        },
+        { DB: rawDb }
+      );
+      const startBody = (await startRes.json()) as any;
+      assert.equal(startRes.status, 200, `start failed: ${JSON.stringify(startBody)}`);
+      return String(startBody.data.clientAttemptId || '');
+    };
+
+    const submit = async (uid: string, email: string, _cid: string, sessionInstanceId: string) => {
+      queries = [];
+      const res = await app.request(
+        '/api/attempts/submit',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-uid': uid, 'x-email': email },
+          body: JSON.stringify({
+            examId: 'ex_w16__gt1',
+            examName: 'Mock 1',
+            category: 'UPSC',
+            clientAttemptId: sessionInstanceId,
+            sessionInstanceId,
+            answers: [{ questionId: 'gt1_0', number: 1, selected: 'B', timeTakenSeconds: 5 }],
+          }),
+        },
+        { DB: spyDb }
+      );
+      const body = (await res.json()) as any;
+      return {
+        status: res.status,
+        body,
+        gateReads: queries.filter((s) => s.includes('FROM premium_gates')).length,
+        grantReads: queries.filter((s) => s.includes('FROM premium_entitlement_grants')).length,
+        selectStarGrants: queries.filter((s) => s.includes('SELECT *') && s.includes('premium_entitlement_grants')).length,
+        tokenHashReads: queries.filter((s) => s.includes('purchase_token_hash')).length,
+      };
+    };
+
+    // 11. Fresh premium submission reuses gates (1 read) while retaining post-settlement grant recheck (2 reads)
+    const pSid = await startSession('p_stu', 'p@t.app');
+    const premSub = await submit('p_stu', 'p@t.app', 'cid_p1', pSid);
+    assert.equal(premSub.status, 200);
+    assert.equal(premSub.body.data.explanationsLocked, false);
+    assert.equal(premSub.body.data.answers[0].explanation, 'SECRET_EXP_2PLUS2');
+    assert.equal(premSub.gateReads, 1, 'Fresh premium submission must read premium_gates only once');
+    assert.equal(premSub.grantReads, 2, 'Post-settlement explanation recheck must remain fresh');
+    assert.equal(premSub.selectStarGrants, 0);
+    assert.equal(premSub.tokenHashReads, 0);
+
+    // 12. Fresh free submission with locked explanations reuses gates (1 read) and redacts explanation
+    const fSid = await startSession('f_stu', 'f@t.app');
+    const freeSub = await submit('f_stu', 'f@t.app', 'cid_f1', fSid);
+    assert.equal(freeSub.status, 200);
+    assert.equal(freeSub.body.data.explanationsLocked, true);
+    assert.equal(freeSub.body.data.answers[0].explanation, '');
+    assert.equal(freeSub.gateReads, 1, 'Fresh free submission must read premium_gates only once');
+
+    // 13. Cached replay after revocation immediately locks explanations and redacts answer explanation
+    sqlite.prepare("UPDATE premium_entitlement_grants SET status = 'REVOKED', updated_at = ? WHERE id = 'g_p'").run(Date.now());
+    const replaySub = await submit('p_stu', 'p@t.app', 'cid_p1', pSid);
+    assert.equal(replaySub.status, 200);
+    assert.equal(replaySub.body.data.replayed, true);
+    assert.equal(replaySub.body.data.explanationsLocked, true);
+    assert.equal(replaySub.body.data.answers[0].explanation, '');
+
+    // 16. Concurrent revocation committing between admission and response redacts explanations via fresh recheck
+    const rSid = await startSession('r_stu', 'r@t.app');
+    revokeOnInsert = true;
+    targetRevokeGrantId = 'g_r';
+    const raceSub = await submit('r_stu', 'r@t.app', 'cid_r1', rSid);
+    assert.equal(raceSub.status, 200);
+    assert.equal(raceSub.body.data.explanationsLocked, true, 'Post-settlement recheck must catch concurrent revocation');
+    assert.equal(raceSub.body.data.answers[0].explanation, '');
+  } finally {
+    sqlite.close();
+  }
+});

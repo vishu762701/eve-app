@@ -14,6 +14,7 @@ import {
 import {
   getAdminOrOwnerPremiumAccess,
   getPremiumAccess,
+  getStudentPremiumStatusAndAccess,
   getStudentPremiumStatusPayload,
   isUserPremium,
 } from "../services/premiumAccess";
@@ -445,10 +446,7 @@ export function createPremiumRoutes(deps?: {
         });
       }
 
-      const [{ legacy, grants }, access] = await Promise.all([
-        getStudentPremiumStatusPayload(db, user.uid, now),
-        getPremiumAccess(db, user.uid, examId, undefined, { now }),
-      ]);
+      const { legacy, grants, access } = await getStudentPremiumStatusAndAccess(db, user.uid, examId, { now });
 
       return c.json({
         success: true,

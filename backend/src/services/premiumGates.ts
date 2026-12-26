@@ -66,7 +66,14 @@ export function toPremiumGatesView(row?: Partial<PremiumGatesRow> | null): Premi
 export async function getPremiumGates(db: D1Database): Promise<PremiumGatesView> {
   try {
     const row = await db
-      .prepare("SELECT * FROM premium_gates WHERE id = 'default' LIMIT 1")
+      .prepare(
+        `SELECT free_attempts_per_test, lock_topic_tests, lock_pyq_tests,
+                lock_explanations, lock_rank_analytics, lock_cutoff_analytics,
+                updated_at, updated_by
+         FROM premium_gates
+         WHERE id = 'default'
+         LIMIT 1`
+      )
       .first<PremiumGatesRow>();
     return toPremiumGatesView(row);
   } catch {

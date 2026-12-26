@@ -26,8 +26,10 @@ import {
 import { getPremiumAccess } from "../services/premiumAccess";
 import {
   buildPremiumRequiredPayload,
+  DEFAULT_PREMIUM_GATES,
   getPremiumGates,
   PremiumGateFeature,
+  PremiumGatesView,
   PremiumRequiredPayload,
 } from "../services/premiumGates";
 import {
@@ -119,6 +121,7 @@ interface AttemptAllowanceState {
   denyError?: string;
   denyFeature?: PremiumGateFeature;
   denyPayload?: PremiumRequiredPayload;
+  gates?: PremiumGatesView;
 }
 
 async function evaluateStudentAttemptAllowance(
@@ -132,22 +135,23 @@ async function evaluateStudentAttemptAllowance(
   testKind: string = "full",
   allowActiveSession: boolean = false
 ): Promise<AttemptAllowanceState> {
-  const gates = await getPremiumGates(db);
-  const baseFreeAttemptLimit = gates.freeAttemptsPerTest;
-
   if (bypassLimits) {
     return {
       isPremium: true,
       resetAfter: 0,
       completedSinceReset: 0,
-      baseFreeAttemptLimit,
+      baseFreeAttemptLimit: DEFAULT_PREMIUM_GATES.freeAttemptsPerTest,
       bonusRemaining: 0,
       nextBonusId: null,
       allowed: true,
       remainingBeforeSubmit: Number.MAX_SAFE_INTEGER,
     };
   }
-  const premiumAccess = await getPremiumAccess(db, uid, sourceExamId, "attempt");
+  const [gates, premiumAccess] = await Promise.all([
+    getPremiumGates(db),
+    getPremiumAccess(db, uid, sourceExamId, "attempt"),
+  ]);
+  const baseFreeAttemptLimit = gates.freeAttemptsPerTest;
   const isPremium = premiumAccess.hasAccess;
   if (isPremium) {
     return {
@@ -159,6 +163,7 @@ async function evaluateStudentAttemptAllowance(
       nextBonusId: null,
       allowed: true,
       remainingBeforeSubmit: Number.MAX_SAFE_INTEGER,
+      gates,
     };
   }
 
@@ -355,6 +360,7 @@ async function evaluateStudentAttemptAllowance(
     nextBonusId,
     allowed: allowActiveSession ? true : remainingBeforeSubmit > 0,
     remainingBeforeSubmit,
+    gates,
   };
 }
 
@@ -1056,6 +1062,7 @@ attemptRoutes.post("/tutor-check", async (c) => {
 
   // R6: Session presence ALONE must NEVER bypass visibility, status, availability, module, or entitlement checks.
   // Because `completedSinceReset` counts only submitted attempts, allowActiveSession=false does NOT double-charge an active session.
+  let tutorAllowanceGates: PremiumGatesView | null = null;
   if (!user.isAdmin) {
     if (!(await isExamRowVisibleToStudents(db, examRow))) {
       return c.json({ success: false, code: "EXAM_UNAVAILABLE", error: "Exam is not available." }, 403);
@@ -1080,6 +1087,7 @@ attemptRoutes.post("/tutor-check", async (c) => {
       testKind,
       false
     );
+    tutorAllowanceGates = allowance.gates ?? null;
     if (!allowance.allowed) {
       if (allowance.denyPayload) {
         return c.json(allowance.denyPayload, allowance.denyStatus || 403);
@@ -1119,8 +1127,8 @@ attemptRoutes.post("/tutor-check", async (c) => {
   }
   const isCorrect = selectedAnswer === correctAnswer;
 
-  // Strictly honor Pack 6B premium explanation gate
-  const gates = user.isAdmin ? null : await getPremiumGates(db);
+  // Strictly honor Pack 6B premium explanation gate (reuse request-scoped gates loaded during allowance check).
+  const gates = user.isAdmin ? null : (tutorAllowanceGates ?? (await getPremiumGates(db)));
   let explanationsLocked = false;
   let paywall: PremiumRequiredPayload | undefined;
   if (!user.isAdmin && gates?.lockExplanations) {
@@ -2528,7 +2536,10 @@ attemptRoutes.post("/submit", async (c) => {
   let explanationsLocked = false;
   let paywall: PremiumRequiredPayload | undefined;
   if (!user.isAdmin) {
-    const submitGates = await getPremiumGates(db);
+    // Reuse request-scoped premium_gates loaded during evaluateStudentAttemptAllowance.
+    // Retain the fresh post-settlement getPremiumAccess recheck below when explanations are locked
+    // so a concurrent revocation, refund, or expiry between admission and response cannot expose answers.
+    const submitGates = submitAllowance.gates ?? (await getPremiumGates(db));
     if (submitGates.lockExplanations) {
       const expAccess = await getPremiumAccess(db, uid, sourceExamId, "explanations");
       if (!expAccess.hasAccess) {
