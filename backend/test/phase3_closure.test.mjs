@@ -20,7 +20,7 @@ import {
   extractWrittenExamCredentialsFromPages,
   hasLegacyDevanagariMojibake,
 } from "../src/util/pdfText.ts";
-import { lookupOfficialDocumentByExam } from "../src/services/adminSyllabusCopilot.ts";
+import { lookupOfficialDocumentByExam, stageOfficialSyllabusPdf } from "../src/services/adminSyllabusCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const ADMIN_USER = {
@@ -412,4 +412,387 @@ test("R17: officialDocGate rejects when shared deadline expires instead of reset
   assert.equal(res.decision, "REJECT");
   assert.equal(res.errorCode, "BUDGET_EXHAUSTED");
   assert.equal(calls, 0, "Must never issue request when deadline budget is already exhausted");
+});
+
+test("R1: provider response with null in every permitted nullable field succeeds without AI_INVALID_OUTPUT", async () => {
+  const { d1: db } = isolatedD1();
+  const mockFetch = async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    officialName: "UPPSC PCS Combined State Exam",
+                    conductingBoard: "UPPSC",
+                    category: "State PSC",
+                    post: null,
+                    department: null,
+                    level: null,
+                    stage: null,
+                    paper: null,
+                    paperRole: null,
+                    subject: null,
+                    sectionLabel: null,
+                    isBundle: true,
+                    subExams: [
+                      {
+                        examName: "Paper I General Studies",
+                        officialName: null,
+                        conductingBoard: null,
+                        category: "State PSC",
+                        post: null,
+                        department: null,
+                        level: null,
+                        stage: null,
+                        paper: null,
+                        paperRole: null,
+                        subject: null,
+                        sectionLabel: null,
+                        officialYear: null,
+                        questionCount: 150,
+                        totalMarks: 200,
+                        timeLimitMinutes: null,
+                        baseTimeLimitMinutes: null,
+                        omrFifthOptionExtraMinutes: 0,
+                        isUntimed: true,
+                        marksPerQuestion: null,
+                        negativeMarkFraction: null,
+                        sections: [],
+                        instructions: null,
+                        topicsSummary: null,
+                        syllabusPageRange: null,
+                        officialWebsiteUrl: null,
+                        officialSyllabusUrl: null,
+                        sourceUrls: null,
+                        documentCandidates: [
+                          {
+                            url: "https://uppsc.up.nic.in/files/pcs_paper1.pdf",
+                            label: null,
+                            kind: null,
+                            pageRange: null,
+                          },
+                        ],
+                        availablePapers: null,
+                        availableSubjects: null,
+                        advisoryFifthOption: null,
+                      },
+                    ],
+                    questionCount: null,
+                    totalMarks: null,
+                    timeLimitMinutes: null,
+                    baseTimeLimitMinutes: null,
+                    omrFifthOptionExtraMinutes: null,
+                    isUntimed: null,
+                    marksPerQuestion: null,
+                    negativeMarkFraction: null,
+                    sections: [],
+                    instructions: null,
+                    topicsSummary: null,
+                    syllabusPageRange: null,
+                    officialWebsiteUrl: null,
+                    officialSyllabusUrl: null,
+                    sourceUrls: null,
+                    documentCandidates: null,
+                    availablePapers: null,
+                    availableSubjects: null,
+                    scannedOrGarbled: null,
+                    officialYear: null,
+                    advisoryFifthOption: null,
+                  }),
+                },
+              ],
+            },
+            groundingMetadata: {
+              groundingChunks: [
+                { web: { uri: "https://uppsc.up.nic.in/Syllabus.aspx", title: "UPPSC Syllabus" } },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+
+  const res = await runAdminExamLookup(
+    db,
+    { GEMINI_API_KEY: "test-key-synthetic" },
+    ADMIN_USER,
+    { mode: "search", query: "UPPSC PCS Combined State Exam" },
+    { fetchImpl: mockFetch, now: () => 1_750_000_000_000 }
+  );
+
+  assert.equal(res.officialName, "UPPSC PCS Combined State Exam");
+  assert.equal(res.subExams.length, 1);
+  assert.equal(res.subExams[0].isUntimed, true);
+  assert.equal(res.subExams[0].totalsUnknown, false, "Untimed paper with Qs+Marks must NOT be marked totalsUnknown");
+  assert.equal(res.subExams[0].omrFifthOptionExtraMinutes, 0);
+  assert.equal(res.subExams[0].omrExtraMinutesUnknown, undefined);
+  assert.equal(res.subExams[0].negativeMarkUnknown, true);
+  assert.equal(res.subExams[0].documentCandidates[0].url, "https://uppsc.up.nic.in/files/pcs_paper1.pdf");
+
+  // Strict rejection of genuinely invalid required/typed fields remains intact
+  const badFetch = async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    officialName: "X", // too short (min 2)
+                    conductingBoard: "UPPSC",
+                    negativeMarkFraction: "1/0",
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  await assert.rejects(
+    () =>
+      runAdminExamLookup(
+        db,
+        { GEMINI_API_KEY: "test-key-synthetic" },
+        ADMIN_USER,
+        { mode: "search", query: "Bad Exam Payload Test" },
+        { fetchImpl: badFetch, now: () => 1_750_000_000_100 }
+      ),
+    (err) => err && err.code === "AI_INVALID_OUTPUT"
+  );
+});
+
+test("R11/R13/R14: Unicode Hindi phrases, Devanagari numerals, invalid fractions, qualifying %, contradictions, and realistic RP page-7 fixture", () => {
+  // Exact Hindi phrases from R11 (NOT claimed as actual retrieved binary PDF bytes)
+  const hindiPage = [
+    "लिखित परीक्षा योजना (Constable Recruitment 2025)",
+    "कुल १५० प्रश्नों का प्रश्न पत्र होगा।",
+    "लिखित परीक्षा १५० अंकों का होगा।",
+    "समयावधि २ घंटे (१२० मिनट)",
+    "गलत उत्तर देने पर 25% अंक काटा जायेगा",
+    "न्यूनतम उत्तीर्णांक 40% होगा",
+    "भाग अ - विवेचना एवं कम्प्यूटर 60 प्रश्न 60 अंक",
+    "भाग ब - सामान्य ज्ञान एवं विज्ञान 45 प्रश्न 45 अंक",
+    "भाग स - राजस्थान सामान्य ज्ञान 45 प्रश्न 45 अंक",
+    "शारीरिक दक्षता परीक्षा (PET/PST) 30 अंक",
+    "कुल चयन अंक महायोग 180 अंक",
+    "अन्य पद कुल योग 170 अंक",
+  ].join("\n");
+
+  const creds = extractWrittenExamCredentialsFromPages([
+    { pageNumber: 7, chars: hindiPage.length, quality: "readable", detectedPaperMarkers: [], detectedSubjects: [], combinedPaperWarning: false, text: hindiPage },
+  ]);
+  assert.equal(creds.questionCount, 150);
+  assert.equal(creds.writtenMarks, 150, "Stage totals 170/180/30 must NEVER replace written marks 150");
+  assert.equal(creds.timeLimitMinutes, 120);
+  assert.equal(creds.negativeMarkFraction, "1/4", "25% wrong-answer deduction must reduce to 1/4 (not qualifying 40%)");
+  assert.equal(creds.sections.length, 3);
+  assert.equal(creds.reviewRequired, false);
+  assert.equal(creds.confidence, "high");
+  assert.deepEqual(creds.sourcePages, [7]);
+
+  // Explicit zero Hindi negative marking + combined hours/minutes
+  const zeroNeg = extractWrittenExamCredentialsFromPages([
+    {
+      pageNumber: 2,
+      chars: 200,
+      quality: "readable",
+      detectedPaperMarkers: [],
+      detectedSubjects: [],
+      combinedPaperWarning: false,
+      text: "लिखित परीक्षा\n150 प्रश्न\n150 अंक\nसमयावधि 2 घंटे 30 मिनट\nकोई ऋणात्मक अंक नहीं\nन्यूनतम उत्तीर्णांक 35%",
+    },
+  ]);
+  assert.equal(zeroNeg.questionCount, 150);
+  assert.equal(zeroNeg.writtenMarks, 150);
+  assert.equal(zeroNeg.timeLimitMinutes, 150);
+  assert.equal(zeroNeg.negativeMarkFraction, "0");
+  assert.equal(zeroNeg.confidence, "high");
+
+  // Hindi fraction negative marking "ऋणात्मक अंकन 1/4"
+  const fracNeg = extractWrittenExamCredentialsFromPages([
+    {
+      pageNumber: 1,
+      chars: 120,
+      quality: "readable",
+      detectedPaperMarkers: [],
+      detectedSubjects: [],
+      combinedPaperWarning: false,
+      text: "लिखित परीक्षा\n100 प्रश्न\n200 अंक\n120 मिनट\nऋणात्मक अंकन 1/4",
+    },
+  ]);
+  assert.equal(fracNeg.negativeMarkFraction, "1/4");
+
+  // Qualifying percentage alone MUST stay null (never negative penalty!)
+  const qualOnly = extractWrittenExamCredentialsFromPages([
+    {
+      pageNumber: 1,
+      chars: 100,
+      quality: "readable",
+      detectedPaperMarkers: [],
+      detectedSubjects: [],
+      combinedPaperWarning: false,
+      text: "Written Exam\n100 questions\n100 marks\n60 minutes\nMinimum qualifying marks: 40%",
+    },
+  ]);
+  assert.equal(qualOnly.negativeMarkFraction, null);
+
+  // Invalid fraction (zero denominator) MUST flag review_required
+  const badFrac = extractWrittenExamCredentialsFromPages([
+    {
+      pageNumber: 1,
+      chars: 100,
+      quality: "readable",
+      detectedPaperMarkers: [],
+      detectedSubjects: [],
+      combinedPaperWarning: false,
+      text: "Written Exam\n100 questions\n100 marks\n60 minutes\nNegative marking 1/0",
+    },
+  ]);
+  assert.equal(badFrac.negativeMarkFraction, null);
+  assert.equal(badFrac.reviewRequired, true);
+  assert.equal(badFrac.confidence, "review_required");
+
+  // Contradiction across pages MUST flag review_required
+  const conflict = extractWrittenExamCredentialsFromPages([
+    { pageNumber: 1, chars: 60, quality: "readable", detectedPaperMarkers: [], detectedSubjects: [], combinedPaperWarning: false, text: "Written Exam\n150 questions\n150 marks\n120 minutes" },
+    { pageNumber: 2, chars: 60, quality: "readable", detectedPaperMarkers: [], detectedSubjects: [], combinedPaperWarning: false, text: "Written Exam\n120 questions\n150 marks\n120 minutes" },
+  ]);
+  assert.equal(conflict.reviewRequired, true);
+  assert.equal(conflict.confidence, "review_required");
+  assert.ok(conflict.warnings.some((w) => w.includes("Conflicting questionCount")));
+
+  // Section sum mismatch MUST flag review_required
+  const secMismatch = extractWrittenExamCredentialsFromPages([
+    {
+      pageNumber: 1,
+      chars: 140,
+      quality: "readable",
+      detectedPaperMarkers: [],
+      detectedSubjects: [],
+      combinedPaperWarning: false,
+      text: "Written Exam\n150 questions\n150 marks\n120 minutes\nPart A: GK 60 60 marks\nPart B: Math 40 40 marks",
+    },
+  ]);
+  assert.equal(secMismatch.reviewRequired, true);
+  assert.equal(secMismatch.confidence, "review_required");
+  assert.ok(secMismatch.warnings.some((w) => w.includes("Section question sum")));
+});
+
+test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Branch 0/1/2 metadata consistent", async () => {
+  const { d1: db } = isolatedD1();
+  const memStore = new Map();
+  const mockR2 = {
+    async put(key, val) {
+      memStore.set(key, val instanceof Uint8Array ? val : new Uint8Array(val));
+    },
+    async get(key) {
+      const data = memStore.get(key);
+      if (!data) return null;
+      return {
+        body: data,
+        size: data.byteLength,
+        async arrayBuffer() {
+          return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        },
+      };
+    },
+    async head(key) {
+      const data = memStore.get(key);
+      return data ? { size: data.byteLength } : null;
+    },
+  };
+  const pdfText =
+    "Written Examination Scheme 150 questions 150 marks 120 minutes Negative marking 1/4";
+  const pdfBytes = makeMinimalPdfBytes(pdfText);
+  const env = { DB: db, EMOJI_BUCKET: mockR2, GEMINI_API_KEY: "test-key-synthetic" };
+
+  const classifier = async () => ({
+    modelUsed: "synthetic-gate",
+    classification: {
+      doc_type: "syllabus",
+      exam_name: "Rajasthan Police Constable",
+      board: "Rajasthan Police",
+      year: 2025,
+      page1_heading: "Rajasthan Police Constable Written Exam Syllabus 2025",
+      syllabus_pages: [1, 1],
+      topic_samples: [
+        { page: 1, text: "Reasoning & Computer Applications" },
+        { page: 1, text: "General Knowledge & General Science" },
+        { page: 1, text: "Rajasthan GK, History & Culture" },
+      ],
+      is_hindi_garbled: false,
+    },
+  });
+
+  const mockFetch = async () =>
+    new Response(pdfBytes, { status: 200, headers: { "content-type": "application/pdf" } });
+
+  // Branch 2: fresh upload + Vault storage + real production credential extraction wiring
+  const fresh = await stageOfficialSyllabusPdf(
+    env,
+    ADMIN_USER,
+    {
+      examName: "Rajasthan Police Constable",
+      boardName: "Rajasthan Police",
+      post: "Constable",
+      level: "12th",
+      stage: "Written Exam",
+      paper: "Paper I",
+      paperRole: "standalone",
+      sectionLabel: "Written",
+      officialYear: 2025,
+      officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/constable_2025_test.pdf",
+      allowMirrorFallback: false,
+    },
+    { fetchImpl: mockFetch, classifyOfficialPdf: classifier, now: () => 1_750_000_000_000 }
+  );
+  assert.equal(fresh.staged, true);
+  assert.ok(fresh.documentId, "Branch 2 must emit documentId");
+  assert.equal(fresh.post, "Constable");
+  assert.equal(fresh.level, "12th");
+  assert.equal(fresh.stage, "Written Exam");
+  assert.equal(fresh.paperRole, "standalone");
+  assert.equal(fresh.sectionLabel, "Written");
+  assert.equal(fresh.verificationStatus, "verified_official");
+  assert.ok(fresh.extractedCredentials, "R12: finalizeStagedPdf must invoke extractWrittenExamCredentialsFromPages");
+  assert.equal(fresh.extractedCredentials.factSource, "pdf_extracted");
+  assert.equal(fresh.extractedCredentials.questionCount, 150);
+  assert.equal(fresh.extractedCredentials.writtenMarks, 150);
+  assert.equal(fresh.extractedCredentials.timeLimitMinutes, 120);
+  assert.equal(fresh.extractedCredentials.negativeMarkFraction, "1/4");
+
+  // Branch 0: Vault reuse returns identical metadata + persisted extractedCredentials
+  const reused = await stageOfficialSyllabusPdf(
+    env,
+    ADMIN_USER,
+    {
+      examName: "Rajasthan Police Constable",
+      boardName: "Rajasthan Police",
+      post: "Constable",
+      level: "12th",
+      stage: "Written Exam",
+      paper: "Paper I",
+      paperRole: "standalone",
+      officialYear: 2025,
+      allowMirrorFallback: false,
+    },
+    { fetchImpl: async () => { throw new Error("Branch 0 must reuse Vault without HTTP fetch"); }, classifyOfficialPdf: classifier, now: () => 1_750_000_001_000 }
+  );
+  assert.equal(reused.staged, true);
+  assert.equal(reused.reusedFromVault, true);
+  assert.equal(reused.documentId, fresh.documentId);
+  assert.equal(reused.post, "Constable");
+  assert.equal(reused.level, "12th");
+  assert.equal(reused.stage, "Written Exam");
+  assert.equal(reused.paperRole, "standalone");
+  assert.equal(reused.sectionLabel, "Written");
+  assert.equal(reused.extractedCredentials?.questionCount, 150);
+  assert.equal(reused.extractedCredentials?.negativeMarkFraction, "1/4");
 });

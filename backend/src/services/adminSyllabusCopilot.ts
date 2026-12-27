@@ -89,6 +89,12 @@ import {
 } from "./officialBoardAdapters";
 
 import { discoverSyllabusFromTrustedMirror } from "./officialMirrorDiscovery";
+import {
+  ExtractedWrittenExamCredentials,
+  extractPagesFromPdfBytes,
+  extractWrittenExamCredentialsFromPages,
+  isolatePaperPages,
+} from "../util/pdfText";
 
 export const SYLLABUS_PROMPT_VERSION = "pack20a-v1";
 const MIN_WEIGHT_SUM = 70;
@@ -613,6 +619,7 @@ function parseMetaFromVerifyJson(verifyJson: string): {
   paper: string;
   issueDate: string;
   page1Heading: string;
+  extractedCredentials?: ExtractedWrittenExamCredentials;
 } {
   const empty = {
     department: "",
@@ -629,6 +636,11 @@ function parseMetaFromVerifyJson(verifyJson: string): {
   if (!verifyJson) return empty;
   try {
     const parsed = JSON.parse(verifyJson);
+    const rawCreds = parsed?.extractedCredentials;
+    const extractedCredentials =
+      rawCreds && typeof rawCreds === "object" && rawCreds.factSource === "pdf_extracted"
+        ? (rawCreds as ExtractedWrittenExamCredentials)
+        : undefined;
     return {
       department: String(parsed?.department || "").trim(),
       post: String(parsed?.post || "").trim(),
@@ -640,6 +652,7 @@ function parseMetaFromVerifyJson(verifyJson: string): {
       paper: String(parsed?.paper || "").trim(),
       issueDate: String(parsed?.issue_date || "").trim(),
       page1Heading: String(parsed?.page1_heading || "").trim(),
+      ...(extractedCredentials ? { extractedCredentials } : {}),
     };
   } catch {
     return empty;
@@ -3916,6 +3929,7 @@ export interface StageSyllabusResult {
   department?: string;
   syllabus_pages?: [number, number];
   topic_samples?: Array<{ page: number; text: string }>;
+  extractedCredentials?: ExtractedWrittenExamCredentials;
 }
 
 /**
@@ -4246,12 +4260,49 @@ export async function stageOfficialSyllabusPdf(
 
     const derivedPageRange =
       parsed.data.syllabusPageRange || formatSyllabusPageRange(gateRes.syllabus_pages);
+    let extractedCredentials: ExtractedWrittenExamCredentials | undefined;
+    try {
+      const pageRes = await extractPagesFromPdfBytes(pdfBytes);
+      if ((pageRes.qualityStatus === "ok" || pageRes.qualityStatus === "incomplete") && pageRes.pages.length > 0) {
+        const isolated = isolatePaperPages(pageRes, {
+          pageRange: derivedPageRange || undefined,
+          targetPaperKey: parsed.data.paper || gateRes.paper || undefined,
+          targetSubjectKey: parsed.data.subject || gateRes.subject || undefined,
+          isSharedDocument: Boolean(derivedPageRange),
+        });
+        const pagesForCreds = isolated.ok && isolated.selectedPages.length > 0
+          ? isolated.selectedPages
+          : (!derivedPageRange && isolated.status !== "review_required" ? pageRes.pages : []);
+        const creds = pagesForCreds.length > 0 ? extractWrittenExamCredentialsFromPages(pagesForCreds) : null;
+        if (
+          creds &&
+          (creds.confidence !== "none" ||
+            creds.excludedStageTotals.length > 0 ||
+            creds.warnings.length > 0)
+        ) {
+          extractedCredentials = creds;
+        }
+      }
+    } catch {
+      // Best-effort deterministic credential extraction must never block document staging.
+    }
+    const resolvedPost = parsed.data.post || detectPosts(parsed.data.examName || "")[0] || "";
+    const resolvedLevel = parsed.data.level || extractQualificationLevel(parsed.data.examName || "");
+    const resolvedStage = parsed.data.stage || "";
+    const resolvedPaperRole = (parsed.data.paperRole || "") as PaperRole;
+    const resolvedSectionLabel = parsed.data.sectionLabel || "";
     const verifyPayload = {
       ...(gateRes.classification || gateRes),
+      ...(resolvedPost ? { post: resolvedPost } : {}),
+      ...(resolvedLevel ? { level: resolvedLevel } : {}),
+      ...(resolvedStage ? { stage: resolvedStage } : {}),
+      ...(resolvedPaperRole ? { paperRole: resolvedPaperRole } : {}),
+      ...(resolvedSectionLabel ? { sectionLabel: resolvedSectionLabel } : {}),
       ...(isMirrorSourced ? { sourceIsMirror: true } : {}),
       ...(sourceMirrorHost ? { sourceMirrorHost } : {}),
       ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
       ...(opts?.adapterId ? { adapterId: opts.adapterId } : {}),
+      ...(extractedCredentials ? { extractedCredentials } : {}),
     };
     const gateMeta = {
       docType: gateRes.doc_type || "syllabus",
@@ -4319,8 +4370,10 @@ export async function stageOfficialSyllabusPdf(
             nowMs,
           });
           const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingRef)}&name=${encodeURIComponent(doc?.fileName || resolvedName)}`;
+          const docMeta = parseMetaFromVerifyJson(doc?.verifyJson || "");
           return finalizeDiscoveryResult({
             staged: true,
+            ...(doc?.id ? { documentId: doc.id } : {}),
             syllabusUrl: stagedUrl,
             syllabusFileName: doc?.fileName || existingExam?.syllabus_file_name || resolvedName,
             officialSyllabusUrl: doc?.sourceUrl || resolvedOfficialUrl,
@@ -4338,15 +4391,23 @@ export async function stageOfficialSyllabusPdf(
             officialYear: doc?.officialYear ?? parsed.data.officialYear ?? gateRes.cycle_year ?? null,
             gateDecision: gateRes.decision,
             gateResult: gateRes,
-            doc_type: gateRes.doc_type,
-            docType: gateRes.doc_type,
+            doc_type: doc?.docType || gateRes.doc_type,
+            docType: doc?.docType || gateRes.doc_type,
             page1_heading: gateRes.page1_heading,
             page1Heading: gateRes.page1_heading,
-            subject: gateRes.subject,
-            paper: gateRes.paper,
-            department: gateRes.department,
+            post: docMeta.post || gateMeta.post,
+            level: docMeta.level || gateMeta.level,
+            stage: docMeta.stage || gateMeta.stage,
+            paperRole: (docMeta.paperRole || gateMeta.paperRole) as PaperRole,
+            sectionLabel: docMeta.sectionLabel || gateMeta.sectionLabel,
+            subject: doc?.subject || gateMeta.subject,
+            paper: doc?.paper || gateMeta.paper,
+            department: doc?.department || gateMeta.department,
             syllabus_pages: gateRes.syllabus_pages,
             topic_samples: gateRes.topic_samples,
+            ...(extractedCredentials || docMeta.extractedCredentials
+              ? { extractedCredentials: extractedCredentials || docMeta.extractedCredentials }
+              : {}),
           });
         }
       } catch {
@@ -4374,11 +4435,13 @@ export async function stageOfficialSyllabusPdf(
       ...gateMeta,
     });
     const doc = vaultRes.officialDoc;
+    const docMeta = parseMetaFromVerifyJson(doc?.verifyJson || "");
     const finalName = doc?.fileName || resolvedName;
     const stagedUrl =
       `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
     return finalizeDiscoveryResult({
       staged: true,
+      ...(doc?.id ? { documentId: doc.id } : {}),
       syllabusUrl: stagedUrl,
       syllabusFileName: finalName,
       officialSyllabusUrl: doc?.sourceUrl || resolvedOfficialUrl,
@@ -4396,15 +4459,23 @@ export async function stageOfficialSyllabusPdf(
       officialYear: doc?.officialYear ?? parsed.data.officialYear ?? gateRes.cycle_year ?? null,
       gateDecision: gateRes.decision,
       gateResult: gateRes,
-      doc_type: gateRes.doc_type,
-      docType: gateRes.doc_type,
+      doc_type: doc?.docType || gateRes.doc_type,
+      docType: doc?.docType || gateRes.doc_type,
       page1_heading: gateRes.page1_heading,
       page1Heading: gateRes.page1_heading,
-      subject: gateRes.subject,
-      paper: gateRes.paper,
-      department: gateRes.department,
+      post: docMeta.post || gateMeta.post,
+      level: docMeta.level || gateMeta.level,
+      stage: docMeta.stage || gateMeta.stage,
+      paperRole: (docMeta.paperRole || gateMeta.paperRole) as PaperRole,
+      sectionLabel: docMeta.sectionLabel || gateMeta.sectionLabel,
+      subject: doc?.subject || gateMeta.subject,
+      paper: doc?.paper || gateMeta.paper,
+      department: doc?.department || gateMeta.department,
       syllabus_pages: gateRes.syllabus_pages,
       topic_samples: gateRes.topic_samples,
+      ...(extractedCredentials || docMeta.extractedCredentials
+        ? { extractedCredentials: extractedCredentials || docMeta.extractedCredentials }
+        : {}),
     });
   };
 
@@ -4478,6 +4549,7 @@ export async function stageOfficialSyllabusPdf(
         officialYear: existingDoc.officialYear,
         budgetStats: discoveryBudget.stats(),
         doc_type: existingDoc.docType,
+        docType: existingDoc.docType,
         post: vjMeta.post || parsed.data.post || "",
         level: vjMeta.level || parsed.data.level || "",
         stage: vjMeta.stage || parsed.data.stage || "",
@@ -4486,6 +4558,7 @@ export async function stageOfficialSyllabusPdf(
         subject: existingDoc.subject,
         paper: existingDoc.paper,
         department: existingDoc.department,
+        ...(vjMeta.extractedCredentials ? { extractedCredentials: vjMeta.extractedCredentials } : {}),
       });
     }
   }

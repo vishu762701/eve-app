@@ -1297,22 +1297,56 @@ export interface ExtractedWrittenExamCredentials {
   excludedStageTotals: Array<{ label: string; marks: number; pageNumber: number }>;
   sourcePages: number[];
   factSource: "pdf_extracted";
-  confidence: "high" | "partial" | "none";
+  confidence: "high" | "partial" | "review_required" | "none";
+  reviewRequired: boolean;
+  warnings: string[];
+}
+
+function reduceFraction(num: number, den: number): string | null {
+  if (!Number.isInteger(num) || !Number.isInteger(den) || den <= 0 || num < 0) return null;
+  if (num === 0) return "0";
+  if (num > den) return null;
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const d = gcd(num, den);
+  return `${num / d}/${den / d}`;
 }
 
 function reducePercentToFraction(pct: number): string | null {
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) return null;
   if (pct === 0) return "0";
   const rounded = Math.round(pct * 100);
-  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
-  const d = gcd(rounded, 10000);
-  return `${rounded / d}/${10000 / d}`;
+  return reduceFraction(rounded, 10000);
+}
+
+const QUALIFYING_MARK_LINE_RE =
+  /(?:qualifying|passing|pass\s+mark|cut[\s-]*off|minimum\s+(?:marks?|score|percentage)|reservation|उत्तीर्णांक|न्यूनतम\s+(?:अंक|योग्यता|उत्तीर्ण)|पास\s+होने|आरक्षण)/iu;
+
+const WRITTEN_HEADING_RE =
+  /(?:written\s+(?:exam(?:ination)?|test)|लिखित\s*परीक्षा)/iu;
+
+const STAGE_TOTAL_LINE_RE =
+  /(?:overall(?:\s+total|\s+stage|\s+merit)?|grand\s+total|total\s+selection\s+marks|recruitment\s+(?:stage\s+)?total|physical\s+(?:efficiency|standard)|proficiency\s+test|skill\s+test|\bpet\b|\bpst\b|pet\s*\/\s*pst|total\s+marks\s*\(\s*(?:written|stage)|शारीरिक\s*(?:दक्षता|मापदंड|मानक)|दक्षता\s*परीक्षा|कौशल\s*परीक्षा|महायोग|संपूर्ण\s*योग|कुल\s*चयन\s*अंक|चयन\s*प्रक्रिया\s*कुल)/iu;
+
+const SECTION_ROW_RE =
+  /^(?:part|section|भाग|खण्ड|खंड)[\s\-–—.:]*([A-Za-z0-9\u0905-\u0939]{1,4})[\s:.\-–—)]+(.+?)\s+(\d{1,3})\s*(?:qs?|questions?|प्रश्नों|प्रश्न)?\s+(\d{1,4})\s*(?:marks?|अंकों|अंक)(?![\p{L}\p{N}])/iu;
+
+const SECTION_INLINE_RE =
+  /(?:part|section|भाग|खण्ड|खंड)[\s\-–—.:]*([A-Za-z0-9\u0905-\u0939]{1,4})(?![\p{L}\p{N}])/iu;
+
+function extractStageTotalMarks(line: string): number | null {
+  const m = line.match(/(?<![\p{N}])(\d{2,4})\s*(?:marks?|अंकों|अंक)(?![\p{L}\p{N}])/iu);
+  if (m) {
+    const val = Number(m[1]);
+    return Number.isInteger(val) && val > 0 && val <= 5000 ? val : null;
+  }
+  return null;
 }
 
 /**
- * R10/R12: Deterministically extract written-examination credentials from isolated PDF pages
- * while explicitly separating overall recruitment-stage totals (e.g., PET/PST/proficiency/overall total)
- * so they NEVER replace written-examination marks. Zero hardcoded exam values.
+ * R11/R12/R13: Deterministically extract written-examination credentials from isolated PDF pages
+ * using Unicode-aware Hindi + English patterns while separating overall recruitment-stage totals
+ * (PET/PST/proficiency/overall total) and validating cross-page & section-sum consistency.
+ * Zero hardcoded exam values.
  */
 export function extractWrittenExamCredentialsFromPages(
   pages: ExtractedPdfPage[]
@@ -1324,27 +1358,71 @@ export function extractWrittenExamCredentialsFromPages(
   const sections: ExtractedWrittenCredentialSection[] = [];
   const excludedStageTotals: Array<{ label: string; marks: number; pageNumber: number }> = [];
   const sourcePages = new Set<number>();
+  const warnings: string[] = [];
+  const seenWarnings = new Set<string>();
+  const addWarning = (w: string) => {
+    if (!seenWarnings.has(w)) {
+      seenWarnings.add(w);
+      warnings.push(w);
+    }
+  };
+  let reviewRequired = false;
 
-  const STAGE_TOTAL_LINE_RE =
-    /\b(overall|grand\s+total|recruitment\s+(?:stage\s+)?total|total\s+selection\s+marks|pet|pst|physical\s+(?:efficiency|standard)|proficiency\s+test|skill\s+test|total\s+marks\s*\(\s*(?:written|stage))/i;
+  const recordNumeric = (
+    label: string,
+    current: number | null,
+    next: number,
+    pageNum: number
+  ): number => {
+    if (current === null) {
+      sourcePages.add(pageNum);
+      return next;
+    }
+    if (current !== next) {
+      addWarning(`Conflicting ${label} across pages: ${current} vs ${next} (page ${pageNum})`);
+      reviewRequired = true;
+    }
+    return current;
+  };
+
+  const recordFraction = (
+    current: string | null,
+    next: string,
+    pageNum: number
+  ): string => {
+    if (current === null) {
+      sourcePages.add(pageNum);
+      return next;
+    }
+    if (current !== next) {
+      addWarning(`Conflicting negativeMarkFraction across pages: ${current} vs ${next} (page ${pageNum})`);
+      reviewRequired = true;
+    }
+    return current;
+  };
 
   for (const page of pages || []) {
     if (!page || page.quality !== "readable" || !page.text) continue;
-    const norm = normalizeDevanagariDigitsLocal(page.text);
+    const norm = normalizeDevanagariDigitsLocal(page.text)
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/[ \t]+/g, " ");
     const lines = norm.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
 
-    let inWrittenContext = /\bwritten\s+exam(?:ination)?\b|लिखित\s*परीक्षा/i.test(norm);
+    let inWrittenContext = WRITTEN_HEADING_RE.test(norm);
     for (const line of lines) {
-      if (/\bwritten\s+exam(?:ination)?\b|लिखित\s*परीक्षा/i.test(line)) {
+      const hasWrittenHeading = WRITTEN_HEADING_RE.test(line);
+      if (hasWrittenHeading) {
         inWrittenContext = true;
       }
-      if (/\b(?:physical\s+efficiency|pet\s*\/?\s*pst|proficiency\s+test|skill\s+test|overall\s+stage|grand\s+total)\b/i.test(line)
-          && !/\bwritten\s+exam(?:ination)?\b/i.test(line)) {
-        const mTotal = line.match(/\b(\d{2,4})\s*(?:marks?|अंक)\b/i);
-        if (mTotal) {
+
+      const isHardStageBreak =
+        /(?:physical\s+(?:efficiency|standard)|\bpet\s*\/?\s*pst\b|proficiency\s+test|skill\s+test|overall\s+stage|grand\s+total|शारीरिक\s*(?:दक्षता|मापदंड|मानक)|दक्षता\s*परीक्षा|कौशल\s*परीक्षा|महायोग|कुल\s*चयन\s*अंक)/iu.test(line);
+      if (isHardStageBreak && !hasWrittenHeading) {
+        const mTotal = extractStageTotalMarks(line);
+        if (mTotal !== null) {
           excludedStageTotals.push({
             label: line.slice(0, 120),
-            marks: Number(mTotal[1]),
+            marks: mTotal,
             pageNumber: page.pageNumber,
           });
         }
@@ -1352,96 +1430,142 @@ export function extractWrittenExamCredentialsFromPages(
         continue;
       }
 
-      if (STAGE_TOTAL_LINE_RE.test(line) && !/\bwritten\s+exam(?:ination)?\b/i.test(line)) {
-        const mTotal = line.match(/\b(\d{2,4})\s*(?:marks?|अंक)\b/i);
-        if (mTotal) {
+      if (STAGE_TOTAL_LINE_RE.test(line) && !hasWrittenHeading) {
+        const mTotal = extractStageTotalMarks(line);
+        if (mTotal !== null) {
           excludedStageTotals.push({
             label: line.slice(0, 120),
-            marks: Number(mTotal[1]),
+            marks: mTotal,
             pageNumber: page.pageNumber,
           });
         }
         continue;
       }
 
-      if (inWrittenContext) {
-        if (questionCount === null) {
-          const qMatch =
-            line.match(/\b(\d{2,3})\s*(?:objective\s+|mcq\s+)?(?:questions?|qs\.?|प्रश्न)\b/i) ||
-            line.match(/\b(?:total\s+questions?|questions?|कुल\s*प्रश्न)\s*[:=-]?\s*(\d{2,3})\b/i);
-          if (qMatch) {
-            const val = Number(qMatch[1]);
-            if (Number.isInteger(val) && val > 0 && val <= 500) {
-              questionCount = val;
-              sourcePages.add(page.pageNumber);
-            }
-          }
-        }
-        if (writtenMarks === null) {
-          const mMatch =
-            line.match(/\bwritten(?:\s+exam(?:ination)?)?(?:\s+marks?)?\s*[:=-]?\s*(\d{2,4})\s*(?:marks?|अंक)?\b/i) ||
-            line.match(/\b(\d{2,4})\s*(?:written\s+)?(?:marks?|अंक)\b/i);
-          if (mMatch && !/section|part\s+[a-d]|भाग/i.test(line)) {
-            const val = Number(mMatch[1]);
-            if (Number.isInteger(val) && val > 0 && val <= 5000) {
-              writtenMarks = val;
-              sourcePages.add(page.pageNumber);
-            }
-          }
-        }
-        if (timeLimitMinutes === null) {
-          const minMatch = line.match(/\b(\d{2,3})\s*(?:minutes?|mins?\.?|मिनट)\b/i);
-          const hrMatch = line.match(/\b(\d)\s*(?:hours?|hrs?\.?|घंटे)\b/i);
-          if (minMatch) {
-            const val = Number(minMatch[1]);
-            if (val > 0 && val <= 600) {
-              timeLimitMinutes = val;
-              sourcePages.add(page.pageNumber);
-            }
-          } else if (hrMatch) {
-            const val = Number(hrMatch[1]) * 60;
-            if (val > 0 && val <= 600) {
-              timeLimitMinutes = val;
-              sourcePages.add(page.pageNumber);
-            }
-          }
-        }
-        if (negativeMarkFraction === null) {
-          const fracMatch = line.match(/\bnegative\s+mark(?:ing)?[^0-9]{0,24}(\d+)\s*\/\s*(\d+)\b/i)
-            || line.match(/\b(\d+)\s*\/\s*(\d+)\s*(?:negative|deduct(?:ed|ion)?|penalty|ऋणात्मक)\b/i);
-          const pctMatch = line.match(/\b(\d{1,2}(?:\.\d+)?)\s*%\s*(?:negative|deduct(?:ed|ion)?|penalty|mark[s]?\s+deducted|ऋणात्मक)\b/i)
-            || line.match(/\b(?:negative\s+mark(?:ing)?|penalty|deduct(?:ed|ion)?|ऋणात्मक)[^0-9]{0,24}(\d{1,2}(?:\.\d+)?)\s*%/i);
-          const zeroMatch = /\b(?:no\s+negative\s+mark(?:ing)?|zero\s+negative|कोई\s+ऋणात्मक\s+अंक\s+नहीं)\b/i.test(line);
-          if (fracMatch) {
-            negativeMarkFraction = `${Number(fracMatch[1])}/${Number(fracMatch[2])}`;
-            sourcePages.add(page.pageNumber);
-          } else if (pctMatch) {
-            const frac = reducePercentToFraction(Number(pctMatch[1]));
-            if (frac !== null) {
-              negativeMarkFraction = frac;
-              sourcePages.add(page.pageNumber);
-            }
-          } else if (zeroMatch) {
-            negativeMarkFraction = "0";
-            sourcePages.add(page.pageNumber);
-          }
-        }
+      if (!inWrittenContext) continue;
 
-        const secMatch = line.match(/^(?:part|section|भाग)\s*([A-Za-z0-9क-घ]+)[\s:.\-–—]+(.+?)\s+(\d{1,3})\s*(?:qs?|questions?|प्रश्न)?\s+(\d{1,4})\s*(?:marks?|अंक)\b/i);
-        if (secMatch) {
+      // Section row parsing first so section-level numbers don't get misclassified as exam totals
+      const secMatch = line.match(SECTION_ROW_RE);
+      if (secMatch) {
+        const sQs = Number(secMatch[3]);
+        const sMarks = Number(secMatch[4]);
+        if (Number.isInteger(sQs) && sQs > 0 && sQs <= 500 && Number.isFinite(sMarks) && sMarks > 0 && sMarks <= 5000) {
           sections.push({
             name: `${secMatch[1]}: ${secMatch[2].trim()}`.slice(0, 140),
-            questionCount: Number(secMatch[3]),
-            marks: Number(secMatch[4]),
+            questionCount: sQs,
+            marks: sMarks,
             pageNumber: page.pageNumber,
           });
           sourcePages.add(page.pageNumber);
+        }
+        continue;
+      }
+
+      // Question count (Unicode-safe for Hindi & English)
+      const qMatch =
+        line.match(/(?<![\p{N}])(\d{2,3})\s*(?:objective\s+|mcq\s+|वस्तुनिष्ठ\s+)?(?:questions?|qs\.?|प्रश्नों|प्रश्न)(?![\p{L}\p{N}])/iu) ||
+        line.match(/(?:total\s+questions?|questions?|कुल\s*प्रश्न)\s*[:=\-–—]?\s*(\d{2,3})(?![\p{N}])/iu);
+      if (qMatch && !SECTION_INLINE_RE.test(line)) {
+        const val = Number(qMatch[1]);
+        if (Number.isInteger(val) && val > 0 && val <= 500) {
+          questionCount = recordNumeric("questionCount", questionCount, val, page.pageNumber);
+        }
+      }
+
+      // Written marks (skip qualifying/passing lines and section lines)
+      if (!QUALIFYING_MARK_LINE_RE.test(line) && !SECTION_INLINE_RE.test(line)) {
+        const mMatch =
+          line.match(/(?:written(?:\s+exam(?:ination)?)?(?:\s+marks?)?|लिखित\s*परीक्षा(?:\s*के)?\s*(?:कुल\s*)?(?:अंक)?)\s*[:=\-–—]?\s*(\d{2,4})\s*(?:marks?|अंकों|अंक)?(?![\p{N}])/iu) ||
+          line.match(/(?:maximum\s+marks?|total\s+marks?|पूर्णांक|कुल\s*अंक)\s*[:=\-–—]?\s*(\d{2,4})(?![\p{N}])/iu) ||
+          line.match(/(?<![\p{N}])(\d{2,4})\s*(?:written\s+)?(?:marks?|अंकों|अंक)(?:\s*का\s*(?:होगा|पत्र|प्रश्न\s*पत्र))?(?![\p{L}\p{N}])/iu);
+        if (mMatch && !/negative|penalty|deduct|ऋणात्मक|नकारात्मक|काटा|कटौती/iu.test(mMatch[0])) {
+          const val = Number(mMatch[1]);
+          if (Number.isInteger(val) && val > 0 && val <= 5000) {
+            writtenMarks = recordNumeric("writtenMarks", writtenMarks, val, page.pageNumber);
+          }
+        }
+      }
+
+      // Time limit (supports combined "2 घंटे 30 मिनट" / "2 hours 30 minutes", minutes-only, hours-only)
+      const comboMatch = line.match(/(?<![\p{N}])(\d)\s*(?:hours?|hrs?\.?|घंटे|घंटा|घंटों|घण्टे)\s*(?:and|और|\s)?\s*(\d{1,2})\s*(?:minutes?|mins?\.?|मिनटों|मिनट)(?![\p{L}\p{N}])/iu);
+      const minMatch = line.match(/(?<![\p{N}])(\d{2,3})\s*(?:minutes?|mins?\.?|मिनटों|मिनट)(?![\p{L}\p{N}])/iu);
+      const hrMatch = line.match(/(?<![\p{N}])(\d)\s*(?:hours?|hrs?\.?|घंटे|घंटा|घंटों|घण्टे)(?![\p{L}\p{N}])/iu);
+      if (comboMatch) {
+        const val = Number(comboMatch[1]) * 60 + Number(comboMatch[2]);
+        if (val > 0 && val <= 600) {
+          timeLimitMinutes = recordNumeric("timeLimitMinutes", timeLimitMinutes, val, page.pageNumber);
+        }
+      } else if (minMatch) {
+        const val = Number(minMatch[1]);
+        if (val > 0 && val <= 600) {
+          timeLimitMinutes = recordNumeric("timeLimitMinutes", timeLimitMinutes, val, page.pageNumber);
+        }
+      } else if (hrMatch) {
+        const val = Number(hrMatch[1]) * 60;
+        if (val > 0 && val <= 600) {
+          timeLimitMinutes = recordNumeric("timeLimitMinutes", timeLimitMinutes, val, page.pageNumber);
+        }
+      }
+
+      // Negative marking (explicit zero vs fraction vs percent; NEVER confuse qualifying marks % with negative marking!)
+      const isNegativeLine =
+        /(?:negative\s+mark(?:ing)?|penalty|deduct(?:ed|ion)?|wrong\s+answer|ऋणात्मक|नकारात्मक|नेगेटिव|गलत\s*उत्तर|अंक\s*(?:काटा|काटे|काटी|कटौती|घटाया))/iu.test(line);
+      if (isNegativeLine && !QUALIFYING_MARK_LINE_RE.test(line)) {
+        const zeroMatch =
+          /(?:no\s+negative\s+mark(?:ing)?|zero\s+negative|without\s+negative|कोई\s*(?:भी\s*)?(?:ऋणात्मक|नकारात्मक)\s*अंक(?:न)?\s*नहीं|(?:ऋणात्मक|नकारात्मक)\s*अंक(?:न)?\s*नहीं(?:\s*(?:है|होगा))?|नो\s*नेगेटिव\s*मार्किंग)/iu.test(line);
+        const fracMatch =
+          line.match(/(?:negative\s+mark(?:ing)?|ऋणात्मक\s*अंक(?:न)?|नकारात्मक\s*अंक(?:न)?|नेगेटिव\s*मार्किंग|गलत\s*उत्तर)[^0-9]{0,36}(\d{1,2})\s*\/\s*(\d{1,2})(?![\p{N}])/iu) ||
+          line.match(/(?<![\p{N}])(\d{1,2})\s*\/\s*(\d{1,2})\s*(?:negative|deduct(?:ed|ion)?|penalty|ऋणात्मक|नकारात्मक|अंक\s*(?:काटा|काटे|कटौती))/iu);
+        const pctMatch =
+          line.match(/(?<![\p{N}])(\d{1,2}(?:\.\d+)?)\s*%\s*(?:negative|deduct(?:ed|ion)?|penalty|mark[s]?\s*(?:deducted|will\s+be\s+deducted)|ऋणात्मक|नकारात्मक|अंक\s*(?:काटा|काटे|काटी|कटौती|घटाया))/iu) ||
+          line.match(/(?:negative\s+mark(?:ing)?|penalty|deduct(?:ed|ion)?|wrong\s+answer|ऋणात्मक|नकारात्मक|गलत\s*उत्तर)[^0-9%]{0,40}(\d{1,2}(?:\.\d+)?)\s*%/iu);
+
+        if (zeroMatch) {
+          negativeMarkFraction = recordFraction(negativeMarkFraction, "0", page.pageNumber);
+        } else if (fracMatch) {
+          const frac = reduceFraction(Number(fracMatch[1]), Number(fracMatch[2]));
+          if (frac !== null) {
+            negativeMarkFraction = recordFraction(negativeMarkFraction, frac, page.pageNumber);
+          } else {
+            addWarning(`Invalid negative marking fraction "${fracMatch[1]}/${fracMatch[2]}" on page ${page.pageNumber}`);
+            reviewRequired = true;
+          }
+        } else if (pctMatch) {
+          const frac = reducePercentToFraction(Number(pctMatch[1]));
+          if (frac !== null) {
+            negativeMarkFraction = recordFraction(negativeMarkFraction, frac, page.pageNumber);
+          }
         }
       }
     }
   }
 
+  // R13: Validate section totals against extracted written totals
+  if (sections.length > 0) {
+    const sumQs = sections.reduce((acc, s) => acc + (s.questionCount ?? 0), 0);
+    const sumMarks = sections.reduce((acc, s) => acc + (s.marks ?? 0), 0);
+    if (questionCount !== null && sumQs > 0 && sumQs !== questionCount) {
+      addWarning(`Section question sum (${sumQs}) does not match written questionCount (${questionCount})`);
+      reviewRequired = true;
+    }
+    if (writtenMarks !== null && sumMarks > 0 && Math.abs(sumMarks - writtenMarks) > 0.01) {
+      addWarning(`Section marks sum (${sumMarks}) does not match writtenMarks (${writtenMarks})`);
+      reviewRequired = true;
+    }
+  }
+
   const foundCount = [questionCount, writtenMarks, timeLimitMinutes, negativeMarkFraction].filter((v) => v !== null).length;
+  let confidence: ExtractedWrittenExamCredentials["confidence"];
+  if (reviewRequired) {
+    confidence = "review_required";
+  } else if (foundCount >= 3) {
+    confidence = "high";
+  } else if (foundCount > 0 || sections.length > 0) {
+    confidence = "partial";
+  } else {
+    confidence = "none";
+  }
+
   return {
     questionCount,
     writtenMarks,
@@ -1451,6 +1575,8 @@ export function extractWrittenExamCredentialsFromPages(
     excludedStageTotals,
     sourcePages: Array.from(sourcePages).sort((a, b) => a - b),
     factSource: "pdf_extracted",
-    confidence: foundCount >= 3 ? "high" : foundCount > 0 ? "partial" : "none",
+    confidence,
+    reviewRequired,
+    warnings,
   };
 }

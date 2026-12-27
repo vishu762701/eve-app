@@ -566,86 +566,86 @@ const rawSectionSchema = z.object({
 
 const rawDocumentCandidateSchema = z.object({
   url: z.string().trim().max(500),
-  label: z.string().trim().max(240).optional(),
-  kind: z.string().trim().max(80).optional(),
-  pageRange: z.string().trim().max(120).optional(),
+  label: z.string().trim().max(240).nullable().optional(),
+  kind: z.string().trim().max(80).nullable().optional(),
+  pageRange: z.string().trim().max(120).nullable().optional(),
 });
 
 const rawAdvisoryFifthOptionSchema = z.object({
-  suggested: z.boolean().optional().default(false),
-  reason: z.string().trim().max(300).optional().default(""),
+  suggested: z.boolean().nullable().optional().transform((v) => Boolean(v)),
+  reason: z.string().trim().max(300).nullable().optional().transform((v) => v ?? ""),
 });
 
 const rawSubExamSchema = z.object({
   examName: z.string().trim().min(1).max(160),
-  officialName: z.string().trim().max(160).optional(),
-  conductingBoard: z.string().trim().max(160).optional(),
-  category: z.string().trim().max(80).optional().default("General"),
-  post: z.string().trim().max(180).optional(),
-  department: z.string().trim().max(160).optional(),
-  level: z.string().trim().max(100).optional(),
-  stage: z.string().trim().max(100).optional(),
-  paper: z.string().trim().max(120).optional(),
-  paperRole: z.string().trim().max(60).optional(),
-  subject: z.string().trim().max(160).optional(),
-  sectionLabel: z.string().trim().max(120).optional(),
+  officialName: z.string().trim().max(160).nullable().optional(),
+  conductingBoard: z.string().trim().max(160).nullable().optional(),
+  category: z.string().trim().max(80).nullable().optional().transform((v) => v || "General"),
+  post: z.string().trim().max(180).nullable().optional(),
+  department: z.string().trim().max(160).nullable().optional(),
+  level: z.string().trim().max(100).nullable().optional(),
+  stage: z.string().trim().max(100).nullable().optional(),
+  paper: z.string().trim().max(120).nullable().optional(),
+  paperRole: z.string().trim().max(60).nullable().optional(),
+  subject: z.string().trim().max(160).nullable().optional(),
+  sectionLabel: z.string().trim().max(120).nullable().optional(),
   officialYear: z.number().int().min(1990).max(2100).nullable().optional(),
   questionCount: z.number().int().positive().max(500).nullable().optional(),
   totalMarks: z.number().positive().max(5000).nullable().optional(),
   timeLimitMinutes: z.number().int().min(0).max(600).nullable().optional(),
   baseTimeLimitMinutes: z.number().int().min(0).max(600).nullable().optional(),
   omrFifthOptionExtraMinutes: z.number().int().min(0).max(60).nullable().optional(),
-  isUntimed: z.boolean().optional(),
+  isUntimed: z.boolean().nullable().optional(),
   marksPerQuestion: z.union([z.string(), z.number()]).nullable().optional(),
   negativeMarkFraction: z.union([z.string(), z.number()]).nullable().optional(),
-  sections: z.array(rawSectionSchema).max(20).optional().default([]),
-  syllabusOutline: z.string().trim().max(8000).optional(),
-  topicsSummary: z.string().trim().max(8000).optional(),
-  instructions: z.string().trim().max(4000).optional(),
-  officialWebsiteUrl: z.string().trim().max(500).optional(),
-  officialSyllabusUrl: z.string().trim().max(500).optional(),
-  sourceUrls: z.array(z.string().trim().max(500)).max(15).optional(),
-  documentCandidates: z.array(rawDocumentCandidateSchema).max(12).optional(),
-  syllabusPageRange: z.string().trim().max(120).optional(),
-  availablePapers: z.array(z.string().trim().max(160)).max(20).optional(),
-  availableSubjects: z.array(z.string().trim().max(160)).max(60).optional(),
+  sections: z.array(rawSectionSchema).max(20).nullable().optional().transform((v) => v ?? []),
+  syllabusOutline: z.string().trim().max(8000).nullable().optional(),
+  topicsSummary: z.string().trim().max(8000).nullable().optional(),
+  instructions: z.string().trim().max(4000).nullable().optional(),
+  officialWebsiteUrl: z.string().trim().max(500).nullable().optional(),
+  officialSyllabusUrl: z.string().trim().max(500).nullable().optional(),
+  sourceUrls: z.array(z.string().trim().max(500)).max(15).nullable().optional(),
+  documentCandidates: z.array(rawDocumentCandidateSchema).max(12).nullable().optional(),
+  syllabusPageRange: z.string().trim().max(120).nullable().optional(),
+  availablePapers: z.array(z.string().trim().max(160)).max(20).nullable().optional(),
+  availableSubjects: z.array(z.string().trim().max(160)).max(60).nullable().optional(),
   advisoryFifthOption: rawAdvisoryFifthOptionSchema.nullable().optional(),
 });
 
 const rawAiExamSchema = z.object({
   officialName: z.string().trim().min(2).max(160),
   conductingBoard: z.string().trim().min(1).max(160),
-  category: z.string().trim().max(80).optional().default("General"),
-  post: z.string().trim().max(180).optional(),
-  department: z.string().trim().max(160).optional(),
-  level: z.string().trim().max(100).optional(),
-  stage: z.string().trim().max(100).optional(),
-  paper: z.string().trim().max(120).optional(),
-  paperRole: z.string().trim().max(60).optional(),
-  subject: z.string().trim().max(160).optional(),
-  sectionLabel: z.string().trim().max(120).optional(),
-  isBundle: z.boolean().optional().default(false),
-  subExams: z.array(rawSubExamSchema).max(10).optional().default([]),
+  category: z.string().trim().max(80).nullable().optional().transform((v) => v || "General"),
+  post: z.string().trim().max(180).nullable().optional(),
+  department: z.string().trim().max(160).nullable().optional(),
+  level: z.string().trim().max(100).nullable().optional(),
+  stage: z.string().trim().max(100).nullable().optional(),
+  paper: z.string().trim().max(120).nullable().optional(),
+  paperRole: z.string().trim().max(60).nullable().optional(),
+  subject: z.string().trim().max(160).nullable().optional(),
+  sectionLabel: z.string().trim().max(120).nullable().optional(),
+  isBundle: z.boolean().nullable().optional().transform((v) => Boolean(v)),
+  subExams: z.array(rawSubExamSchema).max(10).nullable().optional().transform((v) => v ?? []),
   questionCount: z.number().int().min(0).max(500).nullable().optional(),
   totalMarks: z.number().min(0).max(5000).nullable().optional(),
   timeLimitMinutes: z.number().int().min(0).max(600).nullable().optional(),
   baseTimeLimitMinutes: z.number().int().min(0).max(600).nullable().optional(),
   omrFifthOptionExtraMinutes: z.number().int().min(0).max(60).nullable().optional(),
-  isUntimed: z.boolean().optional(),
+  isUntimed: z.boolean().nullable().optional(),
   marksPerQuestion: z.union([z.string(), z.number()]).nullable().optional(),
   negativeMarkFraction: z.union([z.string(), z.number()]).nullable().optional(),
-  sections: z.array(rawSectionSchema).max(20).optional().default([]),
-  syllabusOutline: z.string().trim().max(8000).optional().default(""),
-  topicsSummary: z.string().trim().max(8000).optional().default(""),
-  instructions: z.string().trim().max(4000).optional(),
-  officialWebsiteUrl: z.string().trim().max(500).optional().default(""),
-  officialSyllabusUrl: z.string().trim().max(500).optional().default(""),
-  sourceUrls: z.array(z.string().trim().max(500)).max(15).optional().default([]),
-  documentCandidates: z.array(rawDocumentCandidateSchema).max(12).optional(),
-  syllabusPageRange: z.string().trim().max(120).optional(),
-  availablePapers: z.array(z.string().trim().max(160)).max(20).optional(),
-  availableSubjects: z.array(z.string().trim().max(160)).max(60).optional(),
-  scannedOrGarbled: z.boolean().optional().default(false),
+  sections: z.array(rawSectionSchema).max(20).nullable().optional().transform((v) => v ?? []),
+  syllabusOutline: z.string().trim().max(8000).nullable().optional().transform((v) => v ?? ""),
+  topicsSummary: z.string().trim().max(8000).nullable().optional().transform((v) => v ?? ""),
+  instructions: z.string().trim().max(4000).nullable().optional(),
+  officialWebsiteUrl: z.string().trim().max(500).nullable().optional().transform((v) => v ?? ""),
+  officialSyllabusUrl: z.string().trim().max(500).nullable().optional().transform((v) => v ?? ""),
+  sourceUrls: z.array(z.string().trim().max(500)).max(15).nullable().optional().transform((v) => v ?? []),
+  documentCandidates: z.array(rawDocumentCandidateSchema).max(12).nullable().optional(),
+  syllabusPageRange: z.string().trim().max(120).nullable().optional(),
+  availablePapers: z.array(z.string().trim().max(160)).max(20).nullable().optional(),
+  availableSubjects: z.array(z.string().trim().max(160)).max(60).nullable().optional(),
+  scannedOrGarbled: z.boolean().nullable().optional().transform((v) => Boolean(v)),
   officialYear: z.number().int().min(1990).max(2100).nullable().optional(),
   advisoryFifthOption: rawAdvisoryFifthOptionSchema.nullable().optional(),
 });
@@ -2786,16 +2786,16 @@ function normalizeOptionalNegativeMark(
 }
 
 function normalizeOptionalDocumentCandidates(
-  rawCandidates: Array<{ url: string; label?: string; kind?: string; pageRange?: string }> | undefined,
+  rawCandidates: Array<{ url: string; label?: string | null; kind?: string | null; pageRange?: string | null }> | null | undefined,
   groundingUrls: string[],
   fallbackUrls: string[]
 ): CopilotDocumentCandidate[] {
   const seen = new Set<string>();
   const out: CopilotDocumentCandidate[] = [];
   const push = (
-    rawUrl: string | undefined,
+    rawUrl: string | null | undefined,
     source: CopilotDocumentCandidate["source"],
-    meta?: { label?: string; kind?: string; pageRange?: string }
+    meta?: { label?: string | null; kind?: string | null; pageRange?: string | null }
   ) => {
     const clean = sanitizeDisplayUrl(rawUrl || "");
     if (!clean || !isAllowlistedOfficialUrl(clean) || isGoogleGroundingRedirectUrl(clean) || seen.has(clean)) {
@@ -2822,7 +2822,7 @@ function normalizeOptionalDocumentCandidates(
   return out.slice(0, 12);
 }
 
-function cleanUniqueStringList(raw: string[] | undefined, max: number): string[] {
+function cleanUniqueStringList(raw: string[] | null | undefined, max: number): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw || []) {
