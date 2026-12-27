@@ -2996,15 +2996,20 @@ public final class EveAdminModels {
         }
 
         public ExamSectionItem toExamSectionItem(int index) {
+            int mpqNum = 0;
+            int mpqDen = 1;
+            if (questionCount > 0 && marks > 0.0) {
+                int[] red = MarkingRules.reduceFraction((int) Math.round(marks * 100.0), questionCount * 100);
+                mpqNum = red[0];
+                mpqDen = red[1];
+            }
             return new ExamSectionItem(
                     "pdf_sec_" + (index + 1),
                     name.isEmpty() ? ("Section " + (index + 1)) : name,
                     questionCount,
-                    marks,
-                    0,
-                    "",
-                    false,
-                    "");
+                    mpqNum,
+                    mpqDen,
+                    0);
         }
     }
 

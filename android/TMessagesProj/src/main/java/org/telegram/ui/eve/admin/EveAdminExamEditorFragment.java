@@ -874,7 +874,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!descriptor.isEmpty()) {
             avatarEmoji = descriptor;
         }
-        final int decodeSeq = ++avatarDecodeSeq;
         if (previewBitmap != null && !previewBitmap.isRecycled()) {
             cachedAvatarPreviewBitmap = previewBitmap;
             if (avatarPreviewView != null) {
@@ -1494,9 +1493,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     final byte[] rawPdf = bytes;
                     AndroidUtilities.runOnUIThread(() -> {
                         if (isCallbackSnapshotStale(pickSnap, lookupSeq)) return;
+                        String nameText = (nameInput != null && nameInput.getText() != null)
+                                ? nameInput.getText().toString().trim()
+                                : "";
                         String targetName = !linkedOfficialName.isEmpty()
                                 ? linkedOfficialName
-                                : (!TextUtils.isEmpty(textOr(nameInput, "")) ? textOr(nameInput, "") : safeName);
+                                : (!nameText.isEmpty() ? nameText : safeName);
                         startStageOfficialSyllabusPdf("", "", safeName, Collections.emptyList(), targetName, rawPdf);
                         if (BulletinFactory.canShowBulletin(this)) {
                             BulletinFactory.of(this).createSimpleBulletin(
