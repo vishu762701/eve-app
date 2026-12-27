@@ -25022,7 +25022,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "f7de87966dbc837a34db62bf8f877325208a56c940e802fded4bdda78597620e"
+      "eve_sha256": "df16e7f5ab58ed0a8e2f3526f21bc775a03221bece69a5f70d0cfd8b5b2cff2c"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
