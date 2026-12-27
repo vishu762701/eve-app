@@ -521,4 +521,113 @@ public class EvePhase3ClosureTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    public void r1_stagedSyllabusResultParsesExtractedCredentialsPostAndLevel() throws Exception {
+        String json = "{"
+                + "\"staged\":true,"
+                + "\"syllabusUrl\":\"/api/admin/ai/syllabus-stage/preview?k=syllabi%2Ftest.pdf\","
+                + "\"syllabusFileName\":\"test.pdf\","
+                + "\"verificationStatus\":\"verified_official\","
+                + "\"captureMethod\":\"worker_fetch\","
+                + "\"post\":\"Constable\","
+                + "\"level\":\"12th\","
+                + "\"stage\":\"Written Exam\","
+                + "\"paper\":\"Paper I\","
+                + "\"paperRole\":\"standalone\","
+                + "\"extractedCredentials\":{"
+                + "  \"questionCount\":150,"
+                + "  \"writtenMarks\":150,"
+                + "  \"timeLimitMinutes\":120,"
+                + "  \"negativeMarkFraction\":\"1/4\","
+                + "  \"sections\":[{\"name\":\"A: Reasoning\",\"questionCount\":60,\"marks\":60,\"pageNumber\":7}],"
+                + "  \"excludedStageTotals\":[{\"label\":\"PET 30 marks\",\"marks\":30,\"pageNumber\":7}],"
+                + "  \"sourcePages\":[7],"
+                + "  \"factSource\":\"pdf_extracted\","
+                + "  \"confidence\":\"high\","
+                + "  \"reviewRequired\":false,"
+                + "  \"warnings\":[]"
+                + "}"
+                + "}";
+        EveAdminModels.StagedSyllabusResult res = EveAdminModels.StagedSyllabusResult.fromJson(new JSONObject(json));
+        assertTrue(res.staged);
+        assertEquals("Constable", res.post);
+        assertEquals("12th", res.level);
+        assertNotNull(res.extractedCredentials);
+        assertEquals(150, res.extractedCredentials.questionCount);
+        assertEquals(150.0, res.extractedCredentials.writtenMarks, 0.001);
+        assertEquals(120, res.extractedCredentials.timeLimitMinutes);
+        assertEquals("1/4", res.extractedCredentials.negativeMarkFraction);
+        assertEquals(1, res.extractedCredentials.sections.size());
+        assertEquals(1, res.extractedCredentials.excludedStageTotals.size());
+        assertEquals(Collections.singletonList(7), res.extractedCredentials.sourcePages);
+        assertTrue(res.extractedCredentials.isHighConfidence());
+    }
+
+    @Test
+    public void r1_pdfCredentialsOverrideAutoButPreserveManualAndFlagConflicts() {
+        EveAdminModels.ExtractedWrittenCredentials creds = new EveAdminModels.ExtractedWrittenCredentials(
+                75, 150.0, 90, "1/4",
+                Collections.emptyList(), Collections.emptyList(), Collections.singletonList(1),
+                "pdf_extracted", "high", false, Collections.emptyList());
+
+        java.util.Map<String, String> owners = new java.util.HashMap<>();
+        owners.put("count", "auto");
+        owners.put("totalMarks", "auto");
+        owners.put("minutes", "manual");
+        owners.put("neg", "auto");
+
+        EveAdminExamEditorHelper.PdfCredentialMergeResult merge =
+                EveAdminExamEditorHelper.resolveExtractedPdfCredentials(
+                        creds, true, owners, "100", "100", "120", "1/3", 0);
+
+        assertEquals(Integer.valueOf(75), merge.applyQuestionCount);
+        assertEquals(150.0, merge.applyTotalMarks, 0.001);
+        assertEquals("Manual minutes edit must NEVER be overwritten", null, merge.applyTimeLimitMinutes);
+        assertEquals("1/4", merge.applyNegativeMark);
+        assertTrue(merge.reviewRequired);
+        assertFalse(merge.conflicts.isEmpty());
+    }
+
+    @Test
+    public void r10_validatePack5AFormReportsUntimedZeroExplicitly() {
+        EveAdminExamEditorHelper.Pack5AValidation v = EveAdminExamEditorHelper.validatePack5AForm(
+                "Sample Exam", "0", "100", "100", "1/4",
+                false, "0", "10", "0",
+                Collections.emptyList(), "free", "0", "",
+                "off", "30", Collections.emptyMap(),
+                "", Collections.emptyMap(), 0);
+        assertFalse(v.isValid());
+        assertTrue("Zero duration must surface explicit untimed-unsupported message",
+                v.minutesError.toLowerCase(java.util.Locale.US).contains("untimed"));
+    }
+
+    @Test
+    public void r14_readStreamBoundedWithDeadlineUnblocksHangingStreamAndCancellation() throws Exception {
+        java.io.PipedOutputStream pos = new java.io.PipedOutputStream();
+        java.io.PipedInputStream pis = new java.io.PipedInputStream(pos);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(120L);
+        long startMs = System.currentTimeMillis();
+        byte[] out = EvePdfHelper.readStreamBoundedWithDeadline(pis, deadline, 1024);
+        long elapsedMs = System.currentTimeMillis() - startMs;
+        assertEquals(null, out);
+        assertTrue("Hanging read must return promptly near deadline (got " + elapsedMs + "ms)",
+                elapsedMs >= 90L && elapsedMs < 1_500L);
+        pos.close();
+
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(true);
+        assertEquals(null, EvePdfHelper.readStreamBoundedWithDeadline(
+                new ByteArrayInputStream("abc".getBytes()),
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(5), 1024, null, cancelled));
+    }
+
+    @Test
+    public void r19_draftAttachmentCompatibilityRejectsOwnerChange() {
+        assertFalse(EveAdminExamEditorHelper.isDraftAttachmentCompatible(
+                "user-B", "user-A", "k1", "k1", false));
+        assertTrue(EveAdminExamEditorHelper.isDraftAttachmentCompatible(
+                "user-A", "user-A", "k1", "k1", false));
+        assertFalse(EveAdminExamEditorHelper.isDraftAttachmentCompatible(
+                "user-A", "user-A", "k1", "k1", true));
+    }
 }

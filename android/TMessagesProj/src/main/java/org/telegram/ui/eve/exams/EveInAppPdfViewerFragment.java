@@ -871,6 +871,17 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 localPdfFile = finalFile;
                 openPdfFileOnBackground(finalFile);
             });
+        }, () -> {
+            // R15: Guarantee terminal state if executor rejects submission so spinner never sticks forever.
+            downloadInFlight.set(false);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (destroyed.get()) return;
+                String msg = "PDF download queue is busy. Tap Retry in a moment.";
+                showErrorState("Couldn't Open PDF", msg, this::downloadRemoteSyllabusToPrivateCache);
+                if (BulletinFactory.canShowBulletin(EveInAppPdfViewerFragment.this)) {
+                    BulletinFactory.of(EveInAppPdfViewerFragment.this).createErrorBulletin(msg).show();
+                }
+            });
         });
     }
 

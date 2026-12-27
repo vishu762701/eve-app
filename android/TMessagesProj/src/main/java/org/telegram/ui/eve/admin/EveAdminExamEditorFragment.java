@@ -410,6 +410,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private final List<String> stagedSourceUrls = new ArrayList<>();
     @Nullable private String pendingDeviceFallbackOfficialUrl;
     @Nullable private byte[] pendingDeviceFallbackPdfBytes;
+    @Nullable private EveAdminModels.ExtractedWrittenCredentials stagedExtractedCredentials;
+    private final List<String> stagedCredentialConflicts = new ArrayList<>();
     @Nullable private java.io.File cachedStagedPdfFile;
     @Nullable private LinearLayout stagedPdfBar;
     @Nullable private LinearLayout stagedPdfActionRow;
@@ -872,6 +874,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!descriptor.isEmpty()) {
             avatarEmoji = descriptor;
         }
+        final int decodeSeq = ++avatarDecodeSeq;
         if (previewBitmap != null && !previewBitmap.isRecycled()) {
             cachedAvatarPreviewBitmap = previewBitmap;
             if (avatarPreviewView != null) {
@@ -881,10 +884,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         } else if (imageBytes.length > 0) {
             cachedAvatarPreviewBitmap = null;
             final byte[] bytesCopy = imageBytes;
-            Utilities.globalQueue.postRunnable(() -> {
+            // R18: Move avatar bitmap decoding off Telegram's shared Utilities.globalQueue onto bounded PDF/media IO executor.
+            EvePdfHelper.runOnPdfIoExecutor(() -> {
                 Bitmap decoded = decodeDownsampledBitmap(bytesCopy, dp(128));
                 AndroidUtilities.runOnUIThread(() -> {
                     if (destroyed || decodeSeq != avatarDecodeSeq || decoded == null || decoded.isRecycled()) {
+                        if (decoded != null && !decoded.isRecycled()) decoded.recycle();
                         return;
                     }
                     cachedAvatarPreviewBitmap = decoded;
@@ -983,10 +988,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (pendingAvatarBytes != null && pendingAvatarBytes.length > 0) {
             final int decodeSeq = ++avatarDecodeSeq;
             final byte[] bytesCopy = pendingAvatarBytes;
-            Utilities.globalQueue.postRunnable(() -> {
+            // R18: Move avatar bitmap decoding off Telegram's shared Utilities.globalQueue onto bounded PDF/media IO executor.
+            EvePdfHelper.runOnPdfIoExecutor(() -> {
                 Bitmap bmp = decodeDownsampledBitmap(bytesCopy, dp(128));
                 AndroidUtilities.runOnUIThread(() -> {
                     if (destroyed || decodeSeq != avatarDecodeSeq || bmp == null || bmp.isRecycled()) {
+                        if (bmp != null && !bmp.isRecycled()) bmp.recycle();
                         return;
                     }
                     cachedAvatarPreviewBitmap = bmp;
@@ -1051,12 +1058,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void handlePickedSyllabusUri(@NonNull Uri uri) {
         Activity act = getParentActivity();
         if (act == null) return;
-        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+        // R18/R19: Avoid Activity retention, isolate heavy 15 MB PDF read off Utilities.globalQueue,
+        // and verify full owner/account/generation snapshot before opening sheet.
+        final Context appCtx = act.getApplicationContext();
+        final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(stagedPdfSeq);
+        repo.runDownloadTask(() -> {
             try {
-                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(act, uri, MAX_SYLLABUS_PDF_BYTES);
-                String name = EveAdminExamPromptFragment.resolveFileName(act, uri);
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_SYLLABUS_PDF_BYTES);
+                String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (destroyed) return;
+                    if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
                     if (bytes == null || bytes.length == 0) {
                         if (BulletinFactory.canShowBulletin(this)) {
                             BulletinFactory.of(this).createErrorBulletin(
@@ -1288,6 +1299,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         avatarDecodeSeq++;
         stagedPdfSeq++;
         cachedStagedPdfFile = null;
+        pendingDeviceFallbackOfficialUrl = null;
+        pendingDeviceFallbackPdfBytes = null;
+        stagedExtractedCredentials = null;
+        stagedCredentialConflicts.clear();
         cancelSaveTimeout();
         cancelPendingSuggest();
         resetSuggestState();
@@ -1449,43 +1464,61 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void handlePickedAiPdfUri(@NonNull Uri uri) {
         Activity act = getParentActivity();
         if (act == null) return;
-        // R23/R24: Capture applicationContext (avoid Activity leak) and keep 5 MB PDF read/Base64 off globalQueue.
+        // R13/R19: Support up to 15 MB binary multipart PDF metadata inspection (zero Base64 bloat for large PDFs)
+        // and verify full owner/account/generation snapshot before updating editor state.
         final Context appCtx = act.getApplicationContext();
+        final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(lookupSeq);
         repo.runDownloadTask(() -> {
             try {
-                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_AI_PDF_BYTES);
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, EvePdfHelper.OFFICIAL_MAX_PDF_BYTES);
                 String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 if (bytes == null || bytes.length == 0) {
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (!destroyed && BulletinFactory.canShowBulletin(this)) {
-                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 5 MB.").show();
+                        if (!isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 15 MB.").show();
                         }
                     });
                     return;
                 }
-                if (bytes.length < 5
-                        || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-') {
+                if (!EvePdfHelper.hasPdfMagicBytes(bytes)) {
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                        if (!isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
                             BulletinFactory.of(this).createErrorBulletin("Selected file is not a valid PDF (%PDF- header missing).").show();
                         }
                     });
                     return;
                 }
+                final String safeName = TextUtils.isEmpty(name) ? "notification.pdf" : name;
+                if (bytes.length > MAX_AI_PDF_BYTES) {
+                    // Route >5 MB through 15 MB binary multipart staging (no Base64 double-buffer).
+                    final byte[] rawPdf = bytes;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (isCallbackSnapshotStale(pickSnap, lookupSeq)) return;
+                        String targetName = !linkedOfficialName.isEmpty()
+                                ? linkedOfficialName
+                                : (!TextUtils.isEmpty(textOr(nameInput, "")) ? textOr(nameInput, "") : safeName);
+                        startStageOfficialSyllabusPdf("", "", safeName, Collections.emptyList(), targetName, rawPdf);
+                        if (BulletinFactory.canShowBulletin(this)) {
+                            BulletinFactory.of(this).createSimpleBulletin(
+                                    R.raw.info,
+                                    "PDF uploaded via binary multipart (up to 15 MB) for staging & credential extraction.").show();
+                        }
+                    });
+                    return;
+                }
                 String base64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
-                String safeName = TextUtils.isEmpty(name) ? "notification.pdf" : name;
                 JSONObject payload = new JSONObject();
                 payload.put("mode", "pdf");
                 payload.put("pdfBase64", base64);
                 payload.put("fileName", safeName);
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (!destroyed) {
+                    if (!isCallbackSnapshotStale(pickSnap, lookupSeq)) {
                         runAiExamLookup(payload, "Extracting exam pattern from " + safeName + "...");
                     }
                 });
             } catch (Throwable t) {
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                    if (!isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
                         BulletinFactory.of(this).createErrorBulletin("Failed to read PDF: " + t.getMessage()).show();
                     }
                 });
@@ -2186,9 +2219,26 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         result.post, result.level, result.stage,
                         result.paper, result.subject, result.officialYear);
         boolean isDifferentExamIdentity = hasCurrentIdentity && !isSameLooseIdentity;
+        // R9: Invalidate old identity state, attachments, instructions, selections, page ranges, and
+        // pending fallback buffers BEFORE binding the newly received examination identity!
         if (isDifferentExamIdentity) {
             selectionGeneration++;
             stagedPdfSeq++;
+            selectedDepartment = "";
+            selectedPost = "";
+            selectedLevel = "";
+            selectedStage = "";
+            selectedPaper = "";
+            selectedPaperRole = "";
+            selectedSubject = "";
+            selectedSectionLabel = "";
+            selectedOfficialYear = 0;
+            stagedSyllabusPageRange = "";
+            availableDiscoveryPapers.clear();
+            availableDiscoverySubjects.clear();
+            pendingDeviceFallbackOfficialUrl = null;
+            pendingDeviceFallbackPdfBytes = null;
+            discardStagedSyllabusPdf(false);
         }
         boolean shouldSetShortName = !result.officialName.isEmpty()
                 && !isFieldManual("name")
@@ -2418,6 +2468,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         // S2C R6 / R31 / R34: Unlock name-only official discovery without clobbering an already-attached/in-flight
         // parallel discovery for the SAME examination identity when enrichment arrives late.
         if (mode == MODE_CREATE_EXAM) {
+            // Consume and clear temporary device fallback bytes unconditionally (R13)
+            final byte[] fallbackBytesSnapshot = pendingDeviceFallbackPdfBytes;
+            final String fallbackUrlSnapshot = pendingDeviceFallbackOfficialUrl;
+            pendingDeviceFallbackOfficialUrl = null;
+            pendingDeviceFallbackPdfBytes = null;
+
             String sylCandidate = EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
                     result.officialSyllabusUrl, result.officialWebsiteUrl);
             String webCandidate = !result.officialWebsiteUrl.isEmpty() ? result.officialWebsiteUrl : "";
@@ -2443,42 +2499,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     }
                 }
             }
-            if (sylCandidate.isEmpty() && pendingDeviceFallbackOfficialUrl != null
-                    && !EveExamDiscoveryCoordinator.isBareHomepageUrl(pendingDeviceFallbackOfficialUrl)) {
-                sylCandidate = pendingDeviceFallbackOfficialUrl;
+            if (sylCandidate.isEmpty() && fallbackUrlSnapshot != null
+                    && !EveExamDiscoveryCoordinator.isBareHomepageUrl(fallbackUrlSnapshot)) {
+                sylCandidate = fallbackUrlSnapshot;
                 if (!srcList.contains(sylCandidate)) srcList.add(0, sylCandidate);
             }
             String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(result.officialName);
             String effectiveTargetName = !result.officialName.isEmpty() ? result.officialName : shortName;
-            // Reset paper/subject selections & staged PDF ONLY when switching to a genuinely different examination.
-            String prevKey = stagedInFlightKey;
-            String nextKey = buildCurrentIdentityRequest().buildRequestKey(effectiveTargetName, sylCandidate.isEmpty() ? webCandidate : sylCandidate);
-            if (isDifferentExamIdentity && !prevKey.isEmpty() && !prevKey.equals(nextKey)) {
-                selectionGeneration++;
-                selectedDepartment = "";
-                selectedPost = "";
-                selectedLevel = "";
-                selectedSubject = "";
-                selectedPaper = "";
-                selectedStage = "";
-                selectedPaperRole = "";
-                selectedSectionLabel = "";
-                selectedOfficialYear = 0;
-                stagedSyllabusPageRange = "";
-                availableDiscoveryPapers.clear();
-                availableDiscoverySubjects.clear();
-                discardStagedSyllabusPdf(false);
-                if (!isFieldManual("prompt") && promptInput != null) {
-                    suppressDraftSave = true;
-                    try {
-                        promptInput.setText("");
-                        lastAutoFilledPrompt = "";
-                        markFieldOwner("prompt", "none");
-                    } finally {
-                        suppressDraftSave = false;
-                    }
-                }
-            }
             // R6: Do NOT suppress a late direct PDF candidate when current in-flight staging was homepage/name-only
             // (|u= empty), while still protecting already-verified compatible attachments and deduplicating identical keys.
             boolean hasVerifiedCompatibleAttachment = !isDifferentExamIdentity
@@ -2489,21 +2516,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             boolean currentStagingIsHomepageOnly = stagedInFlightKey.endsWith("|u=");
             boolean shouldAllowLateUpgrade = hasDirectPdfCandidate && currentStagingIsHomepageOnly && !hasVerifiedCompatibleAttachment;
             if ((!isDifferentExamIdentity && !shouldAllowLateUpgrade && (stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty()))
-                    && pendingDeviceFallbackPdfBytes == null) {
+                    && fallbackBytesSnapshot == null) {
                 return;
             }
-            if (!effectiveTargetName.isEmpty() || !srcList.isEmpty() || pendingDeviceFallbackPdfBytes != null) {
+            if (!effectiveTargetName.isEmpty() || !srcList.isEmpty() || fallbackBytesSnapshot != null) {
                 String primaryCand = sylCandidate;
                 String candidateKey = buildCurrentIdentityRequest().buildRequestKey(effectiveTargetName, primaryCand);
                 boolean sameAsStaged = !stagedSyllabusUrl.isEmpty() && candidateKey.equals(stagedInFlightKey);
                 if (!sameAsStaged) {
                     startStageOfficialSyllabusPdf(
-                            sylCandidate, webCandidate, shortName, srcList, effectiveTargetName, pendingDeviceFallbackPdfBytes);
+                            sylCandidate, webCandidate, shortName, srcList, effectiveTargetName, fallbackBytesSnapshot);
                 }
             }
+        } else {
+            pendingDeviceFallbackOfficialUrl = null;
+            pendingDeviceFallbackPdfBytes = null;
         }
-        pendingDeviceFallbackOfficialUrl = null;
-        pendingDeviceFallbackPdfBytes = null;
 
         if (BulletinFactory.canShowBulletin(this)) {
             String msg = "Applied " + result.officialName + " (not saved yet \u2014 review & tap Save)";
@@ -2847,10 +2875,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (aiFillBannerContainer != null) {
             aiFillBannerContainer.setVisibility(View.GONE);
         }
-    }
-
-    private boolean isVerifiedOfficialLookup(@NonNull EveAdminModels.AiExamLookupResult result) {
-        return result.isVerified && "verified_official".equals(result.verificationStatus);
     }
 
     private void updateVerificationStatusAndRefreshUi(@Nullable String status, @Nullable String captureMethod) {
@@ -3533,9 +3557,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private static boolean isCurrentAdminSessionAvailable() {
         try {
             org.telegram.ui.eve.auth.EveUserProfile p = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
-            return p == null || p.isAdmin;
+            // R19: Fail closed when admin profile is missing or profile lookup fails.
+            return p != null && p.isAdmin;
         } catch (Throwable ignored) {
-            return true;
+            return false;
         }
     }
 
@@ -3822,7 +3847,111 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cachedStagedPdfFile = null;
         viewingStagedPdf = false;
         stagedSyllabusStatusNote = "";
+        stagedExtractedCredentials = null;
+        stagedCredentialConflicts.clear();
         updateStagedPdfBarUi();
+    }
+
+    /**
+     * R1: Apply deterministic PDF-extracted written examination credentials using strict precedence:
+     * verified/authoritative PDF evidence overrides conflicting AI ("auto") suggestions while manual
+     * administrator edits are NEVER overwritten and conflicts/warnings are surfaced for review.
+     */
+    private void applyExtractedPdfCredentials(@NonNull EveAdminModels.StagedSyllabusResult result) {
+        EveAdminModels.ExtractedWrittenCredentials creds = result.extractedCredentials;
+        if (creds == null) {
+            return;
+        }
+        stagedExtractedCredentials = creds;
+        stagedCredentialConflicts.clear();
+        boolean isAuthoritativePdf = result.isAuthoritativelyVerified();
+        EveAdminExamEditorHelper.PdfCredentialMergeResult merge =
+                EveAdminExamEditorHelper.resolveExtractedPdfCredentials(
+                        creds,
+                        isAuthoritativePdf,
+                        fieldOwners,
+                        countInput != null ? textOr(countInput, "") : "",
+                        totalMarksInput != null ? textOr(totalMarksInput, "") : "",
+                        minutesInput != null ? textOr(minutesInput, "") : "",
+                        customNegVisible ? textOr(customNegInput, "") : selectedNeg,
+                        sections.size());
+        stagedCredentialConflicts.addAll(merge.conflicts);
+        if (!merge.warnings.isEmpty()) {
+            for (String w : merge.warnings) {
+                if (!stagedCredentialConflicts.contains(w)) {
+                    stagedCredentialConflicts.add(w);
+                }
+            }
+        }
+        suppressDraftSave = true;
+        suppressTimeSync = true;
+        try {
+            if (merge.applyQuestionCount != null && countInput != null) {
+                countInput.setText(String.valueOf(merge.applyQuestionCount));
+                markFieldOwner("count", isAuthoritativePdf ? "pdf_verified" : "pdf_extracted");
+            }
+            if (merge.applyTotalMarks != null && totalMarksInput != null) {
+                totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(merge.applyTotalMarks));
+                markFieldOwner("totalMarks", isAuthoritativePdf ? "pdf_verified" : "pdf_extracted");
+            }
+            if (merge.applyTimeLimitMinutes != null && minutesInput != null) {
+                baseTimeLimitMinutes = Math.max(1, Math.min(600, merge.applyTimeLimitMinutes));
+                minutesInput.setText(String.valueOf(baseTimeLimitMinutes));
+                markFieldOwner("minutes", isAuthoritativePdf ? "pdf_verified" : "pdf_extracted");
+            }
+            if (merge.applyNegativeMark != null) {
+                String negTxt = merge.applyNegativeMark.trim();
+                negativeMarkUnresolved = false;
+                if (isPresetValue(NEG_PRESETS, negTxt)) {
+                    customNegVisible = false;
+                    selectedNeg = negTxt;
+                    if (customNegInput != null) customNegInput.setText("");
+                    if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+                } else {
+                    customNegVisible = true;
+                    selectedNeg = negTxt;
+                    if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
+                    if (customNegInput != null) customNegInput.setText(negTxt);
+                }
+                markFieldOwner("neg", isAuthoritativePdf ? "pdf_verified" : "pdf_extracted");
+            }
+            if (merge.applySections && !creds.sections.isEmpty()) {
+                sections.clear();
+                for (int i = 0; i < creds.sections.size(); i++) {
+                    sections.add(creds.sections.get(i).toExamSectionItem(i));
+                }
+                expandSections = true;
+            }
+        } finally {
+            suppressTimeSync = false;
+            suppressDraftSave = false;
+        }
+        if (merge.hasAnyAutoUpdate()) {
+            Theme.ResourcesProvider rp = getResourceProvider();
+            updateOmrTimeBreakdownUi();
+            updateNegChipStyles(rp);
+            syncDoneButtonState();
+            refreshLiveSummary();
+            persistDraftSafely();
+        }
+        if (merge.reviewRequired || !merge.conflicts.isEmpty()) {
+            String summary = !merge.conflicts.isEmpty()
+                    ? merge.conflicts.get(0)
+                    : "PDF credentials need manual review before saving.";
+            stagedSyllabusStatusNote = "Review PDF credentials: " + summary
+                    + (merge.conflicts.size() > 1 ? " (+" + (merge.conflicts.size() - 1) + " more)" : "");
+            if (BulletinFactory.canShowBulletin(this)) {
+                BulletinFactory.of(this).createSimpleBulletin(
+                        R.raw.info,
+                        stagedSyllabusStatusNote).show();
+            }
+        } else if (merge.hasAnyAutoUpdate() && BulletinFactory.canShowBulletin(this)) {
+            String srcLabel = isAuthoritativePdf ? "verified PDF" : "attached PDF";
+            BulletinFactory.of(this).createSimpleBulletin(
+                    R.raw.contact_check,
+                    "Applied exam pattern from " + srcLabel
+                            + (creds.sourcePages.isEmpty() ? "" : (" (p." + creds.sourcePages.get(0) + ")"))).show();
+        }
     }
 
     private EveAdminModels.SyllabusIdentityRequest buildCurrentIdentityRequest() {
@@ -4121,6 +4250,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             stagedDocType = result.docType;
                             stagedPage1Heading = result.page1Heading;
                             stagedMirrorSourceUrl = result.mirrorSourceUrl;
+                            if (!result.post.isEmpty() && selectedPost.isEmpty()) selectedPost = result.post;
+                            if (!result.level.isEmpty() && selectedLevel.isEmpty()) selectedLevel = result.level;
                             if (!result.department.isEmpty() && selectedDepartment.isEmpty()) selectedDepartment = result.department;
                             if (!result.subject.isEmpty() && selectedSubject.isEmpty()) selectedSubject = result.subject;
                             if (!result.paper.isEmpty() && selectedPaper.isEmpty()) selectedPaper = result.paper;
@@ -4132,6 +4263,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             stagedFailureReason = "";
                             stagedSyllabusStatusNote = "";
                             expandSyllabus = true;
+                            applyExtractedPdfCredentials(result);
                             updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
                             updateStagedPdfBarUi();
                             updateList();
@@ -4285,10 +4417,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     stagedDocType = result.docType;
                                     stagedPage1Heading = result.page1Heading;
                                     stagedMirrorSourceUrl = result.mirrorSourceUrl;
+                            if (!result.post.isEmpty() && selectedPost.isEmpty()) selectedPost = result.post;
+                                    if (!result.level.isEmpty() && selectedLevel.isEmpty()) selectedLevel = result.level;
                                     stagedGateRejectReason = "";
                                     stagedFailureReason = "";
                                     stagedSyllabusStatusNote = "";
                                     expandSyllabus = true;
+                                    applyExtractedPdfCredentials(result);
                                     updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
                                     if (syllabusUrlInput != null
                                             && TextUtils.isEmpty(textOr(syllabusUrlInput, ""))
@@ -6032,6 +6167,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             final String stagedDocIdSnap = stagedDocumentId;
             final String stagedCapSnap = stagedCaptureMethod;
             final String stagedVerSnap = stagedVerificationStatus;
+            final EveAdminModels.ExtractedWrittenCredentials stagedCredsSnap = stagedExtractedCredentials;
             final List<String> papersSnap = new ArrayList<>(availableDiscoveryPapers);
             final List<String> subjectsSnap = new ArrayList<>(availableDiscoverySubjects);
             final String draftKey = currentDraftKey();
@@ -6055,6 +6191,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 obj, idSnap, ownersSnap, stagedUrlSnap, stagedFileSnap,
                                 stagedShaSnap, stagedSizeSnap, stagedDocIdSnap, stagedCapSnap,
                                 stagedVerSnap, papersSnap, subjectsSnap);
+                        if (stagedCredsSnap != null) {
+                            obj.put("stagedExtractedCredentials", stagedCredsSnap.toJson());
+                        }
                         rawJson = obj.toString();
                     }
                     if (writeSeq < draftMutationSeq.get()) return;
@@ -6102,11 +6241,19 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     }
                     Activity act = getParentActivity();
                     if (act == null) return;
-                    new AlertDialog.Builder(act, getResourceProvider())
+                            new AlertDialog.Builder(act, getResourceProvider())
                             .setTitle("Resume Unsaved Draft?")
                             .setMessage("You have an unsaved local exam draft" + (dName.isEmpty() ? "." : (" for \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(dName) + "\".")))
-                            .setNegativeButton("Discard", (d, w) -> clearSavedDraftSafely())
-                            .setPositiveButton("Resume", (d, w) -> applyDraftJson(draft))
+                            .setNegativeButton("Discard", (d, w) -> {
+                                if (!isCallbackSnapshotStale(draftSnap, stagedPdfSeq)) {
+                                    clearSavedDraftSafely();
+                                }
+                            })
+                            .setPositiveButton("Resume", (d, w) -> {
+                                if (!isCallbackSnapshotStale(draftSnap, stagedPdfSeq)) {
+                                    applyDraftJson(draft);
+                                }
+                            })
                             .show();
                 });
             } catch (Throwable ignored) {
@@ -6116,6 +6263,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private void applyDraftJson(@NonNull JSONObject draft) {
+        // R19: Verify owner compatibility BEFORE restoring ANY draft field (not only staged attachment).
+        String draftOwnerUid = draft.optString("ownerUid", "").trim();
+        String currentOwnerUid = resolveCurrentOwnerUid().trim();
+        if (!draftOwnerUid.isEmpty() && !draftOwnerUid.equals(currentOwnerUid)) {
+            if (BulletinFactory.canShowBulletin(this)) {
+                BulletinFactory.of(this).createErrorBulletin("Draft belongs to a different account and was not restored.").show();
+            }
+            return;
+        }
         suppressDraftSave = true;
         try {
             if (nameInput != null) nameInput.setText(draft.optString("name", initialName));
@@ -6246,6 +6402,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 stagedSyllabusSizeBytes = Math.max(0L, draft.optLong("stagedSizeBytes", 0L));
                 stagedDocumentId = draft.optString("stagedDocumentId", "");
                 stagedCaptureMethod = draft.optString("stagedCaptureMethod", "");
+                stagedExtractedCredentials = EveAdminModels.ExtractedWrittenCredentials.fromJson(
+                        draft.optJSONObject("stagedExtractedCredentials"));
                 stagedVerificationStatus = "unverified";
                 linkedOfficialVerified = false;
                 linkedVerificationStatus = "unverified";

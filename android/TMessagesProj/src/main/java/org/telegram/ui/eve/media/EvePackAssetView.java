@@ -137,7 +137,8 @@ public class EvePackAssetView extends FrameLayout {
             final int expectedGen = bindGeneration;
             final int targetPx = Math.max(1, AndroidUtilities.dp(renderSizeDp));
             final String path = file.getAbsolutePath();
-            Utilities.globalQueue.postRunnable(() -> {
+            // R18: Move bitmap decode off Telegram's shared Utilities.globalQueue onto bounded media/PDF IO executor.
+            org.telegram.ui.eve.exams.EvePdfHelper.runOnPdfIoExecutor(() -> {
                 Bitmap decoded = null;
                 try {
                     BitmapFactory.Options bounds = new BitmapFactory.Options();

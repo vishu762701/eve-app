@@ -754,34 +754,85 @@ public final class EvePdfHelper {
         return (int) Math.min(capMs, remMs);
     }
 
+    private static final java.util.concurrent.ScheduledExecutorService PDF_DEADLINE_WATCHER =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "eve-pdf-deadline");
+                t.setDaemon(true);
+                return t;
+            });
+
     /**
-     * R16: Read an InputStream up to {@code maxBytes} while enforcing a monotonic {@code deadlineNanos}
-     * on every chunk read. Returns null if the deadline expires or {@code maxBytes} is exceeded.
+     * R14: Read an InputStream up to {@code maxBytes} while enforcing a monotonic {@code deadlineNanos}
+     * across blocking reads, delayed first byte, delayed EOF, and slow chunks.
+     * Returns null if the deadline expires, the stream is cancelled, or {@code maxBytes} is exceeded.
      */
     @Nullable
     public static byte[] readStreamBoundedWithDeadline(
             @NonNull InputStream is,
             long deadlineNanos,
             int maxBytes) throws Exception {
-        if (maxBytes <= 0 || System.nanoTime() >= deadlineNanos) {
+        return readStreamBoundedWithDeadline(is, deadlineNanos, maxBytes, null, null);
+    }
+
+    @Nullable
+    public static byte[] readStreamBoundedWithDeadline(
+            @NonNull InputStream is,
+            long deadlineNanos,
+            int maxBytes,
+            @Nullable HttpURLConnection conn,
+            @Nullable java.util.concurrent.atomic.AtomicBoolean cancelled) throws Exception {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (maxBytes <= 0 || remainingNanos <= 0L || (cancelled != null && cancelled.get())) {
             return null;
         }
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int total = 0;
-        int n;
-        while ((n = is.read(buf)) != -1) {
-            if (System.nanoTime() >= deadlineNanos) {
-                return null;
+        final java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.ScheduledFuture<?> watcher = PDF_DEADLINE_WATCHER.schedule(() -> {
+            timedOut.set(true);
+            try {
+                is.close();
+            } catch (Throwable ignored) {
             }
-            total += n;
-            if (total > maxBytes) {
-                return null;
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
             }
-            baos.write(buf, 0, n);
+        }, remainingNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            while (true) {
+                if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                    return null;
+                }
+                int n;
+                try {
+                    n = is.read(buf);
+                } catch (java.io.IOException ioEx) {
+                    if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                        return null;
+                    }
+                    throw ioEx;
+                }
+                if (n == -1) {
+                    break;
+                }
+                if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                    return null;
+                }
+                total += n;
+                if (total > maxBytes) {
+                    return null;
+                }
+                baos.write(buf, 0, n);
+            }
+            byte[] bytes = baos.toByteArray();
+            return bytes.length > 0 ? bytes : null;
+        } finally {
+            watcher.cancel(false);
         }
-        byte[] bytes = baos.toByteArray();
-        return bytes.length > 0 ? bytes : null;
     }
 
     private static final class RawHttpDoc {

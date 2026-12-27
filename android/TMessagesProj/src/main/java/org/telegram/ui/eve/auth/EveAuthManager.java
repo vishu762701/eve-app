@@ -971,16 +971,6 @@ public final class EveAuthManager {
         return null;
     }
 
-    private boolean saveStudentTokenRecord(int account, @NonNull EveBackendClient.StudentSessionResponse resp) {
-        EveTelegramSessionManager tg = EveTelegramSessionManager.getInstance();
-        String tgUid = tg.getLinkedTelegramUserId(account);
-        if (tgUid == null || tgUid.trim().isEmpty()) {
-            return false;
-        }
-        String scope = resolveAccountScopeKey(account);
-        return saveStudentTokenRecordForIdentity(account, scope, tgUid.trim(), getAccountGeneration(account), resp);
-    }
-
     public boolean saveStudentTokenRecordForIdentity(
             int account,
             @NonNull String capturedScope,

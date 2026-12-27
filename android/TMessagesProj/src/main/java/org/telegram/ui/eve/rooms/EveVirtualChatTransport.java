@@ -409,7 +409,7 @@ public final class EveVirtualChatTransport {
                     mediaDownloadsInFlight.remove(mediaUrl);
                 }
             }
-        }, () -> FileLog.w("EveVirtualChatTransport: ioExecutor saturated — media download deferred: " + mediaUrl));
+        }, () -> FileLog.w("EveVirtualChatTransport: ioExecutor saturated — media download deferred"));
     }
 
     @Nullable
@@ -1596,6 +1596,10 @@ public final class EveVirtualChatTransport {
                 EveErrorReporter.report("EveVirtualChatTransport", "sendMessage", t);
                 rollbackOptimisticSend(account, dialogId, state, tempId, null);
             }
+        }, () -> {
+            // R16: Never let an optimistic send disappear silently when ioExecutor rejects submission.
+            FileLog.w("EveVirtualChatTransport: ioExecutor saturated — rolling back optimistic send");
+            rollbackOptimisticSend(account, dialogId, state, tempId, null);
         });
     }
 
@@ -1937,7 +1941,7 @@ public final class EveVirtualChatTransport {
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "editMessage", t);
             }
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> showSendErrorBulletin("Connection busy — message edit was not saved. Please retry.")));
     }
 
     public void deleteMessages(int account, long dialogId, @Nullable ArrayList<Integer> messageIds) {
@@ -2005,7 +2009,7 @@ public final class EveVirtualChatTransport {
             } catch (Throwable t) {
                 EveErrorReporter.report("EveVirtualChatTransport", "deleteMessages", t);
             }
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> showSendErrorBulletin("Connection busy — message deletion may not have synced. Refresh to verify.")));
     }
 
     public void clearRoomMessages(int account, long dialogId) {
@@ -2554,6 +2558,11 @@ public final class EveVirtualChatTransport {
                     AndroidUtilities.runOnUIThread(finishRunnable);
                 }
             }
+        }, () -> {
+            if (finishRunnable != null) {
+                AndroidUtilities.runOnUIThread(finishRunnable);
+            }
+            AndroidUtilities.runOnUIThread(() -> showSendErrorBulletin("Connection busy — please retry your vote."));
         });
     }
 

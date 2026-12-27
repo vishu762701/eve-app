@@ -180,7 +180,9 @@ public final class EveAdminExamEditorHelper {
         int mins = -1;
         try {
             mins = Integer.parseInt(minutesRaw != null ? minutesRaw.trim() : "");
-            if (mins < 1 || mins > MAX_MINUTES) {
+            if (mins == 0) {
+                errs.minutesError = "Untimed exams (0 min) are not supported by server-authoritative timing. Enter 1\u2013" + MAX_MINUTES + " min.";
+            } else if (mins < 1 || mins > MAX_MINUTES) {
                 errs.minutesError = "Time limit must be between 1 and " + MAX_MINUTES + " minutes.";
             }
         } catch (NumberFormatException ex) {
@@ -1374,13 +1376,6 @@ public final class EveAdminExamEditorHelper {
                 unknown);
     }
 
-    /** R2: Build immutable owner identity key binding Telegram user id and Eve auth uid. */
-    @NonNull
-    public static String buildOwnerIdentityKey(long telegramClientUserId, @Nullable String eveAuthUid) {
-        String cleanUid = eveAuthUid != null ? eveAuthUid.trim() : "";
-        return "tg:" + telegramClientUserId + "|uid:" + cleanUid;
-    }
-
     /** R2: Case-insensitive Devanagari-aware filter for searchable paper/subject pickers. */
     @NonNull
     public static List<String> filterChoices(@Nullable List<String> choices, @Nullable String query) {
@@ -1396,6 +1391,176 @@ public final class EveAdminExamEditorHelper {
             }
         }
         return out;
+    }
+
+    /** R1: Result of merging deterministic PDF credentials against existing editor values and field owners. */
+    public static final class PdfCredentialMergeResult {
+        @Nullable public final Integer applyQuestionCount;
+        @Nullable public final Double applyTotalMarks;
+        @Nullable public final Integer applyTimeLimitMinutes;
+        @Nullable public final String applyNegativeMark;
+        public final boolean applySections;
+        public final List<String> conflicts;
+        public final List<String> warnings;
+        public final boolean reviewRequired;
+
+        public PdfCredentialMergeResult(
+                @Nullable Integer applyQuestionCount,
+                @Nullable Double applyTotalMarks,
+                @Nullable Integer applyTimeLimitMinutes,
+                @Nullable String applyNegativeMark,
+                boolean applySections,
+                @NonNull List<String> conflicts,
+                @NonNull List<String> warnings,
+                boolean reviewRequired) {
+            this.applyQuestionCount = applyQuestionCount;
+            this.applyTotalMarks = applyTotalMarks;
+            this.applyTimeLimitMinutes = applyTimeLimitMinutes;
+            this.applyNegativeMark = applyNegativeMark;
+            this.applySections = applySections;
+            this.conflicts = Collections.unmodifiableList(new ArrayList<>(conflicts));
+            this.warnings = Collections.unmodifiableList(new ArrayList<>(warnings));
+            this.reviewRequired = reviewRequired;
+        }
+
+        public boolean hasAnyAutoUpdate() {
+            return applyQuestionCount != null
+                    || applyTotalMarks != null
+                    || applyTimeLimitMinutes != null
+                    || applyNegativeMark != null
+                    || applySections;
+        }
+    }
+
+    /**
+     * R1: Pure production precedence engine for PDF-extracted written exam credentials.
+     * - Verified/authoritative PDF evidence overrides conflicting AI ("auto") suggestions when not flagged review_required.
+     * - Manual administrator edits ("manual") are NEVER silently overwritten; conflicts are exposed for explicit review.
+     * - Low/partial/review_required PDF evidence NEVER silently clobbers already-filled fields without review.
+     */
+    @NonNull
+    public static PdfCredentialMergeResult resolveExtractedPdfCredentials(
+            @NonNull EveAdminModels.ExtractedWrittenCredentials creds,
+            boolean isAuthoritativePdf,
+            @Nullable Map<String, String> fieldOwners,
+            @Nullable String currentCountRaw,
+            @Nullable String currentMarksRaw,
+            @Nullable String currentMinutesRaw,
+            @Nullable String currentNegRaw,
+            int currentSectionCount) {
+        List<String> conflicts = new ArrayList<>();
+        List<String> warnings = new ArrayList<>(creds.warnings);
+        boolean canOverrideAuto = isAuthoritativePdf && !creds.reviewRequired;
+        boolean reviewRequired = creds.reviewRequired;
+
+        String countOwner = ownerOf(fieldOwners, "count");
+        String marksOwner = ownerOf(fieldOwners, "totalMarks");
+        String minsOwner = ownerOf(fieldOwners, "minutes");
+        String negOwner = ownerOf(fieldOwners, "neg");
+
+        Integer applyQs = null;
+        if (creds.questionCount > 0) {
+            String cur = currentCountRaw != null ? currentCountRaw.trim() : "";
+            String next = String.valueOf(creds.questionCount);
+            if ("manual".equals(countOwner)) {
+                if (!cur.isEmpty() && !cur.equals(next)) {
+                    conflicts.add("Questions: keeping your manual value " + cur + " (PDF says " + next + ")");
+                    reviewRequired = true;
+                }
+            } else if (cur.isEmpty() || (canOverrideAuto && !cur.equals(next))) {
+                if (!cur.isEmpty() && !cur.equals(next)) {
+                    conflicts.add("Questions: updated AI value " + cur + " \u2192 verified PDF " + next);
+                }
+                applyQs = creds.questionCount;
+            } else if (!cur.equals(next)) {
+                conflicts.add("Questions: current " + cur + " vs PDF " + next + " (review required)");
+                reviewRequired = true;
+            }
+        }
+
+        Double applyMarks = null;
+        if (creds.writtenMarks > 0.0) {
+            String cur = currentMarksRaw != null ? currentMarksRaw.trim() : "";
+            String next = EveAdminModels.MarkingRules.formatCompactNumber(creds.writtenMarks);
+            boolean differs = !cur.isEmpty() && !numbersEqualSafe(cur, creds.writtenMarks);
+            if ("manual".equals(marksOwner)) {
+                if (differs) {
+                    conflicts.add("Written Marks: keeping your manual value " + cur + " (PDF says " + next + ")");
+                    reviewRequired = true;
+                }
+            } else if (cur.isEmpty() || (canOverrideAuto && differs)) {
+                if (differs) {
+                    conflicts.add("Written Marks: updated AI value " + cur + " \u2192 verified PDF " + next);
+                }
+                applyMarks = creds.writtenMarks;
+            } else if (differs) {
+                conflicts.add("Written Marks: current " + cur + " vs PDF " + next + " (review required)");
+                reviewRequired = true;
+            }
+        }
+
+        Integer applyMins = null;
+        if (creds.timeLimitMinutes > 0 && creds.timeLimitMinutes <= MAX_MINUTES) {
+            String cur = currentMinutesRaw != null ? currentMinutesRaw.trim() : "";
+            String next = String.valueOf(creds.timeLimitMinutes);
+            if ("manual".equals(minsOwner)) {
+                if (!cur.isEmpty() && !cur.equals(next)) {
+                    conflicts.add("Duration: keeping your manual value " + cur + "m (PDF says " + next + "m)");
+                    reviewRequired = true;
+                }
+            } else if (cur.isEmpty() || (canOverrideAuto && !cur.equals(next))) {
+                if (!cur.isEmpty() && !cur.equals(next)) {
+                    conflicts.add("Duration: updated AI value " + cur + "m \u2192 verified PDF " + next + "m");
+                }
+                applyMins = creds.timeLimitMinutes;
+            } else if (!cur.equals(next)) {
+                conflicts.add("Duration: current " + cur + "m vs PDF " + next + "m (review required)");
+                reviewRequired = true;
+            }
+        }
+
+        String applyNeg = null;
+        if (creds.hasNegativeMark) {
+            String cur = currentNegRaw != null ? currentNegRaw.trim() : "";
+            String next = creds.negativeMarkFraction;
+            boolean differs = !cur.isEmpty() && !cur.equals(next);
+            if ("manual".equals(negOwner)) {
+                if (differs) {
+                    conflicts.add("Negative Marking: keeping your manual value " + cur + " (PDF says " + next + ")");
+                    reviewRequired = true;
+                }
+            } else if (cur.isEmpty() || (canOverrideAuto && differs)) {
+                if (differs) {
+                    conflicts.add("Negative Marking: updated AI value " + cur + " \u2192 verified PDF " + next);
+                }
+                applyNeg = next;
+            } else if (differs) {
+                conflicts.add("Negative Marking: current " + cur + " vs PDF " + next + " (review required)");
+                reviewRequired = true;
+            }
+        }
+
+        boolean applySections = !creds.sections.isEmpty()
+                && !creds.reviewRequired
+                && (currentSectionCount == 0 || canOverrideAuto);
+
+        return new PdfCredentialMergeResult(
+                applyQs, applyMarks, applyMins, applyNeg, applySections, conflicts, warnings, reviewRequired);
+    }
+
+    private static String ownerOf(@Nullable Map<String, String> owners, @NonNull String key) {
+        if (owners == null) return "none";
+        String v = owners.get(key);
+        return v != null ? v.trim() : "none";
+    }
+
+    private static boolean numbersEqualSafe(@NonNull String raw, double target) {
+        try {
+            double parsed = Double.parseDouble(raw);
+            return Math.abs(parsed - target) < 0.001;
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
     }
 
     /** R2: Match a restored draft attachment strictly against current owner and identity scope. */

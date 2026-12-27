@@ -1811,10 +1811,6 @@ public class EveTestPlayerFragment extends BaseFragment {
         showIncompatibleOptionEDialog(isExamExpiredNow() || attemptFinalized || finalizationCoordinator.isFinalized());
     }
 
-    private Set<String> currentPaperInvalidIds() {
-        return findPaperInvalidAnswerQuestionIds(allQuestions, selectedAnswers, omrFifthOptionEnabled);
-    }
-
     private void syncInvalidSelectionTracking() {
         incompatibleOptionEQuestionIds.clear();
         incompatibleOptionEQuestionIds.addAll(

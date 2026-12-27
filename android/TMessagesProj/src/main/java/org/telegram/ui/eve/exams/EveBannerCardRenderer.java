@@ -421,7 +421,8 @@ public final class EveBannerCardRenderer {
 
         private void bindLocalBitmapBytes(@NonNull byte[] bytes) {
             final String keySnapshot = boundBanner != null ? boundBanner.id : "";
-            Utilities.globalQueue.postRunnable(() -> {
+            // R18: Move bitmap decode off Telegram's shared Utilities.globalQueue onto bounded media/PDF IO executor.
+            EvePdfHelper.runOnPdfIoExecutor(() -> {
                 android.graphics.Bitmap decoded = null;
                 try {
                     android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
@@ -447,7 +448,11 @@ public final class EveBannerCardRenderer {
                         showStablePlaceholder("Unable to preview image");
                     }
                 });
-            });
+            }, () -> AndroidUtilities.runOnUIThread(() -> {
+                if (boundBanner != null && keySnapshot.equals(boundBanner.id)) {
+                    showStablePlaceholder("Unable to preview image");
+                }
+            }));
         }
 
         private void bindLocalGifBytes(@NonNull byte[] bytes) {

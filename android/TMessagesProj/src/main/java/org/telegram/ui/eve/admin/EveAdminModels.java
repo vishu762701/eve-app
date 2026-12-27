@@ -2963,6 +2963,219 @@ public final class EveAdminModels {
         }
     }
 
+    /** R1: Deterministic section row extracted from an official syllabus PDF. */
+    public static final class ExtractedCredentialSection {
+        public final String name;
+        public final int questionCount;
+        public final double marks;
+        public final int pageNumber;
+
+        public ExtractedCredentialSection(@Nullable String name, int questionCount, double marks, int pageNumber) {
+            this.name = name != null ? name.trim() : "";
+            this.questionCount = Math.max(0, questionCount);
+            this.marks = marks > 0.0 ? marks : 0.0;
+            this.pageNumber = Math.max(0, pageNumber);
+        }
+
+        public static List<ExtractedCredentialSection> parseList(@Nullable JSONArray arr) {
+            if (arr == null || arr.length() == 0) return Collections.emptyList();
+            List<ExtractedCredentialSection> out = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String name = EveAdminSystemModels.clean(o, "name", "");
+                int qs = o.isNull("questionCount") ? 0 : Math.max(0, o.optInt("questionCount", 0));
+                double marks = o.isNull("marks") ? 0.0 : o.optDouble("marks", 0.0);
+                if (Double.isNaN(marks) || Double.isInfinite(marks) || marks < 0.0) marks = 0.0;
+                int pg = Math.max(0, o.optInt("pageNumber", 0));
+                if (!name.isEmpty() || qs > 0 || marks > 0.0) {
+                    out.add(new ExtractedCredentialSection(name, qs, marks, pg));
+                }
+            }
+            return Collections.unmodifiableList(out);
+        }
+
+        public ExamSectionItem toExamSectionItem(int index) {
+            return new ExamSectionItem(
+                    "pdf_sec_" + (index + 1),
+                    name.isEmpty() ? ("Section " + (index + 1)) : name,
+                    questionCount,
+                    marks,
+                    0,
+                    "",
+                    false,
+                    "");
+        }
+    }
+
+    /** R1: Non-written stage total excluded from written examination credentials (e.g. PET/PST/eligibility). */
+    public static final class ExcludedStageTotal {
+        public final String label;
+        public final double marks;
+        public final int pageNumber;
+
+        public ExcludedStageTotal(@Nullable String label, double marks, int pageNumber) {
+            this.label = label != null ? label.trim() : "";
+            this.marks = marks > 0.0 ? marks : 0.0;
+            this.pageNumber = Math.max(0, pageNumber);
+        }
+
+        public static List<ExcludedStageTotal> parseList(@Nullable JSONArray arr) {
+            if (arr == null || arr.length() == 0) return Collections.emptyList();
+            List<ExcludedStageTotal> out = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String label = EveAdminSystemModels.clean(o, "label", "");
+                double marks = o.optDouble("marks", 0.0);
+                if (Double.isNaN(marks) || Double.isInfinite(marks) || marks <= 0.0) continue;
+                int pg = Math.max(0, o.optInt("pageNumber", 0));
+                out.add(new ExcludedStageTotal(label, marks, pg));
+            }
+            return Collections.unmodifiableList(out);
+        }
+    }
+
+    /** R1: Typed deterministic credentials extracted from an attached official syllabus PDF. */
+    public static final class ExtractedWrittenCredentials {
+        public final int questionCount;
+        public final double writtenMarks;
+        public final int timeLimitMinutes;
+        public final String negativeMarkFraction;
+        public final boolean hasNegativeMark;
+        public final List<ExtractedCredentialSection> sections;
+        public final List<ExcludedStageTotal> excludedStageTotals;
+        public final List<Integer> sourcePages;
+        public final String factSource;
+        public final String confidence;
+        public final boolean reviewRequired;
+        public final List<String> warnings;
+
+        public ExtractedWrittenCredentials(
+                int questionCount,
+                double writtenMarks,
+                int timeLimitMinutes,
+                @Nullable String negativeMarkFraction,
+                @Nullable List<ExtractedCredentialSection> sections,
+                @Nullable List<ExcludedStageTotal> excludedStageTotals,
+                @Nullable List<Integer> sourcePages,
+                @Nullable String factSource,
+                @Nullable String confidence,
+                boolean reviewRequired,
+                @Nullable List<String> warnings) {
+            this.questionCount = Math.max(0, questionCount);
+            this.writtenMarks = (!Double.isNaN(writtenMarks) && !Double.isInfinite(writtenMarks) && writtenMarks > 0.0)
+                    ? writtenMarks : 0.0;
+            this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
+            String cleanNeg = negativeMarkFraction != null ? negativeMarkFraction.trim() : "";
+            this.negativeMarkFraction = cleanNeg;
+            this.hasNegativeMark = !cleanNeg.isEmpty();
+            this.sections = sections != null
+                    ? Collections.unmodifiableList(new ArrayList<>(sections))
+                    : Collections.emptyList();
+            this.excludedStageTotals = excludedStageTotals != null
+                    ? Collections.unmodifiableList(new ArrayList<>(excludedStageTotals))
+                    : Collections.emptyList();
+            this.sourcePages = sourcePages != null
+                    ? Collections.unmodifiableList(new ArrayList<>(sourcePages))
+                    : Collections.emptyList();
+            this.factSource = factSource != null && !factSource.trim().isEmpty() ? factSource.trim() : "pdf_extracted";
+            this.confidence = confidence != null && !confidence.trim().isEmpty() ? confidence.trim() : "none";
+            this.reviewRequired = reviewRequired;
+            this.warnings = warnings != null
+                    ? Collections.unmodifiableList(new ArrayList<>(warnings))
+                    : Collections.emptyList();
+        }
+
+        public boolean hasAnyCredentialValue() {
+            return questionCount > 0 || writtenMarks > 0.0 || timeLimitMinutes > 0
+                    || hasNegativeMark || !sections.isEmpty();
+        }
+
+        public boolean isHighConfidence() {
+            return "high".equalsIgnoreCase(confidence) && !reviewRequired;
+        }
+
+        @Nullable
+        public static ExtractedWrittenCredentials fromJson(@Nullable JSONObject o) {
+            if (o == null) return null;
+            int qs = o.isNull("questionCount") ? 0 : Math.max(0, o.optInt("questionCount", 0));
+            double marks = o.isNull("writtenMarks") ? 0.0 : o.optDouble("writtenMarks", 0.0);
+            if (Double.isNaN(marks) || Double.isInfinite(marks) || marks < 0.0) marks = 0.0;
+            int mins = o.isNull("timeLimitMinutes") ? 0 : Math.max(0, o.optInt("timeLimitMinutes", 0));
+            String neg = o.isNull("negativeMarkFraction")
+                    ? ""
+                    : EveAdminSystemModels.clean(o, "negativeMarkFraction", "");
+            List<ExtractedCredentialSection> secs = ExtractedCredentialSection.parseList(o.optJSONArray("sections"));
+            List<ExcludedStageTotal> excl = ExcludedStageTotal.parseList(o.optJSONArray("excludedStageTotals"));
+            List<Integer> pages = new ArrayList<>();
+            JSONArray pArr = o.optJSONArray("sourcePages");
+            if (pArr != null) {
+                for (int i = 0; i < pArr.length(); i++) {
+                    int pg = pArr.optInt(i, 0);
+                    if (pg > 0 && !pages.contains(pg)) pages.add(pg);
+                }
+            }
+            String factSource = EveAdminSystemModels.clean(o, "factSource", "pdf_extracted");
+            String confidence = EveAdminSystemModels.clean(o, "confidence", "none");
+            boolean reviewRequired = o.optBoolean("reviewRequired", false);
+            List<String> warnings = new ArrayList<>();
+            JSONArray wArr = o.optJSONArray("warnings");
+            if (wArr != null) {
+                for (int i = 0; i < wArr.length(); i++) {
+                    String w = wArr.optString(i, "").trim();
+                    if (!w.isEmpty() && !warnings.contains(w)) warnings.add(w);
+                }
+            }
+            return new ExtractedWrittenCredentials(
+                    qs, marks, mins, neg, secs, excl, pages, factSource, confidence, reviewRequired, warnings);
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                if (questionCount > 0) o.put("questionCount", questionCount);
+                else o.put("questionCount", JSONObject.NULL);
+                if (writtenMarks > 0.0) o.put("writtenMarks", writtenMarks);
+                else o.put("writtenMarks", JSONObject.NULL);
+                if (timeLimitMinutes > 0) o.put("timeLimitMinutes", timeLimitMinutes);
+                else o.put("timeLimitMinutes", JSONObject.NULL);
+                if (hasNegativeMark) o.put("negativeMarkFraction", negativeMarkFraction);
+                else o.put("negativeMarkFraction", JSONObject.NULL);
+                JSONArray secArr = new JSONArray();
+                for (ExtractedCredentialSection s : sections) {
+                    JSONObject so = new JSONObject();
+                    so.put("name", s.name);
+                    so.put("questionCount", s.questionCount);
+                    so.put("marks", s.marks);
+                    so.put("pageNumber", s.pageNumber);
+                    secArr.put(so);
+                }
+                o.put("sections", secArr);
+                JSONArray exArr = new JSONArray();
+                for (ExcludedStageTotal ex : excludedStageTotals) {
+                    JSONObject eo = new JSONObject();
+                    eo.put("label", ex.label);
+                    eo.put("marks", ex.marks);
+                    eo.put("pageNumber", ex.pageNumber);
+                    exArr.put(eo);
+                }
+                o.put("excludedStageTotals", exArr);
+                JSONArray pgArr = new JSONArray();
+                for (Integer pg : sourcePages) pgArr.put(pg);
+                o.put("sourcePages", pgArr);
+                o.put("factSource", factSource);
+                o.put("confidence", confidence);
+                o.put("reviewRequired", reviewRequired);
+                JSONArray wArr = new JSONArray();
+                for (String w : warnings) wArr.put(w);
+                o.put("warnings", wArr);
+            } catch (JSONException ignored) {
+            }
+            return o;
+        }
+    }
+
     /** Pack 10A/18.1/20A/20B/S2C: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
     public static final class StagedSyllabusResult {
         public final boolean staged;
@@ -2988,6 +3201,8 @@ public final class EveAdminModels {
         public final String gateRejectReason;
         public final String mirrorSourceUrl;
         public final String sourceMirrorHost;
+        public final String post;
+        public final String level;
         public final String subject;
         public final String paper;
         public final String department;
@@ -2998,6 +3213,7 @@ public final class EveAdminModels {
         public final String recommendedPortalUrl;
         public final List<String> availableSubjects;
         public final List<String> availablePapers;
+        @Nullable public final ExtractedWrittenCredentials extractedCredentials;
 
         public StagedSyllabusResult(
                 boolean staged,
@@ -3096,6 +3312,51 @@ public final class EveAdminModels {
                 @Nullable String recommendedPortalUrl,
                 @Nullable List<String> availableSubjects,
                 @Nullable List<String> availablePapers) {
+            this(staged, syllabusUrl, syllabusFileName, officialSyllabusUrl, sizeBytes, sha256, reason,
+                    verificationStatus, captureMethod, syllabusPageRange, boardName, officialYear,
+                    sourceUrl, failureReason, reusedFromVault, docType, page1Heading, gateDecision,
+                    gateRejectReason, mirrorSourceUrl, sourceMirrorHost, discoveryStatus, documentId,
+                    "", "", subject, paper, department, stage, paperRole, sectionLabel,
+                    adapterId, recommendedPortalUrl, availableSubjects, availablePapers, null);
+        }
+
+        public StagedSyllabusResult(
+                boolean staged,
+                @Nullable String syllabusUrl,
+                @Nullable String syllabusFileName,
+                @Nullable String officialSyllabusUrl,
+                long sizeBytes,
+                @Nullable String sha256,
+                @Nullable String reason,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String syllabusPageRange,
+                @Nullable String boardName,
+                int officialYear,
+                @Nullable String sourceUrl,
+                @Nullable String failureReason,
+                boolean reusedFromVault,
+                @Nullable String docType,
+                @Nullable String page1Heading,
+                @Nullable String gateDecision,
+                @Nullable String gateRejectReason,
+                @Nullable String mirrorSourceUrl,
+                @Nullable String sourceMirrorHost,
+                @Nullable String discoveryStatus,
+                @Nullable String documentId,
+                @Nullable String post,
+                @Nullable String level,
+                @Nullable String subject,
+                @Nullable String paper,
+                @Nullable String department,
+                @Nullable String stage,
+                @Nullable String paperRole,
+                @Nullable String sectionLabel,
+                @Nullable String adapterId,
+                @Nullable String recommendedPortalUrl,
+                @Nullable List<String> availableSubjects,
+                @Nullable List<String> availablePapers,
+                @Nullable ExtractedWrittenCredentials extractedCredentials) {
             this.staged = staged;
             this.syllabusUrl = syllabusUrl != null ? syllabusUrl.trim() : "";
             this.syllabusFileName = syllabusFileName != null ? syllabusFileName.trim() : "";
@@ -3121,6 +3382,8 @@ public final class EveAdminModels {
                     this.staged, discoveryStatus, this.verificationStatus, this.captureMethod,
                     this.mirrorSourceUrl, this.sourceMirrorHost, this.gateDecision, this.failureReason);
             this.documentId = documentId != null ? documentId.trim() : "";
+            this.post = post != null ? post.trim() : "";
+            this.level = level != null ? level.trim() : "";
             this.subject = subject != null ? subject.trim() : "";
             this.paper = paper != null ? paper.trim() : "";
             this.department = department != null ? department.trim() : "";
@@ -3135,6 +3398,7 @@ public final class EveAdminModels {
             this.availablePapers = availablePapers != null
                     ? Collections.unmodifiableList(new ArrayList<>(availablePapers))
                     : Collections.emptyList();
+            this.extractedCredentials = extractedCredentials;
         }
 
         /** S2C R1/R9: Green official badge requires authoritative verified server fetch with zero mirror provenance. */
@@ -3297,6 +3561,8 @@ public final class EveAdminModels {
                     sourceMirrorHost,
                     EveAdminSystemModels.clean(o, "discoveryStatus", ""),
                     EveAdminSystemModels.clean(o, "documentId", ""),
+                    EveAdminSystemModels.clean(o, "post", ""),
+                    EveAdminSystemModels.clean(o, "level", ""),
                     EveAdminSystemModels.clean(o, "subject", ""),
                     EveAdminSystemModels.clean(o, "paper", ""),
                     EveAdminSystemModels.clean(o, "department", ""),
@@ -3306,7 +3572,8 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "adapterId", ""),
                     EveAdminSystemModels.clean(o, "recommendedPortalUrl", ""),
                     availSubjects,
-                    availPapers);
+                    availPapers,
+                    ExtractedWrittenCredentials.fromJson(o.optJSONObject("extractedCredentials")));
         }
     }
 

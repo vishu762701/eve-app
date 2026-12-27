@@ -420,6 +420,14 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                     listener.onCaptureError(outcome.failureReason, outcome.errorMessage);
                 }
             });
+        }, () -> {
+            // R15: Guarantee terminal state if download executor rejects submission so retry stays unlocked.
+            fetchingPdf.set(false);
+            if (!sheetDismissed) {
+                String msg = "Download queue is busy — tap the PDF link again to retry.";
+                showWarningBanner(msg, true);
+                listener.onCaptureError("queue_saturated", msg);
+            }
         });
     }
 

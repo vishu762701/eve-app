@@ -2835,16 +2835,20 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void handlePickedAiSyllabusPdf(@NonNull android.net.Uri uri) {
         Activity act = getParentActivity();
         if (act == null) return;
-        // R9/R10: Capture applicationContext (avoid Activity leak) and keep 5 MB PDF read/Base64 off globalQueue.
+        // R13/R19: Support up to 15 MB binary multipart staging (no Base64 double-buffer for >5 MB PDFs)
+        // and isolate PDF read off Utilities.globalQueue.
         final Context appCtx = act.getApplicationContext();
+        final String targetExamId = exam != null ? exam.id : "";
+        final String targetExamName = exam != null ? exam.examName : "";
         repo.runDownloadTask(() -> {
             try {
-                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_AI_SYLLABUS_PDF_BYTES);
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(
+                        appCtx, uri, org.telegram.ui.eve.exams.EvePdfHelper.OFFICIAL_MAX_PDF_BYTES);
                 String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 if (bytes == null || bytes.length == 0) {
                     AndroidUtilities.runOnUIThread(() -> {
                         if (!destroyed && BulletinFactory.canShowBulletin(this)) {
-                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 5 MB.").show();
+                            BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 15 MB.").show();
                         }
                     });
                     return;
@@ -2858,10 +2862,49 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     });
                     return;
                 }
+                final String safeName = TextUtils.isEmpty(name) ? "official-syllabus.pdf" : name;
+                if (bytes.length > MAX_AI_SYLLABUS_PDF_BYTES) {
+                    final byte[] rawPdf = bytes;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (destroyed) return;
+                        EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult> stageCb =
+                                new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
+                                    @Override
+                                    public void onSuccess(EveAdminModels.StagedSyllabusResult result) {
+                                        if (destroyed) return;
+                                        if (result != null && result.staged) {
+                                            if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
+                                                BulletinFactory.of(EveAdminExamDetailFragment.this).createSimpleBulletin(
+                                                        R.raw.contact_check,
+                                                        "Uploaded " + safeName + " via binary multipart (up to 15 MB).").show();
+                                            }
+                                            reloadCatalog();
+                                        } else if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
+                                            String msg = result != null && !result.reason.isEmpty()
+                                                    ? result.reason : "Could not stage large PDF.";
+                                            BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(msg).show();
+                                        }
+                                    }
+
+                                    @Override
+                                    public void onError(String message, int httpStatus) {
+                                        if (!destroyed && BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
+                                            BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(
+                                                    !TextUtils.isEmpty(message) ? message : "Could not upload PDF.").show();
+                                        }
+                                    }
+                                };
+                        repo.runWithAdminToken(stageCb, token -> {
+                            EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
+                                    token, rawPdf, safeName, "", "admin_upload", "", targetExamName, 0, "", targetExamId);
+                            repo.postSuccess(stageCb, res);
+                        });
+                    });
+                    return;
+                }
                 String base64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
-                String safeName = TextUtils.isEmpty(name) ? "official-syllabus.pdf" : name;
                 JSONObject payload = new JSONObject();
-                payload.put("examId", exam.id);
+                payload.put("examId", targetExamId);
                 payload.put("mode", "pdf");
                 payload.put("pdfBase64", base64);
                 payload.put("fileName", safeName);
@@ -2877,7 +2920,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     }
                 });
             }
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            if (!destroyed && BulletinFactory.canShowBulletin(this)) {
+                BulletinFactory.of(this).createErrorBulletin("Upload queue is busy — please retry.").show();
+            }
+        }));
     }
 
     private void runAiSyllabusFetch(@NonNull JSONObject payload, @Nullable String localPdfBase64, @NonNull String message) {
