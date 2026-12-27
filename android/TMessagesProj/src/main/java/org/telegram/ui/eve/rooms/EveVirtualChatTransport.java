@@ -124,6 +124,63 @@ public final class EveVirtualChatTransport {
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
+
+    /**
+     * R19/R21: Non-blocking bounded room IO submission policy.
+     * Never spills rejected work onto Utilities.globalQueue or executes IO inline on caller/UI threads.
+     */
+    public static boolean submitBoundedIoTask(
+            @NonNull ExecutorService executor,
+            @NonNull Runnable task,
+            @Nullable Runnable onOverload) {
+        try {
+            executor.execute(task);
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException ex) {
+            if (onOverload != null) {
+                onOverload.run();
+            }
+            return false;
+        }
+    }
+
+    /**
+     * R20/R21: Reserve {@code key} in {@code inFlight} and submit {@code task}; if the executor rejects
+     * the submission before the Runnable starts, release {@code key} immediately so retries succeed.
+     */
+    public static boolean submitMediaDownloadWithReservation(
+            @NonNull ExecutorService executor,
+            @NonNull java.util.Set<String> inFlight,
+            @NonNull String key,
+            @NonNull Runnable task,
+            @Nullable Runnable onOverload) {
+        synchronized (inFlight) {
+            if (!inFlight.add(key)) {
+                return false;
+            }
+        }
+        boolean accepted = submitBoundedIoTask(executor, task, () -> {
+            synchronized (inFlight) {
+                inFlight.remove(key);
+            }
+            if (onOverload != null) {
+                onOverload.run();
+            }
+        });
+        return accepted;
+    }
+
+    private void executeIoSafely(@NonNull Runnable task) {
+        executeIoSafely(task, () -> FileLog.w("EveVirtualChatTransport: ioExecutor saturated — task deferred/dropped safely"));
+    }
+
+    private void executeIoSafely(@NonNull Runnable task, @Nullable Runnable onOverload) {
+        submitBoundedIoTask(ioExecutor, task, onOverload);
+    }
+
+    public long getIoRejectedCount() {
+        return ioRejectedCount.get();
+    }
     private final ScheduledExecutorService pollerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "eve-room-poll");
         t.setDaemon(true);
@@ -298,12 +355,7 @@ public final class EveVirtualChatTransport {
         if (target == null || (target.exists() && target.length() > 0L)) {
             return;
         }
-        synchronized (mediaDownloadsInFlight) {
-            if (!mediaDownloadsInFlight.add(mediaUrl)) {
-                return;
-            }
-        }
-        ioExecutor.execute(() -> {
+        submitMediaDownloadWithReservation(ioExecutor, mediaDownloadsInFlight, mediaUrl, () -> {
             HttpURLConnection conn = null;
             File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
             try {
@@ -357,7 +409,7 @@ public final class EveVirtualChatTransport {
                     mediaDownloadsInFlight.remove(mediaUrl);
                 }
             }
-        });
+        }, () -> FileLog.w("EveVirtualChatTransport: ioExecutor saturated — media download deferred: " + mediaUrl));
     }
 
     @Nullable
@@ -384,7 +436,7 @@ public final class EveVirtualChatTransport {
             int mode) {
         final RoomSessionState state = stateFor(dialogId);
         if (state.threadTopMsgId > 0) {
-            ioExecutor.execute(() -> {
+            executeIoSafely(() -> {
                 try {
                     String token = fetchTokenSync();
                     if (TextUtils.isEmpty(token)) {
@@ -442,7 +494,7 @@ public final class EveVirtualChatTransport {
                 postEmptyMessagesLoaded(account, dialogId, count, maxId, classGuid, loadType, loadIndex, mode);
                 return;
             }
-            ioExecutor.execute(() -> {
+            executeIoSafely(() -> {
                 try {
                     String token = fetchTokenSync();
                     if (TextUtils.isEmpty(token)) {
@@ -575,7 +627,7 @@ public final class EveVirtualChatTransport {
         final boolean hadSwrPaint = paintedFromSwrCache;
         final boolean hadSeqCursor = hasSeqCursor;
 
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) {
@@ -1101,7 +1153,7 @@ public final class EveVirtualChatTransport {
                 return;
             }
         }
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
@@ -1161,7 +1213,7 @@ public final class EveVirtualChatTransport {
             return;
         }
 
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
@@ -1428,7 +1480,7 @@ public final class EveVirtualChatTransport {
 
         final String finalInferredType = fileInferredType;
         final String finalMime = fileMime;
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) {
@@ -1737,7 +1789,7 @@ public final class EveVirtualChatTransport {
                         ? media.document.mime_type : (isPhoto ? "image/jpeg" : "application/octet-stream");
                 final String fileName = (media instanceof TLRPC.TL_messageMediaDocument && media.document != null)
                         ? org.telegram.messenger.FileLoader.getDocumentFileName(media.document) : "";
-                ioExecutor.execute(() -> {
+                executeIoSafely(() -> {
                     File downloaded = downloadMediaBlockingForForward(mediaUrl, mime, fileName);
                     AndroidUtilities.runOnUIThread(() -> {
                         if (downloaded != null && downloaded.exists() && downloaded.length() > 0L) {
@@ -1854,7 +1906,7 @@ public final class EveVirtualChatTransport {
         final int msgId = messageObject.getId();
         if (msgId <= 0) return;
 
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
@@ -1925,7 +1977,7 @@ public final class EveVirtualChatTransport {
         if (serverIds.isEmpty()) {
             return;
         }
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             removeSwrMessages(state.roomId, serverIds);
             try {
                 String token = fetchTokenSync();
@@ -1975,7 +2027,7 @@ public final class EveVirtualChatTransport {
             AndroidUtilities.runOnUIThread(postUi);
         }
 
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             clearSwrMessages(state.roomId);
             try {
                 String token = fetchTokenSync();
@@ -2008,7 +2060,7 @@ public final class EveVirtualChatTransport {
         final RoomSessionState state = stateFor(dialogId);
         EveVirtualPeerRegistry.RoomDescriptor updated = EveVirtualPeerRegistry.updateCachedRoomSettings(
                 state.roomId, hideDateHeaders, chatTheme, wallpaperUrl);
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             patchSwrRoomSettings(state.roomId, updated);
             try {
                 String token = fetchTokenSync();
@@ -2034,7 +2086,7 @@ public final class EveVirtualChatTransport {
 
     public void uploadAndSetRoomWallpaper(int account, long dialogId, @NonNull File imageFile) {
         final RoomSessionState state = stateFor(dialogId);
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 if (!imageFile.exists() || !imageFile.isFile()) return;
                 byte[] bytes = readFileBytes(imageFile);
@@ -2090,7 +2142,7 @@ public final class EveVirtualChatTransport {
             onReady.run(target);
             return;
         }
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 if (target == null) return;
                 String resolvedUrl = EveBackendClient.resolveMediaUrl(wallpaperUrl);
@@ -2258,7 +2310,7 @@ public final class EveVirtualChatTransport {
 
     public void pinMessage(int account, long dialogId, int msgId, boolean unpin) {
         final RoomSessionState state = stateFor(dialogId);
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
@@ -2462,7 +2514,7 @@ public final class EveVirtualChatTransport {
             if (finishRunnable != null) AndroidUtilities.runOnUIThread(finishRunnable);
             return;
         }
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
@@ -2519,7 +2571,7 @@ public final class EveVirtualChatTransport {
         final ArrayList<Integer> viewsCopy = (!isAnnouncements && viewedIds != null)
                 ? new ArrayList<>(viewedIds)
                 : new ArrayList<>();
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;
@@ -2578,7 +2630,7 @@ public final class EveVirtualChatTransport {
             return;
         }
         final RoomSessionState state = stateFor(dialogId);
-        ioExecutor.execute(() -> {
+        executeIoSafely(() -> {
             try {
                 String token = fetchTokenSync();
                 if (TextUtils.isEmpty(token)) return;

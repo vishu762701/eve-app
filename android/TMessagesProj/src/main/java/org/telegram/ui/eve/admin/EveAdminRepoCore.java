@@ -99,24 +99,44 @@ final class EveAdminRepoCore {
         }
     }
 
-    void executeSafely(ExecutorService pool, Runnable task, @Nullable Runnable onOverload) {
-        if (task == null) return;
+    static boolean submitBoundedTask(
+            ExecutorService pool,
+            Runnable task,
+            @Nullable Runnable onOverload,
+            @Nullable Handler uiHandler) {
+        if (task == null) return false;
         try {
             pool.execute(task);
+            return true;
         } catch (java.util.concurrent.RejectedExecutionException ex) {
             if (onOverload != null) {
-                if (isMainThread()) {
+                if (isMainThread() || uiHandler == null) {
                     onOverload.run();
                 } else {
-                    mainHandler.post(onOverload);
+                    uiHandler.post(onOverload);
                 }
             }
+            return false;
         }
     }
 
-    void runOnBackgroundQueue(Runnable task) {
+    void executeSafely(ExecutorService pool, Runnable task, @Nullable Runnable onOverload) {
         if (task == null) return;
-        executeSafely(executor, task, null);
+        Runnable effectiveHandler = onOverload != null
+                ? onOverload
+                : () -> EveErrorReporter.report("EveAdminRepoCore",
+                        "Bounded executor saturated (adminRejected=" + adminRejectedCount.get()
+                                + ", downloadRejected=" + downloadRejectedCount.get() + ")", null);
+        submitBoundedTask(pool, task, effectiveHandler, mainHandler);
+    }
+
+    void runOnBackgroundQueue(Runnable task) {
+        runOnBackgroundQueue(task, null);
+    }
+
+    void runOnBackgroundQueue(Runnable task, @Nullable Runnable onOverload) {
+        if (task == null) return;
+        executeSafely(executor, task, onOverload);
     }
 
     void runDownloadTask(Runnable task) {
@@ -126,6 +146,14 @@ final class EveAdminRepoCore {
     void runDownloadTask(Runnable task, @Nullable Runnable onOverload) {
         if (task == null) return;
         executeSafely(downloadExecutor, task, onOverload);
+    }
+
+    long getAdminRejectedCount() {
+        return adminRejectedCount.get();
+    }
+
+    long getDownloadRejectedCount() {
+        return downloadRejectedCount.get();
     }
 
     static EveStorage storage() {

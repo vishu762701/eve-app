@@ -7,7 +7,14 @@ import static org.junit.Assert.assertTrue;
 
 import org.json.JSONObject;
 import org.junit.Test;
+import org.telegram.ui.eve.exams.EvePdfHelper;
+import org.telegram.ui.eve.rooms.EveVirtualChatTransport;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
@@ -297,6 +304,221 @@ public class EvePhase3ClosureTest {
             } finally {
                 pool.shutdownNow();
             }
+        }
+    }
+
+    @Test
+    public void fullTopLevelAndUntimedContract_preservesAllBackendFieldsAndDistinctions() throws Exception {
+        String backendJson = "{"
+                + "\"officialName\":\"UPPSC PCS Combined State Exam\","
+                + "\"conductingBoard\":\"UPPSC\","
+                + "\"category\":\"State PSC\","
+                + "\"post\":\"Deputy Collector\","
+                + "\"department\":\"Home\","
+                + "\"level\":\"Graduate\","
+                + "\"stage\":\"Prelims\","
+                + "\"paper\":\"Paper I\","
+                + "\"paperRole\":\"common\","
+                + "\"subject\":\"General Studies\","
+                + "\"sectionLabel\":\"GS-I\","
+                + "\"instructions\":\"Read carefully before attempting.\","
+                + "\"syllabusPageRange\":\"Pages 3-6\","
+                + "\"isBundle\":true,"
+                + "\"availablePapers\":[\"Paper I\",\"Paper II\"],"
+                + "\"availableSubjects\":[\"History\",\"Geography\"],"
+                + "\"documentCandidates\":[{\"url\":\"https://uppsc.up.nic.in/files/pcs_2025.pdf\",\"label\":\"Official PDF\",\"kind\":\"pdf\",\"pageRange\":\"Pages 3-6\",\"source\":\"model_allowlisted\"}],"
+                + "\"questionCount\":150,"
+                + "\"totalMarks\":200,"
+                + "\"timeLimitMinutes\":0,"
+                + "\"baseTimeLimitMinutes\":0,"
+                + "\"isUntimed\":true,"
+                + "\"omrFifthOptionExtraMinutes\":0,"
+                + "\"negativeMarkFraction\":null,"
+                + "\"negativeMarkUnknown\":true,"
+                + "\"officialYear\":2025,"
+                + "\"subExams\":["
+                + "  {\"examName\":\"Paper II History\",\"paper\":\"Paper II\",\"paperRole\":\"subject_specific\",\"subject\":\"History\",\"questionCount\":150,\"totalMarks\":300,\"timeLimitMinutes\":0,\"isUntimed\":true,\"omrFifthOptionExtraMinutes\":0,\"negativeMarkFraction\":null,\"negativeMarkUnknown\":true,\"syllabusPageRange\":\"Pages 5-14\",\"documentCandidates\":[{\"url\":\"https://uppsc.up.nic.in/files/history.pdf\",\"label\":\"History\",\"kind\":\"pdf\",\"pageRange\":\"Pages 5-14\",\"source\":\"model_allowlisted\"}]},"
+                + "  {\"examName\":\"Paper II Geography\",\"paper\":\"Paper II\",\"paperRole\":\"subject_specific\",\"subject\":\"Geography\",\"questionCount\":150,\"totalMarks\":300,\"timeLimitMinutes\":180,\"omrFifthOptionExtraMinutes\":null,\"omrExtraMinutesUnknown\":true,\"negativeMarkFraction\":\"0\",\"syllabusPageRange\":\"Pages 15-22\"}"
+                + "]"
+                + "}";
+
+        EveAdminModels.AiExamLookupResult parsed = EveAdminModels.AiExamLookupResult.fromJson(new JSONObject(backendJson));
+        assertEquals("Deputy Collector", parsed.post);
+        assertEquals("Home", parsed.department);
+        assertEquals("Graduate", parsed.level);
+        assertEquals("Prelims", parsed.stage);
+        assertEquals("Paper I", parsed.paper);
+        assertEquals("common", parsed.paperRole);
+        assertEquals("General Studies", parsed.subject);
+        assertEquals("GS-I", parsed.sectionLabel);
+        assertEquals("Read carefully before attempting.", parsed.instructions);
+        assertEquals("Pages 3-6", parsed.syllabusPageRange);
+        assertTrue(parsed.isUntimed);
+        assertFalse(parsed.timeUnknown);
+        assertFalse(parsed.totalsUnknown);
+        assertTrue(parsed.hasExplicitOmrExtraMinutes);
+        assertEquals(0, parsed.omrFifthOptionExtraMinutes);
+        assertTrue(parsed.negativeMarkUnknown);
+        assertEquals(2, parsed.availablePapers.size());
+        assertEquals(2, parsed.availableSubjects.size());
+        assertEquals(1, parsed.documentCandidates.size());
+        assertEquals("https://uppsc.up.nic.in/files/pcs_2025.pdf", parsed.documentCandidates.get(0).url);
+
+        EveAdminModels.AiExamSubPaper hist = parsed.subExams.get(0);
+        EveAdminModels.AiExamSubPaper geo = parsed.subExams.get(1);
+        EveAdminExamEditorHelper.SinglePaperCredentials histCreds =
+                EveAdminExamEditorHelper.buildSinglePaperCredentials(parsed, hist);
+        EveAdminExamEditorHelper.SinglePaperCredentials geoCreds =
+                EveAdminExamEditorHelper.buildSinglePaperCredentials(parsed, geo);
+
+        assertTrue(histCreds.isUntimed);
+        assertFalse(histCreds.timeUnknown);
+        assertFalse(histCreds.totalsUnknown);
+        assertTrue(histCreds.hasExplicitOmrExtraMinutes);
+        assertEquals(0, histCreds.omrFifthOptionExtraMinutes);
+        assertTrue(histCreds.negativeMarkUnknown);
+        assertEquals("Pages 5-14", histCreds.syllabusPageRange);
+        assertEquals(1, histCreds.documentCandidates.size());
+
+        assertFalse(geoCreds.isUntimed);
+        assertFalse(geoCreds.timeUnknown);
+        assertFalse(geoCreds.hasExplicitOmrExtraMinutes);
+        assertFalse(geoCreds.negativeMarkUnknown);
+        assertEquals("0", geoCreds.negativeMarkFraction);
+        assertEquals("Pages 15-22", geoCreds.syllabusPageRange);
+        assertEquals(0, geoCreds.documentCandidates.size());
+    }
+
+    @Test
+    public void callbackSnapshot_detectsAccountABASlotReuseAndDestroy() {
+        EveAdminExamEditorHelper.CallbackSnapshot snap =
+                new EveAdminExamEditorHelper.CallbackSnapshot("uid-A", 0, 1L, 3, 7);
+        assertTrue(snap.matches(false, true, "uid-A", 0, 1L, 3, 7));
+        // Same account slot (0) and same UID after A->B->A MUST be stale when generation incremented
+        assertFalse(snap.matches(false, true, "uid-A", 0, 3L, 3, 7));
+        // Changed owner UID on same slot MUST be stale
+        assertFalse(snap.matches(false, true, "uid-B", 0, 1L, 3, 7));
+        // Destroyed or admin unavailable MUST be stale
+        assertFalse(snap.matches(true, true, "uid-A", 0, 1L, 3, 7));
+        assertFalse(snap.matches(false, false, "uid-A", 0, 1L, 3, 7));
+        // Selection generation or operation sequence change MUST be stale
+        assertFalse(snap.matches(false, true, "uid-A", 0, 1L, 4, 7));
+        assertFalse(snap.matches(false, true, "uid-A", 0, 1L, 3, 8));
+    }
+
+    @Test
+    public void evePdfHelper_rejectsNonPositiveBudgetAndEnforcesStreamingDeadline() throws Exception {
+        // Non-positive budgets must abort immediately instead of resetting to 20s default
+        assertEquals(null, EvePdfHelper.fetchOfficialPdfFromDevice(
+                Collections.singletonList("https://police.rajasthan.gov.in/uploads/test.pdf"), null, 0L));
+        assertEquals(null, EvePdfHelper.fetchOfficialPdfFromDevice(
+                Collections.singletonList("https://police.rajasthan.gov.in/uploads/test.pdf"), null, -500L));
+
+        // Already-expired monotonic deadline must return null without reading bytes
+        byte[] sample = "%PDF-1.4\nhello world".getBytes("UTF-8");
+        InputStream expiredIs = new ByteArrayInputStream(sample);
+        assertEquals(null, EvePdfHelper.readStreamBoundedWithDeadline(
+                expiredIs, System.nanoTime() - 1_000_000L, 1024));
+
+        // Valid monotonic deadline reads complete payload cleanly
+        InputStream validIs = new ByteArrayInputStream(sample);
+        byte[] out = EvePdfHelper.readStreamBoundedWithDeadline(
+                validIs, System.nanoTime() + TimeUnit.SECONDS.toNanos(5), 1024);
+        assertNotNull(out);
+        assertEquals(sample.length, out.length);
+
+        // Exceeding maxBytes returns null
+        InputStream tooBigIs = new ByteArrayInputStream(sample);
+        assertEquals(null, EvePdfHelper.readStreamBoundedWithDeadline(
+                tooBigIs, System.nanoTime() + TimeUnit.SECONDS.toNanos(5), 4));
+    }
+
+    @Test
+    public void productionSubmissionHelpers_preventReservationLeakCallbackOnceAndRecover() throws Exception {
+        final AtomicInteger maxActive = new AtomicInteger(0);
+        final AtomicInteger active = new AtomicInteger(0);
+        final AtomicInteger maxQueue = new AtomicInteger(0);
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(1),
+                r -> {
+                    Thread t = new Thread(r, "eve-prod-seam-test");
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    throw new RejectedExecutionException("saturated");
+                });
+        try {
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            CountDownLatch done = new CountDownLatch(2);
+            Set<String> inFlight = new HashSet<>();
+
+            // Task 1 occupies the single worker thread
+            assertTrue(EveVirtualChatTransport.submitMediaDownloadWithReservation(pool, inFlight, "url-1", () -> {
+                int c = active.incrementAndGet();
+                maxActive.accumulateAndGet(c, Math::max);
+                try {
+                    started.countDown();
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    synchronized (inFlight) {
+                        inFlight.remove("url-1");
+                    }
+                    active.decrementAndGet();
+                    done.countDown();
+                }
+            }, null));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+
+            // Task 2 fills the single queue slot
+            assertTrue(EvePdfHelper.submitBoundedPdfTask(pool, () -> {
+                int c = active.incrementAndGet();
+                maxActive.accumulateAndGet(c, Math::max);
+                active.decrementAndGet();
+                done.countDown();
+            }, null));
+            maxQueue.accumulateAndGet(pool.getQueue().size(), Math::max);
+            assertEquals(1, maxQueue.get());
+
+            // Task 3 MUST be rejected cleanly, fire overload callback EXACTLY once,
+            // AND release "url-rejected" from inFlight immediately!
+            final AtomicInteger mediaOverloads = new AtomicInteger(0);
+            assertFalse(EveVirtualChatTransport.submitMediaDownloadWithReservation(
+                    pool, inFlight, "url-rejected", () -> {}, mediaOverloads::incrementAndGet));
+            assertEquals(1, mediaOverloads.get());
+            assertFalse("Rejected media download must NOT leak reservation in inFlight",
+                    inFlight.contains("url-rejected"));
+
+            // EvePdfHelper & EveAdminRepoCore production submission seams fire overload exactly once
+            final AtomicInteger pdfOverloads = new AtomicInteger(0);
+            assertFalse(EvePdfHelper.submitBoundedPdfTask(pool, () -> {}, pdfOverloads::incrementAndGet));
+            assertEquals(1, pdfOverloads.get());
+
+            final AtomicInteger adminOverloads = new AtomicInteger(0);
+            assertFalse(EveAdminRepoCore.submitBoundedTask(pool, () -> {}, adminOverloads::incrementAndGet, null));
+            assertEquals(1, adminOverloads.get());
+
+            // Release saturation and confirm retry succeeds with the previously rejected media key!
+            release.countDown();
+            assertTrue(done.await(5, TimeUnit.SECONDS));
+            assertTrue("Concurrency bound must never be exceeded", maxActive.get() <= 1);
+
+            CountDownLatch retried = new CountDownLatch(1);
+            assertTrue(EveVirtualChatTransport.submitMediaDownloadWithReservation(
+                    pool, inFlight, "url-rejected", () -> {
+                        synchronized (inFlight) {
+                            inFlight.remove("url-rejected");
+                        }
+                        retried.countDown();
+                    }, null));
+            assertTrue("Previously rejected media key must succeed on retry after capacity returns",
+                    retried.await(5, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
         }
     }
 }

@@ -1137,16 +1137,23 @@ public final class EveAdminExamEditorHelper {
         public final int questionCount;
         public final double totalMarks;
         public final int timeLimitMinutes;
+        public final boolean isUntimed;
+        public final boolean timeUnknown;
         public final int omrFifthOptionExtraMinutes;
+        public final boolean hasExplicitOmrExtraMinutes;
         public final boolean advisoryFifthOptionSuggested;
         public final String marksPerQuestion;
         public final String negativeMarkFraction;
+        public final boolean negativeMarkUnknown;
         public final List<EveAdminModels.ExamSectionItem> sections;
         public final String instructions;
         public final String syllabusOutline;
         public final String officialSyllabusUrl;
         public final String officialWebsiteUrl;
         public final List<String> sourceUrls;
+        public final List<EveAdminModels.AiDocumentCandidate> documentCandidates;
+        public final List<String> availablePapers;
+        public final List<String> availableSubjects;
         public final String syllabusPageRange;
         public final String verificationStatus;
         public final String captureMethod;
@@ -1185,6 +1192,56 @@ public final class EveAdminExamEditorHelper {
                 String captureMethod,
                 boolean officialVerified,
                 boolean totalsUnknown) {
+            this(officialName, displayName, conductingBoard, category, post, department, level, stage,
+                    paper, paperRole, subject, sectionLabel, officialYear,
+                    questionCount, totalMarks, timeLimitMinutes, false, timeLimitMinutes <= 0,
+                    omrFifthOptionExtraMinutes, omrFifthOptionExtraMinutes > 0,
+                    advisoryFifthOptionSuggested, marksPerQuestion, negativeMarkFraction,
+                    negativeMarkFraction == null || negativeMarkFraction.trim().isEmpty(),
+                    sections, instructions, syllabusOutline, officialSyllabusUrl, officialWebsiteUrl,
+                    sourceUrls, null, null, null, syllabusPageRange,
+                    verificationStatus, captureMethod, officialVerified, totalsUnknown);
+        }
+
+        public SinglePaperCredentials(
+                String officialName,
+                String displayName,
+                String conductingBoard,
+                String category,
+                String post,
+                String department,
+                String level,
+                String stage,
+                String paper,
+                String paperRole,
+                String subject,
+                String sectionLabel,
+                int officialYear,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                boolean isUntimed,
+                boolean timeUnknown,
+                int omrFifthOptionExtraMinutes,
+                boolean hasExplicitOmrExtraMinutes,
+                boolean advisoryFifthOptionSuggested,
+                String marksPerQuestion,
+                String negativeMarkFraction,
+                boolean negativeMarkUnknown,
+                List<EveAdminModels.ExamSectionItem> sections,
+                String instructions,
+                String syllabusOutline,
+                String officialSyllabusUrl,
+                String officialWebsiteUrl,
+                List<String> sourceUrls,
+                @Nullable List<EveAdminModels.AiDocumentCandidate> documentCandidates,
+                @Nullable List<String> availablePapers,
+                @Nullable List<String> availableSubjects,
+                String syllabusPageRange,
+                String verificationStatus,
+                String captureMethod,
+                boolean officialVerified,
+                boolean totalsUnknown) {
             this.officialName = officialName;
             this.displayName = displayName;
             this.conductingBoard = conductingBoard;
@@ -1201,16 +1258,29 @@ public final class EveAdminExamEditorHelper {
             this.questionCount = questionCount;
             this.totalMarks = totalMarks;
             this.timeLimitMinutes = timeLimitMinutes;
+            this.isUntimed = isUntimed;
+            this.timeUnknown = timeUnknown;
             this.omrFifthOptionExtraMinutes = omrFifthOptionExtraMinutes;
+            this.hasExplicitOmrExtraMinutes = hasExplicitOmrExtraMinutes;
             this.advisoryFifthOptionSuggested = advisoryFifthOptionSuggested;
             this.marksPerQuestion = marksPerQuestion;
             this.negativeMarkFraction = negativeMarkFraction;
+            this.negativeMarkUnknown = negativeMarkUnknown;
             this.sections = sections;
             this.instructions = instructions;
             this.syllabusOutline = syllabusOutline;
             this.officialSyllabusUrl = officialSyllabusUrl;
             this.officialWebsiteUrl = officialWebsiteUrl;
             this.sourceUrls = sourceUrls;
+            this.documentCandidates = documentCandidates != null
+                    ? Collections.unmodifiableList(new java.util.ArrayList<>(documentCandidates))
+                    : Collections.emptyList();
+            this.availablePapers = availablePapers != null
+                    ? Collections.unmodifiableList(new java.util.ArrayList<>(availablePapers))
+                    : Collections.emptyList();
+            this.availableSubjects = availableSubjects != null
+                    ? Collections.unmodifiableList(new java.util.ArrayList<>(availableSubjects))
+                    : Collections.emptyList();
             this.syllabusPageRange = syllabusPageRange;
             this.verificationStatus = verificationStatus;
             this.captureMethod = captureMethod;
@@ -1242,22 +1312,26 @@ public final class EveAdminExamEditorHelper {
         int year = paper.officialYear >= 1990 ? paper.officialYear : parentResult.officialYear;
         int qCount = paper.questionCount > 0 ? paper.questionCount : 0;
         double marks = paper.totalMarks > 0.0 ? paper.totalMarks : 0.0;
-        int mins = paper.timeLimitMinutes > 0 ? paper.timeLimitMinutes : 0;
-        boolean unknown = paper.totalsUnknown || qCount <= 0 || marks <= 0.0 || mins <= 0;
+        boolean untimed = paper.isUntimed;
+        int mins = !untimed && paper.timeLimitMinutes > 0 ? paper.timeLimitMinutes : 0;
+        boolean timeUnknown = !untimed && (paper.timeUnknown || mins <= 0);
+        boolean unknown = paper.totalsUnknown || qCount <= 0 || marks <= 0.0 || timeUnknown;
 
         List<EveAdminModels.ExamSectionItem> ownSections = new java.util.ArrayList<>();
         for (int i = 0; i < paper.sections.size(); i++) {
             ownSections.add(paper.sections.get(i).toExamSectionItem(i));
         }
 
-        // R3: Never inherit parent bundle syllabus URLs, source URLs, OMR extra minutes, or advisory flags.
+        // R3: Never inherit parent bundle syllabus URLs, source URLs, document candidates, OMR extra minutes, or advisory flags.
         // Shared authority website URL may remain a discovery seed only.
         String sylUrl = paper.officialSyllabusUrl;
         String webUrl = !paper.officialWebsiteUrl.isEmpty() ? paper.officialWebsiteUrl : parentResult.officialWebsiteUrl;
         List<String> srcUrls = paper.sourceUrls;
 
         // Preserve explicit zero extra minutes on the selected paper; never fall back to parent's value.
-        int extraMin = paper.omrFifthOptionExtraMinutes > 0 ? paper.omrFifthOptionExtraMinutes : 0;
+        boolean hasExplicitExtra = paper.hasExplicitOmrExtraMinutes;
+        int extraMin = hasExplicitExtra ? Math.max(0, Math.min(60, paper.omrFifthOptionExtraMinutes)) : 0;
+        boolean negUnknown = paper.negativeMarkUnknown || !paper.hasExplicitNegativeMark;
 
         return new SinglePaperCredentials(
                 offName,
@@ -1276,16 +1350,23 @@ public final class EveAdminExamEditorHelper {
                 qCount,
                 marks,
                 mins,
+                untimed,
+                timeUnknown,
                 extraMin,
+                hasExplicitExtra,
                 paper.advisoryFifthOptionSuggested,
                 paper.marksPerQuestion,
-                paper.hasExplicitNegativeMark ? paper.negativeMarkFraction : "",
+                negUnknown ? "" : paper.negativeMarkFraction,
+                negUnknown,
                 ownSections,
                 paper.instructions,
                 paper.syllabusOutline,
                 sylUrl,
                 webUrl,
                 srcUrls,
+                paper.documentCandidates,
+                paper.availablePapers,
+                paper.availableSubjects,
                 paper.syllabusPageRange,
                 "unverified",
                 paper.captureMethod,

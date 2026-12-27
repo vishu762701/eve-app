@@ -115,13 +115,27 @@ public final class EvePdfHelper {
     }
 
     public static void runOnPdfIoExecutor(@NonNull Runnable task, @Nullable Runnable onOverload) {
+        submitBoundedPdfTask(PDF_IO_EXECUTOR, task, onOverload);
+    }
+
+    /** R19/R21: Shared non-blocking bounded submission policy (never falls back to globalQueue or inline UI). */
+    public static boolean submitBoundedPdfTask(
+            @NonNull ExecutorService executor,
+            @NonNull Runnable task,
+            @Nullable Runnable onOverload) {
         try {
-            PDF_IO_EXECUTOR.execute(task);
+            executor.execute(task);
+            return true;
         } catch (java.util.concurrent.RejectedExecutionException ex) {
             if (onOverload != null) {
                 onOverload.run();
             }
+            return false;
         }
+    }
+
+    public static long getPdfIoRejectedCount() {
+        return PDF_IO_REJECTED_COUNT.get();
     }
     private static final String BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -646,8 +660,11 @@ public final class EvePdfHelper {
             @NonNull List<String> candidateUrls,
             @Nullable String hint,
             long totalBudgetMs) {
-        long safeBudget = totalBudgetMs > 0L ? totalBudgetMs : DEVICE_FETCH_TOTAL_BUDGET_MS;
-        long deadlineMs = System.currentTimeMillis() + safeBudget;
+        // R16: An exhausted or non-positive budget must abort immediately — never reset back to default 20s.
+        if (totalBudgetMs <= 0L) {
+            return null;
+        }
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
         List<String> ordered = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String u : candidateUrls) {
@@ -664,12 +681,12 @@ public final class EvePdfHelper {
         }
         int tried = 0;
         for (String candidate : ordered) {
-            if (tried >= 6 || !hasRemainingBudget(deadlineMs)) {
+            if (tried >= 6 || !hasRemainingBudgetNanos(deadlineNanos)) {
                 break;
             }
             tried++;
             try {
-                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate, deadlineMs);
+                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate, deadlineNanos);
                 if (doc == null) {
                     continue;
                 }
@@ -680,11 +697,11 @@ public final class EvePdfHelper {
                 List<String> discovered = extractCandidatePdfUrlsFromHtml(html, doc.finalUrl, hint);
                 int subTries = 0;
                 for (String pdfUrl : discovered) {
-                    if (subTries >= 4 || !hasRemainingBudget(deadlineMs)) {
+                    if (subTries >= 4 || !hasRemainingBudgetNanos(deadlineNanos)) {
                         break;
                     }
                     subTries++;
-                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineMs);
+                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineNanos);
                     if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
                         return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
                     }
@@ -692,11 +709,11 @@ public final class EvePdfHelper {
                 List<String> subPages = extractCandidateSubPageUrlsFromHtml(html, doc.finalUrl, hint);
                 int pageTries = 0;
                 for (String subUrl : subPages) {
-                    if (pageTries >= 2 || !hasRemainingBudget(deadlineMs)) {
+                    if (pageTries >= 2 || !hasRemainingBudgetNanos(deadlineNanos)) {
                         break;
                     }
                     pageTries++;
-                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl, deadlineMs);
+                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl, deadlineNanos);
                     if (subDoc == null) {
                         continue;
                     }
@@ -707,11 +724,11 @@ public final class EvePdfHelper {
                     List<String> nestedPdfs = extractCandidatePdfUrlsFromHtml(subHtml, subDoc.finalUrl, hint);
                     int nestedTries = 0;
                     for (String pdfUrl : nestedPdfs) {
-                        if (nestedTries >= 3 || !hasRemainingBudget(deadlineMs)) {
+                        if (nestedTries >= 3 || !hasRemainingBudgetNanos(deadlineNanos)) {
                             break;
                         }
                         nestedTries++;
-                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineMs);
+                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineNanos);
                         if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
                             return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
                         }
@@ -724,16 +741,47 @@ public final class EvePdfHelper {
         return null;
     }
 
-    private static boolean hasRemainingBudget(long deadlineMs) {
-        return (deadlineMs - System.currentTimeMillis()) >= DEVICE_FETCH_MIN_REQUEST_BUDGET_MS;
+    private static boolean hasRemainingBudgetNanos(long deadlineNanos) {
+        long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        return remMs >= DEVICE_FETCH_MIN_REQUEST_BUDGET_MS;
     }
 
-    private static int remainingTimeoutMs(long deadlineMs, int capMs) {
-        long rem = deadlineMs - System.currentTimeMillis();
-        if (rem < DEVICE_FETCH_MIN_REQUEST_BUDGET_MS) {
+    private static int remainingTimeoutMsNanos(long deadlineNanos, int capMs) {
+        long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        if (remMs < DEVICE_FETCH_MIN_REQUEST_BUDGET_MS) {
             return 0;
         }
-        return (int) Math.min(capMs, rem);
+        return (int) Math.min(capMs, remMs);
+    }
+
+    /**
+     * R16: Read an InputStream up to {@code maxBytes} while enforcing a monotonic {@code deadlineNanos}
+     * on every chunk read. Returns null if the deadline expires or {@code maxBytes} is exceeded.
+     */
+    @Nullable
+    public static byte[] readStreamBoundedWithDeadline(
+            @NonNull InputStream is,
+            long deadlineNanos,
+            int maxBytes) throws Exception {
+        if (maxBytes <= 0 || System.nanoTime() >= deadlineNanos) {
+            return null;
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = is.read(buf)) != -1) {
+            if (System.nanoTime() >= deadlineNanos) {
+                return null;
+            }
+            total += n;
+            if (total > maxBytes) {
+                return null;
+            }
+            baos.write(buf, 0, n);
+        }
+        byte[] bytes = baos.toByteArray();
+        return bytes.length > 0 ? bytes : null;
     }
 
     private static final class RawHttpDoc {
@@ -747,15 +795,15 @@ public final class EvePdfHelper {
     }
 
     @Nullable
-    private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl, long deadlineMs) throws Exception {
+    private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl, long deadlineNanos) throws Exception {
         String current = upgradeAllowlistedHttpToHttps(startUrl);
         if (!isAllowlistedOfficialUrl(current)) {
             return null;
         }
         HttpURLConnection conn = null;
         for (int hop = 0; hop <= 4; hop++) {
-            int connectTimeout = remainingTimeoutMs(deadlineMs, CONNECT_TIMEOUT_MS);
-            int readTimeout = remainingTimeoutMs(deadlineMs, 15_000);
+            int connectTimeout = remainingTimeoutMsNanos(deadlineNanos, CONNECT_TIMEOUT_MS);
+            int readTimeout = remainingTimeoutMsNanos(deadlineNanos, 15_000);
             if (connectTimeout <= 0 || readTimeout <= 0) {
                 return null;
             }
@@ -793,21 +841,10 @@ public final class EvePdfHelper {
                 if (declaredLen > FALLBACK_MAX_PDF_BYTES) {
                     return null;
                 }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int total = 0;
                 try (InputStream is = conn.getInputStream()) {
-                    int n;
-                    while ((n = is.read(buf)) != -1) {
-                        total += n;
-                        if (total > FALLBACK_MAX_PDF_BYTES) {
-                            return null;
-                        }
-                        baos.write(buf, 0, n);
-                    }
+                    byte[] bytes = readStreamBoundedWithDeadline(is, deadlineNanos, FALLBACK_MAX_PDF_BYTES);
+                    return bytes != null ? new RawHttpDoc(bytes, current) : null;
                 }
-                byte[] bytes = baos.toByteArray();
-                return bytes.length > 0 ? new RawHttpDoc(bytes, current) : null;
             } finally {
                 conn.disconnect();
             }
@@ -1075,7 +1112,7 @@ public final class EvePdfHelper {
         BulletinFactory.of(fragment).createSimpleBulletin(
                 org.telegram.messenger.R.raw.info, "Preparing Result PDF...").show();
 
-        PDF_IO_EXECUTOR.execute(() -> {
+        runOnPdfIoExecutor(() -> {
             File outputFile = null;
             String safeName = sanitizeFileName(
                     (!TextUtils.isEmpty(result.examName) ? result.examName : "Result") + "_solutions_" + System.currentTimeMillis(),
@@ -1246,7 +1283,11 @@ public final class EvePdfHelper {
                         finalFile, finalTitle, safeName);
                 EveAdminUiChrome.safePresentFragment(fragment, viewer);
             });
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            if (fragment.getParentActivity() != null && BulletinFactory.canShowBulletin(fragment)) {
+                BulletinFactory.of(fragment).createErrorBulletin("PDF queue is busy — please retry.").show();
+            }
+        }));
     }
 
     /**
@@ -1266,7 +1307,7 @@ public final class EvePdfHelper {
         final String safeName = sanitizePublicDownloadFileName(
                 !TextUtils.isEmpty(suggestedFileName) ? suggestedFileName : sourceFile.getName(),
                 "EVE Document.pdf");
-        PDF_IO_EXECUTOR.execute(() -> {
+        runOnPdfIoExecutor(() -> {
             boolean ok = false;
             String msg;
             try {
@@ -1328,7 +1369,11 @@ public final class EvePdfHelper {
                     callback.onComplete(finalOk, finalMsg);
                 }
             });
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            if (callback != null) {
+                callback.onComplete(false, "PDF queue is busy — please retry.");
+            }
+        }));
     }
 
     public static void sharePdfFile(@NonNull BaseFragment fragment, @NonNull File file, @Nullable String chooserTitle) {
@@ -1349,7 +1394,7 @@ public final class EvePdfHelper {
                 ? suggestedFileName
                 : (!TextUtils.isEmpty(chooserTitle) ? chooserTitle : file.getName());
         final String safeExamPdfName = sanitizePublicDownloadFileName(rawDisplayName, "Syllabus.pdf");
-        PDF_IO_EXECUTOR.execute(() -> {
+        runOnPdfIoExecutor(() -> {
             File exportFile = null;
             try {
                 if (!isValidPdfFile(file)) {
@@ -1403,7 +1448,11 @@ public final class EvePdfHelper {
                     }
                 }
             });
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            if (fragment.getParentActivity() != null && BulletinFactory.canShowBulletin(fragment)) {
+                BulletinFactory.of(fragment).createErrorBulletin("PDF queue is busy — please retry.").show();
+            }
+        }));
     }
 
     private static void drawPageFooter(Canvas canvas, TextPaint paint, int pageNum) {
