@@ -24902,7 +24902,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "3894083b87fb560ac177f5b1cd94d9010894fc7a13bc171b043a31de6d669e38"
+      "eve_sha256": "48b30f1b063458b87f3c72bef6732904be1abf292113ff6c0cb194ab815790c0"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamTopicsFragment.java",

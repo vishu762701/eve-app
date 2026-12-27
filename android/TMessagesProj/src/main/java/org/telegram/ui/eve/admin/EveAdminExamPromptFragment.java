@@ -320,14 +320,18 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         items.add(UItem.asShadow("Tap either row above to manage Official Syllabus URL, PDF, or Topics in the exam's Syllabus tab."));
     }
 
+    private static boolean isBlank(@Nullable String s) {
+        return s == null || s.trim().isEmpty();
+    }
+
     public static String formatGenerationReadinessSubtitle(@Nullable EveAdminModels.AdminExamItem exam) {
         if (exam == null) {
             return "Select an exam to prepare generation context";
         }
-        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName) || !TextUtils.isEmpty(exam.syllabusUrl);
-        boolean hasUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
-        boolean hasHash = !TextUtils.isEmpty(exam.syllabusHash) && exam.syllabusHash.trim().length() >= 8;
-        boolean hasSavedPrompt = !TextUtils.isEmpty(exam.aiPrompt) || !TextUtils.isEmpty(exam.generationPrompt);
+        boolean hasPdf = !isBlank(exam.syllabusFileName) || !isBlank(exam.syllabusUrl);
+        boolean hasUrl = !isBlank(exam.officialSyllabusUrl);
+        boolean hasHash = !isBlank(exam.syllabusHash) && exam.syllabusHash.trim().length() >= 8;
+        boolean hasSavedPrompt = !isBlank(exam.aiPrompt) || !isBlank(exam.generationPrompt);
         if (hasPdf && hasHash) {
             return "Verified syllabus ready \u2022 Pick Full Mock, Topic-Wise, or PYQ";
         }
