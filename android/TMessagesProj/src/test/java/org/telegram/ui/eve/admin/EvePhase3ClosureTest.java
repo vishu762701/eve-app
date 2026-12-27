@@ -871,4 +871,19 @@ public class EvePhase3ClosureTest {
         } catch (Throwable ignored) {
         }
     }
+
+    @Test
+    public void p3_3_r15_preCancelledStreamReadHandleAbortsDeviceFetchImmediately() {
+        EvePdfHelper.StreamReadHandle handle = new EvePdfHelper.StreamReadHandle();
+        handle.cancel();
+        long t0 = System.nanoTime();
+        EvePdfHelper.ClientFetchedPdf res = EvePdfHelper.fetchOfficialPdfFromDevice(
+                Collections.singletonList("https://rpsc.rajasthan.gov.in/Static/Syllabus/sample.pdf"),
+                "RPSC",
+                20_000L,
+                handle);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        assertNull("Pre-cancelled handle must never return a fetched PDF", res);
+        assertTrue("Pre-cancelled handle must abort immediately (elapsed=" + elapsedMs + "ms)", elapsedMs < 200L);
+    }
 }

@@ -86,7 +86,7 @@ public final class EvePdfHelper {
     // download, and export IO so Telegram's shared Utilities.globalQueue is never blocked.
     private static final AtomicInteger PDF_IO_THREAD_SEQ = new AtomicInteger(1);
     private static final java.util.concurrent.atomic.AtomicLong PDF_IO_REJECTED_COUNT = new java.util.concurrent.atomic.AtomicLong(0L);
-    private static final long DEVICE_FETCH_TOTAL_BUDGET_MS = 20_000L;
+    public static final long DEVICE_FETCH_TOTAL_BUDGET_MS = 20_000L;
     private static final int DEVICE_FETCH_MIN_REQUEST_BUDGET_MS = 500;
     private static final ExecutorService PDF_IO_EXECUTOR = createBoundedPdfExecutor();
 
@@ -652,7 +652,7 @@ public final class EvePdfHelper {
     public static ClientFetchedPdf fetchOfficialPdfFromDevice(
             @NonNull List<String> candidateUrls,
             @Nullable String hint) {
-        return fetchOfficialPdfFromDevice(candidateUrls, hint, DEVICE_FETCH_TOTAL_BUDGET_MS);
+        return fetchOfficialPdfFromDevice(candidateUrls, hint, DEVICE_FETCH_TOTAL_BUDGET_MS, null);
     }
 
     @Nullable
@@ -660,8 +660,17 @@ public final class EvePdfHelper {
             @NonNull List<String> candidateUrls,
             @Nullable String hint,
             long totalBudgetMs) {
-        // R16: An exhausted or non-positive budget must abort immediately — never reset back to default 20s.
-        if (totalBudgetMs <= 0L) {
+        return fetchOfficialPdfFromDevice(candidateUrls, hint, totalBudgetMs, null);
+    }
+
+    @Nullable
+    public static ClientFetchedPdf fetchOfficialPdfFromDevice(
+            @NonNull List<String> candidateUrls,
+            @Nullable String hint,
+            long totalBudgetMs,
+            @Nullable StreamReadHandle handle) {
+        // R16/R15: An exhausted/non-positive budget or pre-cancelled handle aborts immediately.
+        if (totalBudgetMs <= 0L || (handle != null && handle.isCancelled())) {
             return null;
         }
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
@@ -681,13 +690,13 @@ public final class EvePdfHelper {
         }
         int tried = 0;
         for (String candidate : ordered) {
-            if (tried >= 6 || !hasRemainingBudgetNanos(deadlineNanos)) {
+            if (tried >= 6 || !hasRemainingBudgetNanos(deadlineNanos) || (handle != null && handle.isCancelled())) {
                 break;
             }
             tried++;
             try {
-                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate, deadlineNanos);
-                if (doc == null) {
+                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate, deadlineNanos, handle);
+                if (doc == null || (handle != null && handle.isCancelled())) {
                     continue;
                 }
                 if (hasPdfMagicBytes(doc.bytes)) {
@@ -697,24 +706,24 @@ public final class EvePdfHelper {
                 List<String> discovered = extractCandidatePdfUrlsFromHtml(html, doc.finalUrl, hint);
                 int subTries = 0;
                 for (String pdfUrl : discovered) {
-                    if (subTries >= 4 || !hasRemainingBudgetNanos(deadlineNanos)) {
+                    if (subTries >= 4 || !hasRemainingBudgetNanos(deadlineNanos) || (handle != null && handle.isCancelled())) {
                         break;
                     }
                     subTries++;
-                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineNanos);
-                    if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
+                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineNanos, handle);
+                    if (pdfDoc != null && (handle == null || !handle.isCancelled()) && hasPdfMagicBytes(pdfDoc.bytes)) {
                         return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
                     }
                 }
                 List<String> subPages = extractCandidateSubPageUrlsFromHtml(html, doc.finalUrl, hint);
                 int pageTries = 0;
                 for (String subUrl : subPages) {
-                    if (pageTries >= 2 || !hasRemainingBudgetNanos(deadlineNanos)) {
+                    if (pageTries >= 2 || !hasRemainingBudgetNanos(deadlineNanos) || (handle != null && handle.isCancelled())) {
                         break;
                     }
                     pageTries++;
-                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl, deadlineNanos);
-                    if (subDoc == null) {
+                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl, deadlineNanos, handle);
+                    if (subDoc == null || (handle != null && handle.isCancelled())) {
                         continue;
                     }
                     if (hasPdfMagicBytes(subDoc.bytes)) {
@@ -724,18 +733,21 @@ public final class EvePdfHelper {
                     List<String> nestedPdfs = extractCandidatePdfUrlsFromHtml(subHtml, subDoc.finalUrl, hint);
                     int nestedTries = 0;
                     for (String pdfUrl : nestedPdfs) {
-                        if (nestedTries >= 3 || !hasRemainingBudgetNanos(deadlineNanos)) {
+                        if (nestedTries >= 3 || !hasRemainingBudgetNanos(deadlineNanos) || (handle != null && handle.isCancelled())) {
                             break;
                         }
                         nestedTries++;
-                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineNanos);
-                        if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
+                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineNanos, handle);
+                        if (pdfDoc != null && (handle == null || !handle.isCancelled()) && hasPdfMagicBytes(pdfDoc.bytes)) {
                             return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
                         }
                     }
                 }
             } catch (Throwable ignored) {
-                // Bounded fallback continues to next candidate
+                // Bounded fallback continues to next candidate unless cancelled
+                if (handle != null && handle.isCancelled()) {
+                    return null;
+                }
             }
         }
         return null;
@@ -1037,12 +1049,26 @@ public final class EvePdfHelper {
 
     @Nullable
     private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl, long deadlineNanos) throws Exception {
+        return fetchAllowlistedDocBounded(startUrl, deadlineNanos, null);
+    }
+
+    @Nullable
+    private static RawHttpDoc fetchAllowlistedDocBounded(
+            @NonNull String startUrl,
+            long deadlineNanos,
+            @Nullable StreamReadHandle handle) throws Exception {
+        if (handle != null && handle.isCancelled()) {
+            return null;
+        }
         String current = upgradeAllowlistedHttpToHttps(startUrl);
         if (!isAllowlistedOfficialUrl(current)) {
             return null;
         }
         HttpURLConnection conn = null;
         for (int hop = 0; hop <= 4; hop++) {
+            if (handle != null && handle.isCancelled()) {
+                return null;
+            }
             int connectTimeout = remainingTimeoutMsNanos(deadlineNanos, CONNECT_TIMEOUT_MS);
             int readTimeout = remainingTimeoutMsNanos(deadlineNanos, 15_000);
             if (connectTimeout <= 0 || readTimeout <= 0) {
@@ -1062,6 +1088,9 @@ public final class EvePdfHelper {
             conn.setRequestProperty("User-Agent", BROWSER_USER_AGENT);
             try {
                 int code = conn.getResponseCode();
+                if (handle != null && handle.isCancelled()) {
+                    return null;
+                }
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) {
@@ -1083,7 +1112,9 @@ public final class EvePdfHelper {
                     return null;
                 }
                 try (InputStream is = conn.getInputStream()) {
-                    byte[] bytes = readStreamBoundedWithDeadline(is, deadlineNanos, FALLBACK_MAX_PDF_BYTES);
+                    // R15: Pass real conn & StreamReadHandle so caller cancellation promptly unblocks reads!
+                    byte[] bytes = readStreamBoundedWithDeadline(
+                            is, deadlineNanos, FALLBACK_MAX_PDF_BYTES, conn, null, handle);
                     return bytes != null ? new RawHttpDoc(bytes, current) : null;
                 }
             } finally {

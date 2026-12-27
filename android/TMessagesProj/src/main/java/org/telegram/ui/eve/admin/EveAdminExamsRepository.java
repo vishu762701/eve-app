@@ -1629,4 +1629,139 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(examId);
         return EveAdminExamModels.parseFreshnessSummary(root != null ? root.optJSONObject("data") : null);
     }
+
+    /** Part 3 R2/R3: Fast local nationwide exam catalog search (zero AI calls, zero D1 writes). */
+    public JSONObject searchOfficialExamCatalogLocal(String token, String query, int limit)
+            throws EveBackendClient.BackendException {
+        String q = EveAdminRepoCore.encode(query != null ? query.trim() : "");
+        int bounded = Math.max(1, Math.min(25, limit));
+        return core.client.getJsonRoot(
+                "/api/admin/ai/catalog-search?q=" + q + "&limit=" + bounded,
+                token);
+    }
+
+    /** Part 3 R12/R15: Extract or reuse cached per-field evidence for a Vault/staged PDF reference. */
+    public JSONObject extractOfficialExamEvidence(
+            String token,
+            @Nullable String documentId,
+            @Nullable String pdfSha256,
+            @Nullable String examId,
+            @Nullable String scopeKey,
+            @Nullable String pageRange) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (documentId != null && !documentId.trim().isEmpty()) payload.put("documentId", documentId.trim());
+            if (pdfSha256 != null && !pdfSha256.trim().isEmpty()) payload.put("pdfSha256", pdfSha256.trim());
+            if (examId != null && !examId.trim().isEmpty()) payload.put("examId", examId.trim());
+            if (scopeKey != null && !scopeKey.trim().isEmpty()) payload.put("scopeKey", scopeKey.trim());
+            if (pageRange != null && !pageRange.trim().isEmpty()) payload.put("pageRange", pageRange.trim());
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot("/api/admin/ai/evidence/extract", token, payload);
+    }
+
+    /** Part 3 R11/R15: Record an audited admin correction scoped strictly to exam + source SHA + scope + page range. */
+    public JSONObject recordAdminFieldCorrection(
+            String token,
+            @NonNull String examId,
+            @NonNull String fieldKey,
+            @NonNull Object correctedValue,
+            @NonNull String sourceSha256,
+            @Nullable String scopeKey,
+            @Nullable String pageRange,
+            @Nullable Integer sourcePage,
+            @Nullable String reason) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("examId", examId.trim());
+            payload.put("fieldKey", fieldKey.trim());
+            payload.put("correctedValue", correctedValue);
+            payload.put("sourceSha256", sourceSha256.trim().toLowerCase(java.util.Locale.US));
+            if (scopeKey != null && !scopeKey.trim().isEmpty()) payload.put("scopeKey", scopeKey.trim());
+            if (pageRange != null && !pageRange.trim().isEmpty()) payload.put("pageRange", pageRange.trim());
+            if (sourcePage != null && sourcePage > 0) payload.put("sourcePage", sourcePage.intValue());
+            if (reason != null && !reason.trim().isEmpty()) payload.put("reason", reason.trim());
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot("/api/admin/ai/evidence/correct", token, payload);
+    }
+
+    /** Part 3 R15/R16: Fetch supported-only PYQ pattern summary for an exam. */
+    public JSONObject fetchPreviousPaperSummary(String token, @NonNull String examId)
+            throws EveBackendClient.BackendException {
+        return core.client.getJsonRoot(
+                "/api/admin/ai/pyq/summary/" + EveAdminRepoCore.encode(examId.trim()),
+                token);
+    }
+
+    /** Part 3 R15/R16: Import an authorized PYQ record (origin separation enforced server-side). */
+    public JSONObject importPreviousPaper(String token, @NonNull JSONObject payload)
+            throws EveBackendClient.BackendException {
+        return core.client.postJsonRoot("/api/admin/ai/pyq/import", token, payload);
+    }
+
+    /** Part 3 R15/R16: Approve or reject a PYQ record. */
+    public JSONObject reviewPreviousPaper(
+            String token,
+            @NonNull String paperId,
+            @NonNull String decision,
+            @Nullable String reviewNotes) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("decision", decision.trim());
+            if (reviewNotes != null && !reviewNotes.trim().isEmpty()) payload.put("reviewNotes", reviewNotes.trim());
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot(
+                "/api/admin/ai/pyq/" + EveAdminRepoCore.encode(paperId.trim()) + "/review",
+                token,
+                payload);
+    }
+
+    /** Part 3 R15/R16: Revoke a PYQ record and invalidate stale blueprints server-side. */
+    public JSONObject revokePreviousPaper(
+            String token,
+            @NonNull String paperId,
+            @Nullable String reason) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("reason", reason != null && !reason.trim().isEmpty() ? reason.trim() : "Revoked by admin");
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot(
+                "/api/admin/ai/pyq/" + EveAdminRepoCore.encode(paperId.trim()) + "/revoke",
+                token,
+                payload);
+    }
+
+    /** Part 3 R15: List pending/approved/dismissed syllabus freshness updates. */
+    public JSONObject listPendingSyllabusUpdates(String token, @Nullable String status, int limit)
+            throws EveBackendClient.BackendException {
+        String st = status != null && !status.trim().isEmpty() ? status.trim() : "pending";
+        int bounded = Math.max(1, Math.min(100, limit));
+        return core.client.getJsonRoot(
+                "/api/admin/ai/syllabus-updates?status=" + EveAdminRepoCore.encode(st) + "&limit=" + bounded,
+                token);
+    }
+
+    /** Part 3 R15: Explicitly approve or dismiss a pending syllabus freshness update. */
+    public JSONObject decidePendingSyllabusUpdate(
+            String token,
+            @NonNull String updateId,
+            @NonNull String decision,
+            @Nullable String examId) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("decision", decision.trim());
+            if (examId != null && !examId.trim().isEmpty()) {
+                payload.put("examId", examId.trim());
+                payload.put("attachToExam", true);
+            }
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot(
+                "/api/admin/ai/syllabus-updates/" + EveAdminRepoCore.encode(updateId.trim()) + "/decision",
+                token,
+                payload);
+    }
 }

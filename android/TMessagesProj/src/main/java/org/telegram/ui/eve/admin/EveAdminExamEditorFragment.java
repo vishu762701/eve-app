@@ -360,6 +360,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     // Pack 10A/19: Pre-create official syllabus PDF auto-staging & honest provenance tracking
     private int stagedPdfSeq = 0;
     private int aiPdfPickSeq = 0;
+    @Nullable private EvePdfHelper.StreamReadHandle activeDeviceFallbackHandle;
     private boolean stagingSyllabusBusy = false;
     private String stagedInFlightKey = "";
     private String stagedSyllabusUrl = "";
@@ -1298,6 +1299,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         destroyed = true;
         avatarDecodeSeq++;
         stagedPdfSeq++;
+        if (activeDeviceFallbackHandle != null) {
+            activeDeviceFallbackHandle.cancel();
+            activeDeviceFallbackHandle = null;
+        }
         cachedStagedPdfFile = null;
         pendingDeviceFallbackOfficialUrl = null;
         pendingDeviceFallbackPdfBytes = null;
@@ -3859,6 +3864,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void discardStagedSyllabusPdf(boolean clearNote) {
         stagedPdfSeq++;
+        if (activeDeviceFallbackHandle != null) {
+            activeDeviceFallbackHandle.cancel();
+            activeDeviceFallbackHandle = null;
+        }
         stagingSyllabusBusy = false;
         stagedInFlightKey = "";
         stagedSyllabusUrl = "";
@@ -4457,10 +4466,19 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
         // R18: Route slow device-IP official portal download through dedicated bounded download lane
         // so Telegram's shared Utilities.globalQueue (draft persistence / SQLite cache) is never blocked.
+        final EvePdfHelper.StreamReadHandle fallbackHandle = new EvePdfHelper.StreamReadHandle();
+        if (activeDeviceFallbackHandle != null) {
+            activeDeviceFallbackHandle.cancel();
+        }
+        activeDeviceFallbackHandle = fallbackHandle;
         repo.runDownloadTask(() -> {
-            EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchOfficialPdfFromDevice(candidateUrls, examName);
+            EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchOfficialPdfFromDevice(
+                    candidateUrls, examName, EvePdfHelper.DEVICE_FETCH_TOTAL_BUDGET_MS, fallbackHandle);
             AndroidUtilities.runOnUIThread(() -> {
-                if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
+                if (activeDeviceFallbackHandle == fallbackHandle) {
+                    activeDeviceFallbackHandle = null;
+                }
+                if (fallbackHandle.isCancelled() || isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
                 if (fetched == null || !EvePdfHelper.validateOfficialPdfBytes(fetched.bytes).isEmpty()) {
                     stagingSyllabusBusy = false;
                     stagedInFlightKey = "";

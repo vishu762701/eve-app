@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "198ee112619dd8477feffeec1f05ca873c22c0b6248563bd7c26700cd3324dc4"
+      "eve_sha256": "6039c87605ebce22ad39553816d29c783afba551ef924c11eca5feb81b88542f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -24879,14 +24879,6 @@
       "mode": "NEW",
       "reason": "Pack 5A Exam Editor validation, rational marking simulator, cutoff normalization, and draft helper",
       "eve_sha256": "864fe81742de29514f67dd2f576d48008fc02d4d797fa61c90c85cf12df471e4"
-    },
-    {
-      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamDiscoveryCoordinator.java",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "mode": "NEW",
-      "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
-      "eve_sha256": "9e0d13176b68c33bf30725ce77f398e90283f435ac956f782416b26a4d8f8210"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamModels.java",
@@ -24934,7 +24926,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "a44cea70dfc23bfcc676029242a96981dab6e73da9c254e85a7c9f3ee3913ba5"
+      "eve_sha256": "97d684df97c3c667efef738cdaeea27419237aa09b1c70053e7c542231d9849f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminFeedbackFragment.java",
@@ -25273,6 +25265,22 @@
       "eve_sha256": "68a99d8a764dbb9aebdc5726758a0663a3c86d08bf80fdb1c16351abe894b187"
     },
     {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamDiscoveryCoordinator.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
+      "eve_sha256": "9e0d13176b68c33bf30725ce77f398e90283f435ac956f782416b26a4d8f8210"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamEvidenceReviewSheet.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "Part 3 R15 Telegram-native BottomSheet for per-field evidence review and audited admin corrections",
+      "eve_sha256": "998ec18090d4b6fef8f8e34582db57d03581228790f0c43fe5c4d258b22fb513"
+    },
+    {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveHiddenAdminPortalFragment.java",
       "upstream_path": null,
       "upstream_sha256": null,
@@ -25287,6 +25295,14 @@
       "mode": "NEW",
       "reason": "Pack 19 curated HTTPS official Indian/Rajasthan board registry with Hindi-friendly matching",
       "eve_sha256": "0e55d46f9865cd4e6859b4bf99ea23bd3f066026f2de3b82c21cf0e0352f6a0d"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialDocumentLibraryFragment.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "Part 3 R15 Telegram-native searchable Official Document Library screen reusing syllabus-updates routes",
+      "eve_sha256": "d30d9916aebbd8aec20941529ff5fc9d1260059db1075e5408b1c1c1524b04ec"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialPortalWebViewSheet.java",
@@ -25470,7 +25486,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "649b0cdd509723fd8b0f3528458d3e633dab52a3e1f4715a4aa7531e9bd5278b"
+      "eve_sha256": "c1477dd4992ecc9d35ab6489ef00addf8874ed839b32862e68765cc949ea1190"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveQuestionTimeChartView.java",
