@@ -761,10 +761,30 @@ public final class EvePdfHelper {
                 return t;
             });
 
+    private static final java.util.concurrent.ExecutorService PDF_CLEANUP_EXECUTOR = createCleanupExecutor();
+
+    private static java.util.concurrent.ExecutorService createCleanupExecutor() {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                2, 2, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(16),
+                r -> {
+                    Thread t = new Thread(r, "eve-pdf-cleanup");
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    // Best-effort non-blocking cleanup; never block shared deadline watcher.
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     /**
-     * R14: Read an InputStream up to {@code maxBytes} while enforcing a monotonic {@code deadlineNanos}
-     * across blocking reads, delayed first byte, delayed EOF, and slow chunks.
-     * Returns null if the deadline expires, the stream is cancelled, or {@code maxBytes} is exceeded.
+     * R6/R14: Read an InputStream up to {@code maxBytes} while enforcing a monotonic {@code deadlineNanos}
+     * across blocking reads, delayed first byte, delayed EOF, slow chunks, and mid-read cancellation.
+     * - Rejects late EOF, partial bytes, and mid-read cancellation (always returns null).
+     * - Never blocks the shared deadline watcher on slow {@code close()}/{@code disconnect()}.
+     * - Preserves unrelated pre-existing thread interruption status.
      */
     @Nullable
     public static byte[] readStreamBoundedWithDeadline(
@@ -786,26 +806,35 @@ public final class EvePdfHelper {
             return null;
         }
         final Thread readerThread = Thread.currentThread();
+        final boolean wasAlreadyInterrupted = readerThread.isInterrupted();
         final Object stateLock = new Object();
         final java.util.concurrent.atomic.AtomicBoolean readerDone = new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicBoolean watcherInterrupted = new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.ScheduledFuture<?> watcher = PDF_DEADLINE_WATCHER.schedule(() -> {
             synchronized (stateLock) {
                 if (readerDone.get()) {
                     return;
                 }
                 timedOut.set(true);
+                watcherInterrupted.set(true);
                 readerThread.interrupt();
             }
+            // Offload potentially blocking close()/disconnect() so the shared deadline watcher never stalls.
             try {
-                is.close();
+                PDF_CLEANUP_EXECUTOR.execute(() -> {
+                    try {
+                        is.close();
+                    } catch (Throwable ignored) {
+                    }
+                    if (conn != null) {
+                        try {
+                            conn.disconnect();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
             } catch (Throwable ignored) {
-            }
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Throwable ignored) {
-                }
             }
         }, remainingNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
         try {
@@ -825,11 +854,12 @@ public final class EvePdfHelper {
                     }
                     throw ioEx;
                 }
-                if (n == -1) {
-                    break;
-                }
+                // R6: Check deadline/timeout/cancellation IMMEDIATELY after read() even when n == -1 (delayed EOF)!
                 if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
                     return null;
+                }
+                if (n == -1) {
+                    break;
                 }
                 total += n;
                 if (total > maxBytes) {
@@ -837,13 +867,21 @@ public final class EvePdfHelper {
                 }
                 baos.write(buf, 0, n);
             }
+            // Final monotonic guard before returning accumulated bytes.
+            if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                return null;
+            }
             byte[] bytes = baos.toByteArray();
             return bytes.length > 0 ? bytes : null;
         } finally {
             synchronized (stateLock) {
                 readerDone.set(true);
-                if (timedOut.get()) {
+                if (watcherInterrupted.get()) {
+                    // Clear our watcher's interrupt, then restore unrelated pre-existing interrupt if present.
                     Thread.interrupted();
+                    if (wasAlreadyInterrupted) {
+                        readerThread.interrupt();
+                    }
                 }
             }
             watcher.cancel(false);

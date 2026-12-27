@@ -24838,7 +24838,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "45021456c3d8c5d9432ac32b3f56056d71d0cc529f23a2847322464bbc994f31"
+      "eve_sha256": "5d50af24b65857aace03b5f18129e352c96322439ad5d513488c684ddd2d72e9"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailSettingsTabHelper.java",
@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "72d2359221c8a70e586b6ada50466089a99eeaf3e98c77e9b60c8bab8fafa96f"
+      "eve_sha256": "d4897185263f9cf4759f41d2c72dc4e534796813a3826679e99b0c4447589790"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -24878,7 +24878,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 5A Exam Editor validation, rational marking simulator, cutoff normalization, and draft helper",
-      "eve_sha256": "40395daf09cdd877da4cf14313941ccc2cc52fdca8009e7dd70e483e2a3459bf"
+      "eve_sha256": "28cf9f36556ec0ff394e6122c4234386eaa7dfe41810fc067fb1d93348b8cae1"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamDiscoveryCoordinator.java",
@@ -25470,7 +25470,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "9208c78d2392cd66beda4d01b67fa9250c63bf2718deff6222cb1f7773c23943"
+      "eve_sha256": "306a9a363b6803de822d4f4c2b2e6e0ca065fa01b3fc1850664741be30cc0754"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveQuestionTimeChartView.java",

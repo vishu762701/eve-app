@@ -626,6 +626,145 @@ public class EvePhase3ClosureTest {
                 System.nanoTime() + TimeUnit.SECONDS.toNanos(5), 1024, null, cancelled));
     }
 
+    @Test(timeout = 5_000L)
+    public void r6_delayedEofUninterruptibleStreamRejectsPartialBytesAndPreservesUnrelatedInterrupt() throws Exception {
+        // Exact independent probe: 1 byte returned immediately, ignores interrupt until EOF at 255ms under 120ms deadline.
+        InputStream delayedEof = new InputStream() {
+            private int calls = 0;
+
+            @Override
+            public int read() {
+                if (calls++ == 0) {
+                    return 'X';
+                }
+                long target = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(255L);
+                while (System.nanoTime() < target) {
+                    try {
+                        Thread.sleep(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(target - System.nanoTime())));
+                    } catch (InterruptedException ignored) {
+                        // Intentionally ignore interruption until late EOF!
+                    }
+                }
+                return -1;
+            }
+        };
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(120L);
+        byte[] result = EvePdfHelper.readStreamBoundedWithDeadline(delayedEof, deadline, 1024);
+        assertEquals("Late EOF partial byte must NEVER be returned past deadline", null, result);
+
+        // Worker reuse: healthy stream on the same thread immediately succeeds afterward.
+        byte[] ok = EvePdfHelper.readStreamBoundedWithDeadline(
+                new ByteArrayInputStream("%PDF-1.4".getBytes()),
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(2), 1024);
+        assertNotNull(ok);
+        assertEquals("%PDF-1.4", new String(ok));
+
+        // Pre-existing unrelated interrupt status MUST be preserved!
+        java.io.PipedOutputStream pos = new java.io.PipedOutputStream();
+        java.io.PipedInputStream pis = new java.io.PipedInputStream(pos);
+        try {
+            Thread.currentThread().interrupt();
+            byte[] interruptedOut = EvePdfHelper.readStreamBoundedWithDeadline(
+                    pis, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100L), 1024);
+            assertEquals(null, interruptedOut);
+            assertTrue("Pre-existing unrelated thread interrupt must be preserved",
+                    Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted(); // Clean up test thread state
+            try { pos.close(); } catch (Throwable ignored) {}
+            try { pis.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    @Test(timeout = 5_000L)
+    public void r6_slowCloseDoesNotBlockSharedDeadlineWatcher() throws Exception {
+        InputStream slowClose = new InputStream() {
+            @Override public int read() {
+                try { Thread.sleep(200L); } catch (InterruptedException ignored) {}
+                return -1;
+            }
+            @Override public void close() {
+                try { Thread.sleep(800L); } catch (InterruptedException ignored) {}
+            }
+        };
+        Thread t1 = new Thread(() -> {
+            try {
+                EvePdfHelper.readStreamBoundedWithDeadline(
+                        slowClose, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(60L), 1024);
+            } catch (Throwable ignored) {}
+        });
+        t1.start();
+        Thread.sleep(90L); // Ensure t1's watcher has dispatched slow close()
+
+        java.io.PipedOutputStream pos2 = new java.io.PipedOutputStream();
+        java.io.PipedInputStream pis2 = new java.io.PipedInputStream(pos2);
+        try {
+            long start = System.currentTimeMillis();
+            byte[] out2 = EvePdfHelper.readStreamBoundedWithDeadline(
+                    pis2, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100L), 1024);
+            long elapsed = System.currentTimeMillis() - start;
+            assertEquals(null, out2);
+            assertTrue("Shared watcher must not be stalled by another stream's slow close() (got " + elapsed + "ms)",
+                    elapsed < 450L);
+        } finally {
+            try { pos2.close(); } catch (Throwable ignored) {}
+            try { pis2.close(); } catch (Throwable ignored) {}
+            t1.join(2_000L);
+        }
+    }
+
+    @Test
+    public void r4_r5_ownershipProtectionDisputedEmptyFieldsAndDistinctFileKeys() {
+        java.util.Map<String, String> owners = new java.util.HashMap<>();
+        owners.put("minutes", "manual");
+        owners.put("count", "pdf_verified");
+        owners.put("totalMarks", "auto");
+        owners.put("sections", "manual");
+
+        assertTrue(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "minutes"));
+        assertTrue(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "count"));
+        assertTrue(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "sections"));
+        assertFalse(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "totalMarks"));
+        assertFalse(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "neg"));
+
+        // Disputed (reviewRequired=true) PDF MUST NOT auto-apply even to empty fields!
+        EveAdminModels.ExtractedWrittenCredentials disputed = new EveAdminModels.ExtractedWrittenCredentials(
+                120, 150.0, 90, "1/4",
+                Collections.singletonList(new EveAdminModels.ExtractedCredentialSection("A", 120, 150.0, 1)),
+                Collections.emptyList(), Collections.singletonList(1),
+                "pdf_extracted", "review_required", true,
+                Collections.singletonList("Conflicting questionCount"));
+        EveAdminExamEditorHelper.PdfCredentialMergeResult disputedMerge =
+                EveAdminExamEditorHelper.resolveExtractedPdfCredentials(
+                        disputed, true, Collections.emptyMap(), "", "", "", "", 0);
+        assertEquals(null, disputedMerge.applyQuestionCount);
+        assertEquals(null, disputedMerge.applyTotalMarks);
+        assertEquals(null, disputedMerge.applyTimeLimitMinutes);
+        assertEquals(null, disputedMerge.applyNegativeMark);
+        assertFalse(disputedMerge.applySections);
+        assertTrue(disputedMerge.reviewRequired);
+
+        // Intentional manual clear ("") MUST be preserved and flagged as conflict!
+        EveAdminModels.ExtractedWrittenCredentials verified = new EveAdminModels.ExtractedWrittenCredentials(
+                150, 150.0, 120, "1/4",
+                Collections.singletonList(new EveAdminModels.ExtractedCredentialSection("A", 150, 150.0, 7)),
+                Collections.emptyList(), Collections.singletonList(7),
+                "pdf_extracted", "high", false, Collections.emptyList());
+        EveAdminExamEditorHelper.PdfCredentialMergeResult clearMerge =
+                EveAdminExamEditorHelper.resolveExtractedPdfCredentials(
+                        verified, true, owners, "100", "100", "", "1/4", 1);
+        assertEquals("Intentional manual clear on minutes must stay null", null, clearMerge.applyTimeLimitMinutes);
+        assertFalse("Manual sections must NEVER be replaced", clearMerge.applySections);
+        assertTrue(clearMerge.reviewRequired);
+
+        // Consecutive different files with identical exam & empty URL MUST produce distinct request keys!
+        String kA = EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey("exam|u=", "%PDF-1.4 file A".getBytes());
+        String kB = EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey("exam|u=", "%PDF-1.4 file B".getBytes());
+        String kA2 = EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey("exam|u=", "%PDF-1.4 file A".getBytes());
+        assertFalse("Different selected files must not collide on empty URL", kA.equals(kB));
+        assertEquals("Identical bytes should produce identical key", kA, kA2);
+    }
+
     @Test
     public void r19_draftAttachmentCompatibilityRejectsOwnerChange() {
         assertFalse(EveAdminExamEditorHelper.isDraftAttachmentCompatible(

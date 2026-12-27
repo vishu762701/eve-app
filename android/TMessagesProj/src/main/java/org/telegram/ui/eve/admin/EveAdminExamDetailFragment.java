@@ -2760,7 +2760,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         CharSequence[] items = new CharSequence[] {
                 "Find Official Syllabus (Search)",
                 "Paste Official URL (.gov.in / board)",
-                "Pick Local Notification PDF (max 5 MB)"
+                "Pick Local Notification PDF (max 15 MB)"
         };
         int[] icons = new int[] {
                 R.drawable.msg_search,
@@ -2782,7 +2782,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("application/pdf");
-                startActivityForResult(Intent.createChooser(intent, "Select Official Syllabus PDF (max 5 MB)"), REQ_PICK_AI_SYLLABUS_PDF);
+                startActivityForResult(Intent.createChooser(intent, "Select Official Syllabus PDF (max 15 MB)"), REQ_PICK_AI_SYLLABUS_PDF);
             }
         });
         showDialog(builder.create());
@@ -2876,7 +2876,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                                             if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
                                                 BulletinFactory.of(EveAdminExamDetailFragment.this).createSimpleBulletin(
                                                         R.raw.contact_check,
-                                                        "Uploaded " + safeName + " via binary multipart (up to 15 MB).").show();
+                                                        "Staged " + safeName + " (up to 15 MB) — deterministic PDF check complete.").show();
                                             }
                                             reloadCatalog();
                                         } else if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
