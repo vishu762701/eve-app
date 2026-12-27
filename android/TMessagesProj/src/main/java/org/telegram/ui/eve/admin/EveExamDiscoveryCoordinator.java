@@ -1,0 +1,159 @@
+package org.telegram.ui.eve.admin;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Pure Java 8 coordinator for EVE Phase 3 exam search, decoupled official discovery,
+ * honest actionable error classification, and save-during-discovery safety.
+ * Zero Android UI/network/storage dependencies (100% JVM unit-testable).
+ */
+public final class EveExamDiscoveryCoordinator {
+
+    public static final long SUGGEST_CACHE_TTL_MS = 30_000L;
+
+    public enum SaveDiscoveryDecision {
+        PROCEED,
+        WAIT_OR_CONFIRM_WITHOUT_ATTACHMENT
+    }
+
+    public interface ChoiceSelectedListener {
+        void onSelected(@NonNull String choice);
+    }
+
+    private EveExamDiscoveryCoordinator() {
+    }
+
+    /**
+     * Normalize English/Hindi exam search queries: trim, collapse spaces, convert
+     * Devanagari digits (०-९ -> 0-9), and normalize Roman paper numerals (Paper II -> paper 2).
+     * Reuses {@link EveAdminExamEditorHelper#normalizeDevanagariDigits(String)}.
+     */
+    @NonNull
+    public static String normalizeQuery(@Nullable String raw) {
+        String s = EveAdminExamEditorHelper.normalizeDevanagariDigits(raw)
+                .replaceAll("[\\u200B-\\u200D\\uFEFF]", "")
+                .replaceAll("\\s+", " ")
+                .trim()
+                .toLowerCase(Locale.US);
+        if (s.isEmpty()) return "";
+        s = s.replaceAll("\\bpaper\\s+iv\\b", "paper 4");
+        s = s.replaceAll("\\bpaper\\s+iii\\b", "paper 3");
+        s = s.replaceAll("\\bpaper\\s+ii\\b", "paper 2");
+        s = s.replaceAll("\\bpaper\\s+i\\b", "paper 1");
+        s = s.replaceAll("\\bpaper\\s+v\\b", "paper 5");
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
+    /**
+     * Deduplicate identical normalized searches already in flight or freshly completed.
+     */
+    public static boolean shouldSkipDuplicateSuggest(
+            @Nullable String rawQuery,
+            @Nullable String inFlightNormalizedQuery,
+            @Nullable String lastCompletedNormalizedQuery,
+            long nowMs,
+            long lastCompletedAtMs,
+            long ttlMs) {
+        String norm = normalizeQuery(rawQuery);
+        if (norm.isEmpty()) return true;
+        if (inFlightNormalizedQuery != null && norm.equals(inFlightNormalizedQuery)) {
+            return true;
+        }
+        if (lastCompletedNormalizedQuery != null
+                && norm.equals(lastCompletedNormalizedQuery)
+                && lastCompletedAtMs > 0L
+                && (nowMs - lastCompletedAtMs) >= 0L
+                && (nowMs - lastCompletedAtMs) < Math.max(0L, ttlMs)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * R8: Decouple official PDF discovery from Gemini lookup enrichment.
+     * Whenever a valid selected exam identity exists and discovery is not already
+     * staged/in-flight for that identity, start independent official discovery even
+     * if Gemini timed out, errored, or returned groundingUnavailable/empty output.
+     */
+    public static boolean shouldStartIndependentDiscovery(
+            @Nullable String selectedOfficialName,
+            boolean alreadyStagedOrInFlight,
+            boolean lookupReturnedEnrichment) {
+        if (selectedOfficialName == null || selectedOfficialName.trim().isEmpty()) {
+            return false;
+        }
+        if (alreadyStagedOrInFlight) {
+            return false;
+        }
+        return !lookupReturnedEnrichment;
+    }
+
+    /**
+     * R13: Prevent silent attachment omission when the admin taps Save while
+     * AI lookup or official PDF staging is actively running.
+     */
+    @NonNull
+    public static SaveDiscoveryDecision evaluateSaveDuringDiscovery(
+            boolean stagingBusy,
+            boolean lookupInFlight,
+            boolean hasStagedPdf,
+            boolean hasExistingPdf) {
+        if (stagingBusy || lookupInFlight) {
+            return SaveDiscoveryDecision.WAIT_OR_CONFIRM_WITHOUT_ATTACHMENT;
+        }
+        return SaveDiscoveryDecision.PROCEED;
+    }
+
+    /**
+     * R7: Honest, actionable, user-safe error messages without exposing raw
+     * provider exceptions, API keys, or internal URLs.
+     */
+    @NonNull
+    public static String classifyHonestError(int httpStatus, @Nullable String serverMessage) {
+        if (httpStatus == 0) {
+            return "Network unavailable \u2014 check connection and tap Retry.";
+        }
+        if (httpStatus == 401) {
+            return "Authentication expired \u2014 please sign in again.";
+        }
+        if (httpStatus == 403) {
+            return "Official authority or admin access unavailable right now.";
+        }
+        if (httpStatus == 404) {
+            return "Official document unavailable at the listed address.";
+        }
+        if (httpStatus == 413) {
+            return "Official PDF exceeds the 15 MB upload limit.";
+        }
+        if (httpStatus == 429) {
+            return "Rate limit reached \u2014 wait briefly or continue with official discovery.";
+        }
+        if (httpStatus == 504) {
+            return "Examination lookup delayed \u2014 retry or continue with official discovery.";
+        }
+        if (httpStatus == 502 || httpStatus == 503) {
+            return "Official authority or enrichment service temporarily unavailable \u2014 retry available.";
+        }
+        String clean = serverMessage != null ? serverMessage.trim() : "";
+        if (!clean.isEmpty() && clean.length() <= 160
+                && !clean.contains("AIza")
+                && !clean.contains("Bearer ")
+                && !clean.contains("http://")
+                && !clean.contains("https://")) {
+            return clean;
+        }
+        return "Request could not complete \u2014 retry available.";
+    }
+
+    /**
+     * Reuse canonical Devanagari-aware choice filtering for recycled pickers.
+     */
+    @NonNull
+    public static List<String> filterPickerChoices(@Nullable List<String> choices, @Nullable String query) {
+        return EveAdminExamEditorHelper.filterChoices(choices, query);
+    }
+}

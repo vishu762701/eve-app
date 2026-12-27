@@ -1374,6 +1374,10 @@ public final class EveAdminRepository {
         core.withAdminToken(errorTarget, work);
     }
 
+    public void runDownloadTask(Runnable task) {
+        core.runDownloadTask(task);
+    }
+
     public <T> void postSuccess(ResultCallback<T> callback, T value) {
         core.postSuccess(callback, value);
     }

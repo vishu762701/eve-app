@@ -17,6 +17,7 @@ import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -26,6 +27,8 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -394,6 +397,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private int selectionGeneration = 0;
     private int lookupSeq = 0;
     private int metaLoadSeq = 0;
+    private String inFlightSuggestQuery = "";
+    private String lastCompletedSuggestQuery = "";
+    private long lastCompletedSuggestAtMs = 0L;
     private boolean negativeMarkUnresolved = false;
     private final Map<String, String> fieldOwners = new LinkedHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong draftMutationSeq = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -2822,21 +2828,39 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (destroyed || seq != suggestRequestSeq) return;
         if (!EveAdminConfig.isAdminAvailable()) {
             setSuggestLoading(false);
-            showSuggestStatus("Admin session unavailable — enter details manually.", true);
+            showSuggestStatus("Admin session unavailable \u2014 enter details manually.", true);
             return;
         }
+        final String normQuery = EveExamDiscoveryCoordinator.normalizeQuery(query);
+        final long nowMs = System.currentTimeMillis();
+        if (EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest(
+                query, inFlightSuggestQuery, lastCompletedSuggestQuery,
+                nowMs, lastCompletedSuggestAtMs, EveExamDiscoveryCoordinator.SUGGEST_CACHE_TTL_MS)) {
+            setSuggestLoading(false);
+            return;
+        }
+        final EveAdminExamEditorHelper.CallbackSnapshot suggestSnap = captureCallbackSnapshot(seq);
+        inFlightSuggestQuery = normQuery;
         EveAdminRepository.ResultCallback<EveAdminModels.AiExamSuggestResult> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.AiExamSuggestResult>() {
                     @Override
                     public void onSuccess(EveAdminModels.AiExamSuggestResult result) {
-                        if (destroyed || seq != suggestRequestSeq) return;
+                        if (normQuery.equals(inFlightSuggestQuery)) inFlightSuggestQuery = "";
+                        long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
+                        if (!suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
+                                resolveCurrentOwnerUid(), UserConfig.selectedAccount, curGen,
+                                selectionGeneration, suggestRequestSeq)) {
+                            return;
+                        }
+                        lastCompletedSuggestQuery = normQuery;
+                        lastCompletedSuggestAtMs = System.currentTimeMillis();
                         setSuggestLoading(false);
                         if (result == null || result.suggestions.isEmpty()) {
                             if (suggestionsContainer != null) {
                                 suggestionsContainer.removeAllViews();
                                 suggestionsContainer.setVisibility(View.GONE);
                             }
-                            showSuggestStatus("No matching official exams — continue typing details manually.", false);
+                            showSuggestStatus("No matching official exams \u2014 continue typing details manually.", false);
                             return;
                         }
                         renderExamSuggestions(result);
@@ -2844,14 +2868,19 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
-                        if (destroyed || seq != suggestRequestSeq) return;
+                        if (normQuery.equals(inFlightSuggestQuery)) inFlightSuggestQuery = "";
+                        long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
+                        if (!suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
+                                resolveCurrentOwnerUid(), UserConfig.selectedAccount, curGen,
+                                selectionGeneration, suggestRequestSeq)) {
+                            return;
+                        }
                         setSuggestLoading(false);
                         if (suggestionsContainer != null) {
                             suggestionsContainer.removeAllViews();
                             suggestionsContainer.setVisibility(View.GONE);
                         }
-                        String safe = !TextUtils.isEmpty(message) ? message : "Online suggestions unavailable.";
-                        showSuggestStatus(safe, true);
+                        showSuggestStatus(EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message), true);
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
@@ -3103,6 +3132,21 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     linkedOfficialVerified,
                                     null,
                                     suggestion.advisoryFifthOptionSuggested);
+                            // R8: Decouple official syllabus discovery from Gemini lookup enrichment.
+                            if (mode == MODE_CREATE_EXAM && EveExamDiscoveryCoordinator.shouldStartIndependentDiscovery(
+                                    suggestion.officialName,
+                                    stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty(),
+                                    false)) {
+                                List<String> fallbackSrc = new ArrayList<>();
+                                if (!suggestion.officialWebsiteUrl.isEmpty()) fallbackSrc.add(suggestion.officialWebsiteUrl);
+                                startStageOfficialSyllabusPdf(
+                                        suggestion.officialWebsiteUrl,
+                                        suggestion.officialWebsiteUrl,
+                                        suggestion.officialName,
+                                        fallbackSrc,
+                                        suggestion.officialName,
+                                        null);
+                            }
                             return;
                         }
                         if (result.isMultiPaper()) {
@@ -3139,6 +3183,26 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 linkedOfficialVerified,
                                 null,
                                 suggestion.advisoryFifthOptionSuggested);
+                        if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                            BulletinFactory.of(EveAdminExamEditorFragment.this)
+                                    .createErrorBulletin(EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message))
+                                    .show();
+                        }
+                        // R8: Gemini failure MUST NOT terminate independent official syllabus discovery.
+                        if (mode == MODE_CREATE_EXAM && EveExamDiscoveryCoordinator.shouldStartIndependentDiscovery(
+                                suggestion.officialName,
+                                stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty(),
+                                false)) {
+                            List<String> fallbackSrc = new ArrayList<>();
+                            if (!suggestion.officialWebsiteUrl.isEmpty()) fallbackSrc.add(suggestion.officialWebsiteUrl);
+                            startStageOfficialSyllabusPdf(
+                                    suggestion.officialWebsiteUrl,
+                                    suggestion.officialWebsiteUrl,
+                                    suggestion.officialName,
+                                    fallbackSrc,
+                                    suggestion.officialName,
+                                    null);
+                        }
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
@@ -3479,36 +3543,117 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 : "";
     }
 
-    private void showDiscoveryPaperPicker() {
+    /**
+     * R17/Package E: Single Telegram-native recycled choice picker (RecyclerListView + SelectionAdapter)
+     * replacing eager ScrollView/removeAllViews row rebuilding in both paper and subject pickers.
+     */
+    private void showRecycledChoicePickerDialog(
+            @NonNull String title,
+            @NonNull String searchHint,
+            @NonNull List<String> allChoices,
+            @Nullable String currentSelection,
+            @NonNull EveExamDiscoveryCoordinator.ChoiceSelectedListener onSelected) {
         Activity act = getParentActivity();
-        if (act == null || availableDiscoveryPapers.isEmpty()) return;
+        if (act == null || allChoices.isEmpty()) return;
         Theme.ResourcesProvider rp = getResourceProvider();
-        final List<String> allPapers = new ArrayList<>(availableDiscoveryPapers);
-        final List<String> filtered = new ArrayList<>(allPapers);
+        final List<String> source = new ArrayList<>(allChoices);
+        final List<String> filtered = new ArrayList<>(source);
+        final String cur = currentSelection != null ? currentSelection.trim() : "";
 
         LinearLayout container = new LinearLayout(act);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(16), dp(8), dp(16), dp(8));
-        final LinearLayout listContainer = new LinearLayout(act);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
 
         final AlertDialog[] holder = new AlertDialog[1];
-        final Runnable renderItems = () -> {
-            listContainer.removeAllViews();
-            int textColor = Theme.getColor(Theme.key_dialogTextBlack, rp);
-            int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-            for (final String chosen : filtered) {
-                if (chosen == null || chosen.trim().isEmpty()) continue;
-                TextView row = new TextView(act);
-                row.setText(chosen.trim());
+        final RecyclerListView recycler = new RecyclerListView(act, rp);
+        recycler.setLayoutManager(new LinearLayoutManager(act, LinearLayoutManager.VERTICAL, false));
+        final RecyclerListView.SelectionAdapter adapter = new RecyclerListView.SelectionAdapter() {
+            @Override
+            public boolean isEnabled(RecyclerView.ViewHolder viewHolder) {
+                return true;
+            }
+
+            @Override
+            public int getItemCount() {
+                return filtered.size();
+            }
+
+            @NonNull
+            @Override
+            public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                TextView row = new TextView(parent.getContext());
                 row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
-                row.setTextColor(chosen.trim().equalsIgnoreCase(selectedPaper) ? accent : textColor);
-                row.setPadding(dp(8), dp(12), dp(8), dp(12));
+                row.setPadding(dp(12), dp(12), dp(12), dp(12));
                 row.setBackground(Theme.getSelectorDrawable(false));
-                row.setOnClickListener(v -> {
-                    if (holder[0] != null) holder[0].dismiss();
-                    if (destroyed) return;
-                    String nextPaper = chosen.trim();
+                row.setLayoutParams(new RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                return new RecyclerListView.Holder(row);
+            }
+
+            @Override
+            public void onBindViewHolder(@NonNull RecyclerView.ViewHolder viewHolder, int position) {
+                if (position < 0 || position >= filtered.size()) return;
+                TextView row = (TextView) viewHolder.itemView;
+                String item = filtered.get(position);
+                String trimmed = item != null ? item.trim() : "";
+                boolean isSel = !cur.isEmpty() && trimmed.equalsIgnoreCase(cur);
+                row.setText(trimmed);
+                row.setContentDescription(trimmed + (isSel ? ", selected" : ""));
+                row.setTextColor(Theme.getColor(
+                        isSel ? Theme.key_windowBackgroundWhiteBlueText : Theme.key_dialogTextBlack, rp));
+            }
+        };
+        recycler.setAdapter(adapter);
+        recycler.setOnItemClickListener((view, position) -> {
+            if (position < 0 || position >= filtered.size()) return;
+            String chosen = filtered.get(position);
+            if (holder[0] != null) holder[0].dismiss();
+            if (destroyed || chosen == null || chosen.trim().isEmpty()) return;
+            onSelected.onSelected(chosen.trim());
+        });
+
+        if (source.size() > 6) {
+            EditTextBoldCursor searchEt = new EditTextBoldCursor(act);
+            searchEt.setHint(searchHint);
+            searchEt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            searchEt.setHintTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+            searchEt.setSingleLine(true);
+            searchEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+            searchEt.setBackground(Theme.createRoundRectDrawable(
+                    dp(8), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.3f)));
+            searchEt.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    filtered.clear();
+                    filtered.addAll(EveExamDiscoveryCoordinator.filterPickerChoices(
+                            source, s != null ? s.toString() : ""));
+                    adapter.notifyDataSetChanged();
+                }
+            });
+            container.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+        int listHeight = Math.min(dp(320), dp(48 * Math.min(source.size(), 6)));
+        container.addView(recycler, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, listHeight));
+
+        AlertDialog dialog = new AlertDialog.Builder(act, rp)
+                .setTitle(title)
+                .setView(container)
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+                .create();
+        holder[0] = dialog;
+        dialog.show();
+    }
+
+    private void showDiscoveryPaperPicker() {
+        if (availableDiscoveryPapers.isEmpty()) return;
+        showRecycledChoicePickerDialog(
+                LocaleController.getString(R.string.EveSyllabusSelectPaperTitle),
+                "Search papers\u2026",
+                availableDiscoveryPapers,
+                selectedPaper,
+                nextPaper -> {
                     if (!nextPaper.equalsIgnoreCase(selectedPaper)) {
                         // R1: If backed by multi-paper candidates, bind exclusively the matched sub-paper!
                         if (lastMultiPaperLookupResult != null && !availablePaperCandidates.isEmpty()) {
@@ -3536,77 +3681,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
                     }
                 });
-                listContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            }
-        };
-
-        if (allPapers.size() > 6) {
-            EditTextBoldCursor searchEt = new EditTextBoldCursor(act);
-            searchEt.setHint("Search papers\u2026");
-            searchEt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-            searchEt.setHintTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-            searchEt.setSingleLine(true);
-            searchEt.setPadding(dp(10), dp(8), dp(10), dp(8));
-            searchEt.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.3f)));
-            searchEt.addTextChangedListener(new TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                @Override public void afterTextChanged(Editable s) {
-                    String q = s != null ? s.toString().trim().toLowerCase(Locale.US) : "";
-                    filtered.clear();
-                    for (String item : allPapers) {
-                        if (q.isEmpty() || item.toLowerCase(Locale.US).contains(q)) {
-                            filtered.add(item);
-                        }
-                    }
-                    renderItems.run();
-                }
-            });
-            container.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-        }
-        android.widget.ScrollView sv = new android.widget.ScrollView(act);
-        sv.addView(listContainer);
-        container.addView(sv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, Math.min(dp(320), AndroidUtilities.dp(48 * Math.min(allPapers.size(), 6)))));
-        renderItems.run();
-
-        AlertDialog dialog = new AlertDialog.Builder(act, rp)
-                .setTitle(LocaleController.getString(R.string.EveSyllabusSelectPaperTitle))
-                .setView(container)
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create();
-        holder[0] = dialog;
-        dialog.show();
     }
 
     private void showDiscoverySubjectPicker() {
-        Activity act = getParentActivity();
-        if (act == null || availableDiscoverySubjects.isEmpty()) return;
-        Theme.ResourcesProvider rp = getResourceProvider();
-        final List<String> allSubjects = new ArrayList<>(availableDiscoverySubjects);
-        final List<String> filtered = new ArrayList<>(allSubjects);
-
-        LinearLayout container = new LinearLayout(act);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(16), dp(8), dp(16), dp(8));
-
-        final LinearLayout listContainer = new LinearLayout(act);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-
-        final AlertDialog[] holder = new AlertDialog[1];
-        final Runnable renderItems = () -> {
-            listContainer.removeAllViews();
-            int textColor = Theme.getColor(Theme.key_dialogTextBlack, rp);
-            int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
-            for (final String subj : filtered) {
-                TextView row = new TextView(act);
-                row.setText(subj);
-                row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
-                row.setTextColor(subj.equalsIgnoreCase(selectedSubject) ? accent : textColor);
-                row.setPadding(dp(8), dp(12), dp(8), dp(12));
-                row.setBackground(Theme.getSelectorDrawable(false));
-                row.setOnClickListener(v -> {
-                    if (holder[0] != null) holder[0].dismiss();
-                    if (destroyed) return;
+        if (availableDiscoverySubjects.isEmpty()) return;
+        showRecycledChoicePickerDialog(
+                LocaleController.getString(R.string.EveSyllabusSelectSubjectTitle),
+                LocaleController.getString(R.string.EveSyllabusSearchSubjectsHint),
+                availableDiscoverySubjects,
+                selectedSubject,
+                subj -> {
                     if (!subj.equalsIgnoreCase(selectedSubject)) {
                         // R1/R2: If matching subject-paper candidate exists, bind strictly its own credentials.
                         if (lastMultiPaperLookupResult != null && !availablePaperCandidates.isEmpty()) {
@@ -3636,46 +3720,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 "", "", effName, Collections.emptyList(), effName, null);
                     }
                 });
-                listContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            }
-        };
-
-        if (allSubjects.size() > 6) {
-            EditTextBoldCursor searchEt = new EditTextBoldCursor(act);
-            searchEt.setHint(LocaleController.getString(R.string.EveSyllabusSearchSubjectsHint));
-            searchEt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
-            searchEt.setHintTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
-            searchEt.setSingleLine(true);
-            searchEt.setPadding(dp(10), dp(8), dp(10), dp(8));
-            searchEt.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.3f)));
-            searchEt.addTextChangedListener(new TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                @Override public void afterTextChanged(Editable s) {
-                    String q = s != null ? s.toString().trim().toLowerCase(Locale.US) : "";
-                    filtered.clear();
-                    for (String item : allSubjects) {
-                        if (q.isEmpty() || item.toLowerCase(Locale.US).contains(q)) {
-                            filtered.add(item);
-                        }
-                    }
-                    renderItems.run();
-                }
-            });
-            container.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
-        }
-        android.widget.ScrollView sv = new android.widget.ScrollView(act);
-        sv.addView(listContainer);
-        container.addView(sv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, Math.min(dp(320), AndroidUtilities.dp(48 * Math.min(allSubjects.size(), 6)))));
-        renderItems.run();
-
-        AlertDialog dialog = new AlertDialog.Builder(act, rp)
-                .setTitle(LocaleController.getString(R.string.EveSyllabusSelectSubjectTitle))
-                .setView(container)
-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .create();
-        holder[0] = dialog;
-        dialog.show();
     }
 
     private void startStageOfficialSyllabusPdf(
@@ -3878,7 +3922,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (stagedPdfStatusView != null) {
             stagedPdfStatusView.setText("Checking official portal from device...");
         }
-        Utilities.globalQueue.postRunnable(() -> {
+        // R18: Route slow device-IP official portal download through dedicated bounded download lane
+        // so Telegram's shared Utilities.globalQueue (draft persistence / SQLite cache) is never blocked.
+        repo.runDownloadTask(() -> {
             EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchOfficialPdfFromDevice(candidateUrls, examName);
             AndroidUtilities.runOnUIThread(() -> {
                 if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
@@ -5955,6 +6001,25 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 BulletinFactory.of(this).createErrorBulletin(validation.firstSummary()).show();
             }
             return false;
+        }
+
+        // R13: Never silently save an exam while AI lookup or official PDF staging is still in flight.
+        boolean hasExistingPdf = !initialSyllabusFileName.isEmpty() && !clearPendingSyllabus;
+        if (EveExamDiscoveryCoordinator.evaluateSaveDuringDiscovery(
+                stagingSyllabusBusy, aiLookupInFlight, !stagedSyllabusUrl.isEmpty(), hasExistingPdf)
+                == EveExamDiscoveryCoordinator.SaveDiscoveryDecision.WAIT_OR_CONFIRM_WITHOUT_ATTACHMENT
+                && getParentActivity() != null) {
+            new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                    .setTitle("Official Discovery In Progress")
+                    .setMessage("Official syllabus lookup or PDF staging is still running. Waiting preserves the verified attachment.")
+                    .setNegativeButton("Keep Waiting", null)
+                    .setNeutralButton("Save as Draft", (d, w) -> {
+                        selectedPublishMode = "draft";
+                        executeSaveConfirmed();
+                    })
+                    .setPositiveButton("Save Without Attachment", (d, w) -> executeSaveConfirmed())
+                    .show();
+            return true;
         }
 
         // Option A Soft Publish Readiness Warning before saving Live without syllabus/live tests

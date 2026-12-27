@@ -37,6 +37,9 @@ final class EveAdminRepoCore {
 
     final EveBackendClient client;
     final ExecutorService executor = Executors.newFixedThreadPool(6);
+    // R18: Dedicated bounded lane for slow official portal / device-fallback PDF downloads
+    // so they never block Telegram's shared Utilities.globalQueue (draft persistence / SQLite cache).
+    final ExecutorService downloadExecutor = Executors.newFixedThreadPool(2);
     final Handler mainHandler = new Handler(Looper.getMainLooper());
     final ConcurrentHashMap<String, String> swrMemory = new ConcurrentHashMap<>();
     final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();
@@ -69,6 +72,11 @@ final class EveAdminRepoCore {
         } catch (Throwable ignored) {
         }
         executor.execute(task);
+    }
+
+    void runDownloadTask(Runnable task) {
+        if (task == null) return;
+        downloadExecutor.execute(task);
     }
 
     static EveStorage storage() {

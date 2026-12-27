@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "fae3ba3dde50ff9109ddbe94a6740cfe70f08ab4378cd07418b8f4b6051f8525"
+      "eve_sha256": "8f418fcc4f6eec1c3fe762eeecf0ad666a631f94b1467314af344172a57f2f29"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -24879,6 +24879,14 @@
       "mode": "NEW",
       "reason": "Pack 5A Exam Editor validation, rational marking simulator, cutoff normalization, and draft helper",
       "eve_sha256": "c83f761f1adb8dc0c9f3165d579f27a0a7fbc3cdd3b4499a96bc29214a579e08"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamDiscoveryCoordinator.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
+      "eve_sha256": "f1e593a1d5c212dd29cf4b6a591e2b016e6d3fd670ee723f600100f083307d88"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamModels.java",
@@ -25118,7 +25126,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "c43b9dc6ec4074d1835cc1d62155ba80f47ec5d3e1c760099110c80635ddaeff"
+      "eve_sha256": "a071c7235297cd48bdb22d8dd2d1820f4a2591b59ba79f4271e0609975e115f5"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRepository.java",
@@ -25126,7 +25134,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "faa15db2659c3f97ad870be524a820bb07edbae85cdfe7c9d7cc386921e6ec6d"
+      "eve_sha256": "890392dbab82779a9a37d007c936b2b310f7c79b79826299f9a2994fbe3c7c4f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminRevenueBarChartView.java",
