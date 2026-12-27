@@ -228,6 +228,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 oneMinWarningShown = true;
                 return TimerWarning.NONE;
             }
+            if (secondsLeft <= TIMER_AUTO_REVEAL_THRESHOLD_SECONDS) {
+                timerHidden = false;
+            }
             // Check 1-minute first so crossing multiple thresholds while inactive emits only the most urgent alert.
             if (!oneMinWarningShown && secondsLeft <= TIMER_WARNING_ONE_MIN_SECONDS) {
                 oneMinWarningShown = true;
@@ -400,17 +403,39 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (hidden) {
             return preferHindi
                     ? "\u091f\u093e\u0907\u092e\u0930 \u091b\u093f\u092a\u093e \u0939\u0948\u0964 \u0936\u0947\u0937 \u0938\u092e\u092f \u0926\u0947\u0916\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u0921\u092c\u0932 \u091f\u0948\u092a \u0915\u0930\u0947\u0902\u0964"
-                    : LocaleController.getString(R.string.EveTimerHideHint);
+                    : safeLocaleString(R.string.EveTimerHideHint, "Timer hidden. Double tap to show remaining time.");
         }
         String formatted = formatCountdownTime(secondsLeft);
         if (canHide) {
             return preferHindi
                     ? ("\u0936\u0947\u0937 \u0938\u092e\u092f, " + formatted + "\u0964 \u091f\u093e\u0907\u092e\u0930 \u091b\u093f\u092a\u093e\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u0921\u092c\u0932 \u091f\u0948\u092a \u0915\u0930\u0947\u0902\u0964")
-                    : LocaleController.formatString(R.string.EveTimerShowHint, formatted);
+                    : safeLocaleFormatString(R.string.EveTimerShowHint, "Time remaining, %1$s. Double tap to hide timer.", formatted);
         }
         return preferHindi
                 ? ("\u0936\u0947\u0937 \u0938\u092e\u092f, " + formatted + "\u0964 \u0905\u0902\u0924\u093f\u092e 5 \u092e\u093f\u0928\u091f \u092e\u0947\u0902 \u091f\u093e\u0907\u092e\u0930 \u0926\u093f\u0916\u093e\u0908 \u0926\u0947\u0924\u093e \u0930\u0939\u0947\u0917\u093e\u0964")
-                : LocaleController.formatString(R.string.EveTimerLockedHint, formatted);
+                : safeLocaleFormatString(R.string.EveTimerLockedHint, "Time remaining, %1$s. Timer stays visible in the final 5 minutes.", formatted);
+    }
+
+    private static String safeLocaleString(int resId, @NonNull String fallback) {
+        try {
+            String s = LocaleController.getString(resId);
+            if (s != null && !s.trim().isEmpty() && !s.startsWith("LOC_ERR")) {
+                return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
+    }
+
+    private static String safeLocaleFormatString(int resId, @NonNull String fallback, Object... args) {
+        try {
+            String s = LocaleController.formatString(resId, args);
+            if (s != null && !s.trim().isEmpty() && !s.startsWith("LOC_ERR")) {
+                return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        return String.format(Locale.US, fallback, args);
     }
 
     private static String resolveLocalizedUiText(boolean preferHindi, int enResId, @NonNull String hiText) {
