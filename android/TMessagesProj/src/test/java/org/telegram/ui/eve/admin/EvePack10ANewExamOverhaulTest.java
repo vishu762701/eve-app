@@ -225,6 +225,14 @@ public class EvePack10ANewExamOverhaulTest {
             EditText syllabusOutlineEt = getField(frag, "syllabusOutlineInput");
             List<?> subExams = getField(frag, "activeBundleSubExams");
 
+            // R1: Multi-paper lookup MUST NOT auto-apply parent aggregate credentials before paper selection.
+            assertEquals("25", countEt.getText().toString());
+            assertTrue("Single-paper selection must create zero unintended subExams", subExams.isEmpty());
+            assertFalse("Lookup alone must not mint verified_official badge",
+                    getBooleanField(frag, "linkedOfficialVerified"));
+
+            // Now explicitly select Paper I -> binds strictly Paper I's own credentials (75 / 150 / 90 / 1/4).
+            frag.applyAiExamSubPaper(p1Lookup, paper1);
             assertEquals("75", countEt.getText().toString());
             assertEquals("150", marksEt.getText().toString());
             assertEquals("90", minsEt.getText().toString());
