@@ -11,6 +11,7 @@ import { normalizeTestKind, parseAndValidateQuestions } from "../util/questionVa
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { parseExamSectionsSafe, validateTestPayloadWithReport } from "../util/difficultyEngine";
 import { verifyTestGenerationEvidenceForPublish } from "../mcp/eveMcpService";
+import { buildAtomicEvidenceGuardSql, AtomicEvidenceGuardInput } from "../services/examGenerationBlueprint";
 import {
   extractQuestionsListFromJson,
   resolveEffectiveMarkingRulesWithStatus,
@@ -362,20 +363,68 @@ generatedTestRoutes.post("/bulk-status", requirePermission("manage_generated_tes
   if (status === "live") {
     const placeholders = ids.map(() => "?").join(",");
     const { results: rows } = await db
-      .prepare(`SELECT id, question_count, questions_json, validation_status, validation_report_json FROM generated_tests WHERE id IN (${placeholders})`)
+      .prepare(
+        `SELECT id, exam_id, question_count, questions_json, validation_status, validation_report_json,
+                prompt_fingerprint, generation_run_id, ai_provider
+         FROM generated_tests
+         WHERE id IN (${placeholders})`
+      )
       .bind(...ids)
-      .all<{ id: string; question_count: number; questions_json: string; validation_status?: string; validation_report_json?: string }>();
-    for (const r of rows || []) {
+      .all<any>();
+    const foundRows = rows || [];
+    const guardsById = new Map<string, AtomicEvidenceGuardInput | null>();
+    for (const r of foundRows) {
       const gate = await verifyTestGenerationEvidenceForPublish(db, r);
       if (!gate.ok) {
         return c.json({ success: false, code: gate.code, error: gate.error }, 400);
       }
+      guardsById.set(r.id, gate.evidenceGuard);
     }
+    if (foundRows.length === 0) {
+      return c.json({ success: false, error: "No matching generated tests found" }, 404);
+    }
+    const updateStmts = foundRows.map((r) => {
+      const g = guardsById.get(r.id);
+      const guard = g ? buildAtomicEvidenceGuardSql(g) : { clauses: [], bindings: [] };
+      const extraWhere = guard.clauses.length > 0 ? ` AND ${guard.clauses.join(" AND ")}` : "";
+      return db
+        .prepare(`UPDATE generated_tests SET status = 'live', review_status = 'approved' WHERE id = ?${extraWhere}`)
+        .bind(r.id, ...guard.bindings);
+    });
+    // Only record audit when at least one row committed cleanly.
+    const results = await db.batch(updateStmts);
+    const updatedIds = foundRows.filter((_, i) => Number(results[i]?.meta?.changes || 0) === 1).map((r) => r.id);
+    const conflictIds = foundRows.filter((_, i) => Number(results[i]?.meta?.changes || 0) !== 1).map((r) => r.id);
+    if (updatedIds.length < 1) {
+      return c.json(
+        {
+          success: false,
+          code: "CONCURRENT_UPLOAD_CONFLICT",
+          error: "No tests could be published atomically due to concurrent source or blueprint changes.",
+          conflictIds,
+        },
+        409
+      );
+    }
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "GENERATED_TESTS_BULK_STATUS_UPDATED",
+      description: `Bulk updated ${updatedIds.length} generated test(s) to 'live'`,
+      targetType: "generated_test",
+      targetId: "batch",
+      metadata: { count: updatedIds.length, status, updatedIds, ...(conflictIds.length > 0 ? { conflictIds } : {}) },
+    });
+    await db.batch([auditStmt]);
+    await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+    return c.json({
+      success: true,
+      count: updatedIds.length,
+      data: { count: updatedIds.length, status, ...(conflictIds.length > 0 ? { conflictIds } : {}) },
+    });
   }
 
   const updateStmt = db
     .prepare("UPDATE generated_tests SET status = ?, review_status = ? WHERE id IN (SELECT value FROM json_each(?))")
-    .bind(status, status === "live" ? "approved" : status === "rejected" ? "rejected" : "pending", JSON.stringify(ids));
+    .bind(status, status === "rejected" ? "rejected" : "pending", JSON.stringify(ids));
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "GENERATED_TESTS_BULK_STATUS_UPDATED",
     description: `Bulk updated ${ids.length} generated test(s) to '${status}'`,
@@ -445,6 +494,7 @@ generatedTestRoutes.post("/approve-all-clean", requirePermission("manage_generat
 
   const approvedIds: string[] = [];
   const reportById = new Map<string, string>();
+  const guardById = new Map<string, AtomicEvidenceGuardInput | null>();
   let skippedCount = 0;
 
   for (const r of rows) {
@@ -471,6 +521,7 @@ generatedTestRoutes.post("/approve-all-clean", requirePermission("manage_generat
       } catch {}
       approvedIds.push(r.id);
       reportById.set(r.id, finalReportJson);
+      guardById.set(r.id, gate.evidenceGuard);
     } catch {
       skippedCount++;
     }
@@ -485,31 +536,39 @@ generatedTestRoutes.post("/approve-all-clean", requirePermission("manage_generat
   }
 
   const now = Date.now();
-  const updateStmts = approvedIds.map((id) =>
-    db
+  const updateStmts = approvedIds.map((id) => {
+    const g = guardById.get(id);
+    const guard = g ? buildAtomicEvidenceGuardSql(g) : { clauses: [], bindings: [] };
+    const extraWhere = guard.clauses.length > 0 ? ` AND ${guard.clauses.join(" AND ")}` : "";
+    return db
       .prepare(
         `UPDATE generated_tests
          SET status = 'live', review_status = 'approved', validation_status = 'clean',
              validation_report_json = ?, available_from = CASE WHEN COALESCE(available_from, 0) > 0 THEN available_from ELSE ? END
          WHERE id = ?
-           AND LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'rejected')`
+           AND LOWER(COALESCE(status, 'draft')) NOT IN ('live', 'published', 'rejected')${extraWhere}`
       )
-      .bind(reportById.get(id) || "{}", now, id)
-  );
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "GENERATED_TESTS_APPROVE_ALL_CLEAN",
-    description: `Server-verified and approved ${approvedIds.length} clean pending test(s)${scopedExamId ? ` for exam '${scopedExamId}'` : ""}`,
-    targetType: "generated_test",
-    targetId: scopedExamId || "batch",
-    metadata: { approvedCount: approvedIds.length, skippedCount, approvedIds },
+      .bind(reportById.get(id) || "{}", now, id, ...guard.bindings);
   });
 
-  await db.batch([...updateStmts, auditStmt]);
-  await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+  const updateResults = await db.batch(updateStmts);
+  const committedIds = approvedIds.filter((_, i) => Number(updateResults[i]?.meta?.changes || 0) === 1);
+  const finalSkippedCount = skippedCount + (approvedIds.length - committedIds.length);
+  if (committedIds.length > 0) {
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "GENERATED_TESTS_APPROVE_ALL_CLEAN",
+      description: `Server-verified and approved ${committedIds.length} clean pending test(s)${scopedExamId ? ` for exam '${scopedExamId}'` : ""}`,
+      targetType: "generated_test",
+      targetId: scopedExamId || "batch",
+      metadata: { approvedCount: committedIds.length, skippedCount: finalSkippedCount, approvedIds: committedIds },
+    });
+    await db.batch([auditStmt]);
+    await purgeEdgeCache(c, ["/api/generated-tests", "/api/exams"]);
+  }
   return c.json({
     success: true,
-    count: approvedIds.length,
-    data: { count: approvedIds.length, approvedIds, skippedCount },
+    count: committedIds.length,
+    data: { count: committedIds.length, approvedIds: committedIds, skippedCount: finalSkippedCount },
   });
 });
 
@@ -891,11 +950,13 @@ generatedTestRoutes.put("/:id/status", requirePermission("manage_generated_tests
   }
   const test = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
   if (!test) return c.json({ success: false, error: "Test not found" }, 404);
+  let publishGuard: AtomicEvidenceGuardInput | null = null;
   if (["live", "published"].includes(status)) {
     const gate = await verifyTestGenerationEvidenceForPublish(db, test);
     if (!gate.ok) {
       return c.json({ success: false, code: gate.code, error: gate.error }, 400);
     }
+    publishGuard = gate.evidenceGuard;
   }
 
   const nextReviewStatus = ["live", "published"].includes(status)
@@ -903,16 +964,21 @@ generatedTestRoutes.put("/:id/status", requirePermission("manage_generated_tests
     : status === "rejected"
     ? "rejected"
     : "pending";
+  const guardSql = publishGuard ? buildAtomicEvidenceGuardSql(publishGuard) : { clauses: [], bindings: [] };
+  const extraWhere = guardSql.clauses.length > 0 ? ` AND ${guardSql.clauses.join(" AND ")}` : "";
   const updateStmt = db
-    .prepare("UPDATE generated_tests SET status = ?, review_status = ? WHERE id = ?")
-    .bind(status, nextReviewStatus, id);
+    .prepare(`UPDATE generated_tests SET status = ?, review_status = ? WHERE id = ?${extraWhere}`)
+    .bind(status, nextReviewStatus, id, ...guardSql.bindings);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "GENERATED_TEST_STATUS_UPDATED",
     description: `Updated test status for '${id}' to '${status}'`,
     targetType: "generated_test",
     targetId: id,
     metadata: { status },
-    condition: { sql: "EXISTS (SELECT 1 FROM generated_tests WHERE id = ?)", bindings: [id] },
+    condition: {
+      sql: `EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND status = ?)${extraWhere}`,
+      bindings: [id, status, ...guardSql.bindings],
+    },
   });
   const results = await db.batch([updateStmt, auditStmt]);
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {

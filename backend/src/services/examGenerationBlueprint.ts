@@ -1177,6 +1177,89 @@ export async function loadHistoricalPatternEvidence(
   };
 }
 
+export interface AtomicEvidenceGuardInput {
+  documentId?: string;
+  linkId?: string;
+  pdfSha256?: string;
+  examId?: string;
+  blueprintId?: string;
+  blueprintHash?: string;
+  verifiedPageRange?: string;
+  requireBlueprintRow?: boolean;
+  requireOfficialVerified?: boolean;
+}
+
+/**
+ * R8: Single shared SQL mutation-boundary integrity guard.
+ * Embeds source revocation, approval, supersession, SHA-256 attachment replacement,
+ * doc-role eligibility, link verification/capture downgrade, page-range scope stability,
+ * and blueprint invalidation checks directly inside the atomic D1 batch mutation.
+ */
+export function buildAtomicEvidenceGuardSql(input: AtomicEvidenceGuardInput): {
+  clauses: string[];
+  bindings: Array<string | number>;
+} {
+  const clauses: string[] = [];
+  const bindings: Array<string | number> = [];
+
+  const docId = String(input.documentId || "").trim();
+  const linkId = String(input.linkId || "").trim();
+  const pdfSha = String(input.pdfSha256 || "").trim().toLowerCase();
+  const examId = String(input.examId || "").trim();
+  const bpId = String(input.blueprintId || "").trim();
+  const bpHash = String(input.blueprintHash || "").trim().toLowerCase();
+  const pageRange = String(input.verifiedPageRange || "").trim();
+  const requireVerified = input.requireOfficialVerified !== false;
+
+  if (docId) {
+    clauses.push(
+      `EXISTS (
+         SELECT 1 FROM official_documents d
+         WHERE d.id = ?
+           AND d.revoked_at IS NULL
+           AND d.approved_at IS NOT NULL
+           AND d.is_latest = 1
+           AND d.superseded_at IS NULL
+           AND LOWER(COALESCE(d.doc_type, '')) IN ('syllabus', 'notification_with_syllabus')
+           ${requireVerified ? "AND d.verification_status = 'verified_official' AND d.capture_method = 'worker_fetch'" : ""}
+           AND (? = '' OR LOWER(d.sha256) = ?)
+       )`
+    );
+    bindings.push(docId, pdfSha, pdfSha);
+  }
+
+  if (linkId) {
+    clauses.push(
+      `EXISTS (
+         SELECT 1 FROM official_document_links l
+         WHERE l.id = ?
+           AND (? = '' OR l.document_id = ?)
+           AND l.is_latest = 1
+           AND l.superseded_at IS NULL
+           ${requireVerified ? "AND l.verification_status = 'verified_official' AND l.capture_method = 'worker_fetch'" : ""}
+           AND (? = '' OR l.exam_id = ?)
+           AND (? = '' OR COALESCE(l.syllabus_page_range, '') = '' OR COALESCE(l.syllabus_page_range, '') = ?)
+       )`
+    );
+    bindings.push(linkId, docId, docId, examId, examId, pageRange, pageRange);
+  }
+
+  if (bpId && input.requireBlueprintRow) {
+    clauses.push(
+      `EXISTS (
+         SELECT 1 FROM exam_generation_blueprints bp
+         WHERE bp.id = ?
+           AND bp.status = 'ready'
+           AND bp.invalidated_at IS NULL
+           AND (? = '' OR LOWER(bp.blueprint_hash) = ?)
+       )`
+    );
+    bindings.push(bpId, bpHash, bpHash);
+  }
+
+  return { clauses, bindings };
+}
+
 /**
  * R9: Lightweight pre-mutation check to detect revocation, supersession,
  * or blueprint drift occurring between context fetch/validation and final DB write.

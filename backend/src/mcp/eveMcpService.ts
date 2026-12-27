@@ -51,7 +51,9 @@ import {
   validateOfficialSyllabusUrl,
 } from "../util/syllabusSync";
 import {
+  AtomicEvidenceGuardInput,
   BlueprintDeps,
+  buildAtomicEvidenceGuardSql,
   buildGenericGenerationInstruction,
   checkActiveSourceNotRevoked,
   ExamGenerationBlueprint,
@@ -656,17 +658,24 @@ export async function getExamGenerationContextForMcp(
   const savedPrompt = resolveSavedExamPrompt(exam);
   const hasSavedPrompt = savedPrompt.length > 0;
   const eligibleBlueprint = isEligibleVerifiedBlueprint(blueprint);
-  const instructionSource: McpExamGenerationContext["instructionSource"] = hasSavedPrompt
-    ? "custom_saved"
-    : eligibleBlueprint
-    ? "generic_verified_blueprint"
-    : "missing";
-  const effectiveGenerationInstruction = hasSavedPrompt
-    ? savedPrompt
-    : eligibleBlueprint
-    ? buildGenericGenerationInstruction(exam, blueprint)
-    : "";
-  const canGenerate = instructionSource !== "missing";
+  const linkedInvalidated = blueprint.status === "invalidated";
+  const instructionSource: McpExamGenerationContext["instructionSource"] =
+    linkedInvalidated
+      ? "missing"
+      : hasSavedPrompt
+      ? "custom_saved"
+      : eligibleBlueprint
+      ? "generic_verified_blueprint"
+      : "missing";
+  const effectiveGenerationInstruction =
+    linkedInvalidated
+      ? ""
+      : hasSavedPrompt
+      ? savedPrompt
+      : eligibleBlueprint
+      ? buildGenericGenerationInstruction(exam, blueprint)
+      : "";
+  const canGenerate = !linkedInvalidated && instructionSource !== "missing";
 
   const bpLimitations: string[] = [];
   if (blueprint.status !== "ready" && blueprint.statusReason) {
@@ -699,7 +708,14 @@ export async function getExamGenerationContextForMcp(
   const effectiveSyllabusText =
     eligibleBlueprint && blueprint.scopedSyllabusText
       ? blueprint.scopedSyllabusText
+      : linkedInvalidated
+      ? ""
       : String(exam.syllabus ?? "").trim();
+  // R9: Never let stale flat exam.syllabus_outline contaminate verified scoped or invalidated MCP context.
+  const effectiveSyllabusOutline =
+    eligibleBlueprint || linkedInvalidated
+      ? ""
+      : String(exam.syllabus_outline ?? "").trim();
 
   return {
     examId: exam.id,
@@ -715,7 +731,7 @@ export async function getExamGenerationContextForMcp(
     savedGenerationPrompt: String(exam.generation_prompt ?? "").trim(),
     customPromptNotes: String(exam.custom_prompt_notes ?? "").trim(),
     syllabus: effectiveSyllabusText,
-    syllabusOutline: String(exam.syllabus_outline ?? "").trim(),
+    syllabusOutline: effectiveSyllabusOutline,
     officialSyllabusUrl,
     syllabusHash,
     syllabusCheckedAt,
@@ -1285,6 +1301,14 @@ export async function uploadGeneratedTestForMcp(
     ]);
     const savedPrompt = resolveSavedExamPrompt(exam);
     const eligibleBlueprint = isEligibleVerifiedBlueprint(blueprint);
+    // R10: A saved custom prompt MUST NOT reactivate revoked/superseded official source evidence.
+    if (blueprint.status === "invalidated") {
+      throw new McpDomainError(
+        "SOURCE_DOCUMENT_REVOKED",
+        blueprint.statusReason || "Linked official syllabus document has been revoked or superseded; refresh official source before generating.",
+        { examId: exam.id, blueprintStatus: blueprint.status }
+      );
+    }
     const instructionSource: "custom_saved" | "generic_verified_blueprint" | "missing" =
       savedPrompt.length > 0
         ? "custom_saved"
@@ -1463,7 +1487,11 @@ export async function uploadGeneratedTestForMcp(
       String(input.provider || "gemini-chat-mcp").trim().slice(0, 64) || "gemini-chat-mcp";
     const model = String(input.model || "gemini-chat").trim().slice(0, 128) || "gemini-chat";
     const timeLimitMinutes = Math.max(1, Number(exam.time_limit_minutes || 30));
-    const syllabusUsed = resolveEffectiveExamSyllabus(exam);
+    // R9: Persist the exact scoped syllabus supplied to Gemini when blueprint is eligible (never stale flat syllabus).
+    const syllabusUsed =
+      eligibleBlueprint && blueprint.scopedSyllabusText
+        ? blueprint.scopedSyllabusText
+        : resolveEffectiveExamSyllabus(exam);
     const actor = resolveMcpActor(input.actor);
 
     const [gtCols, examCols] = await Promise.all([
@@ -1542,18 +1570,59 @@ export async function uploadGeneratedTestForMcp(
       examSetBinds.push(now);
     }
 
-    // 9. Persist atomically with lease + test_number guards across all 5 statements.
+    // 9. R8: Persist atomically with lease, test_number, exact scheme snapshot, AND active
+    //    official_documents / official_document_links / exam_generation_blueprints guards
+    //    evaluated inside the actual D1 transaction boundary (zero TOCTOU gap).
+    const hasBlueprintTable = (await getTableColumns(db, "exam_generation_blueprints").catch(() => new Set<string>())).size > 0;
+    const uploadEvidenceGuard = buildAtomicEvidenceGuardSql({
+      documentId: blueprint.provenance?.documentId || "",
+      linkId: blueprint.provenance?.linkId || "",
+      pdfSha256: blueprint.provenance?.pdfSha256 || "",
+      examId: exam.id,
+      blueprintId: eligibleBlueprint ? blueprint.id : "",
+      blueprintHash: eligibleBlueprint ? blueprint.blueprintHash : "",
+      verifiedPageRange: eligibleBlueprint ? (blueprint.officialFacts.verifiedPageRange || "") : "",
+      requireBlueprintRow: eligibleBlueprint && hasBlueprintTable,
+      requireOfficialVerified: eligibleBlueprint,
+    });
+    const extraGuardSql =
+      uploadEvidenceGuard.clauses.length > 0
+        ? `\n           AND ${uploadEvidenceGuard.clauses.join("\n           AND ")}`
+        : "";
+    const extraGuardBinds = uploadEvidenceGuard.bindings;
+    const examSchemeGuardSql = `
+           SELECT 1 FROM exams
+           WHERE id = ?
+             AND generating_lock_until = ?
+             AND COALESCE(NULLIF(TRIM(test_number), ''), 'Test 1') = ?
+             AND question_count = ?
+             AND time_limit_minutes = ?
+             AND COALESCE(negative_marking_text, '0') = ?
+             AND COALESCE(sections_json, '[]') = ?
+             AND COALESCE(marking_rules_json, '{}') = ?
+             AND COALESCE(ai_language, 'bilingual') = ?
+             AND COALESCE(ai_difficulty, 'mixed') = ?
+             AND COALESCE(syllabus_hash, '') = ?`;
+    const examSchemeGuardBinds: Array<string | number> = [
+      exam.id,
+      lockUntil,
+      storedTestNumber,
+      Number(exam.question_count || 0),
+      Number(exam.time_limit_minutes || 0),
+      String(exam.negative_marking_text ?? "0"),
+      String(exam.sections_json ?? "[]"),
+      String(exam.marking_rules_json ?? "{}"),
+      String(exam.ai_language ?? "bilingual"),
+      String(exam.ai_difficulty ?? "mixed"),
+      String(exam.syllabus_hash ?? ""),
+    ];
+
     const jobStmt = db
       .prepare(
         `INSERT INTO generation_jobs
          (id, exam_id, exam_name, source, requested_count, generated_count, failed_count, status, started_at, completed_at, error_category, retryable, test_id, request_key)
          SELECT ?, ?, ?, 'mcp', ?, ?, 0, 'success', ?, ?, '', 0, ?, ?
-         WHERE EXISTS (
-           SELECT 1 FROM exams
-           WHERE id = ?
-             AND generating_lock_until = ?
-             AND COALESCE(NULLIF(TRIM(test_number), ''), 'Test 1') = ?
-         )`
+         WHERE EXISTS (${examSchemeGuardSql})${extraGuardSql}`
       )
       .bind(
         jobId,
@@ -1565,21 +1634,15 @@ export async function uploadGeneratedTestForMcp(
         now,
         testId,
         idempotencyKey,
-        exam.id,
-        lockUntil,
-        storedTestNumber
+        ...examSchemeGuardBinds,
+        ...extraGuardBinds
       );
 
     const testStmt = db
       .prepare(
         `INSERT INTO generated_tests (${insertCols.join(", ")})
          SELECT ${insertCols.map(() => "?").join(", ")}
-         WHERE EXISTS (
-           SELECT 1 FROM exams
-           WHERE id = ?
-             AND generating_lock_until = ?
-             AND COALESCE(NULLIF(TRIM(test_number), ''), 'Test 1') = ?
-         )
+         WHERE EXISTS (${examSchemeGuardSql})${extraGuardSql}
            AND EXISTS (
              SELECT 1 FROM generation_jobs
              WHERE id = ? AND exam_id = ? AND status = 'success'
@@ -1587,9 +1650,8 @@ export async function uploadGeneratedTestForMcp(
       )
       .bind(
         ...insertBinds,
-        exam.id,
-        lockUntil,
-        storedTestNumber,
+        ...examSchemeGuardBinds,
+        ...extraGuardBinds,
         jobId,
         exam.id
       );
@@ -1601,9 +1663,17 @@ export async function uploadGeneratedTestForMcp(
          WHERE id = ?
            AND generating_lock_until = ?
            AND COALESCE(NULLIF(TRIM(test_number), ''), 'Test 1') = ?
-           AND EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?)`
+           AND question_count = ?
+           AND time_limit_minutes = ?
+           AND COALESCE(negative_marking_text, '0') = ?
+           AND COALESCE(sections_json, '[]') = ?
+           AND COALESCE(marking_rules_json, '{}') = ?
+           AND COALESCE(ai_language, 'bilingual') = ?
+           AND COALESCE(ai_difficulty, 'mixed') = ?
+           AND COALESCE(syllabus_hash, '') = ?
+           AND EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND exam_id = ?)${extraGuardSql}`
       )
-      .bind(...examSetBinds, exam.id, lockUntil, storedTestNumber, testId, exam.id);
+      .bind(...examSetBinds, ...examSchemeGuardBinds, testId, exam.id, ...extraGuardBinds);
 
     const logStmt = db
       .prepare(
@@ -1906,12 +1976,19 @@ export async function verifyTestGenerationEvidenceForPublish(
   db: D1Database,
   row: {
     id: string;
+    exam_id?: string;
     question_count: number;
     questions_json: string;
     validation_status?: string;
     validation_report_json?: string;
+    prompt_fingerprint?: string;
+    generation_run_id?: string;
+    ai_provider?: string;
   }
-): Promise<{ ok: true } | { ok: false; code: McpErrorCode; error: string }> {
+): Promise<
+  | { ok: true; evidenceGuard: AtomicEvidenceGuardInput | null }
+  | { ok: false; code: McpErrorCode; error: string }
+> {
   try {
     const validated = parseAndValidateQuestions(row.questions_json);
     if (validated.length !== Number(row.question_count || 0)) {
@@ -1939,9 +2016,38 @@ export async function verifyTestGenerationEvidenceForPublish(
   }
 
   const rawReport = String(row.validation_report_json || "").trim();
+  const isModernTest =
+    Boolean(String(row.prompt_fingerprint || "").trim()) ||
+    Boolean(String(row.generation_run_id || "").trim()) ||
+    /mcp/i.test(String(row.ai_provider || "")) ||
+    /generationEvidence|blueprintId|blueprintHash/.test(rawReport);
+
+  let evidenceGuard: AtomicEvidenceGuardInput | null = null;
   if (rawReport && rawReport !== "{}") {
+    let parsed: Record<string, any> | null = null;
     try {
-      const parsed = JSON.parse(rawReport) as Record<string, any>;
+      const candidate = JSON.parse(rawReport);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsed = candidate as Record<string, any>;
+      } else if (isModernTest) {
+        return {
+          ok: false,
+          code: "INVALID_QUESTIONS",
+          error: `Test '${row.id}' has malformed modern generation evidence and cannot be published.`,
+        };
+      }
+    } catch {
+      // R9: Malformed evidence on a modern blueprint/MCP-generated test MUST fail closed (never downgrade to legacy bypass).
+      if (isModernTest) {
+        return {
+          ok: false,
+          code: "INVALID_QUESTIONS",
+          error: `Test '${row.id}' has malformed modern generation evidence JSON and cannot be published.`,
+        };
+      }
+      return { ok: true, evidenceGuard: null };
+    }
+    if (parsed) {
       if (Array.isArray(parsed.hardErrors) && parsed.hardErrors.length > 0) {
         return {
           ok: false,
@@ -1950,21 +2056,53 @@ export async function verifyTestGenerationEvidenceForPublish(
         };
       }
       const ev = parsed.generationEvidence;
-      if (ev && typeof ev === "object" && (ev.documentId || ev.linkId)) {
-        const check = await checkActiveSourceNotRevoked(db, {
-          documentId: String(ev.documentId || ""),
-          linkId: String(ev.linkId || ""),
-        });
-        if (!check.ok) {
-          return { ok: false, code: check.code, error: `Cannot publish test '${row.id}': ${check.reason}` };
-        }
+      if (ev !== undefined && (ev === null || typeof ev !== "object" || Array.isArray(ev))) {
+        return {
+          ok: false,
+          code: "INVALID_QUESTIONS",
+          error: `Test '${row.id}' has malformed generationEvidence object and cannot be published.`,
+        };
       }
-    } catch {
-      // Malformed legacy report JSON does not manufacture or block otherwise valid legacy tests.
+      if (ev && typeof ev === "object" && (ev.documentId || ev.linkId || ev.blueprintId)) {
+        const docId = String(ev.documentId || "").trim();
+        const linkId = String(ev.linkId || "").trim();
+        const pdfSha256 = String(ev.pdfSha256 || "").trim().toLowerCase();
+        const blueprintId = String(ev.blueprintId || "").trim();
+        const blueprintHash = String(ev.blueprintHash || "").trim().toLowerCase();
+        const verifiedPageRange = String(ev.verifiedPageRange || "").trim();
+        const requireOfficialVerified = Boolean(ev.officialVerified) || String(ev.blueprintStatus || "").toLowerCase() === "ready";
+        if (docId || linkId) {
+          const check = await checkActiveSourceNotRevoked(db, {
+            documentId: docId,
+            linkId,
+          });
+          if (!check.ok) {
+            return { ok: false, code: check.code, error: `Cannot publish test '${row.id}': ${check.reason}` };
+          }
+        }
+        const hasBpTable = (await getTableColumns(db, "exam_generation_blueprints").catch(() => new Set<string>())).size > 0;
+        evidenceGuard = {
+          documentId: docId,
+          linkId,
+          pdfSha256,
+          examId: String(row.exam_id || "").trim(),
+          blueprintId,
+          blueprintHash,
+          verifiedPageRange,
+          requireBlueprintRow: Boolean(blueprintId) && requireOfficialVerified && hasBpTable,
+          requireOfficialVerified,
+        };
+      }
     }
+  } else if (isModernTest && /mcp/i.test(String(row.ai_provider || "")) && String(row.prompt_fingerprint || "").trim()) {
+    return {
+      ok: false,
+      code: "INVALID_QUESTIONS",
+      error: `Test '${row.id}' is missing required generation evidence metadata.`,
+    };
   }
 
-  return { ok: true };
+  return { ok: true, evidenceGuard };
 }
 
 export async function publishTestForMcp(
@@ -2007,8 +2145,12 @@ export async function publishTestForMcp(
   }
   binds.push(testId);
 
+  const guard = gate.evidenceGuard ? buildAtomicEvidenceGuardSql(gate.evidenceGuard) : { clauses: [], bindings: [] };
+  const extraWhere = guard.clauses.length > 0 ? ` AND ${guard.clauses.join(" AND ")}` : "";
+  binds.push(...guard.bindings);
+
   const updateStmt = db
-    .prepare(`UPDATE generated_tests SET ${sets.join(", ")} WHERE id = ?`)
+    .prepare(`UPDATE generated_tests SET ${sets.join(", ")} WHERE id = ?${extraWhere}`)
     .bind(...binds);
   const { stmt: auditStmt } = prepareAdminAuditLog(db, resolveMcpActor(actor), {
     actionType: "GENERATED_TEST_MCP_PUBLISHED",
@@ -2022,12 +2164,18 @@ export async function publishTestForMcp(
       reviewStatus: "approved",
     },
     source: "server",
-    condition: { sql: "EXISTS (SELECT 1 FROM generated_tests WHERE id = ?)", bindings: [testId] },
+    condition: {
+      sql: `EXISTS (SELECT 1 FROM generated_tests WHERE id = ? AND status = 'live')${extraWhere}`,
+      bindings: [testId, ...guard.bindings],
+    },
   });
 
   const results = await runBatch(db, [updateStmt, auditStmt]);
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
-    throw new McpDomainError("DATABASE_ERROR", "Failed to publish generated test");
+    throw new McpDomainError(
+      "CONCURRENT_UPLOAD_CONFLICT",
+      "Cannot publish test: source document, link, or blueprint changed concurrently before commit."
+    );
   }
 
   return {
