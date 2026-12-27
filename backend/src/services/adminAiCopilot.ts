@@ -313,8 +313,176 @@ export const examLookupRequestSchema = z.object({
   officialUrl: z.string().trim().max(1000).optional(),
   pdfBase64: z.string().max(Math.ceil((MAX_PDF_BYTES * 4) / 3) + 256).optional(),
   fileName: z.string().trim().max(180).optional(),
+  boardName: z.string().trim().max(180).optional(),
+  department: z.string().trim().max(160).optional(),
+  post: z.string().trim().max(180).optional(),
+  stage: z.string().trim().max(100).optional(),
+  level: z.string().trim().max(100).optional(),
+  paper: z.string().trim().max(100).optional(),
+  paperRole: z.enum(["common", "subject_specific", "standalone", ""]).optional(),
+  subject: z.string().trim().max(160).optional(),
+  officialYear: z.number().int().min(1990).max(2100).nullable().optional(),
   forceRefresh: z.boolean().optional(),
 });
+
+// ---------- Universal Canonical Paper Identity Contract (S2A R1) ----------
+
+export type PaperRole = "common" | "subject_specific" | "standalone" | "";
+
+export interface CanonicalPaperIdentity {
+  boardKey: string;
+  examKey: string;
+  cycleYear: number | null;
+  postKey: string;
+  departmentKey: string;
+  stageKey: string;
+  levelKey: string;
+  paperKey: string;
+  paperRole: PaperRole;
+  subjectKey: string;
+  paperNumbers: string[];
+  isAmbiguousPaper: boolean;
+}
+
+const DEPT_STRIP_RE =
+  /\b(?:sanskrit|college|higher|secondary|school|elementary|primary)[\s_-]*(?:education|dept|department|vibhag)\b|(?:संस्कृत|कॉलेज|माध्यमिक|प्रारंभिक)[\s_-]*शिक्षा/gi;
+
+const STAGE_TOKEN_PATTERNS: ReadonlyArray<[string, RegExp]> = [
+  ["prelims", /\b(prelims?|preliminary|pt\s+exam)\b|प्रारंभिक[\s_-]*परीक्षा/i],
+  ["mains", /\b(mains?|main\s+exam(?:ination)?)\b|मुख्य[\s_-]*परीक्षा/i],
+  ["tier_1", /\btier[\s._-]*(?:i|1)\b/i],
+  ["tier_2", /\btier[\s._-]*(?:ii|2)\b/i],
+  ["tier_3", /\btier[\s._-]*(?:iii|3)\b/i],
+  ["cbt_1", /\bcbt[\s._-]*(?:i|1)\b/i],
+  ["cbt_2", /\bcbt[\s._-]*(?:ii|2)\b/i],
+  ["stage_1", /\bstage[\s._-]*(?:i|1)\b/i],
+  ["stage_2", /\bstage[\s._-]*(?:ii|2)\b/i],
+  ["phase_1", /\bphase[\s._-]*(?:i|1)\b/i],
+  ["phase_2", /\bphase[\s._-]*(?:ii|2)\b/i],
+  ["interview", /\b(interview|personality\s+test|viva[\s_-]*voce)\b|साक्षात्कार/i],
+  ["skill_test", /\b(skill[\s_-]*test|typing[\s_-]*test|pet|pst)\b/i],
+];
+
+const HINDI_PAPER_ORDINALS: ReadonlyArray<[string, RegExp]> = [
+  ["1", /(?:प्रथम|पहला)\s*(?:प्रश्न[\s_-]*पत्र|पेपर)/i],
+  ["2", /(?:द्वितीय|दूसरा)\s*(?:प्रश्न[\s_-]*पत्र|पेपर)/i],
+  ["3", /(?:तृतीय|तीसरा)\s*(?:प्रश्न[\s_-]*पत्र|पेपर)/i],
+  ["4", /(?:चतुर्थ|चौथा)\s*(?:प्रश्न[\s_-]*पत्र|पेपर)/i],
+  ["5", /(?:पंचम|पांचवा|पाँचवाँ)\s*(?:प्रश्न[\s_-]*पत्र|पेपर)/i],
+];
+
+function romanTokenToPaperKey(raw: string): string {
+  const clean = raw.toLowerCase().trim();
+  if (/^[1-5]$/.test(clean)) return clean;
+  const map: Record<string, string> = { i: "1", ii: "2", iii: "3", iv: "4", v: "5" };
+  return map[clean] || clean;
+}
+
+export function stripDepartmentMentions(raw: string | undefined | null): string {
+  return String(raw || "").replace(DEPT_STRIP_RE, " ").replace(/\s+/g, " ").trim();
+}
+
+export function extractStageToken(raw: string | undefined | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  for (const [id, re] of STAGE_TOKEN_PATTERNS) {
+    if (re.test(s)) return id;
+  }
+  return "";
+}
+
+export function extractPaperNumbers(raw: string | undefined | null): string[] {
+  const s = String(raw || "").trim();
+  if (!s) return [];
+  const found: string[] = [];
+  const add = (tok: string) => {
+    const clean = romanTokenToPaperKey(tok);
+    if (clean && !found.includes(clean)) found.push(clean);
+  };
+
+  // Combined ranges/lists: "Paper I & II", "Papers 1, 2 and 3", "Paper I-III"
+  const rangeMatch = s.match(/\bpapers?[\s._-]*(iv|iii|ii|i|v|[1-5])\s*(?:-|to)\s*(iv|iii|ii|i|v|[1-5])\b/i);
+  if (rangeMatch) {
+    const a = Number.parseInt(romanTokenToPaperKey(rangeMatch[1]), 10);
+    const b = Number.parseInt(romanTokenToPaperKey(rangeMatch[2]), 10);
+    if (Number.isInteger(a) && Number.isInteger(b) && a >= 1 && b >= a && b <= 5) {
+      for (let i = a; i <= b; i++) add(String(i));
+    }
+  }
+  for (const m of s.matchAll(/\bpapers?[\s._-]*((?:(?:iv|iii|ii|i|v|[1-5]|[a-e])(?:\s*(?:&|,|\/|\band\b)\s*)?)+)/gi)) {
+    const tail = m[1] || "";
+    const parts = tail.split(/\s*(?:&|,|\/|\band\b)\s*/i);
+    for (const part of parts) {
+      const tok = part.trim().toLowerCase();
+      if (/^(iv|iii|ii|i|v|[1-5]|[a-e])$/.test(tok)) {
+        add(tok);
+      }
+    }
+  }
+  for (const m of s.matchAll(/पेपर[\s._-]*(iv|iii|ii|i|v|[1-5]|[a-e])/gi)) {
+    add(m[1]);
+  }
+  for (const [num, re] of HINDI_PAPER_ORDINALS) {
+    if (re.test(s)) add(num);
+  }
+  if (found.length === 0) {
+    const bare = s.match(/^\s*(iv|iii|ii|i|v|[1-5]|[a-e])\s*$/i);
+    if (bare) add(bare[1]);
+  }
+  return found;
+}
+
+export function normalizePaperRole(raw: string | undefined | null): PaperRole {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "common" || s === "common_paper" || s === "general_paper" || s === "compulsory_common") {
+    return "common";
+  }
+  if (s === "subject_specific" || s === "subject" || s === "optional_subject") {
+    return "subject_specific";
+  }
+  if (s === "standalone" || s === "single" || s === "single_paper") {
+    return "standalone";
+  }
+  return "";
+}
+
+export function buildPaperIdentityCacheSuffix(parts: {
+  boardName?: string;
+  department?: string;
+  post?: string;
+  stage?: string;
+  level?: string;
+  paper?: string;
+  paperRole?: string;
+  subject?: string;
+  officialYear?: number | null;
+}): string {
+  const entries: string[] = [];
+  const norm = (v?: string | null) =>
+    String(v || "")
+      .normalize("NFC")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}_-]+/gu, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 64);
+  const push = (k: string, v?: string | number | null) => {
+    const s = v === null || v === undefined ? "" : norm(String(v));
+    if (s) entries.push(`${k}=${s}`);
+  };
+  push("b", parts.boardName);
+  push("d", parts.department);
+  push("pt", parts.post);
+  push("st", extractStageToken(parts.stage) || parts.stage);
+  push("lv", parts.level);
+  const papers = extractPaperNumbers(parts.paper);
+  push("p", papers.length > 0 ? papers.join("+") : parts.paper);
+  push("pr", normalizePaperRole(parts.paperRole));
+  push("sb", stripDepartmentMentions(parts.subject) || parts.subject);
+  if (typeof parts.officialYear === "number" && Number.isInteger(parts.officialYear) && parts.officialYear >= 1990) {
+    entries.push(`y=${parts.officialYear}`);
+  }
+  return entries.length > 0 ? `:scope:${entries.join("&")}` : "";
+}
 
 const rawSectionSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -2568,23 +2736,35 @@ export async function runAdminExamLookup(
     let pdfPayload: { bytes: Uint8Array; base64: string; sha256: string } | null = null;
     let normalizedQuery = "";
 
+    const scopeSuffix = buildPaperIdentityCacheSuffix({
+      boardName: req.boardName,
+      department: req.department,
+      post: req.post,
+      stage: req.stage,
+      level: req.level,
+      paper: req.paper,
+      paperRole: req.paperRole,
+      subject: req.subject,
+      officialYear: req.officialYear ?? null,
+    });
+
     if (mode === "search") {
       normalizedQuery = String(req.query || "").replace(/\s+/g, " ").trim();
       if (normalizedQuery.length < 2) {
         throw new CopilotError(400, "INVALID_QUERY", "Enter at least 2 characters for exam search.");
       }
       const keyHash = await sha256Hex(normalizedQuery.toLowerCase());
-      cacheKey = `${PROMPT_VERSION}:search:${keyHash}`;
+      cacheKey = `${PROMPT_VERSION}:search:${keyHash}${scopeSuffix}`;
     } else if (mode === "url") {
       validatedUrl = validateOfficialUrl(req.officialUrl || "").toString();
       const keyHash = await sha256Hex(validatedUrl);
-      cacheKey = `${PROMPT_VERSION}:url:${keyHash}`;
+      cacheKey = `${PROMPT_VERSION}:url:${keyHash}${scopeSuffix}`;
     } else {
       if (!req.pdfBase64) {
         throw new CopilotError(400, "INVALID_PDF", "pdfBase64 is required when mode is 'pdf'.");
       }
       pdfPayload = await validatePdfBase64(req.pdfBase64);
-      cacheKey = `${PROMPT_VERSION}:pdf:${pdfPayload.sha256}`;
+      cacheKey = `${PROMPT_VERSION}:pdf:${pdfPayload.sha256}${scopeSuffix}`;
     }
 
     // 2. Check D1 lookup cache (unless forceRefresh bypasses cache)

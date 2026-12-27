@@ -11,6 +11,8 @@ import { AuthUser, Env, ExamRow, ExamTopicRow } from "../types";
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
 import {
+  buildPaperIdentityCacheSuffix,
+  CanonicalPaperIdentity,
   classifyFetchFailureReason,
   CopilotDeps,
   CopilotError,
@@ -20,6 +22,8 @@ import {
   extractCandidateSubPageUrlsFromHtml,
   extractGeminiText,
   extractGroundingUrls,
+  extractPaperNumbers,
+  extractStageToken,
   FetchFailureReason,
   fetchOfficialUrlSafe,
   GeminiKeySlot,
@@ -29,7 +33,9 @@ import {
   isSchemaPlusGroundingUnsupported,
   MAX_HTML_TEXT_CHARS,
   MAX_PDF_BYTES,
+  normalizePaperRole,
   OFFICIAL_FETCH_TIMEOUT_MS,
+  PaperRole,
   parseJsonObjectFromModelText,
   pickMoreSpecificFailureReason,
   PROMPT_VERSION,
@@ -39,6 +45,7 @@ import {
   resolveModelName,
   sanitizeDisplayUrl,
   sha256Hex,
+  stripDepartmentMentions,
   upgradeAllowlistedHttpToHttps,
   validateOfficialUrl,
   validatePdfBase64,
@@ -46,6 +53,15 @@ import {
   VerificationStatus,
   writeGenericCacheEntry,
 } from "./adminAiCopilot";
+
+export {
+  buildPaperIdentityCacheSuffix,
+  extractPaperNumbers,
+  extractStageToken,
+  normalizePaperRole,
+  stripDepartmentMentions,
+};
+export type { CanonicalPaperIdentity, PaperRole };
 
 import {
   canonicalBoard,
@@ -179,6 +195,8 @@ export const syllabusFetchRequestSchema = z.object({
   boardName: z.string().trim().max(180).optional(),
   subject: z.string().trim().max(160).optional(),
   paper: z.string().trim().max(100).optional(),
+  paperRole: z.enum(["common", "subject_specific", "standalone", ""]).optional(),
+  stage: z.string().trim().max(100).optional(),
   level: z.string().trim().max(100).optional(),
   post: z.string().trim().max(180).optional(),
   department: z.string().trim().max(160).optional(),
@@ -192,11 +210,15 @@ export const syllabusAttachRequestSchema = z.object({
   stagedSyllabusUrl: z.string().trim().max(1000).optional(),
   syllabusOutline: z.string().max(120_000).optional().default(""),
   syllabusHash: z.string().trim().max(128).optional().default(""),
+  syllabusPageRange: z.string().trim().max(64).optional().default(""),
+  sectionLabel: z.string().trim().max(160).optional().default(""),
   pdfBase64: z.string().max(Math.ceil((MAX_PDF_BYTES * 4) / 3) + 256).optional(),
   fileName: z.string().trim().max(180).optional(),
   boardName: z.string().trim().max(180).optional(),
   subject: z.string().trim().max(160).optional(),
   paper: z.string().trim().max(100).optional(),
+  paperRole: z.enum(["common", "subject_specific", "standalone", ""]).optional(),
+  stage: z.string().trim().max(100).optional(),
   level: z.string().trim().max(100).optional(),
   post: z.string().trim().max(180).optional(),
   department: z.string().trim().max(160).optional(),
@@ -353,6 +375,9 @@ export interface OfficialDocumentRecord {
   department: string;
   subject: string;
   paper: string;
+  stageKey?: string;
+  paperRole?: PaperRole;
+  sectionLabel?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -368,6 +393,15 @@ export interface OfficialDocumentLinkRecord {
   subjectKey: string;
   paperKey: string;
   levelKey: string;
+  stageKey?: string;
+  paperRole?: PaperRole;
+  syllabusPageRange?: string;
+  sectionLabel?: string;
+  verifyJson?: string;
+  verificationStatus?: string;
+  captureMethod?: string;
+  sourceUrl?: string;
+  fileName?: string;
   officialYear: number | null;
   editionRank: number;
   isLatest: boolean;
@@ -387,7 +421,16 @@ export interface OfficialAssociationTarget {
   department?: string;
   subject?: string;
   paper?: string;
+  paperRole?: PaperRole;
+  stage?: string;
   level?: string;
+  syllabusPageRange?: string;
+  sectionLabel?: string;
+  verifyJson?: string;
+  verificationStatus?: OfficialDocVerificationStatus | "";
+  captureMethod?: OfficialCaptureMethod | "";
+  sourceUrl?: string;
+  fileName?: string;
 }
 
 export function isApprovedOfficialDocument(doc: OfficialDocumentRecord | null | undefined): boolean {
@@ -507,6 +550,10 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
   subjectKey: string;
   paperKey: string;
   levelKey: string;
+  stageKey: string;
+  paperRole: PaperRole;
+  paperNumbers: string[];
+  isAmbiguousPaper: boolean;
 } {
   const examName = String(target.examName || "").trim();
   const boardName = String(target.boardName || "").trim();
@@ -515,11 +562,21 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
   const posts = detectPosts(`${target.post || ""} ${examName}`);
   const postKey = posts[0] || "";
   const departmentKey = extractDepartmentToken(target.department) || extractDepartmentToken(examName);
-  const explicitSub = canonicalSubject(target.subject);
-  const nameSubs = detectKnownSubjects(examName);
+  // Strip department mentions (e.g., "Sanskrit Education") BEFORE subject detection so
+  // "Assistant Professor History (Sanskrit Education)" resolves subject="history", not "sanskrit".
+  const deptStrippedName = stripDepartmentMentions(examName);
+  const explicitSubRaw = stripDepartmentMentions(target.subject);
+  const explicitSub = canonicalSubject(explicitSubRaw || target.subject);
+  const nameSubs = detectKnownSubjects(deptStrippedName);
   const subjectKey = explicitSub || (nameSubs.length === 1 ? nameSubs[0] : "");
-  const paperKey = extractPaperToken(target.paper) || extractPaperToken(examName);
+  const explicitPaperNums = extractPaperNumbers(target.paper);
+  const paperNumbers = explicitPaperNums.length > 0 ? explicitPaperNums : extractPaperNumbers(deptStrippedName);
+  const isAmbiguousPaper = paperNumbers.length > 1;
+  const paperKey = paperNumbers.length === 1 ? paperNumbers[0] : (extractPaperToken(target.paper) || (isAmbiguousPaper ? "" : extractPaperToken(deptStrippedName)));
   const levelKey = extractQualificationLevel(target.level) || extractQualificationLevel(examName);
+  const stageKey = extractStageToken(target.stage) || extractStageToken(examName);
+  const explicitRole = normalizePaperRole(target.paperRole);
+  const paperRole: PaperRole = explicitRole || (subjectKey ? "subject_specific" : "");
   return {
     examId: String(target.examId || "").trim(),
     examKey,
@@ -529,6 +586,10 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
     subjectKey,
     paperKey,
     levelKey,
+    stageKey,
+    paperRole,
+    paperNumbers,
+    isAmbiguousPaper,
   };
 }
 
@@ -672,7 +733,10 @@ function docMatchesTargetScope(
     department?: string;
     subject?: string;
     paper?: string;
+    paperRole?: PaperRole;
+    stage?: string;
     level?: string;
+    allowUntaggedPaper?: boolean;
   },
   linkMeta?: {
     boardKey?: string;
@@ -680,9 +744,12 @@ function docMatchesTargetScope(
     subjectKey?: string;
     paperKey?: string;
     levelKey?: string;
+    stageKey?: string;
+    paperRole?: PaperRole;
   }
 ): boolean {
   const targetName = String(params.examName || "").trim();
+  const deptStrippedName = stripDepartmentMentions(targetName);
   const rawBoard = String(params.boardName || "").trim();
   const targetBoardCanonical = canonicalBoard(rawBoard) || canonicalBoard(`${rawBoard} ${targetName}`);
   const targetBoardNorm = normalizeOfficialBoardName(rawBoard);
@@ -711,15 +778,36 @@ function docMatchesTargetScope(
     return false;
   }
 
-  const targetPaper = extractPaperToken(params.paper) || extractPaperToken(targetName);
-  const docPaper = String(linkMeta?.paperKey || "").trim() || extractPaperToken(doc.paper) || extractPaperToken(doc.examName);
-  if (targetPaper && docPaper && targetPaper !== docPaper) {
+  const targetStage = extractStageToken(params.stage) || extractStageToken(targetName);
+  const docStage = String(linkMeta?.stageKey || "").trim() || extractStageToken(doc.examName);
+  if (targetStage && docStage && targetStage !== docStage) {
     return false;
   }
 
-  const targetSubjectExplicit = canonicalSubject(params.subject);
-  const targetSubjects = targetSubjectExplicit ? [targetSubjectExplicit] : detectKnownSubjects(targetName);
-  const docSubject = canonicalSubject(linkMeta?.subjectKey || doc.subject);
+  const targetPaperNums = extractPaperNumbers(params.paper);
+  const resolvedTargetPaperNums = targetPaperNums.length > 0 ? targetPaperNums : extractPaperNumbers(deptStrippedName);
+  const targetPaper = resolvedTargetPaperNums.length === 1 ? resolvedTargetPaperNums[0] : (extractPaperToken(params.paper) || extractPaperToken(deptStrippedName));
+  const docPaperRaw = String(linkMeta?.paperKey || "").trim();
+  const docPaperNums = docPaperRaw ? extractPaperNumbers(docPaperRaw) : extractPaperNumbers(doc.paper || stripDepartmentMentions(doc.examName));
+  const docPaper = docPaperNums.length === 1 ? docPaperNums[0] : (docPaperRaw || extractPaperToken(doc.paper) || extractPaperToken(stripDepartmentMentions(doc.examName)));
+  if (targetPaper) {
+    if (docPaperNums.length > 1) return false;
+    if (docPaper && targetPaper !== docPaper) return false;
+    if (!docPaper && !params.allowUntaggedPaper) return false;
+  }
+
+  const targetRole = normalizePaperRole(params.paperRole);
+  const docRole = normalizePaperRole(linkMeta?.paperRole || doc.paperRole || "");
+  if (targetRole === "common" && docRole && docRole !== "common") {
+    return false;
+  }
+  if (targetRole === "subject_specific" && docRole === "common") {
+    return false;
+  }
+
+  const targetSubjectExplicit = canonicalSubject(stripDepartmentMentions(params.subject) || params.subject);
+  const targetSubjects = targetSubjectExplicit ? [targetSubjectExplicit] : detectKnownSubjects(deptStrippedName);
+  const docSubject = canonicalSubject(linkMeta?.subjectKey || stripDepartmentMentions(doc.subject) || doc.subject);
   if (docSubject) {
     // Subjectless query MUST NEVER silently receive a subject-specific syllabus.
     if (targetSubjects.length === 0) return false;
@@ -727,6 +815,8 @@ function docMatchesTargetScope(
       (ts) => ts === docSubject || ts.includes(docSubject) || docSubject.includes(ts)
     );
     if (!subOk) return false;
+  } else if (targetRole === "subject_specific" && targetSubjects.length > 0 && docRole === "common") {
+    return false;
   }
 
   return true;
@@ -742,6 +832,8 @@ export async function lookupOfficialDocumentsForExam(
     department?: string;
     subject?: string;
     paper?: string;
+    paperRole?: PaperRole;
+    stage?: string;
     level?: string;
     officialYear?: number | null;
     requireVerifiedOfficial?: boolean;
@@ -754,21 +846,31 @@ export async function lookupOfficialDocumentsForExam(
   // Pack 20A R3: NEVER perform board-only fallback when both examKey and examId are empty.
   if (!examKey && !examId) return [];
 
+  const deptStrippedName = stripDepartmentMentions(params.examName || "");
   const targetPosts = detectPosts(params.examName || "");
   const targetPost = targetPosts[0] || "";
   const targetDept = extractDepartmentToken(params.department) || extractDepartmentToken(params.examName);
-  const targetSub = canonicalSubject(params.subject) || detectKnownSubjects(params.examName || "")[0] || "";
-  const targetPaper = extractPaperToken(params.paper) || extractPaperToken(params.examName);
+  const explicitSub = canonicalSubject(stripDepartmentMentions(params.subject) || params.subject);
+  const nameSubs = detectKnownSubjects(deptStrippedName);
+  const targetSub = explicitSub || (nameSubs.length === 1 ? nameSubs[0] : "");
+  const targetPaperNums = extractPaperNumbers(params.paper);
+  const resolvedPaperNums = targetPaperNums.length > 0 ? targetPaperNums : extractPaperNumbers(deptStrippedName);
+  const targetPaper = resolvedPaperNums.length === 1 ? resolvedPaperNums[0] : (extractPaperToken(params.paper) || (resolvedPaperNums.length > 1 ? "" : extractPaperToken(deptStrippedName)));
+  const targetRole = normalizePaperRole(params.paperRole);
+  const targetStage = extractStageToken(params.stage) || extractStageToken(params.examName);
   const officialYear =
     typeof params.officialYear === "number" && Number.isFinite(params.officialYear) && params.officialYear >= 1990
       ? Math.round(params.officialYear)
       : null;
 
   const out: OfficialDocumentRecord[] = [];
-  const seenDocIds = new Set<string>();
+  const seenKeys = new Set<string>();
 
   // 1. Primary path: Many-to-many official_document_links (supports multi-paper + shared PDFs + edition versioning)
   try {
+    const linkCols = await getTableColumns(db, "official_document_links");
+    const hasS2aCols = linkCols.has("paper_role") && linkCols.has("syllabus_page_range");
+
     const linkMatchParts: string[] = [];
     const linkBinds: (string | number)[] = [];
     if (examId) {
@@ -778,11 +880,18 @@ export async function lookupOfficialDocumentsForExam(
     if (examKey) {
       linkMatchParts.push("l.exam_key = ?");
       linkBinds.push(examKey);
-      // Also allow shared department Paper-III documents (subject_key = '', paper_key = '3') for the same post
-      if (targetPost && (targetDept || targetSub || targetPaper === "3")) {
-        linkMatchParts.push(
-          "(l.paper_key = '3' AND l.subject_key = '' AND l.post_key = ? AND (? = '' OR l.department_key = '' OR l.department_key = ?))"
-        );
+      // Universal shared common-paper lookup (paper_role='common') + backward-compat legacy Paper III
+      // Never pull common papers when caller explicitly asked for a subject_specific paper!
+      if (targetPost && targetRole !== "subject_specific") {
+        if (hasS2aCols) {
+          linkMatchParts.push(
+            "(((l.paper_role = 'common' AND l.subject_key = '') OR (l.paper_role = '' AND l.paper_key = '3' AND l.subject_key = '')) AND l.post_key = ? AND (? = '' OR l.department_key = '' OR l.department_key = ?))"
+          );
+        } else {
+          linkMatchParts.push(
+            "(l.paper_key = '3' AND l.subject_key = '' AND l.post_key = ? AND (? = '' OR l.department_key = '' OR l.department_key = ?))"
+          );
+        }
         linkBinds.push(targetPost, targetDept || "", targetDept || "");
       }
     }
@@ -801,12 +910,29 @@ export async function lookupOfficialDocumentsForExam(
       linkBinds.push(officialYear);
     }
     if (params.requireVerifiedOfficial) {
-      where.push("d.verification_status = 'verified_official'");
+      where.push(
+        hasS2aCols
+          ? "COALESCE(NULLIF(l.verification_status, ''), d.verification_status) = 'verified_official'"
+          : "d.verification_status = 'verified_official'"
+      );
     }
+
+    const s2aSelect = hasS2aCols
+      ? `, l.stage_key AS link_stage_key,
+           l.paper_role AS link_paper_role,
+           l.syllabus_page_range AS link_syllabus_page_range,
+           l.section_label AS link_section_label,
+           l.verify_json AS link_verify_json,
+           l.verification_status AS link_verification_status,
+           l.capture_method AS link_capture_method,
+           l.source_url AS link_source_url,
+           l.file_name AS link_file_name`
+      : "";
 
     const res = await db
       .prepare(
         `SELECT ${OFFICIAL_DOC_JOIN_SELECT_COLS},
+                l.id AS link_id,
                 l.exam_id AS link_exam_id,
                 l.board_key AS link_board_key,
                 l.department_key AS link_department_key,
@@ -816,7 +942,7 @@ export async function lookupOfficialDocumentsForExam(
                 l.edition_rank AS link_edition_rank,
                 l.is_latest AS link_is_latest,
                 l.superseded_at AS link_superseded_at,
-                l.superseded_by_doc_id AS link_superseded_by_doc_id
+                l.superseded_by_doc_id AS link_superseded_by_doc_id${s2aSelect}
          FROM official_document_links l
          JOIN official_documents d ON d.id = l.document_id
          WHERE ${where.join(" AND ")}
@@ -842,33 +968,78 @@ export async function lookupOfficialDocumentsForExam(
       const linkDept = String((row as any).link_department_key || "").trim();
       const linkBoard = String((row as any).link_board_key || "").trim();
       const linkLevel = String((row as any).link_level_key || "").trim();
+      const linkStage = String((row as any).link_stage_key || "").trim();
+      const linkRole = normalizePaperRole(String((row as any).link_paper_role || ""));
+      const isCommonShared =
+        (linkRole === "common" && linkSub === "") ||
+        (linkRole === "" && linkPaper === "3" && linkSub === "");
 
-      if (linkExamId && examId && linkExamId !== examId && linkSub !== targetSub && !(linkPaper === "3" && linkSub === "")) {
+      if (linkExamId && examId && linkExamId !== examId && !isCommonShared) {
+        if (!targetSub || linkSub !== targetSub) {
+          continue;
+        }
+      }
+      if (isCommonShared && targetPaper && linkPaper && targetPaper !== linkPaper) {
         continue;
       }
+      if (isCommonShared && targetRole === "subject_specific") {
+        continue;
+      }
+      // Strict direct examId matches with explicit link metadata may carry untagged paper;
+      // cross-exam/examKey discovery MUST fail closed when targetPaper is requested and docPaper is empty.
+      const allowUntaggedPaper = Boolean(examId && linkExamId === examId && !targetPaper);
       if (
-        linkPaper === "3" &&
-        linkSub === "" &&
-        targetPaper &&
-        targetPaper !== "3"
+        !docMatchesTargetScope(
+          mapped,
+          { ...params, stage: targetStage || params.stage, paperRole: targetRole || params.paperRole, allowUntaggedPaper },
+          {
+            boardKey: linkBoard,
+            departmentKey: linkDept,
+            subjectKey: linkSub,
+            paperKey: linkPaper,
+            levelKey: linkLevel,
+            stageKey: linkStage,
+            paperRole: linkRole,
+          }
+        )
       ) {
         continue;
       }
-      if (
-        !docMatchesTargetScope(mapped, params, {
-          boardKey: linkBoard,
-          departmentKey: linkDept,
-          subjectKey: linkSub,
-          paperKey: linkPaper,
-          levelKey: linkLevel,
-        })
-      ) {
-        continue;
-      }
-      if (!seenDocIds.has(mapped.id)) {
-        seenDocIds.add(mapped.id);
+      const linkPageRange = String((row as any).link_syllabus_page_range || "").trim();
+      const linkVerifyJson = String((row as any).link_verify_json || "").trim();
+      const linkVerRaw = String((row as any).link_verification_status || "").trim();
+      const linkCapRaw = String((row as any).link_capture_method || "").trim();
+      const linkSourceUrl = String((row as any).link_source_url || "").trim();
+      const linkFileName = String((row as any).link_file_name || "").trim();
+      const linkSectionLabel = String((row as any).link_section_label || "").trim();
+
+      const dedupeKey = `${mapped.id}|${linkExamId}|${linkDept}|${linkSub}|${linkPaper}|${linkLevel}|${linkStage}|${linkRole}`;
+      if (!seenKeys.has(dedupeKey)) {
+        seenKeys.add(dedupeKey);
+        const effVerStatus: OfficialDocVerificationStatus =
+          linkVerRaw === "verified_official" && mapped.verificationStatus === "verified_official"
+            ? "verified_official"
+            : linkVerRaw === "admin_uploaded"
+              ? "admin_uploaded"
+              : mapped.verificationStatus;
+        const effCapture: OfficialCaptureMethod =
+          linkCapRaw === "worker_fetch" || linkCapRaw === "webview_capture" || linkCapRaw === "admin_upload"
+            ? linkCapRaw
+            : mapped.captureMethod;
         out.push({
           ...mapped,
+          verificationStatus: effVerStatus,
+          captureMethod: effCapture,
+          syllabusPageRange: linkPageRange || mapped.syllabusPageRange,
+          verifyJson: linkVerifyJson || mapped.verifyJson,
+          sourceUrl: linkSourceUrl || mapped.sourceUrl,
+          fileName: linkFileName || mapped.fileName,
+          department: linkDept || mapped.department,
+          subject: linkSub || mapped.subject,
+          paper: linkPaper || mapped.paper,
+          stageKey: linkStage,
+          paperRole: linkRole,
+          sectionLabel: linkSectionLabel,
           isLatest: Number((row as any).link_is_latest ?? 1) === 1,
           supersededAt:
             (row as any).link_superseded_at === null || (row as any).link_superseded_at === undefined
@@ -927,8 +1098,8 @@ export async function lookupOfficialDocumentsForExam(
       if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) continue;
       if (!isApprovedOfficialDocument(mapped)) continue;
       if (!docMatchesTargetScope(mapped, params)) continue;
-      if (!seenDocIds.has(mapped.id)) {
-        seenDocIds.add(mapped.id);
+      if (!seenKeys.has(mapped.id)) {
+        seenKeys.add(mapped.id);
         out.push(mapped);
       }
     }
@@ -949,6 +1120,8 @@ export async function lookupOfficialDocumentByExam(
     department?: string;
     subject?: string;
     paper?: string;
+    paperRole?: PaperRole;
+    stage?: string;
     level?: string;
     officialYear?: number | null;
     requireVerifiedOfficial?: boolean;
@@ -968,6 +1141,8 @@ export async function listOfficialDocumentVersions(
     department?: string;
     subject?: string;
     paper?: string;
+    paperRole?: PaperRole;
+    stage?: string;
     level?: string;
   }
 ): Promise<OfficialDocumentRecord[]> {
@@ -1015,30 +1190,49 @@ export async function linkOfficialDocumentToTargets(
   const approvedAt = params.approvedAt ?? doc.approvedAt ?? params.nowMs;
   const out: OfficialDocumentLinkRecord[] = [];
 
+  const linkCols = await getTableColumns(db, "official_document_links");
+  const hasS2aCols = linkCols.has("paper_role") && linkCols.has("syllabus_page_range");
+  const hasV2Unique = linkCols.has("cycle_year_key");
+
   for (const target of params.targets) {
     const scope = buildOfficialAssociationScope(target);
     if (!scope.examKey && !scope.examId) continue;
 
-    // Check for existing active (is_latest=1) links in the exact same logical scope
+    const cycleYearKey = effYear ?? 0;
+    // Check for existing active (is_latest=1) links in the exact same logical + exam_id scope.
+    // Independent exam_id, post_key, stage_key, and paper_role MUST NOT supersede each other.
     const sameScopeWhere: string[] = [
+      "l.exam_id = ?",
       "l.exam_key = ?",
       "l.board_key = ?",
+      "l.post_key = ?",
       "l.department_key = ?",
       "l.subject_key = ?",
       "l.paper_key = ?",
       "l.level_key = ?",
       "l.is_latest = 1",
-      "l.document_id != ?",
     ];
     const sameScopeBinds: (string | number)[] = [
+      scope.examId,
       scope.examKey,
       scope.boardKey,
+      scope.postKey,
       scope.departmentKey,
       scope.subjectKey,
       scope.paperKey,
       scope.levelKey,
-      doc.id,
     ];
+    if (hasV2Unique) {
+      sameScopeWhere.push("(l.document_id != ? OR l.cycle_year_key != ?)");
+      sameScopeBinds.push(doc.id, cycleYearKey);
+    } else {
+      sameScopeWhere.push("l.document_id != ?");
+      sameScopeBinds.push(doc.id);
+    }
+    if (hasS2aCols) {
+      sameScopeWhere.push("l.stage_key = ?", "l.paper_role = ?");
+      sameScopeBinds.push(scope.stageKey, scope.paperRole);
+    }
 
     const existingLatestRes = await db
       .prepare(
@@ -1070,7 +1264,9 @@ export async function linkOfficialDocumentToTargets(
           )
           .bind(params.nowMs, doc.id, params.nowMs, oldLink.id)
           .run();
-        supersededOldDocIds.add(String(oldLink.document_id));
+        if (String(oldLink.document_id) !== doc.id) {
+          supersededOldDocIds.add(String(oldLink.document_id));
+        }
       } else {
         incomingIsLatest = false;
         incomingSupersededAt = params.nowMs;
@@ -1097,52 +1293,185 @@ export async function linkOfficialDocumentToTargets(
       }
     }
 
+    const linkPageRange = sanitizePageRange(target.syllabusPageRange || "");
+    const linkSectionLabel = String(target.sectionLabel || "").trim().slice(0, 160);
+    const linkVerifyJson = target.verifyJson !== undefined ? String(target.verifyJson) : "";
+    const linkVerStatus: OfficialDocVerificationStatus =
+      target.verificationStatus === "verified_official" && doc.verificationStatus === "verified_official"
+        ? "verified_official"
+        : target.verificationStatus === "admin_uploaded"
+          ? "admin_uploaded"
+          : doc.verificationStatus;
+    const linkCapture: OfficialCaptureMethod =
+      target.captureMethod === "worker_fetch" || target.captureMethod === "webview_capture" || target.captureMethod === "admin_upload"
+        ? target.captureMethod
+        : doc.captureMethod;
+    const linkSourceUrl = sanitizeDisplayUrl(target.sourceUrl || doc.sourceUrl || "");
+    const linkFileName = safeSyllabusFileName(target.fileName || doc.fileName || "official-syllabus.pdf");
+
     const linkId = `odlnk_${doc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
-    await db
-      .prepare(
-        `INSERT INTO official_document_links (
-           id, document_id, exam_id, exam_key, board_key, post_key,
-           department_key, subject_key, paper_key, level_key,
-           official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
-           board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
-           post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
-           official_year = COALESCE(excluded.official_year, official_document_links.official_year),
-           edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
-           is_latest = excluded.is_latest,
-           superseded_at = excluded.superseded_at,
-           superseded_by_doc_id = excluded.superseded_by_doc_id,
-           updated_at = excluded.updated_at`
-      )
-      .bind(
-        linkId,
-        doc.id,
-        scope.examId,
-        scope.examKey,
-        scope.boardKey,
-        scope.postKey,
-        scope.departmentKey,
-        scope.subjectKey,
-        scope.paperKey,
-        scope.levelKey,
-        effYear,
-        rank,
-        incomingIsLatest ? 1 : 0,
-        incomingSupersededAt,
-        incomingSupersededBy,
-        params.nowMs,
-        params.nowMs
-      )
-      .run();
+    if (hasS2aCols && hasV2Unique) {
+      await db
+        .prepare(
+          `INSERT INTO official_document_links (
+             id, document_id, exam_id, exam_key, board_key, post_key,
+             department_key, subject_key, paper_key, level_key,
+             stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
+             verify_json, verification_status, capture_method, source_url, file_name,
+             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
+             syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
+             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+             verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_document_links.verify_json END,
+             verification_status = CASE WHEN official_document_links.verification_status = 'verified_official' THEN 'verified_official' WHEN excluded.verification_status != '' THEN excluded.verification_status ELSE official_document_links.verification_status END,
+             capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method WHEN excluded.capture_method != '' THEN excluded.capture_method ELSE official_document_links.capture_method END,
+             source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
+             file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
+             official_year = COALESCE(excluded.official_year, official_document_links.official_year),
+             edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
+             is_latest = excluded.is_latest,
+             superseded_at = excluded.superseded_at,
+             superseded_by_doc_id = excluded.superseded_by_doc_id,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          linkId,
+          doc.id,
+          scope.examId,
+          scope.examKey,
+          scope.boardKey,
+          scope.postKey,
+          scope.departmentKey,
+          scope.subjectKey,
+          scope.paperKey,
+          scope.levelKey,
+          scope.stageKey,
+          scope.paperRole,
+          cycleYearKey,
+          linkPageRange,
+          linkSectionLabel,
+          linkVerifyJson,
+          linkVerStatus,
+          linkCapture,
+          linkSourceUrl,
+          linkFileName,
+          effYear,
+          rank,
+          incomingIsLatest ? 1 : 0,
+          incomingSupersededAt,
+          incomingSupersededBy,
+          params.nowMs,
+          params.nowMs
+        )
+        .run();
+    } else if (hasS2aCols) {
+      await db
+        .prepare(
+          `INSERT INTO official_document_links (
+             id, document_id, exam_id, exam_key, board_key, post_key,
+             department_key, subject_key, paper_key, level_key,
+             stage_key, paper_role, syllabus_page_range, section_label,
+             verify_json, verification_status, capture_method, source_url, file_name,
+             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+             board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
+             post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
+             stage_key = CASE WHEN excluded.stage_key != '' THEN excluded.stage_key ELSE official_document_links.stage_key END,
+             paper_role = CASE WHEN excluded.paper_role != '' THEN excluded.paper_role ELSE official_document_links.paper_role END,
+             syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
+             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+             verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_document_links.verify_json END,
+             verification_status = CASE WHEN official_document_links.verification_status = 'verified_official' THEN 'verified_official' WHEN excluded.verification_status != '' THEN excluded.verification_status ELSE official_document_links.verification_status END,
+             capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method WHEN excluded.capture_method != '' THEN excluded.capture_method ELSE official_document_links.capture_method END,
+             source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
+             file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
+             official_year = COALESCE(excluded.official_year, official_document_links.official_year),
+             edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
+             is_latest = excluded.is_latest,
+             superseded_at = excluded.superseded_at,
+             superseded_by_doc_id = excluded.superseded_by_doc_id,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          linkId,
+          doc.id,
+          scope.examId,
+          scope.examKey,
+          scope.boardKey,
+          scope.postKey,
+          scope.departmentKey,
+          scope.subjectKey,
+          scope.paperKey,
+          scope.levelKey,
+          scope.stageKey,
+          scope.paperRole,
+          linkPageRange,
+          linkSectionLabel,
+          linkVerifyJson,
+          linkVerStatus,
+          linkCapture,
+          linkSourceUrl,
+          linkFileName,
+          effYear,
+          rank,
+          incomingIsLatest ? 1 : 0,
+          incomingSupersededAt,
+          incomingSupersededBy,
+          params.nowMs,
+          params.nowMs
+        )
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO official_document_links (
+             id, document_id, exam_id, exam_key, board_key, post_key,
+             department_key, subject_key, paper_key, level_key,
+             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+             board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
+             post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
+             official_year = COALESCE(excluded.official_year, official_document_links.official_year),
+             edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
+             is_latest = excluded.is_latest,
+             superseded_at = excluded.superseded_at,
+             superseded_by_doc_id = excluded.superseded_by_doc_id,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          linkId,
+          doc.id,
+          scope.examId,
+          scope.examKey,
+          scope.boardKey,
+          scope.postKey,
+          scope.departmentKey,
+          scope.subjectKey,
+          scope.paperKey,
+          scope.levelKey,
+          effYear,
+          rank,
+          incomingIsLatest ? 1 : 0,
+          incomingSupersededAt,
+          incomingSupersededBy,
+          params.nowMs,
+          params.nowMs
+        )
+        .run();
+    }
 
     if (incomingIsLatest) {
       await db
         .prepare(
           `UPDATE official_documents
            SET is_latest = 1, superseded_at = NULL, superseded_by_doc_id = ''
-           WHERE id = ?`
+           WHERE id = ? AND revoked_at IS NULL`
         )
         .bind(doc.id)
         .run();
@@ -1175,6 +1504,15 @@ export async function linkOfficialDocumentToTargets(
       subjectKey: scope.subjectKey,
       paperKey: scope.paperKey,
       levelKey: scope.levelKey,
+      stageKey: scope.stageKey,
+      paperRole: scope.paperRole,
+      syllabusPageRange: linkPageRange,
+      sectionLabel: linkSectionLabel,
+      verifyJson: linkVerifyJson,
+      verificationStatus: linkVerStatus,
+      captureMethod: linkCapture,
+      sourceUrl: linkSourceUrl,
+      fileName: linkFileName,
       officialYear: effYear,
       editionRank: rank,
       isLatest: incomingIsLatest,
@@ -1214,6 +1552,9 @@ export async function upsertOfficialDocument(
     department?: string;
     subject?: string;
     paper?: string;
+    paperRole?: PaperRole;
+    stage?: string;
+    sectionLabel?: string;
     level?: string;
     post?: string;
     additionalTargets?: OfficialAssociationTarget[];
@@ -1244,17 +1585,26 @@ export async function upsertOfficialDocument(
     params.approvedAt !== undefined
       ? params.approvedAt
       : existing?.approvedAt ?? null;
-  const revokedAt =
-    params.revokedAt !== undefined
-      ? params.revokedAt
-      : existing?.revokedAt ?? null;
-  const revokeReason =
-    params.revokeReason !== undefined ? String(params.revokeReason) : String(existing?.revokeReason || "");
+  // S2A R2: Ordinary re-upload or cross-scope upsert MUST NEVER silently clear an existing revocation!
+  const alreadyRevoked = existing?.revokedAt !== null && existing?.revokedAt !== undefined;
+  const revokedAt = alreadyRevoked
+    ? existing!.revokedAt
+    : (params.revokedAt !== undefined ? params.revokedAt : null);
+  const revokeReason = alreadyRevoked
+    ? String(existing?.revokeReason || params.revokeReason || "")
+    : (params.revokeReason !== undefined ? String(params.revokeReason) : String(existing?.revokeReason || ""));
 
   const vjMeta = parseMetaFromVerifyJson(verifyJson);
-  const department = String(params.department || vjMeta.department || existing?.department || "").trim().slice(0, 160);
-  const subject = String(params.subject || vjMeta.subject || existing?.subject || "").trim().slice(0, 160);
-  const paper = String(params.paper || vjMeta.paper || existing?.paper || "").trim().slice(0, 100);
+  const scopedDepartment = String(params.department || vjMeta.department || "").trim().slice(0, 160);
+  const scopedSubject = String(params.subject || vjMeta.subject || "").trim().slice(0, 160);
+  const scopedPaper = String(params.paper || vjMeta.paper || "").trim().slice(0, 100);
+  const scopedPageRange = sanitizePageRange(params.syllabusPageRange || "");
+  const scopedSectionLabel = String(params.sectionLabel || "").trim().slice(0, 160);
+  const scopedSourceUrl = sanitizeDisplayUrl(params.sourceUrl || "");
+  const scopedFileName = safeSyllabusFileName(params.fileName || "official-syllabus.pdf");
+  const department = scopedDepartment || String(existing?.department || "").trim().slice(0, 160);
+  const subject = scopedSubject || String(existing?.subject || "").trim().slice(0, 160);
+  const paper = scopedPaper || String(existing?.paper || "").trim().slice(0, 100);
   const editionLabel = String(
     params.editionLabel ||
       existing?.editionLabel ||
@@ -1276,7 +1626,7 @@ export async function upsertOfficialDocument(
     params.verificationStatus === "verified_official" &&
     incomingCapture === "worker_fetch" &&
     isGateApproved &&
-    Boolean(sourceUrl && isAllowlistedOfficialUrl(sourceUrl))
+    Boolean(scopedSourceUrl && isAllowlistedOfficialUrl(scopedSourceUrl))
       ? "verified_official"
       : "admin_uploaded";
   // Never downgrade an already verified_official & approved non-revoked document on dedup reuse.
@@ -1288,7 +1638,7 @@ export async function upsertOfficialDocument(
     existing?.verificationStatus === "verified_official" && isApprovedOfficialDocument(existing) && revokedAt === null
       ? existing.captureMethod
       : incomingCapture;
-  const syllabusPageRange = sanitizePageRange(params.syllabusPageRange || existing?.syllabusPageRange || "");
+  const syllabusPageRange = sanitizePageRange(scopedPageRange || existing?.syllabusPageRange || "");
   const fileName = safeSyllabusFileName(params.fileName || existing?.fileName || "official-syllabus.pdf");
   const fileSizeBytes = Number(params.fileSizeBytes || existing?.fileSizeBytes || 0);
   const nowMs = params.nowMs || Date.now();
@@ -1309,31 +1659,31 @@ export async function upsertOfficialDocument(
            created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(sha256) DO UPDATE SET
-           board_name = CASE WHEN excluded.board_name != '' THEN excluded.board_name ELSE official_documents.board_name END,
+           board_name = CASE WHEN official_documents.board_name != '' THEN official_documents.board_name WHEN excluded.board_name != '' THEN excluded.board_name ELSE official_documents.board_name END,
            exam_key = CASE WHEN official_documents.exam_key != '' THEN official_documents.exam_key WHEN excluded.exam_key != '' THEN excluded.exam_key ELSE official_documents.exam_key END,
            exam_name = CASE WHEN official_documents.exam_name != '' THEN official_documents.exam_name WHEN excluded.exam_name != '' THEN excluded.exam_name ELSE official_documents.exam_name END,
-           official_year = COALESCE(excluded.official_year, official_documents.official_year),
-           source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_documents.source_url END,
-           source_host = CASE WHEN excluded.source_host != '' THEN excluded.source_host ELSE official_documents.source_host END,
-           capture_method = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN official_documents.capture_method ELSE excluded.capture_method END,
-           verification_status = CASE WHEN excluded.revoked_at IS NOT NULL THEN 'admin_uploaded' WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN 'verified_official' ELSE excluded.verification_status END,
-           syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_documents.syllabus_page_range END,
-           file_name = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL THEN official_documents.file_name WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
+           official_year = COALESCE(official_documents.official_year, excluded.official_year),
+           source_url = CASE WHEN official_documents.source_url != '' THEN official_documents.source_url WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_documents.source_url END,
+           source_host = CASE WHEN official_documents.source_host != '' THEN official_documents.source_host WHEN excluded.source_host != '' THEN excluded.source_host ELSE official_documents.source_host END,
+           capture_method = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN official_documents.capture_method WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.capture_method ELSE excluded.capture_method END,
+           verification_status = CASE WHEN official_documents.revoked_at IS NOT NULL OR excluded.revoked_at IS NOT NULL THEN 'admin_uploaded' WHEN official_documents.verification_status = 'verified_official' AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN 'verified_official' ELSE excluded.verification_status END,
+           syllabus_page_range = CASE WHEN official_documents.syllabus_page_range != '' THEN official_documents.syllabus_page_range WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_documents.syllabus_page_range END,
+           file_name = CASE WHEN official_documents.file_name != '' THEN official_documents.file_name WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
            file_size_bytes = CASE WHEN excluded.file_size_bytes > 0 THEN excluded.file_size_bytes ELSE official_documents.file_size_bytes END,
-           vault_file_id = CASE WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
-           vault_message_id = CASE WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
-           storage_ref = excluded.storage_ref,
-           doc_type = CASE WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
-           verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
-           verifier_version = CASE WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
-           approved_at = COALESCE(excluded.approved_at, official_documents.approved_at),
-           revoked_at = excluded.revoked_at,
-           revoke_reason = excluded.revoke_reason,
-           edition_label = CASE WHEN excluded.edition_label != '' THEN excluded.edition_label ELSE official_documents.edition_label END,
-           department = CASE WHEN excluded.department != '' THEN excluded.department ELSE official_documents.department END,
-           subject = CASE WHEN excluded.subject != '' THEN excluded.subject ELSE official_documents.subject END,
-           paper = CASE WHEN excluded.paper != '' THEN excluded.paper ELSE official_documents.paper END,
-           is_latest = CASE WHEN excluded.revoked_at IS NOT NULL THEN 0 ELSE official_documents.is_latest END,
+           vault_file_id = CASE WHEN official_documents.vault_file_id != '' THEN official_documents.vault_file_id WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
+           vault_message_id = CASE WHEN official_documents.vault_message_id != '' THEN official_documents.vault_message_id WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
+           storage_ref = CASE WHEN official_documents.storage_ref != '' THEN official_documents.storage_ref ELSE excluded.storage_ref END,
+           doc_type = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.doc_type WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
+           verify_json = CASE WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
+           verifier_version = CASE WHEN official_documents.verifier_version != '' THEN official_documents.verifier_version WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
+           approved_at = COALESCE(official_documents.approved_at, excluded.approved_at),
+           revoked_at = COALESCE(official_documents.revoked_at, excluded.revoked_at),
+           revoke_reason = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.revoke_reason WHEN excluded.revoked_at IS NOT NULL THEN excluded.revoke_reason ELSE official_documents.revoke_reason END,
+           edition_label = CASE WHEN official_documents.edition_label != '' THEN official_documents.edition_label WHEN excluded.edition_label != '' THEN excluded.edition_label ELSE official_documents.edition_label END,
+           department = CASE WHEN official_documents.department != '' THEN official_documents.department WHEN excluded.department != '' THEN excluded.department ELSE official_documents.department END,
+           subject = CASE WHEN official_documents.subject != '' THEN official_documents.subject WHEN excluded.subject != '' THEN excluded.subject ELSE official_documents.subject END,
+           paper = CASE WHEN official_documents.paper != '' THEN official_documents.paper WHEN excluded.paper != '' THEN excluded.paper ELSE official_documents.paper END,
+           is_latest = CASE WHEN official_documents.revoked_at IS NOT NULL OR excluded.revoked_at IS NOT NULL THEN 0 ELSE official_documents.is_latest END,
            updated_at = excluded.updated_at`
       )
       .bind(
@@ -1385,12 +1735,21 @@ export async function upsertOfficialDocument(
           examId: params.examId,
           examKey: params.examKey,
           examName: params.examName || examName,
-          boardName,
+          boardName: String(params.boardName || boardName).trim(),
           post: params.post,
-          department,
-          subject,
-          paper,
+          department: scopedDepartment,
+          subject: scopedSubject,
+          paper: scopedPaper,
+          paperRole: params.paperRole,
+          stage: params.stage,
           level: params.level,
+          syllabusPageRange: scopedPageRange,
+          sectionLabel: scopedSectionLabel,
+          verifyJson: params.verifyJson !== undefined ? String(params.verifyJson) : "",
+          verificationStatus: incomingStatus,
+          captureMethod: incomingCapture,
+          sourceUrl: scopedSourceUrl,
+          fileName: scopedFileName,
         });
       }
       if (Array.isArray(params.additionalTargets)) {
@@ -1580,6 +1939,9 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
   department?: string;
   subject?: string;
   paper?: string;
+  paperRole?: PaperRole;
+  stage?: string;
+  sectionLabel?: string;
   level?: string;
   post?: string;
   additionalTargets?: OfficialAssociationTarget[];
@@ -1602,12 +1964,45 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
   const existingFlight = inFlightMap.get(hash);
   if (existingFlight) {
     const shared = await existingFlight;
+    // Concurrent waiter for a different paper/subject MUST still record its own scoped link!
+    const linked = await upsertOfficialDocument(params.db, {
+      sha256: hash,
+      storageRef: shared.storageRef,
+      fileName: params.fileName || shared.fileName,
+      fileSizeBytes: shared.sizeBytes || sizeBytes,
+      boardName: params.boardName,
+      examId: params.examId,
+      examKey: params.examKey,
+      examName: params.examName,
+      officialYear: params.officialYear,
+      sourceUrl: params.sourceUrl,
+      captureMethod: params.captureMethod,
+      verificationStatus: params.verificationStatus,
+      syllabusPageRange: params.syllabusPageRange,
+      docType: params.docType,
+      verifyJson: params.verifyJson,
+      verifierVersion: params.verifierVersion,
+      approvedAt: params.approvedAt,
+      revokedAt: params.revokedAt,
+      revokeReason: params.revokeReason,
+      editionLabel: params.editionLabel,
+      department: params.department,
+      subject: params.subject,
+      paper: params.paper,
+      paperRole: params.paperRole,
+      stage: params.stage,
+      sectionLabel: params.sectionLabel,
+      level: params.level,
+      post: params.post,
+      additionalTargets: params.additionalTargets,
+      nowMs: params.nowMs,
+    });
     return {
       storageRef: shared.storageRef,
       fileName: shared.fileName || params.fileName,
       sizeBytes: shared.sizeBytes || sizeBytes,
       deduplicated: true,
-      officialDoc: shared.officialDoc || null,
+      officialDoc: linked || shared.officialDoc || null,
     };
   }
 
@@ -1617,7 +2012,7 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
       const updated = await upsertOfficialDocument(params.db, {
         sha256: hash,
         storageRef: permanent.storageRef,
-        fileName: permanent.fileName || params.fileName,
+        fileName: params.fileName || permanent.fileName,
         fileSizeBytes: permanent.fileSizeBytes || sizeBytes,
         boardName: params.boardName,
         examId: params.examId,
@@ -1638,6 +2033,9 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
         department: params.department,
         subject: params.subject,
         paper: params.paper,
+        paperRole: params.paperRole,
+        stage: params.stage,
+        sectionLabel: params.sectionLabel,
         level: params.level,
         post: params.post,
         additionalTargets: params.additionalTargets,
@@ -1683,6 +2081,9 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
       department: params.department,
       subject: params.subject,
       paper: params.paper,
+      paperRole: params.paperRole,
+      stage: params.stage,
+      sectionLabel: params.sectionLabel,
       level: params.level,
       post: params.post,
       additionalTargets: params.additionalTargets,
@@ -2032,15 +2433,26 @@ export async function runSyllabusFetchPreview(
     let validatedUrl = "";
     let pdfPayload: { bytes: Uint8Array; base64: string; sha256: string } | null = null;
 
+    const scopeSuffix = buildPaperIdentityCacheSuffix({
+      boardName: req.boardName,
+      department: req.department,
+      post: req.post,
+      stage: req.stage,
+      level: req.level,
+      paper: req.paper,
+      paperRole: req.paperRole,
+      subject: req.subject,
+      officialYear: req.officialYear ?? null,
+    });
     if (req.mode === "url") {
       validatedUrl = validateOfficialUrl(req.officialUrl || "").toString();
-      cacheKey = `${SYLLABUS_PROMPT_VERSION}:syl_url:${exam.id}:${await sha256Hex(validatedUrl)}`;
+      cacheKey = `${SYLLABUS_PROMPT_VERSION}:syl_url:${exam.id}:${await sha256Hex(validatedUrl)}${scopeSuffix}`;
     } else if (req.mode === "pdf") {
       if (!req.pdfBase64) throw new CopilotError(400, "INVALID_PDF", "pdfBase64 is required when mode is 'pdf'.");
       pdfPayload = await validatePdfBase64(req.pdfBase64);
-      cacheKey = `${SYLLABUS_PROMPT_VERSION}:syl_pdf:${exam.id}:${pdfPayload.sha256}`;
+      cacheKey = `${SYLLABUS_PROMPT_VERSION}:syl_pdf:${exam.id}:${pdfPayload.sha256}${scopeSuffix}`;
     } else {
-      cacheKey = `${SYLLABUS_PROMPT_VERSION}:syl_search:${exam.id}:${await sha256Hex(exam.exam_name.toLowerCase().trim())}`;
+      cacheKey = `${SYLLABUS_PROMPT_VERSION}:syl_search:${exam.id}:${await sha256Hex(exam.exam_name.toLowerCase().trim())}${scopeSuffix}`;
     }
 
     if (!req.forceRefresh) {
@@ -3325,6 +3737,9 @@ export const stageSyllabusRequestSchema = z.object({
   department: z.string().trim().max(160).optional().default(""),
   officialYear: z.number().int().min(1990).max(2100).nullable().optional(),
   syllabusPageRange: z.string().trim().max(64).optional().default(""),
+  sectionLabel: z.string().trim().max(160).optional().default(""),
+  stage: z.string().trim().max(100).optional().default(""),
+  paperRole: z.enum(["common", "subject_specific", "standalone", ""]).optional().default(""),
   captureMethod: z.enum(["worker_fetch", "webview_capture", "admin_upload"]).optional(),
   examId: z.string().trim().max(160).optional().default(""),
   forceRefresh: z.boolean().optional().default(false),
@@ -3585,6 +4000,9 @@ export async function stageOfficialSyllabusPdf(
       department: parsed.data.department || gateRes.department || "",
       subject: parsed.data.subject || gateRes.subject || "",
       paper: parsed.data.paper || gateRes.paper || "",
+      paperRole: (parsed.data.paperRole || "") as PaperRole,
+      stage: parsed.data.stage || "",
+      sectionLabel: parsed.data.sectionLabel || "",
       level: parsed.data.level || extractQualificationLevel(parsed.data.examName || ""),
       post: parsed.data.post || detectPosts(parsed.data.examName || "")[0] || "",
     };

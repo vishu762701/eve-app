@@ -39,13 +39,17 @@ import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../ut
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { VALID_EXAM_DIFFICULTIES } from "../util/difficultyEngine";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
-import { isAllowlistedOfficialUrl, sha256Hex } from "../services/adminAiCopilot";
+import { isAllowlistedOfficialUrl, MAX_PDF_BYTES, sha256Hex } from "../services/adminAiCopilot";
 import {
   buildExamSyllabusVaultPath,
+  buildOfficialAssociationScope,
   deleteCachedVaultSyllabusByHash,
   isApprovedOfficialDocument,
   lookupOfficialDocumentByStorageRef,
   lookupOfficialDocumentsForExam,
+  normalizePaperRole,
+  OfficialDocumentRecord,
+  PaperRole,
   uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
 import { runOfficialDocGate } from "../services/officialDocGate";
@@ -871,13 +875,16 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   }
 
   const syllabusFileName = String(body.syllabusFileName ?? body.syllabus_file_name ?? "").trim().slice(0, 180);
-  const rawSyllabusSizeBytes = Number(body.syllabusSizeBytes ?? body.syllabus_size_bytes ?? 0);
-  const syllabusSizeBytes =
-    Number.isFinite(rawSyllabusSizeBytes) && rawSyllabusSizeBytes >= 0 && rawSyllabusSizeBytes <= 5 * 1024 * 1024
-      ? Math.round(rawSyllabusSizeBytes)
-      : 0;
-  const rawSyllabusSha = String(body.syllabusHash ?? body.syllabus_hash ?? body.sha256 ?? "").trim().toLowerCase();
-  const stagedSyllabusSha = /^[a-f0-9]{64}$/.test(rawSyllabusSha) ? rawSyllabusSha : "";
+  const sizeCheck = validateSyllabusSizeBytesInput(body.syllabusSizeBytes ?? body.syllabus_size_bytes);
+  if (!sizeCheck.valid) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_SIZE", error: sizeCheck.error }, 400);
+  }
+  const hashCheck = validateSyllabusHashInput(body.syllabusHash ?? body.syllabus_hash ?? body.sha256);
+  if (!hashCheck.valid) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_HASH", error: hashCheck.error }, 400);
+  }
+  const syllabusSizeBytesInput = sizeCheck.value;
+  const stagedSyllabusShaInput = hashCheck.value;
 
   const accessRule = normalizeAccessRule(body.accessRule ?? body.access_rule, "free");
   if (!accessRule) {
@@ -1027,8 +1034,23 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     publishMode: string;
     syllabusText: string;
     syllabusOutline: string;
+    syllabusUrl: string;
+    syllabusFileName: string;
+    syllabusSizeBytes: number;
+    syllabusUploadedAt: number;
     officialSyllabusUrl: string;
     syllabusHash: string;
+    vaultDoc: OfficialDocumentRecord | null;
+    pageRange: string;
+    sectionLabel: string;
+    boardName: string;
+    department: string;
+    subject: string;
+    paper: string;
+    paperRole: PaperRole;
+    stage: string;
+    level: string;
+    officialYear: number | null;
     aiLanguage: string;
     aiDifficulty: string;
     effectivePrompt: string;
@@ -1132,13 +1154,43 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       const sCutoffMode = normalizeCutoffMode(sObj.cutoffMode, cutoffMode) || cutoffMode;
       const sLang = sObj.aiLanguage ? normalizeAiLanguage(sObj.aiLanguage) : aiLanguage;
       const sDiff = sObj.aiDifficulty ? normalizeAiDifficulty(sObj.aiDifficulty) : aiDifficulty;
-      const sSyl = sObj.syllabus !== undefined ? String(sObj.syllabus || "").trim().slice(0, 10_000) : syllabusText;
-      const sOut = sObj.syllabusOutline !== undefined ? String(sObj.syllabusOutline || "").trim().slice(0, 4000) : syllabusOutline;
-      const sOffUrlCheck = validateOfficialSyllabusUrl(sObj.officialSyllabusUrl !== undefined ? sObj.officialSyllabusUrl : officialSyllabusUrl);
+      // S2A R3: Sub-exams NEVER silently inherit unrelated parent syllabus text, outline, PDF, URL, hash, or timestamps!
+      const sSyl = sObj.syllabus !== undefined ? String(sObj.syllabus || "").trim().slice(0, 10_000) : "";
+      const sOut = sObj.syllabusOutline !== undefined ? String(sObj.syllabusOutline || "").trim().slice(0, 4000) : "";
+      const sRawUrl = String(sObj.syllabusUrl ?? sObj.syllabus_url ?? "").trim().slice(0, 500);
+      const sRawOffUrl = sObj.officialSyllabusUrl !== undefined ? sObj.officialSyllabusUrl : sObj.official_syllabus_url;
+      const sOffUrlCheck = validateOfficialSyllabusUrl(sRawOffUrl);
       if (!sOffUrlCheck.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sOffUrlCheck.error}` }, 400);
-      const sHash = await computeStoredSyllabusHash(sSyl, sOut);
+      const sSizeCheck = validateSyllabusSizeBytesInput(sObj.syllabusSizeBytes ?? sObj.syllabus_size_bytes);
+      if (!sSizeCheck.valid) return c.json({ success: false, code: "INVALID_SYLLABUS_SIZE", error: `Sub-exam '${sName}': ${sSizeCheck.error}` }, 400);
+      const sHashCheck = validateSyllabusHashInput(sObj.syllabusHash ?? sObj.syllabus_hash ?? sObj.sha256);
+      if (!sHashCheck.valid) return c.json({ success: false, code: "INVALID_SYLLABUS_HASH", error: `Sub-exam '${sName}': ${sHashCheck.error}` }, 400);
+      const sFileName = String(sObj.syllabusFileName ?? sObj.syllabus_file_name ?? "").trim().slice(0, 180);
+      const sStagedRef = sRawUrl.startsWith("/api/admin/ai/syllabus-stage/preview?") ? extractSyllabusStorageRef(sRawUrl) : "";
+      const sDirectRef = !sStagedRef && isValidStoredSyllabusRef(sRawUrl) ? sRawUrl : "";
+      const sRef = sStagedRef || sDirectRef;
+      const sVaultDoc = sRef ? await lookupOfficialDocumentByStorageRef(db, sRef) : null;
+      if (sVaultDoc && !isApprovedOfficialDocument(sVaultDoc)) {
+        return c.json(
+          {
+            success: false,
+            code: sVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
+            error: `Sub-exam '${sName}': ${sVaultDoc.revokedAt !== null ? "attached syllabus PDF has been revoked." : "attached syllabus PDF has not passed official verification."}`,
+          },
+          400
+        );
+      }
+      const sId = crypto.randomUUID();
+      const sUploadedAt = sStagedRef ? Date.now() : (sDirectRef ? Number(sObj.syllabusUploadedAt ?? sObj.syllabus_uploaded_at ?? Date.now()) || Date.now() : 0);
+      const sFinalUrl = sStagedRef
+        ? `/api/exams/${encodeURIComponent(sId)}/syllabus?k=${encodeURIComponent(sStagedRef)}&v=${sUploadedAt}`
+        : sDirectRef;
+      const sFinalFileName = sRef ? (sFileName || sVaultDoc?.fileName || "syllabus.pdf") : "";
+      const sFinalSizeBytes = sRef ? (sVaultDoc && sVaultDoc.fileSizeBytes > 0 ? sVaultDoc.fileSizeBytes : sSizeCheck.value) : 0;
+      const sFinalOffUrl = sOffUrlCheck.url || (sVaultDoc?.sourceUrl || "");
+      const sHash = sVaultDoc?.sha256 || sHashCheck.value || await computeStoredSyllabusHash(sSyl, sOut);
       preparedSubExams.push({
-        id: crypto.randomUUID(),
+        id: sId,
         name: sName,
         category: sCat,
         minutes: sMins,
@@ -1148,8 +1200,23 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         publishMode: sPublish,
         syllabusText: sSyl,
         syllabusOutline: sOut,
-        officialSyllabusUrl: sOffUrlCheck.url,
+        syllabusUrl: sFinalUrl,
+        syllabusFileName: sFinalFileName,
+        syllabusSizeBytes: sFinalSizeBytes,
+        syllabusUploadedAt: sUploadedAt,
+        officialSyllabusUrl: sFinalOffUrl,
         syllabusHash: sHash,
+        vaultDoc: sVaultDoc,
+        pageRange: String(sObj.syllabusPageRange ?? sObj.syllabus_page_range ?? "").trim().slice(0, 64),
+        sectionLabel: String(sObj.sectionLabel ?? sObj.section_label ?? "").trim().slice(0, 160),
+        boardName: String(sObj.boardName ?? body.boardName ?? "").trim().slice(0, 180),
+        department: String(sObj.department ?? "").trim().slice(0, 160),
+        subject: String(sObj.subject ?? "").trim().slice(0, 160),
+        paper: String(sObj.paper ?? "").trim().slice(0, 100),
+        paperRole: normalizePaperRole(String(sObj.paperRole ?? sObj.paper_role ?? "")),
+        stage: String(sObj.stage ?? "").trim().slice(0, 100),
+        level: String(sObj.level ?? "").trim().slice(0, 100),
+        officialYear: Number.isInteger(Number(sObj.officialYear)) && Number(sObj.officialYear) >= 1990 ? Number(sObj.officialYear) : null,
         aiLanguage: sLang,
         aiDifficulty: sDiff,
         effectivePrompt: String(sObj.aiPrompt ?? sObj.generationPrompt ?? effectivePrompt).trim().slice(0, 4000),
@@ -1194,11 +1261,31 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const directVaultRef = !stagedRef && isValidStoredSyllabusRef(rawSyllabusUrlInput)
     ? rawSyllabusUrlInput
     : "";
-  const syllabusUploadedAt = stagedRef ? Date.now() : 0;
+  const parentRef = stagedRef || directVaultRef;
+  const parentVaultDoc = parentRef ? await lookupOfficialDocumentByStorageRef(db, parentRef) : null;
+  if (parentVaultDoc && !isApprovedOfficialDocument(parentVaultDoc)) {
+    return c.json(
+      {
+        success: false,
+        code: parentVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
+        error: parentVaultDoc.revokedAt !== null
+          ? (parentVaultDoc.revokeReason || "Attached syllabus PDF has been revoked.")
+          : "Attached syllabus PDF has not passed official verification.",
+      },
+      400
+    );
+  }
+  const nowCreateMs = Date.now();
+  const syllabusUploadedAt = stagedRef ? nowCreateMs : (directVaultRef ? Number(body.syllabusUploadedAt ?? body.syllabus_uploaded_at ?? nowCreateMs) || nowCreateMs : 0);
   const syllabusUrl = stagedRef
     ? `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(stagedRef)}&v=${syllabusUploadedAt}`
     : directVaultRef;
-  const effectiveSyllabusHash = stagedSyllabusSha || initialSyllabusHash;
+  const resolvedParentFileName = parentRef ? (syllabusFileName || parentVaultDoc?.fileName || "syllabus.pdf") : syllabusFileName;
+  const resolvedParentSizeBytes = parentRef
+    ? (parentVaultDoc && parentVaultDoc.fileSizeBytes > 0 ? parentVaultDoc.fileSizeBytes : syllabusSizeBytesInput)
+    : syllabusSizeBytesInput;
+  const resolvedParentOfficialUrl = officialSyllabusUrl || (parentVaultDoc?.sourceUrl || "");
+  const effectiveSyllabusHash = parentVaultDoc?.sha256 || stagedSyllabusShaInput || initialSyllabusHash;
   const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
   const baseOrder = (maxOrder?.m ?? -1) + 1;
   const insertCols = [
@@ -1229,8 +1316,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ...(examCols.has("avatar_color") ? ["avatar_color"] : []),
     ...(examCols.has("syllabus_url") ? ["syllabus_url"] : []),
     ...(examCols.has("syllabus_file_name") ? ["syllabus_file_name"] : []),
-    ...(examCols.has("syllabus_size_bytes") && syllabusSizeBytes > 0 ? ["syllabus_size_bytes"] : []),
-    ...(examCols.has("syllabus_uploaded_at") && syllabusUploadedAt > 0 ? ["syllabus_uploaded_at"] : []),
+    ...(examCols.has("syllabus_size_bytes") ? ["syllabus_size_bytes"] : []),
+    ...(examCols.has("syllabus_uploaded_at") ? ["syllabus_uploaded_at"] : []),
     ...(examCols.has("easy_every_n_tests") ? ["easy_every_n_tests"] : []),
     ...(examCols.has("syllabus_outline") ? ["syllabus_outline"] : []),
     ...(examCols.has("official_syllabus_url") ? ["official_syllabus_url"] : []),
@@ -1277,12 +1364,12 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ...(examCols.has("avatar_emoji") ? [avatarEmoji] : []),
     ...(examCols.has("avatar_color") ? [avatarColor] : []),
     ...(examCols.has("syllabus_url") ? [syllabusUrl] : []),
-    ...(examCols.has("syllabus_file_name") ? [syllabusFileName] : []),
-    ...(examCols.has("syllabus_size_bytes") && syllabusSizeBytes > 0 ? [syllabusSizeBytes] : []),
-    ...(examCols.has("syllabus_uploaded_at") && syllabusUploadedAt > 0 ? [syllabusUploadedAt] : []),
+    ...(examCols.has("syllabus_file_name") ? [resolvedParentFileName] : []),
+    ...(examCols.has("syllabus_size_bytes") ? [resolvedParentSizeBytes] : []),
+    ...(examCols.has("syllabus_uploaded_at") ? [syllabusUploadedAt] : []),
     ...(examCols.has("easy_every_n_tests") ? [easyEveryNTests] : []),
     ...(examCols.has("syllabus_outline") ? [syllabusOutline] : []),
-    ...(examCols.has("official_syllabus_url") ? [officialSyllabusUrl] : []),
+    ...(examCols.has("official_syllabus_url") ? [resolvedParentOfficialUrl] : []),
     ...(examCols.has("syllabus_hash") ? [effectiveSyllabusHash] : []),
     ...(examCols.has("access_rule") ? [accessRule] : []),
     ...(examCols.has("free_mock_limit") ? [freeMockLimit] : []),
@@ -1330,8 +1417,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       ...(examCols.has("avatar_url") ? [sub.avatarUrl] : []),
       ...(examCols.has("avatar_emoji") ? [sub.avatarEmoji] : []),
       ...(examCols.has("avatar_color") ? [sub.avatarColor] : []),
-      ...(examCols.has("syllabus_url") ? [syllabusUrl] : []),
-      ...(examCols.has("syllabus_file_name") ? [syllabusFileName] : []),
+      ...(examCols.has("syllabus_url") ? [sub.syllabusUrl] : []),
+      ...(examCols.has("syllabus_file_name") ? [sub.syllabusFileName] : []),
+      ...(examCols.has("syllabus_size_bytes") ? [sub.syllabusSizeBytes] : []),
+      ...(examCols.has("syllabus_uploaded_at") ? [sub.syllabusUploadedAt] : []),
       ...(examCols.has("easy_every_n_tests") ? [easyEveryNTests] : []),
       ...(examCols.has("syllabus_outline") ? [sub.syllabusOutline] : []),
       ...(examCols.has("official_syllabus_url") ? [sub.officialSyllabusUrl] : []),
@@ -1353,6 +1442,150 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ];
     return db.prepare(insertSql).bind(...subVals);
   });
+
+  // Atomically link verified official_documents inside the SAME db.batch() so failures roll back everything.
+  const linkStmts: D1PreparedStatement[] = [];
+  const linkCols = await getTableColumns(db, "official_document_links");
+  const buildLinkInsertStmt = (
+    doc: OfficialDocumentRecord,
+    target: {
+      examId: string;
+      examName: string;
+      boardName?: string;
+      department?: string;
+      subject?: string;
+      paper?: string;
+      paperRole?: PaperRole;
+      stage?: string;
+      level?: string;
+      officialYear?: number | null;
+      pageRange?: string;
+      sectionLabel?: string;
+      sourceUrl?: string;
+      fileName?: string;
+    }
+  ): D1PreparedStatement | null => {
+    if (linkCols.size === 0) return null;
+    const scope = buildOfficialAssociationScope({
+      examId: target.examId,
+      examName: target.examName,
+      boardName: target.boardName || doc.boardName,
+      department: target.department || doc.department,
+      subject: target.subject || doc.subject,
+      paper: target.paper || doc.paper,
+      paperRole: target.paperRole,
+      stage: target.stage,
+      level: target.level,
+    });
+    const effYear = target.officialYear ?? doc.officialYear ?? null;
+    const rank = (effYear ?? 0) * 1_000_000;
+    const linkId = `odlnk_${doc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
+    if (linkCols.has("cycle_year_key")) {
+      return db
+        .prepare(
+          `INSERT INTO official_document_links (
+             id, document_id, exam_id, exam_key, board_key, post_key,
+             department_key, subject_key, paper_key, level_key,
+             stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
+             verify_json, verification_status, capture_method, source_url, file_name,
+             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
+           ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
+             syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
+             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
+          scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
+          scope.stageKey, scope.paperRole, effYear ?? 0, target.pageRange || doc.syllabusPageRange, target.sectionLabel || "",
+          doc.verifyJson, doc.verificationStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+          effYear, rank, nowCreateMs, nowCreateMs
+        );
+    }
+    if (linkCols.has("paper_role") && linkCols.has("syllabus_page_range")) {
+      return db
+        .prepare(
+          `INSERT INTO official_document_links (
+             id, document_id, exam_id, exam_key, board_key, post_key,
+             department_key, subject_key, paper_key, level_key,
+             stage_key, paper_role, syllabus_page_range, section_label,
+             verify_json, verification_status, capture_method, source_url, file_name,
+             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
+           ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+             syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
+             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
+          scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
+          scope.stageKey, scope.paperRole, target.pageRange || doc.syllabusPageRange, target.sectionLabel || "",
+          doc.verifyJson, doc.verificationStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+          effYear, rank, nowCreateMs, nowCreateMs
+        );
+    }
+    return db
+      .prepare(
+        `INSERT INTO official_document_links (
+           id, document_id, exam_id, exam_key, board_key, post_key,
+           department_key, subject_key, paper_key, level_key,
+           official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
+         ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
+        scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
+        effYear, rank, nowCreateMs, nowCreateMs
+      );
+  };
+
+  if (parentVaultDoc) {
+    const pLink = buildLinkInsertStmt(parentVaultDoc, {
+      examId: id,
+      examName: name,
+      boardName: String(body.boardName || "").trim(),
+      department: String(body.department || "").trim(),
+      subject: String(body.subject || "").trim(),
+      paper: String(body.paper || "").trim(),
+      paperRole: normalizePaperRole(String(body.paperRole ?? body.paper_role ?? "")),
+      stage: String(body.stage || "").trim(),
+      level: String(body.level || "").trim(),
+      officialYear: Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990 ? Number(body.officialYear) : null,
+      pageRange: String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64),
+      sectionLabel: String(body.sectionLabel ?? body.section_label ?? "").trim().slice(0, 160),
+      sourceUrl: resolvedParentOfficialUrl,
+      fileName: resolvedParentFileName,
+    });
+    if (pLink) linkStmts.push(pLink);
+  }
+  for (const sub of preparedSubExams) {
+    if (sub.vaultDoc) {
+      const sLink = buildLinkInsertStmt(sub.vaultDoc, {
+        examId: sub.id,
+        examName: sub.name,
+        boardName: sub.boardName,
+        department: sub.department,
+        subject: sub.subject,
+        paper: sub.paper,
+        paperRole: sub.paperRole,
+        stage: sub.stage,
+        level: sub.level,
+        officialYear: sub.officialYear,
+        pageRange: sub.pageRange,
+        sectionLabel: sub.sectionLabel,
+        sourceUrl: sub.officialSyllabusUrl,
+        fileName: sub.syllabusFileName,
+      });
+      if (sLink) linkStmts.push(sLink);
+    }
+  }
 
   const user = c.get("user");
   const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
@@ -1396,7 +1629,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     } catch {}
   }
 
-  await db.batch([insertStmt, ...subStmts, auditStmt, ...topicStmts]);
+  await db.batch([insertStmt, ...subStmts, ...linkStmts, auditStmt, ...topicStmts]);
   await purgeEdgeCache(c, ["/api/exams"]);
 
   const topicAutoGenScheduled = false;
@@ -1419,8 +1652,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         avatarEmoji,
         avatarColor: hasAvatarColor ? avatarColor : null,
         syllabusUrl,
-        syllabusFileName,
-        syllabusSizeBytes,
+        syllabusFileName: resolvedParentFileName,
+        syllabusSizeBytes: resolvedParentSizeBytes,
         syllabusUploadedAt,
         accessRule,
         freeMockLimit,
@@ -1451,13 +1684,19 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           markingRules: s.markingRules,
           sections: s.sections,
           accessRule: s.accessRule,
+          syllabusUrl: s.syllabusUrl,
+          syllabusFileName: s.syllabusFileName,
+          syllabusSizeBytes: s.syllabusSizeBytes,
+          syllabusUploadedAt: s.syllabusUploadedAt,
+          officialSyllabusUrl: s.officialSyllabusUrl,
+          syllabusHash: s.syllabusHash,
         })),
         autoGenerationEnabled: autoGenEnabled === 1,
         autoGenTime,
         autoGenCount,
         easyEveryNTests,
         syllabusOutline,
-        officialSyllabusUrl,
+        officialSyllabusUrl: resolvedParentOfficialUrl,
         syllabusHash: effectiveSyllabusHash,
         syllabusCheckedAt: 0,
         topicAutoGenScheduled,
@@ -1745,23 +1984,84 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const syllabusCheckedAt = officialUrlChanged && !syllabusContentUpdated
     ? 0
     : Number(existing.syllabus_checked_at || 0);
+  const expectedSyllabusUrl =
+    typeof body.expectedSyllabusUrl === "string" ? body.expectedSyllabusUrl.trim() : null;
+  if (expectedSyllabusUrl !== null && expectedSyllabusUrl !== String(existing.syllabus_url || "").trim()) {
+    return c.json(
+      {
+        success: false,
+        code: "STALE_ATTACHMENT",
+        error: "Exam syllabus attachment changed concurrently. Refresh and retry.",
+      },
+      409
+    );
+  }
   const hasSyllabusUrlUpdate = body.syllabusUrl !== undefined;
   const incomingPutSyllabusUrl = hasSyllabusUrlUpdate ? String(body.syllabusUrl ?? "").trim() : "";
   const putStagedRef = incomingPutSyllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?")
     ? extractSyllabusStorageRef(incomingPutSyllabusUrl)
     : "";
+  const putDirectVaultRef =
+    hasSyllabusUrlUpdate && !putStagedRef && isValidStoredSyllabusRef(incomingPutSyllabusUrl)
+      ? incomingPutSyllabusUrl
+      : "";
   const putSyllabusIsClear = hasSyllabusUrlUpdate && incomingPutSyllabusUrl === "";
-  const putSyllabusIsValidVault =
-    hasSyllabusUrlUpdate && (putStagedRef !== "" || isValidStoredSyllabusRef(incomingPutSyllabusUrl));
+  const putSyllabusIsValidVault = hasSyllabusUrlUpdate && (putStagedRef !== "" || putDirectVaultRef !== "");
   const shouldWriteSyllabusUrl = putSyllabusIsClear || putSyllabusIsValidVault;
+
+  const hasPutSize = body.syllabusSizeBytes !== undefined || body.syllabus_size_bytes !== undefined;
+  const putSizeCheck = hasPutSize
+    ? validateSyllabusSizeBytesInput(body.syllabusSizeBytes ?? body.syllabus_size_bytes)
+    : { valid: true as const, value: Number(existing.syllabus_size_bytes || 0) };
+  if (!putSizeCheck.valid) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_SIZE", error: putSizeCheck.error }, 400);
+  }
+  const hasPutHash = body.syllabusHash !== undefined || body.syllabus_hash !== undefined || body.sha256 !== undefined;
+  const putHashCheck = hasPutHash
+    ? validateSyllabusHashInput(body.syllabusHash ?? body.syllabus_hash ?? body.sha256)
+    : { valid: true as const, value: "" };
+  if (!putHashCheck.valid) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_HASH", error: putHashCheck.error }, 400);
+  }
+  const putRef = putStagedRef || (putDirectVaultRef ? extractSyllabusStorageRef(putDirectVaultRef) : "");
+  const putVaultDoc = putRef ? await lookupOfficialDocumentByStorageRef(db, putRef) : null;
+  if (putVaultDoc && !isApprovedOfficialDocument(putVaultDoc)) {
+    return c.json(
+      {
+        success: false,
+        code: putVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
+        error: putVaultDoc.revokedAt !== null
+          ? (putVaultDoc.revokeReason || "Attached syllabus PDF has been revoked.")
+          : "Attached syllabus PDF has not passed official verification.",
+      },
+      400
+    );
+  }
+  const putNowMs = Date.now();
   const syllabusUrl = putSyllabusIsClear
     ? ""
     : putStagedRef
-      ? `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(putStagedRef)}&v=${Date.now()}`
+      ? `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(putStagedRef)}&v=${putNowMs}`
       : putSyllabusIsValidVault
         ? incomingPutSyllabusUrl
         : (existing.syllabus_url || "");
-  const syllabusFileName = body.syllabusFileName !== undefined ? String(body.syllabusFileName).trim() : (existing.syllabus_file_name || "");
+  const syllabusFileName = putSyllabusIsClear
+    ? ""
+    : body.syllabusFileName !== undefined
+      ? String(body.syllabusFileName).trim()
+      : (putVaultDoc?.fileName || existing.syllabus_file_name || "");
+  const nextSyllabusSizeBytes = putSyllabusIsClear
+    ? 0
+    : putVaultDoc && putVaultDoc.fileSizeBytes > 0
+      ? putVaultDoc.fileSizeBytes
+      : putSizeCheck.value;
+  const nextSyllabusUploadedAt = putSyllabusIsClear ? 0 : (putStagedRef ? putNowMs : Number(existing.syllabus_uploaded_at || 0));
+  const nextPutSyllabusHash = putVaultDoc?.sha256
+    ? putVaultDoc.sha256
+    : (hasPutHash && putHashCheck.value ? putHashCheck.value : syllabusHash);
+  const nextPutOfficialUrl = hasOfficialUrlUpdate
+    ? officialSyllabusUrl
+    : (putSyllabusIsClear ? "" : (putVaultDoc?.sourceUrl || officialSyllabusUrl));
   const hasPromptUpdate = body.generationPrompt !== undefined || body.aiPrompt !== undefined;
   let generationPrompt = String(existing.generation_prompt || "");
   let aiPrompt = String(existing.ai_prompt ?? existing.generation_prompt ?? "");
@@ -1905,15 +2205,17 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("easy_every_n_tests", easyEveryNTests, parsedEasyCycle.provided && examCols.has("easy_every_n_tests"));
   add("syllabus_outline", syllabusOutline, hasSyllabusOutlineUpdate && examCols.has("syllabus_outline"));
   add("syllabus", syllabusText, hasSyllabusTextUpdate && examCols.has("syllabus"));
-  add("official_syllabus_url", officialSyllabusUrl, hasOfficialUrlUpdate && examCols.has("official_syllabus_url"));
+  add("official_syllabus_url", nextPutOfficialUrl, (hasOfficialUrlUpdate || putSyllabusIsClear || Boolean(putVaultDoc?.sourceUrl && !existing.official_syllabus_url)) && examCols.has("official_syllabus_url"));
   add(
     "syllabus_hash",
-    syllabusHash,
-    (syllabusContentUpdated || officialUrlChanged) && examCols.has("syllabus_hash")
+    nextPutSyllabusHash,
+    (syllabusContentUpdated || officialUrlChanged || putSyllabusIsClear || Boolean(putVaultDoc) || hasPutHash) && examCols.has("syllabus_hash")
   );
   add("syllabus_checked_at", syllabusCheckedAt, officialUrlChanged && examCols.has("syllabus_checked_at"));
   add("syllabus_url", syllabusUrl, shouldWriteSyllabusUrl);
-  add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined);
+  add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined || putSyllabusIsClear || Boolean(putVaultDoc && !existing.syllabus_file_name));
+  add("syllabus_size_bytes", nextSyllabusSizeBytes, (shouldWriteSyllabusUrl || hasPutSize) && examCols.has("syllabus_size_bytes"));
+  add("syllabus_uploaded_at", nextSyllabusUploadedAt, shouldWriteSyllabusUrl && examCols.has("syllabus_uploaded_at"));
   add("generation_prompt", generationPrompt, hasPromptUpdate);
   add("ai_prompt", aiPrompt, hasPromptUpdate && examCols.has("ai_prompt"));
   add("custom_prompt_notes", customPromptNotes, hasCustomPromptNotesUpdate && examCols.has("custom_prompt_notes"));
@@ -1951,8 +2253,11 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   if (!assignments.length) return c.json({ success: false, error: "No editable exam fields provided" }, 400);
   const destination = examDestinationGuard(body.examName !== undefined ? examName : undefined,
     body.parentExamId !== undefined ? parentExamId : undefined);
-  const updateStmt = db.prepare(`UPDATE exams SET ${assignments.join(", ")} WHERE id = ? AND ${destination.sql}`)
-    .bind(...values, id, ...destination.bindings);
+  const expectedSyllabusClause = expectedSyllabusUrl !== null ? " AND COALESCE(syllabus_url, '') = ?" : "";
+  const expectedSyllabusBind = expectedSyllabusUrl !== null ? [expectedSyllabusUrl] : [];
+  const updateStmt = db
+    .prepare(`UPDATE exams SET ${assignments.join(", ")} WHERE id = ? AND ${destination.sql}${expectedSyllabusClause}`)
+    .bind(...values, id, ...destination.bindings, ...expectedSyllabusBind);
   const user = c.get("user");
   const { id: auditId, stmt: auditStmt } = prepareAdminAuditLog(db, user, {
     actionType: "EXAM_EDITED",
@@ -1970,8 +2275,21 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const results = await db.batch([updateStmt, auditStmt,
     ...(body.examName !== undefined ? examNameCascades(db, id, examName, auditId) : [])]);
   if (results[0]?.meta?.changes === 0) {
-    const exists = await db.prepare("SELECT 1 FROM exams WHERE id = ?").bind(id).first();
-    if (!exists) return c.json({ success: false, error: "Exam not found" }, 404);
+    const currentRow = await db
+      .prepare("SELECT syllabus_url FROM exams WHERE id = ?")
+      .bind(id)
+      .first<{ syllabus_url?: string }>();
+    if (!currentRow) return c.json({ success: false, error: "Exam not found" }, 404);
+    if (expectedSyllabusUrl !== null && String(currentRow.syllabus_url || "").trim() !== expectedSyllabusUrl) {
+      return c.json(
+        {
+          success: false,
+          code: "STALE_ATTACHMENT",
+          error: "Exam syllabus attachment changed concurrently. Refresh and retry.",
+        },
+        409
+      );
+    }
     return c.json({ success: false, error: "An exam with this name already exists here" }, 409);
   }
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) throw new Error("Exam update confirmation unavailable");
@@ -2391,12 +2709,27 @@ async function isSyllabusRefStillUsed(db: D1Database, storageRef: string, exclud
   return false;
 }
 
-/** Share a parent exam's attached syllabus PDF to all of its sub-exams cleanly. */
+/** Share a parent exam's attached syllabus PDF to compatible sub-exams without clobbering independent PDFs. */
 examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_syllabus"), async (c) => {
   const parentId = c.req.param("id") || "";
   const db = c.env.DB;
+  let reqBody: Record<string, unknown> = {};
+  try {
+    const rawText = await c.req.text();
+    if (rawText.trim()) reqBody = JSON.parse(rawText);
+  } catch {
+    return c.json({ success: false, error: "Invalid JSON body" }, 400);
+  }
+  const overwriteExisting = reqBody.overwriteExisting === true;
+  const targetExamIdsRaw = Array.isArray(reqBody.targetExamIds) ? reqBody.targetExamIds : [];
+  const targetExamIdSet = new Set(
+    targetExamIdsRaw.map((x) => String(x || "").trim()).filter(Boolean)
+  );
+
   const parent = await db
-    .prepare("SELECT id, exam_name, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at FROM exams WHERE id = ?")
+    .prepare(
+      "SELECT id, exam_name, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at, syllabus_hash, official_syllabus_url FROM exams WHERE id = ?"
+    )
     .bind(parentId)
     .first<ExamRow>();
   if (!parent) {
@@ -2409,7 +2742,7 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
   }
   const ref = extractSyllabusStorageRef(parentUrl);
   const approvedDoc = ref ? await lookupOfficialDocumentByStorageRef(db, ref) : null;
-  if (!isApprovedOfficialDocument(approvedDoc)) {
+  if (!isApprovedOfficialDocument(approvedDoc) || !approvedDoc) {
     return c.json(
       {
         success: false,
@@ -2420,35 +2753,193 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     );
   }
   const { results: subExams } = await db
-    .prepare("SELECT id FROM exams WHERE parent_exam_id = ?")
+    .prepare("SELECT id, exam_name, syllabus_url, syllabus_hash FROM exams WHERE parent_exam_id = ?")
     .bind(parentId)
-    .all<{ id: string }>();
-  const children = subExams || [];
-  if (children.length === 0) {
+    .all<{ id: string; exam_name?: string; syllabus_url?: string; syllabus_hash?: string }>();
+  const allChildren = subExams || [];
+  if (allChildren.length === 0) {
     return c.json({ success: false, error: "This exam has no sub-exams to share with" }, 400);
   }
+  const children = targetExamIdSet.size > 0
+    ? allChildren.filter((ch) => targetExamIdSet.has(ch.id))
+    : allChildren;
+  if (children.length === 0) {
+    return c.json({ success: false, error: "No matching sub-exams found for targetExamIds" }, 400);
+  }
 
-  const sizeBytes = Number(parent.syllabus_size_bytes || 0);
+  const sizeBytes = approvedDoc.fileSizeBytes > 0 ? approvedDoc.fileSizeBytes : Number(parent.syllabus_size_bytes || 0);
   const uploadedAt = resolveSyllabusUploadedAt(parent) || Date.now();
-  const stmts: D1PreparedStatement[] = children.map((child) => {
+  const sharedHash = approvedDoc.sha256 || String(parent.syllabus_hash || "");
+  const sharedOfficialUrl = String(parent.official_syllabus_url || approvedDoc.sourceUrl || "");
+  const parentDocScope = buildOfficialAssociationScope({
+    examName: approvedDoc.examName || parent.exam_name || "",
+    boardName: approvedDoc.boardName,
+    department: approvedDoc.department,
+    subject: approvedDoc.subject,
+    paper: approvedDoc.paper,
+  });
+
+  const examCols = await getTableColumns(db, "exams");
+  const linkCols = await getTableColumns(db, "official_document_links");
+  const hasS2aCols = linkCols.has("paper_role") && linkCols.has("syllabus_page_range");
+  const stmts: D1PreparedStatement[] = [];
+  const skippedChildren: Array<{ id: string; reason: string }> = [];
+  let sharedCount = 0;
+
+  for (const child of children) {
+    const childUrlCurrent = String(child.syllabus_url || "").trim();
+    const childRefCurrent = extractSyllabusStorageRef(childUrlCurrent);
+    // Preserve independent existing child attachments unless explicitly overwritten.
+    if (childRefCurrent && childRefCurrent !== ref && !overwriteExisting) {
+      skippedChildren.push({ id: child.id, reason: "existing_independent_attachment" });
+      continue;
+    }
+    const childScope = buildOfficialAssociationScope({
+      examId: child.id,
+      examName: String(child.exam_name || ""),
+      boardName: approvedDoc.boardName,
+    });
+    // Never overwrite or share a subject-specific parent syllabus into a conflicting subject child!
+    if (parentDocScope.subjectKey && childScope.subjectKey && parentDocScope.subjectKey !== childScope.subjectKey) {
+      skippedChildren.push({ id: child.id, reason: "subject_mismatch" });
+      continue;
+    }
     const childUrl = ref
       ? `/api/exams/${encodeURIComponent(child.id)}/syllabus?k=${encodeURIComponent(ref)}&v=${uploadedAt}`
       : parentUrl;
-    return db
-      .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
-      .bind(childUrl, parentFileName || "syllabus.pdf", sizeBytes, uploadedAt, child.id);
-  });
+    const updCols = [
+      "syllabus_url = ?",
+      "syllabus_file_name = ?",
+      "syllabus_size_bytes = ?",
+      "syllabus_uploaded_at = ?",
+    ];
+    const updBinds: (string | number)[] = [childUrl, parentFileName || approvedDoc.fileName || "syllabus.pdf", sizeBytes, uploadedAt];
+    if (examCols.has("syllabus_hash") && sharedHash) {
+      updCols.push("syllabus_hash = ?");
+      updBinds.push(sharedHash);
+    }
+    if (examCols.has("official_syllabus_url") && sharedOfficialUrl) {
+      updCols.push("official_syllabus_url = ?");
+      updBinds.push(sharedOfficialUrl);
+    }
+    stmts.push(
+      db.prepare(`UPDATE exams SET ${updCols.join(", ")} WHERE id = ?`).bind(...updBinds, child.id)
+    );
+    if (linkCols.size > 0) {
+      const linkId = `odlnk_${approvedDoc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
+      const effRole: PaperRole = parentDocScope.subjectKey ? "subject_specific" : "common";
+      const rank = (approvedDoc.officialYear ?? 0) * 1_000_000;
+      if (linkCols.has("cycle_year_key")) {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO official_document_links (
+                 id, document_id, exam_id, exam_key, board_key, post_key,
+                 department_key, subject_key, paper_key, level_key,
+                 stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
+                 verify_json, verification_status, capture_method, source_url, file_name,
+                 official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+                 created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
+               ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
+                 updated_at = excluded.updated_at`
+            )
+            .bind(
+              linkId, approvedDoc.id, child.id, childScope.examKey, childScope.boardKey || parentDocScope.boardKey,
+              childScope.postKey || parentDocScope.postKey, childScope.departmentKey || parentDocScope.departmentKey,
+              childScope.subjectKey || parentDocScope.subjectKey, childScope.paperKey || parentDocScope.paperKey,
+              childScope.levelKey || parentDocScope.levelKey, childScope.stageKey || parentDocScope.stageKey,
+              effRole, approvedDoc.officialYear ?? 0, approvedDoc.syllabusPageRange, approvedDoc.verifyJson, approvedDoc.verificationStatus,
+              approvedDoc.captureMethod, sharedOfficialUrl, parentFileName || approvedDoc.fileName,
+              approvedDoc.officialYear, rank, uploadedAt, uploadedAt
+            )
+        );
+      } else if (hasS2aCols) {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO official_document_links (
+                 id, document_id, exam_id, exam_key, board_key, post_key,
+                 department_key, subject_key, paper_key, level_key,
+                 stage_key, paper_role, syllabus_page_range, section_label,
+                 verify_json, verification_status, capture_method, source_url, file_name,
+                 official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+                 created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
+               ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+                 updated_at = excluded.updated_at`
+            )
+            .bind(
+              linkId, approvedDoc.id, child.id, childScope.examKey, childScope.boardKey || parentDocScope.boardKey,
+              childScope.postKey || parentDocScope.postKey, childScope.departmentKey || parentDocScope.departmentKey,
+              childScope.subjectKey || parentDocScope.subjectKey, childScope.paperKey || parentDocScope.paperKey,
+              childScope.levelKey || parentDocScope.levelKey, childScope.stageKey || parentDocScope.stageKey,
+              effRole, approvedDoc.syllabusPageRange, approvedDoc.verifyJson, approvedDoc.verificationStatus,
+              approvedDoc.captureMethod, sharedOfficialUrl, parentFileName || approvedDoc.fileName,
+              approvedDoc.officialYear, rank, uploadedAt, uploadedAt
+            )
+        );
+      }
+    }
+    sharedCount++;
+  }
+
+  if (sharedCount === 0) {
+    return c.json(
+      {
+        success: false,
+        code: "NO_COMPATIBLE_SUB_EXAMS",
+        error: "No sub-exams were updated because all targets already have independent or incompatible attachments.",
+        skippedChildren,
+      },
+      409
+    );
+  }
+
   const { stmt: auditStmt } = prepareAdminAuditLog(db, c.get("user"), {
     actionType: "SYLLABUS_SHARED_TO_SUB_EXAMS",
-    description: `Shared syllabus '${parentFileName || "syllabus.pdf"}' from '${parent.exam_name}' to ${children.length} sub-exam(s)`,
+    description: `Shared syllabus '${parentFileName || "syllabus.pdf"}' from '${parent.exam_name}' to ${sharedCount} sub-exam(s) (${skippedChildren.length} skipped)`,
     targetType: "exam",
     targetId: parentId,
-    metadata: { sharedCount: children.length, fileName: parentFileName },
+    metadata: { sharedCount, skippedCount: skippedChildren.length, fileName: parentFileName, overwriteExisting },
   });
   await db.batch([...stmts, auditStmt]);
   await purgeEdgeCache(c, ["/api/exams"]);
-  return c.json({ success: true, data: { sharedCount: children.length, syllabusFileName: parentFileName } });
+  return c.json({
+    success: true,
+    data: {
+      sharedCount,
+      skippedCount: skippedChildren.length,
+      skippedChildren,
+      syllabusFileName: parentFileName,
+    },
+  });
 });
+
+function validateSyllabusSizeBytesInput(raw: unknown): { valid: true; value: number } | { valid: false; error: string } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { valid: true, value: 0 };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+    return { valid: false, error: "syllabusSizeBytes must be a non-negative integer" };
+  }
+  if (n > MAX_PDF_BYTES) {
+    return { valid: false, error: `syllabusSizeBytes exceeds the ${Math.round(MAX_PDF_BYTES / (1024 * 1024))} MB limit` };
+  }
+  return { valid: true, value: n };
+}
+
+function validateSyllabusHashInput(raw: unknown): { valid: true; value: string } | { valid: false; error: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return { valid: true, value: "" };
+  }
+  const s = String(raw).trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(s)) {
+    return { valid: false, error: "syllabusHash must be a valid 64-character SHA-256 hex digest" };
+  }
+  return { valid: true, value: s };
+}
 
 function extractSyllabusStorageRef(rawUrl: string): string {
   const value = String(rawUrl || "").trim();
@@ -2477,7 +2968,7 @@ export function isValidStoredSyllabusRef(rawUrl: string): boolean {
   return extractSyllabusStorageRef(value) !== "";
 }
 
-// GET /api/exams/:id/syllabus - Public cached proxy for exam syllabus PDF
+// GET /api/exams/:id/syllabus - Authorized proxy for primary or explicitly linked exam syllabus PDF
 examRoutes.get("/:id/syllabus", async (c) => {
   const id = c.req.param("id") || "";
   const db = c.env.DB;
@@ -2488,21 +2979,77 @@ examRoutes.get("/:id/syllabus", async (c) => {
   if (!row) {
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
-  const storageRef =
-    extractSyllabusStorageRef(String(row.syllabus_url || "")) ||
-    extractSyllabusStorageRef(c.req.url);
-  if (!storageRef) {
+  const defaultRef = extractSyllabusStorageRef(String(row.syllabus_url || ""));
+  const requestedRef = String(c.req.query("k") || c.req.query("ref") || "").trim();
+  const isSafeRef =
+    requestedRef !== "" &&
+    requestedRef.length <= 512 &&
+    !requestedRef.includes("..") &&
+    (requestedRef.startsWith("tg:") || requestedRef.startsWith("syllabi/"));
+
+  let authorizedRef = "";
+  let fileName = String(row.syllabus_file_name || "syllabus.pdf");
+
+  if (requestedRef) {
+    if (!isSafeRef) {
+      return c.json({ success: false, error: "Invalid syllabus reference" }, 400);
+    }
+    if (defaultRef && requestedRef === defaultRef) {
+      const doc = await lookupOfficialDocumentByStorageRef(db, requestedRef);
+      if (doc && doc.revokedAt !== null) {
+        return c.json({ success: false, error: "Syllabus PDF has been revoked" }, 404);
+      }
+      authorizedRef = requestedRef;
+      if (doc?.fileName) fileName = doc.fileName;
+    } else {
+      // Strictly verify the requested storage ref is authorized/linked to THIS exam_id and NOT revoked!
+      try {
+        const linked = await db
+          .prepare(
+            `SELECT d.storage_ref, d.file_name, d.doc_type, d.approved_at, d.revoked_at
+             FROM official_document_links l
+             JOIN official_documents d ON d.id = l.document_id
+             WHERE l.exam_id = ? AND d.storage_ref = ?
+             LIMIT 1`
+          )
+          .bind(id, requestedRef)
+          .first<{ storage_ref?: string; file_name?: string; doc_type?: string; approved_at?: number | null; revoked_at?: number | null }>();
+        if (!linked || !linked.storage_ref) {
+          return c.json({ success: false, error: "Syllabus PDF not found for this exam" }, 404);
+        }
+        if (
+          linked.revoked_at !== null && linked.revoked_at !== undefined ||
+          linked.approved_at === null || linked.approved_at === undefined ||
+          (linked.doc_type !== "syllabus" && linked.doc_type !== "notification_with_syllabus")
+        ) {
+          return c.json({ success: false, error: "Syllabus PDF is unavailable or revoked" }, 404);
+        }
+        authorizedRef = String(linked.storage_ref);
+        if (linked.file_name) fileName = String(linked.file_name);
+      } catch {
+        return c.json({ success: false, error: "Syllabus PDF not found for this exam" }, 404);
+      }
+    }
+  } else if (defaultRef) {
+    const doc = await lookupOfficialDocumentByStorageRef(db, defaultRef);
+    if (doc && doc.revokedAt !== null) {
+      return c.json({ success: false, error: "Syllabus PDF has been revoked" }, 404);
+    }
+    authorizedRef = defaultRef;
+  }
+
+  if (!authorizedRef) {
     return c.json({ success: false, error: "Syllabus PDF not found" }, 404);
   }
-  const safeName = safeSyllabusFilename(row.syllabus_file_name || "syllabus.pdf").replace(/"/g, "");
-  return serveCachedStorageMedia(c, storageRef, {
+  const safeName = safeSyllabusFilename(fileName || "syllabus.pdf").replace(/"/g, "");
+  return serveCachedStorageMedia(c, authorizedRef, {
     notFoundMessage: "Syllabus media unavailable",
     fallbackContentType: "application/pdf",
     contentDisposition: `inline; filename="${safeName}"`,
   });
 });
 
-// Pack 21 R2: GET /api/exams/:id/syllabi - List latest linked multi-paper/edition official syllabi for an exam
+// Pack 21 R2 / S2A R4: GET /api/exams/:id/syllabi - List latest linked multi-paper/edition official syllabi for an exam
 examRoutes.get("/:id/syllabi", async (c) => {
   const id = c.req.param("id") || "";
   const db = getReadDb(c.env.DB);
@@ -2521,6 +3068,8 @@ examRoutes.get("/:id/syllabi", async (c) => {
     department: c.req.query("department") || undefined,
     subject: c.req.query("subject") || undefined,
     paper: c.req.query("paper") || undefined,
+    paperRole: normalizePaperRole(c.req.query("paperRole")) || undefined,
+    stage: c.req.query("stage") || undefined,
     level: c.req.query("level") || undefined,
     includeSuperseded,
   });
@@ -2537,12 +3086,16 @@ examRoutes.get("/:id/syllabi", async (c) => {
         department: d.department,
         subject: d.subject,
         paper: d.paper,
+        stageKey: d.stageKey || "",
+        paperRole: d.paperRole || "",
+        sectionLabel: d.sectionLabel || "",
         officialYear: d.officialYear,
         editionLabel: d.editionLabel,
         isLatest: d.isLatest,
         supersededAt: d.supersededAt,
         supersededByDocId: d.supersededByDocId,
         verificationStatus: d.verificationStatus,
+        captureMethod: d.captureMethod,
         syllabusPageRange: d.syllabusPageRange,
         downloadUrl: `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(d.storageRef)}&v=${d.updatedAt}`,
       })),
@@ -2711,9 +3264,9 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   const nextSyllabusOutline = shouldWriteOutline
     ? ingestResult.text
     : String(existingExam.syllabus_outline || "");
-  const nextSyllabusHash = shouldWriteOutline
+  const nextSyllabusHash = pdfSha256 || (shouldWriteOutline
     ? await computeStoredSyllabusHash(String(existingExam.syllabus || ""), nextSyllabusOutline)
-    : String(existingExam.syllabus_hash || "");
+    : String(existingExam.syllabus_hash || ""));
 
   const updateSets = [
     "syllabus_url = ?",
@@ -2726,7 +3279,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     updateSets.push("syllabus_outline = ?");
     updateBinds.push(nextSyllabusOutline);
   }
-  if (shouldWriteOutline && examCols.has("syllabus_hash")) {
+  if (examCols.has("syllabus_hash") && (pdfSha256 || shouldWriteOutline)) {
     updateSets.push("syllabus_hash = ?");
     updateBinds.push(nextSyllabusHash);
   }

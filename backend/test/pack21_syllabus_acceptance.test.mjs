@@ -999,3 +999,766 @@ test("Pack21_R3_dailyRoundRobinFreshnessCronAlertsOwnerWithoutSilentOverwriteUnt
   assert.equal(dismissRes.update.status, "dismissed");
   assert.equal(dismissRes.attachedExamId, null);
 });
+
+// ============================================================================
+// EVE Phase 3 S2A — Authoritative Paper Identity, Isolation & Retrieval Tests
+// ============================================================================
+
+test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_780_000_000_000;
+  seedOwner(sqlite, now);
+  const { request } = makeApp(d1);
+
+  const shaParent = "1".repeat(64);
+  const shaP1 = "2".repeat(64);
+  const shaP2Hist = "3".repeat(64);
+  const shaP2Geo = "4".repeat(64);
+  const shaCommon = "5".repeat(64);
+
+  const seedDoc = (sha, ref, fileName, size, board, examName, dept, subject, paper, pageRange, year = 2026) =>
+    upsertOfficialDocument(d1, {
+      sha256: sha,
+      storageRef: ref,
+      fileName,
+      fileSizeBytes: size,
+      boardName: board,
+      examName,
+      department: dept,
+      subject,
+      paper,
+      officialYear: year,
+      sourceUrl: `https://rpsc.rajasthan.gov.in/${fileName}`,
+      captureMethod: "worker_fetch",
+      verificationStatus: "verified_official",
+      syllabusPageRange: pageRange,
+      docType: "syllabus",
+      approvedAt: now,
+      revokedAt: null,
+      nowMs: now,
+    });
+
+  await seedDoc(shaParent, "tg:100:PARENT", "combined_parent.pdf", 8_000_000, "RPSC", "RPSC Asst Prof", "College Education", "", "", "Pages 1-2");
+  await seedDoc(shaP1, "tg:101:P1", "paper1_history.pdf", 1_100_000, "RPSC", "RPSC Asst Prof History Paper I", "College Education", "History", "Paper I", "Pages 3-8");
+  await seedDoc(shaP2Hist, "tg:102:P2H", "paper2_history.pdf", 1_200_000, "RPSC", "RPSC Asst Prof History Paper II", "College Education", "History", "Paper II", "Pages 9-14");
+  await seedDoc(shaP2Geo, "tg:103:P2G", "paper2_geography.pdf", 1_300_000, "RPSC", "RPSC Asst Prof Geography Paper II", "College Education", "Geography", "Paper II", "Pages 15-20");
+  await seedDoc(shaCommon, "tg:104:COMMON", "common_paper1.pdf", 900_000, "UGC", "UGC NET Common Paper I", "", "", "Paper I", "Pages 1-5");
+
+  // 1. Standalone exam with verified staged PDF (6-15 MB preserved!)
+  const standRes = await request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "Standalone Verified Exam",
+      category: "State PSC",
+      timeLimitMinutes: 120,
+      questionCount: 100,
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A100%3APARENT&name=combined_parent.pdf",
+      syllabusFileName: "combined_parent.pdf",
+      syllabusSizeBytes: 8_000_000,
+    }),
+  });
+  assert.equal(standRes.status, 201);
+  const standJson = await standRes.json();
+  assert.equal(standJson.data.syllabusSizeBytes, 8_000_000);
+  assert.equal(standJson.data.syllabusHash, shaParent);
+
+  // 2, 3, 4, 5, 29. Bundle with parent PDF + child with Paper I + child with Paper II History + child with NO PDF
+  const bundleRes = await request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "RPSC Asst Prof Bundle",
+      category: "Teaching",
+      timeLimitMinutes: 180,
+      questionCount: 150,
+      syllabus: "Parent syllabus text ONLY",
+      syllabusOutline: "Parent outline ONLY",
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A100%3APARENT&name=combined_parent.pdf",
+      syllabusFileName: "combined_parent.pdf",
+      syllabusSizeBytes: 8_000_000,
+      boardName: "RPSC",
+      subExams: [
+        {
+          examName: "History Paper I",
+          questionCount: 150,
+          timeLimitMinutes: 180,
+          subject: "History",
+          paper: "Paper I",
+          paperRole: "subject_specific",
+          syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A101%3AP1&name=paper1_history.pdf",
+          syllabusPageRange: "Pages 3-8",
+        },
+        {
+          examName: "History Paper II",
+          questionCount: 150,
+          timeLimitMinutes: 180,
+          subject: "History",
+          paper: "Paper II",
+          paperRole: "subject_specific",
+          syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A102%3AP2H&name=paper2_history.pdf",
+          syllabusPageRange: "Pages 9-14",
+        },
+        {
+          examName: "Unattached Child Paper",
+          questionCount: 100,
+          timeLimitMinutes: 120,
+          subject: "Economics",
+          paper: "Paper II",
+        },
+      ],
+    }),
+  });
+  assert.equal(bundleRes.status, 201);
+  const bJson = await bundleRes.json();
+  const parentId = bJson.data.id;
+  const p1 = bJson.data.subExams.find((s) => s.examName === "History Paper I");
+  const p2h = bJson.data.subExams.find((s) => s.examName === "History Paper II");
+  const unatt = bJson.data.subExams.find((s) => s.examName === "Unattached Child Paper");
+  assert.equal(p1.syllabusHash, shaP1);
+  assert.equal(p1.syllabusSizeBytes, 1_100_000);
+  assert.equal(p2h.syllabusHash, shaP2Hist);
+  assert.equal(p2h.syllabusSizeBytes, 1_200_000);
+  // Child without PDF MUST NOT inherit parent PDF, hash, size, text, or outline!
+  assert.equal(unatt.syllabusUrl, "");
+  assert.equal(unatt.syllabusFileName, "");
+  assert.equal(unatt.syllabusSizeBytes, 0);
+  assert.equal(unatt.syllabusUploadedAt, 0);
+  assert.notEqual(unatt.syllabusHash, shaParent);
+  const unattRow = sqlite.prepare("SELECT syllabus, syllabus_outline FROM exams WHERE id = ?").get(unatt.id);
+  assert.equal(unattRow.syllabus, "");
+  assert.equal(unattRow.syllabus_outline, "");
+
+  // 18 & 19. share-sub-exams preserves independent child PDFs & only updates unattached child
+  const shareRes = await request(`/api/exams/${parentId}/syllabus/share-sub-exams`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(shareRes.status, 200);
+  const shareJson = await shareRes.json();
+  assert.equal(shareJson.data.sharedCount, 1);
+  assert.equal(shareJson.data.skippedCount, 2);
+  const p1After = sqlite.prepare("SELECT syllabus_hash FROM exams WHERE id = ?").get(p1.id);
+  const unattAfter = sqlite.prepare("SELECT syllabus_hash, syllabus_size_bytes FROM exams WHERE id = ?").get(unatt.id);
+  assert.equal(p1After.syllabus_hash, shaP1);
+  assert.equal(unattAfter.syllabus_hash, shaParent);
+  assert.equal(unattAfter.syllabus_size_bytes, 8_000_000);
+
+  // 23. Injected D1 failure rolls back the complete bundle (zero partial parent or children)
+  const failingD1 = {
+    prepare: (sql) => d1.prepare(sql),
+    batch: async () => {
+      throw new Error("INJECTED_D1_BATCH_FAILURE");
+    },
+  };
+  const failApp = makeApp(failingD1);
+  const failRes = await failApp.request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "Rollback Bundle Exam",
+      category: "Teaching",
+      timeLimitMinutes: 120,
+      questionCount: 100,
+      subExams: [{ examName: "Child A", questionCount: 100, timeLimitMinutes: 120 }],
+    }),
+  });
+  assert.ok(failRes.status >= 500);
+  const ghostParent = sqlite.prepare("SELECT COUNT(*) AS c FROM exams WHERE exam_name = 'Rollback Bundle Exam'").get();
+  const ghostChild = sqlite.prepare("SELECT COUNT(*) AS c FROM exams WHERE exam_name = 'Child A'").get();
+  assert.equal(ghostParent.c, 0);
+  assert.equal(ghostChild.c, 0);
+
+  // 6, 7. Universal Common Paper I independent of subject + legacy Paper III compatibility
+  await upsertOfficialDocument(d1, {
+    sha256: shaCommon,
+    storageRef: "tg:104:COMMON",
+    fileName: "common_paper1.pdf",
+    fileSizeBytes: 900_000,
+    boardName: "UGC",
+    examName: "UGC NET Common Paper I",
+    post: "Assistant Professor",
+    paper: "Paper I",
+    paperRole: "common",
+    officialYear: 2026,
+    sourceUrl: "https://ugcnet.nta.ac.in/common_paper1.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    syllabusPageRange: "Pages 1-5",
+    docType: "syllabus",
+    approvedAt: now + 100,
+    revokedAt: null,
+    nowMs: now + 100,
+  });
+  const commonLookup = await lookupOfficialDocumentByExam(d1, {
+    examName: "UGC NET Common Paper I",
+    boardName: "UGC",
+    paper: "Paper I",
+    paperRole: "common",
+  });
+  assert.ok(commonLookup);
+  assert.equal(commonLookup.sha256, shaCommon);
+
+  // Subject-specific query MUST NOT receive common Paper I
+  const subjMiss = await lookupOfficialDocumentByExam(d1, {
+    examName: "UGC NET History Paper I",
+    boardName: "UGC",
+    subject: "History",
+    paper: "Paper I",
+    paperRole: "subject_specific",
+  });
+  assert.equal(subjMiss, null);
+
+  // 26. Non-admin student request cannot POST /api/exams or share-sub-exams (403)
+  const studentApp = new Hono();
+  studentApp.use("*", async (c, next) => {
+    c.set("user", { uid: "stu-1", email: "stu@eve.test", isAdmin: false, isOwner: false, rights: [] });
+    await next();
+  });
+  studentApp.route("/api/exams", examRoutes);
+  const stuPost = await studentApp.request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ examName: "Hack", timeLimitMinutes: 60, questionCount: 50 }),
+  }, makeEnv(d1));
+  assert.equal(stuPost.status, 403);
+});
+
+test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_781_000_000_000;
+  seedOwner(sqlite, now);
+  seedExam(sqlite, "ex_combo", "RPSC Assistant Professor History (Sanskrit Education)");
+  seedExam(sqlite, "ex_other_a", "State PSC Exam");
+  seedExam(sqlite, "ex_other_b", "State PSC Exam");
+  seedExam(sqlite, "ex_foreign", "Foreign Unrelated Exam");
+
+  const combinedPdfBytes = makePdfBytes("COMBINED_MULTI_PAPER_BYTES");
+  const p1OnlyBytes = makePdfBytes("PAPER_ONE_ONLY_BYTES");
+  const combinedSha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", combinedPdfBytes)))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const p1Sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", p1OnlyBytes)))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+
+  // 8, 9. Same SHA-256 PDF attached to Paper I (Pages 1-4) and Paper II (Pages 5-9) with independent evidence!
+  await upsertOfficialDocument(d1, {
+    sha256: combinedSha,
+    storageRef: "tg:200:COMBO",
+    fileName: "history_combined.pdf",
+    fileSizeBytes: combinedPdfBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_combo",
+    examName: "RPSC Assistant Professor History (Sanskrit Education)",
+    department: "Sanskrit Education",
+    subject: "History",
+    paper: "Paper I",
+    paperRole: "subject_specific",
+    stage: "Mains",
+    officialYear: 2026,
+    sourceUrl: "https://rpsc.rajasthan.gov.in/history_combined.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    syllabusPageRange: "Pages 1-4",
+    sectionLabel: "Ancient India",
+    verifyJson: JSON.stringify({ paper: "Paper I", subject: "History", department: "Sanskrit Education" }),
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
+    nowMs: now,
+  });
+  await upsertOfficialDocument(d1, {
+    sha256: combinedSha,
+    storageRef: "tg:200:COMBO",
+    fileName: "history_paper2_view.pdf",
+    fileSizeBytes: combinedPdfBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_combo",
+    examName: "RPSC Assistant Professor History (Sanskrit Education)",
+    department: "Sanskrit Education",
+    subject: "History",
+    paper: "Paper II",
+    paperRole: "subject_specific",
+    stage: "Mains",
+    officialYear: 2026,
+    sourceUrl: "https://rpsc.rajasthan.gov.in/history_combined.pdf",
+    captureMethod: "admin_upload",
+    verificationStatus: "admin_uploaded",
+    syllabusPageRange: "Pages 5-9",
+    sectionLabel: "Modern India",
+    verifyJson: JSON.stringify({ paper: "Paper II", subject: "History", department: "Sanskrit Education" }),
+    docType: "syllabus",
+    approvedAt: now + 10,
+    revokedAt: null,
+    nowMs: now + 10,
+  });
+
+  // Verify Paper I kept its own page range & section label AND was NOT overwritten by Paper II!
+  const p1Doc = await lookupOfficialDocumentByExam(d1, {
+    examId: "ex_combo",
+    examName: "RPSC Assistant Professor History (Sanskrit Education)",
+    department: "Sanskrit Education",
+    subject: "History",
+    paper: "Paper I",
+    stage: "Mains",
+  });
+  const p2Doc = await lookupOfficialDocumentByExam(d1, {
+    examId: "ex_combo",
+    examName: "RPSC Assistant Professor History (Sanskrit Education)",
+    department: "Sanskrit Education",
+    subject: "History",
+    paper: "Paper II",
+    stage: "Mains",
+  });
+  assert.ok(p1Doc && p2Doc);
+  assert.equal(p1Doc.syllabusPageRange, "Pages 1-4");
+  assert.equal(p1Doc.sectionLabel, "Ancient India");
+  assert.equal(p1Doc.verificationStatus, "verified_official");
+  assert.equal(p2Doc.syllabusPageRange, "Pages 5-9");
+  assert.equal(p2Doc.sectionLabel, "Modern India");
+  assert.equal(p2Doc.verificationStatus, "admin_uploaded");
+
+  // 24. Duplicate attach/link remains idempotent (no duplicate rows)
+  await upsertOfficialDocument(d1, {
+    sha256: combinedSha,
+    storageRef: "tg:200:COMBO",
+    fileName: "history_combined.pdf",
+    fileSizeBytes: combinedPdfBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_combo",
+    examName: "RPSC Assistant Professor History (Sanskrit Education)",
+    department: "Sanskrit Education",
+    subject: "History",
+    paper: "Paper I",
+    paperRole: "subject_specific",
+    stage: "Mains",
+    officialYear: 2026,
+    syllabusPageRange: "Pages 1-4",
+    docType: "syllabus",
+    approvedAt: now + 20,
+    revokedAt: null,
+    nowMs: now + 20,
+  });
+  const p1LinkCnt = sqlite.prepare("SELECT COUNT(*) AS c FROM official_document_links WHERE exam_id = 'ex_combo' AND paper_key = '1'").get();
+  assert.equal(p1LinkCnt.c, 1);
+
+  // 13. Independent exam_id rows sharing equivalent logical metadata DO NOT supersede each other
+  const shaEdA = "a".repeat(64);
+  const shaEdB = "b".repeat(64);
+  await upsertOfficialDocument(d1, {
+    sha256: shaEdA,
+    storageRef: "tg:301:EXA",
+    fileName: "exa.pdf",
+    fileSizeBytes: 5000,
+    boardName: "State PSC",
+    examId: "ex_other_a",
+    examName: "State PSC Exam",
+    officialYear: 2025,
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
+    nowMs: now,
+  });
+  await upsertOfficialDocument(d1, {
+    sha256: shaEdB,
+    storageRef: "tg:302:EXB",
+    fileName: "exb.pdf",
+    fileSizeBytes: 5000,
+    boardName: "State PSC",
+    examId: "ex_other_b",
+    examName: "State PSC Exam",
+    officialYear: 2026,
+    docType: "syllabus",
+    approvedAt: now + 100,
+    revokedAt: null,
+    nowMs: now + 100,
+  });
+  const linkA = sqlite.prepare("SELECT is_latest FROM official_document_links WHERE exam_id = 'ex_other_a'").get();
+  const linkB = sqlite.prepare("SELECT is_latest FROM official_document_links WHERE exam_id = 'ex_other_b'").get();
+  assert.equal(linkA.is_latest, 1);
+  assert.equal(linkB.is_latest, 1);
+
+  // 16 & 17. GET /api/exams/:id/syllabus serves exact linked PDF bytes + rejects foreign ref
+  sqlite.prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = 'default_p1.pdf' WHERE id = 'ex_combo'")
+    .run("/api/exams/ex_combo/syllabus?k=tg%3A201%3AP1ONLY&v=1");
+  await upsertOfficialDocument(d1, {
+    sha256: p1Sha,
+    storageRef: "tg:201:P1ONLY",
+    fileName: "default_p1.pdf",
+    fileSizeBytes: p1OnlyBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_combo",
+    examName: "RPSC Assistant Professor History (Sanskrit Education)",
+    paper: "Paper I",
+    subject: "History",
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
+    nowMs: now,
+  });
+
+  const { request } = makeApp(d1);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes("getFile")) {
+      const fileId = new URL(s).searchParams.get("file_id") || "";
+      return new Response(JSON.stringify({ ok: true, result: { file_path: `${fileId}.pdf` } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (s.includes("P1ONLY")) return mockResponsePdf(p1OnlyBytes);
+    if (s.includes("COMBO")) return mockResponsePdf(combinedPdfBytes);
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    // Requesting explicitly linked combo ref MUST return combo bytes (NOT default P1ONLY!)
+    const comboDl = await request("/api/exams/ex_combo/syllabus?k=tg%3A200%3ACOMBO");
+    assert.equal(comboDl.status, 200);
+    const dlBytes = new Uint8Array(await comboDl.arrayBuffer());
+    const dlSha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", dlBytes)))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    assert.equal(dlSha, combinedSha);
+
+    // Foreign ref MUST be rejected (404) even if it exists in Vault under another exam!
+    const foreignDl = await request("/api/exams/ex_foreign/syllabus?k=tg%3A200%3ACOMBO");
+    assert.equal(foreignDl.status, 404);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Verify EXPLAIN QUERY PLAN uses indexes for link lookup
+  const qp = sqlite
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT d.storage_ref FROM official_document_links l
+       JOIN official_documents d ON d.id = l.document_id
+       WHERE l.exam_id = ? AND d.storage_ref = ?`
+    )
+    .all("ex_combo", "tg:200:COMBO");
+  const qpText = qp.map((r) => r.detail || "").join(" | ");
+  assert.match(qpText, /SEARCH/i);
+});
+
+test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_784_000_000_000;
+  seedOwner(sqlite, now);
+  seedExam(sqlite, "ex_stage", "RPSC RAS");
+  seedExam(sqlite, "ex_race", "Concurrent Update Exam");
+  const { request } = makeApp(d1);
+
+  const sharedBytes = makePdfBytes("SHARED_MULTI_STAGE_AND_ROLE");
+  const sharedSha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", sharedBytes)))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+
+  // 1. Same PDF & identical legacy 7-column identity with DIFFERENT stage_key (Prelims vs Mains),
+  //    DISTINCT paper_role (common vs subject_specific), AND independent cycles (2025 vs 2026)
+  //    must ALL coexist as distinct rows without colliding or overwriting each other!
+  await upsertOfficialDocument(d1, {
+    sha256: sharedSha,
+    storageRef: "tg:500:SHARED",
+    fileName: "ras_2025_pre.pdf",
+    fileSizeBytes: sharedBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_stage",
+    examName: "RPSC RAS",
+    stage: "Prelims",
+    paperRole: "common",
+    officialYear: 2025,
+    syllabusPageRange: "Pages 1-4",
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
+    nowMs: now,
+  });
+  await upsertOfficialDocument(d1, {
+    sha256: sharedSha,
+    storageRef: "tg:500:SHARED",
+    fileName: "ras_2025_mains.pdf",
+    fileSizeBytes: sharedBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_stage",
+    examName: "RPSC RAS",
+    stage: "Mains",
+    paperRole: "common",
+    officialYear: 2025,
+    syllabusPageRange: "Pages 5-12",
+    docType: "syllabus",
+    approvedAt: now + 10,
+    revokedAt: null,
+    nowMs: now + 10,
+  });
+  await upsertOfficialDocument(d1, {
+    sha256: sharedSha,
+    storageRef: "tg:500:SHARED",
+    fileName: "ras_2025_mains_subj.pdf",
+    fileSizeBytes: sharedBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_stage",
+    examName: "RPSC RAS",
+    stage: "Mains",
+    paperRole: "subject_specific",
+    officialYear: 2025,
+    syllabusPageRange: "Pages 13-20",
+    docType: "syllabus",
+    approvedAt: now + 20,
+    revokedAt: null,
+    nowMs: now + 20,
+  });
+  await upsertOfficialDocument(d1, {
+    sha256: sharedSha,
+    storageRef: "tg:500:SHARED",
+    fileName: "ras_2026_pre.pdf",
+    fileSizeBytes: sharedBytes.byteLength,
+    boardName: "RPSC",
+    examId: "ex_stage",
+    examName: "RPSC RAS",
+    stage: "Prelims",
+    paperRole: "common",
+    officialYear: 2026,
+    syllabusPageRange: "Pages 1-5",
+    docType: "syllabus",
+    approvedAt: now + 30,
+    revokedAt: null,
+    nowMs: now + 30,
+  });
+
+  const rows = sqlite
+    .prepare("SELECT stage_key, paper_role, cycle_year_key, syllabus_page_range, is_latest FROM official_document_links WHERE exam_id = 'ex_stage' ORDER BY cycle_year_key, stage_key, paper_role")
+    .all();
+  assert.equal(rows.length, 4, "All 4 distinct stage/role/cycle associations must coexist under 0076 UNIQUE");
+  const pre2025 = rows.find((r) => r.stage_key === "prelims" && r.cycle_year_key === 2025);
+  const pre2026 = rows.find((r) => r.stage_key === "prelims" && r.cycle_year_key === 2026);
+  const mainsCommon = rows.find((r) => r.stage_key === "mains" && r.paper_role === "common");
+  const mainsSubj = rows.find((r) => r.stage_key === "mains" && r.paper_role === "subject_specific");
+  assert.equal(pre2025.syllabus_page_range, "Pages 1-4");
+  assert.equal(pre2025.is_latest, 0, "2026 Prelims supersedes 2025 Prelims while preserving history");
+  assert.equal(pre2026.syllabus_page_range, "Pages 1-5");
+  assert.equal(pre2026.is_latest, 1);
+  assert.equal(mainsCommon.syllabus_page_range, "Pages 5-12");
+  assert.equal(mainsCommon.is_latest, 1);
+  assert.equal(mainsSubj.syllabus_page_range, "Pages 13-20");
+  assert.equal(mainsSubj.is_latest, 1);
+
+  // 2. Concurrent PUT replacement race guarded by expectedSyllabusUrl (deterministic, zero sleeps)
+  const docA = await upsertOfficialDocument(d1, {
+    sha256: "1".repeat(64),
+    storageRef: "tg:510:DOCA",
+    fileName: "doc_a.pdf",
+    fileSizeBytes: 10000,
+    boardName: "RPSC",
+    examId: "ex_race",
+    examName: "Concurrent Update Exam",
+    officialYear: 2025,
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
+    nowMs: now,
+  });
+  const docB = await upsertOfficialDocument(d1, {
+    sha256: "2".repeat(64),
+    storageRef: "tg:511:DOCB",
+    fileName: "doc_b.pdf",
+    fileSizeBytes: 12000,
+    boardName: "RPSC",
+    examId: "ex_race",
+    examName: "Concurrent Update Exam",
+    officialYear: 2026,
+    docType: "syllabus",
+    approvedAt: now + 10,
+    revokedAt: null,
+    nowMs: now + 10,
+  });
+  assert.ok(docA && docB);
+
+  const initialUrl = "/api/exams/ex_race/syllabus?k=tg%3A510%3ADOCA&v=1";
+  sqlite.prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = 'doc_a.pdf', syllabus_hash = ? WHERE id = 'ex_race'")
+    .run(initialUrl, "1".repeat(64));
+
+  const put1 = await request("/api/exams/ex_race", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      expectedSyllabusUrl: initialUrl,
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A511%3ADOCB&name=doc_b.pdf",
+      syllabusFileName: "doc_b.pdf",
+    }),
+  });
+  assert.equal(put1.status, 200);
+
+  // Second writer holding stale initialUrl MUST fail with 409 STALE_ATTACHMENT!
+  const putStale = await request("/api/exams/ex_race", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      expectedSyllabusUrl: initialUrl,
+      syllabusUrl: "",
+    }),
+  });
+  assert.equal(putStale.status, 409);
+  assert.equal((await putStale.json()).code, "STALE_ATTACHMENT");
+
+  // 3. Revocation during attachment: attaching a revoked vault doc via PUT MUST fail with DOC_REVOKED
+  await upsertOfficialDocument(d1, {
+    sha256: "2".repeat(64),
+    storageRef: "tg:511:DOCB",
+    fileName: "doc_b.pdf",
+    fileSizeBytes: 12000,
+    docType: "press_note",
+    revokedAt: now + 200,
+    revokeReason: "Superseded press note",
+    nowMs: now + 200,
+  });
+  const revPut = await request("/api/exams/ex_race", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A511%3ADOCB&name=doc_b.pdf",
+    }),
+  });
+  assert.equal(revPut.status, 400);
+  assert.equal((await revPut.json()).code, "DOC_REVOKED");
+  // GET syllabus for revoked default attachment must return 404
+  const dlRevoked = await request("/api/exams/ex_race/syllabus");
+  assert.equal(dlRevoked.status, 404);
+
+  // 4. Stale cache after replacement & foreign legacy storage ref rejected
+  const foreignGet = await request("/api/exams/ex_stage/syllabus?k=tg%3A999%3AFOREIGN_LEGACY");
+  assert.equal(foreignGet.status, 404);
+
+  // 5. Multiple scopes sharing one in-flight upload (deterministic deferred promise barrier)
+  let resolveUpload;
+  const uploadBarrier = new Promise((r) => {
+    resolveUpload = r;
+  });
+  let fetchCount = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes("api.telegram.org") && s.includes("/sendDocument")) {
+      fetchCount++;
+      await uploadBarrier;
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 950, document: { file_id: "INFLIGHT_FILE" } } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return origFetch(url);
+  };
+  try {
+    const inflightBytes = makePdfBytes("INFLIGHT_SHARED_PDF");
+    const env = makeEnv(d1);
+    const admin = { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true };
+    const p1 = stageOfficialSyllabusPdf(env, admin, {
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/shared_inflight.pdf",
+      examName: "RPSC Asst Prof History Paper I",
+      boardName: "RPSC",
+      subject: "History",
+      paper: "Paper I",
+    }, {
+      now: () => now + 500,
+      fetchImpl: async () => mockResponsePdf(inflightBytes),
+      classifyOfficialPdf: async () => ({
+        modelUsed: "recorded-json",
+        classification: {
+          doc_type: "syllabus",
+          is_original_govt_document: true,
+          has_third_party_branding: false,
+          page1_heading: "RPSC Asst Prof History",
+          board: "RPSC",
+          department: "College Education",
+          post: "Assistant Professor",
+          level: "",
+          subject: "History",
+          paper: "Paper I",
+          advt_no: "",
+          issue_date: "2026-01-01",
+          cycle_year: 2026,
+          syllabus_pages: [1, 5],
+          topic_samples: [
+            { page: 1, text: "Ancient India Mauryan Empire Gupta Period" },
+            { page: 2, text: "Medieval India Delhi Sultanate Mughals" },
+            { page: 3, text: "Modern India Freedom Movement Historiography" },
+          ],
+        },
+      }),
+    });
+    const p2 = stageOfficialSyllabusPdf(env, admin, {
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/shared_inflight.pdf",
+      examName: "RPSC Asst Prof History Paper II",
+      boardName: "RPSC",
+      subject: "History",
+      paper: "Paper II",
+    }, {
+      now: () => now + 510,
+      fetchImpl: async () => mockResponsePdf(inflightBytes),
+      classifyOfficialPdf: async () => ({
+        modelUsed: "recorded-json",
+        classification: {
+          doc_type: "syllabus",
+          is_original_govt_document: true,
+          has_third_party_branding: false,
+          page1_heading: "RPSC Asst Prof History",
+          board: "RPSC",
+          department: "College Education",
+          post: "Assistant Professor",
+          level: "",
+          subject: "History",
+          paper: "Paper II",
+          advt_no: "",
+          issue_date: "2026-01-01",
+          cycle_year: 2026,
+          syllabus_pages: [6, 10],
+          topic_samples: [
+            { page: 6, text: "World History Renaissance Enlightenment" },
+            { page: 7, text: "Industrial Revolution French Revolution" },
+            { page: 8, text: "Twentieth Century Cold War Decolonization" },
+          ],
+        },
+      }),
+    });
+    // Release barrier on next microtask turn so both requests overlap deterministically
+    await Promise.resolve();
+    resolveUpload();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.staged, true);
+    assert.equal(r2.staged, true);
+    assert.equal(r1.sha256, r2.sha256, "Same bytes deduplicate to single SHA-256");
+    assert.ok(fetchCount >= 1 && fetchCount <= 2);
+    const linkCount = sqlite.prepare("SELECT COUNT(*) AS c FROM official_document_links WHERE paper_key IN ('1','2')").get();
+    assert.ok(linkCount.c >= 2, "Both Paper I and Paper II links must persist cleanly");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 6. Failure rollback with zero partial official_document_links on POST /api/exams batch failure
+  const linksBefore = sqlite.prepare("SELECT COUNT(*) AS c FROM official_document_links").get().c;
+  const failD1 = {
+    prepare: (sql) => d1.prepare(sql),
+    batch: async () => {
+      throw new Error("INJECTED_LINK_ROLLBACK");
+    },
+  };
+  const failApp = makeApp(failD1);
+  const failBundle = await failApp.request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "Should Rollback Links",
+      category: "State PSC",
+      timeLimitMinutes: 120,
+      questionCount: 100,
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A510%3ADOCA&name=doc_a.pdf",
+      subExams: [{ examName: "Child Rollback", questionCount: 100, timeLimitMinutes: 120 }],
+    }),
+  });
+  assert.ok(failBundle.status >= 500);
+  const linksAfter = sqlite.prepare("SELECT COUNT(*) AS c FROM official_document_links").get().c;
+  assert.equal(linksAfter, linksBefore);
+});
