@@ -440,7 +440,8 @@ public final class EveAdminExamEditorHelper {
                 payload.put("syllabusUrl", trimmedSyllabusInput);
             } else {
                 payload.put("syllabusUrl", "");
-                if (!trimmedSyllabusInput.isEmpty()) {
+                // R31: Never persist a bare website homepage as officialSyllabusUrl.
+                if (!trimmedSyllabusInput.isEmpty() && !EveExamDiscoveryCoordinator.isBareHomepageUrl(trimmedSyllabusInput)) {
                     payload.put("officialSyllabusUrl", trimmedSyllabusInput);
                 }
             }
@@ -950,6 +951,18 @@ public final class EveAdminExamEditorHelper {
         }
         if ("too_large".equals(code)) {
             return "PDF exceeds 15 MB limit";
+        }
+        if ("budget_exhausted".equals(code)) {
+            return "Discovery time budget expired \u2014 tap Retry to continue";
+        }
+        if ("ai_timeout".equals(code)) {
+            return "Document verification delayed \u2014 tap Retry";
+        }
+        if ("retryable_provider_failure".equals(code)) {
+            return "Verification service temporarily unavailable \u2014 retry available";
+        }
+        if ("document_unavailable".equals(code)) {
+            return "Official syllabus document not found yet \u2014 open official site or upload manually";
         }
         if ("timeout".equals(code)) {
             return "Portal timed out \u2014 tap 'Open Official Site'";

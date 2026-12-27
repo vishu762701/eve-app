@@ -207,6 +207,80 @@ public final class EveExamDiscoveryCoordinator {
     }
 
     /**
+     * R31: Returns true for bare website homepages (e.g. "https://police.rajasthan.gov.in/"
+     * or "/index.html") that may seed discovery but MUST NEVER masquerade as a syllabus URL.
+     */
+    public static boolean isBareHomepageUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        try {
+            java.net.URI uri = new java.net.URI(trimmed);
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return false;
+            }
+            String path = uri.getPath() != null ? uri.getPath().trim().toLowerCase(Locale.US) : "";
+            String query = uri.getQuery() != null ? uri.getQuery().trim() : "";
+            if (!query.isEmpty()) {
+                return false;
+            }
+            if (path.isEmpty() || "/".equals(path)) {
+                return true;
+            }
+            return "/index.html".equals(path)
+                    || "/index.htm".equals(path)
+                    || "/index.php".equals(path)
+                    || "/index.aspx".equals(path)
+                    || "/default.aspx".equals(path)
+                    || "/home".equals(path)
+                    || "/home.aspx".equals(path)
+                    || "/home.html".equals(path);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * R31: Returns true for direct document URLs (e.g. PDF links) that are never bare homepages.
+     */
+    public static boolean isDirectDocumentUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty() || isBareHomepageUrl(trimmed)) return false;
+        String lower = trimmed.toLowerCase(Locale.US);
+        return lower.contains(".pdf") || lower.contains("/static/syllabus/");
+    }
+
+    /**
+     * R31: Select strictly an actual syllabus document URL — NEVER fall back to officialWebsiteUrl
+     * or a bare homepage URL.
+     */
+    @NonNull
+    public static String selectDirectSyllabusUrl(@Nullable String officialSyllabusUrl, @Nullable String officialWebsiteUrl) {
+        String syl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+        if (!syl.isEmpty() && !isBareHomepageUrl(syl)) {
+            return syl;
+        }
+        return "";
+    }
+
+    /**
+     * R34: Once an unambiguous non-bundle exam identity is selected, overlap independent
+     * official discovery alongside AI credential enrichment instead of waiting 32s sequentially.
+     * Bundles wait for multi-paper disambiguation before attaching a document.
+     */
+    public static boolean shouldStartParallelDiscoveryOnSuggestion(
+            @Nullable String officialName,
+            boolean isBundle,
+            boolean alreadyStagedOrInFlight) {
+        if (isBundle || alreadyStagedOrInFlight) {
+            return false;
+        }
+        return officialName != null && !officialName.trim().isEmpty();
+    }
+
+    /**
      * Reuse canonical Devanagari-aware choice filtering for recycled pickers.
      */
     @NonNull

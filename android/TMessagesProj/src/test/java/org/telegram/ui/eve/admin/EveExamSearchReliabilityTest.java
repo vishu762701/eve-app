@@ -148,4 +148,39 @@ public class EveExamSearchReliabilityTest {
         String banner503 = EveExamDiscoveryCoordinator.honestFallbackBannerStatus(1, 503, "unavailable", 0L);
         assertTrue(banner503.contains("AI unavailable"));
     }
+
+    @Test
+    public void homepageUrlNeverMasqueradesAsSyllabusUrl_andValidPdfIsPreserved() {
+        assertTrue(EveExamDiscoveryCoordinator.isBareHomepageUrl("https://police.rajasthan.gov.in"));
+        assertTrue(EveExamDiscoveryCoordinator.isBareHomepageUrl("https://police.rajasthan.gov.in/"));
+        assertTrue(EveExamDiscoveryCoordinator.isBareHomepageUrl("https://rpsc.rajasthan.gov.in/index.html"));
+        assertFalse(EveExamDiscoveryCoordinator.isBareHomepageUrl("https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf"));
+        assertFalse(EveExamDiscoveryCoordinator.isBareHomepageUrl("https://rpsc.rajasthan.gov.in/Static/Syllabus/123.pdf"));
+
+        assertFalse(EveExamDiscoveryCoordinator.isDirectDocumentUrl("https://police.rajasthan.gov.in/"));
+        assertTrue(EveExamDiscoveryCoordinator.isDirectDocumentUrl("https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf"));
+
+        // Never fall back to officialWebsiteUrl homepage!
+        assertEquals("", EveExamDiscoveryCoordinator.selectDirectSyllabusUrl("", "https://police.rajasthan.gov.in/"));
+        assertEquals("", EveExamDiscoveryCoordinator.selectDirectSyllabusUrl("https://police.rajasthan.gov.in/", "https://police.rajasthan.gov.in/"));
+        assertEquals(
+                "https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf",
+                EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
+                        "https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf",
+                        "https://police.rajasthan.gov.in/"));
+    }
+
+    @Test
+    public void parallelDiscoveryAndHonestFailureClassification_matchR34AndR36() {
+        assertTrue(EveExamDiscoveryCoordinator.shouldStartParallelDiscoveryOnSuggestion("Rajasthan Police Constable", false, false));
+        assertFalse(EveExamDiscoveryCoordinator.shouldStartParallelDiscoveryOnSuggestion("RPSC School Lecturer", true, false));
+        assertFalse(EveExamDiscoveryCoordinator.shouldStartParallelDiscoveryOnSuggestion("Rajasthan Police Constable", false, true));
+        assertFalse(EveExamDiscoveryCoordinator.shouldStartParallelDiscoveryOnSuggestion("", false, false));
+
+        assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("budget_exhausted").contains("budget expired"));
+        assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("ai_timeout").contains("verification delayed"));
+        assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("retryable_provider_failure").contains("Verification service"));
+        assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("document_unavailable").contains("not found yet"));
+        assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("timeout").contains("Portal timed out"));
+    }
 }

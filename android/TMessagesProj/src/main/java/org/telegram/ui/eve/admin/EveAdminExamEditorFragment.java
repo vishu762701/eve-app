@@ -1990,7 +1990,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
             }
 
-            String targetUrl = !creds.officialSyllabusUrl.isEmpty() ? creds.officialSyllabusUrl : creds.officialWebsiteUrl;
+            // R31: Never populate syllabusUrlInput with a bare website homepage.
+            String targetUrl = EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
+                    creds.officialSyllabusUrl, creds.officialWebsiteUrl);
             if (!isFieldManual("syllabusUrl") && syllabusUrlInput != null) {
                 syllabusUrlInput.setText(targetUrl);
                 markFieldOwner("syllabusUrl", targetUrl.isEmpty() ? "none" : "auto");
@@ -2216,7 +2218,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
             }
 
-            String targetUrl = !result.officialSyllabusUrl.isEmpty() ? result.officialSyllabusUrl : result.officialWebsiteUrl;
+            // R31: Never populate syllabusUrlInput with a bare website homepage.
+            String targetUrl = EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
+                    result.officialSyllabusUrl, result.officialWebsiteUrl);
             if (!isFieldManual("syllabusUrl") && syllabusUrlInput != null) {
                 if (!targetUrl.isEmpty()) {
                     syllabusUrlInput.setText(targetUrl);
@@ -2285,11 +2289,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         updateList();
         persistDraftSafely();
 
-        // S2C R6: Unlock name-only official discovery even when lookup returns zero candidate URLs.
+        // S2C R6 / R31 / R34: Unlock name-only official discovery without clobbering an already-attached/in-flight
+        // parallel discovery for the SAME examination identity when enrichment arrives late.
         if (mode == MODE_CREATE_EXAM) {
-            String sylCandidate = !result.officialSyllabusUrl.isEmpty() ? result.officialSyllabusUrl : "";
+            String sylCandidate = EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
+                    result.officialSyllabusUrl, result.officialWebsiteUrl);
             String webCandidate = !result.officialWebsiteUrl.isEmpty() ? result.officialWebsiteUrl : "";
-            if (sylCandidate.isEmpty() && pendingDeviceFallbackOfficialUrl != null) {
+            if (sylCandidate.isEmpty() && pendingDeviceFallbackOfficialUrl != null
+                    && !EveExamDiscoveryCoordinator.isBareHomepageUrl(pendingDeviceFallbackOfficialUrl)) {
                 sylCandidate = pendingDeviceFallbackOfficialUrl;
             }
             List<String> srcList = new ArrayList<>();
@@ -2298,10 +2305,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (result.sourceUrls != null) srcList.addAll(result.sourceUrls);
             String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(result.officialName);
             String effectiveTargetName = !result.officialName.isEmpty() ? result.officialName : shortName;
-            // Reset paper/subject selections when applying a different examination identity.
+            // Reset paper/subject selections & staged PDF ONLY when switching to a genuinely different examination.
             String prevKey = stagedInFlightKey;
             String nextKey = buildCurrentIdentityRequest().buildRequestKey(effectiveTargetName, sylCandidate.isEmpty() ? webCandidate : sylCandidate);
-            if (!prevKey.isEmpty() && !prevKey.equals(nextKey)) {
+            if (isDifferentExamIdentity && !prevKey.isEmpty() && !prevKey.equals(nextKey)) {
                 selectionGeneration++;
                 selectedDepartment = "";
                 selectedPost = "";
@@ -2327,8 +2334,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     }
                 }
             }
+            if ((!isDifferentExamIdentity && (stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty()))
+                    && pendingDeviceFallbackPdfBytes == null) {
+                return;
+            }
             if (!effectiveTargetName.isEmpty() || !srcList.isEmpty() || pendingDeviceFallbackPdfBytes != null) {
-                String primaryCand = !sylCandidate.isEmpty() ? sylCandidate : webCandidate;
+                String primaryCand = sylCandidate;
                 String candidateKey = buildCurrentIdentityRequest().buildRequestKey(effectiveTargetName, primaryCand);
                 boolean sameAsStaged = !stagedSyllabusUrl.isEmpty() && candidateKey.equals(stagedInFlightKey);
                 if (!sameAsStaged) {
@@ -3136,8 +3147,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (omrToggleCell != null) omrToggleCell.setChecked(false);
             if (omrContainer != null) omrContainer.setVisibility(View.GONE);
 
-            if (!item.officialWebsiteUrl.isEmpty() && syllabusUrlInput != null) {
-                syllabusUrlInput.setText(item.officialWebsiteUrl);
+            // R31: Keep officialWebsiteUrl strictly as a discovery seed — NEVER write a homepage into syllabusUrlInput.
+            if (!isFieldManual("syllabusUrl") && syllabusUrlInput != null) {
+                syllabusUrlInput.setText("");
+                markFieldOwner("syllabusUrl", "none");
+            }
+            if (!item.officialWebsiteUrl.isEmpty()) {
                 expandSyllabus = true;
             }
 
@@ -3178,6 +3193,24 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         // Show immediate dismissible banner while fetching complete official pattern / bundle details
         showAiFillBanner(item.conductingBoard, false, null, item.advisoryFifthOptionSuggested);
+        // R34: For unambiguous non-bundle exams, overlap independent official PDF discovery alongside
+        // AI credential enrichment instead of waiting up to 32s sequentially.
+        if (mode == MODE_CREATE_EXAM && EveExamDiscoveryCoordinator.shouldStartParallelDiscoveryOnSuggestion(
+                item.officialName,
+                item.isBundle,
+                stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty())) {
+            List<String> seedUrls = new ArrayList<>();
+            if (!item.officialWebsiteUrl.isEmpty()) {
+                seedUrls.add(item.officialWebsiteUrl);
+            }
+            startStageOfficialSyllabusPdf(
+                    "",
+                    item.officialWebsiteUrl,
+                    item.officialName,
+                    seedUrls,
+                    item.officialName,
+                    null);
+        }
         runAiExamLookupDirect(item);
     }
 
@@ -3210,7 +3243,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     linkedOfficialVerified,
                                     null,
                                     suggestion.advisoryFifthOptionSuggested);
-                            // R8: Decouple official syllabus discovery from Gemini lookup enrichment.
+                            // R8/R31: Pass website URL strictly as discovery seed (webUrl/sourceUrls), never as syllabus URL.
                             if (mode == MODE_CREATE_EXAM && EveExamDiscoveryCoordinator.shouldStartIndependentDiscovery(
                                     suggestion.officialName,
                                     stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty(),
@@ -3218,7 +3251,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 List<String> fallbackSrc = new ArrayList<>();
                                 if (!suggestion.officialWebsiteUrl.isEmpty()) fallbackSrc.add(suggestion.officialWebsiteUrl);
                                 startStageOfficialSyllabusPdf(
-                                        suggestion.officialWebsiteUrl,
+                                        "",
                                         suggestion.officialWebsiteUrl,
                                         suggestion.officialName,
                                         fallbackSrc,
@@ -3261,20 +3294,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 linkedOfficialVerified,
                                 null,
                                 suggestion.advisoryFifthOptionSuggested);
-                        if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                            BulletinFactory.of(EveAdminExamEditorFragment.this)
-                                    .createErrorBulletin(EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message))
-                                    .show();
+                        // R34/R36: Late AI enrichment failure must NEVER clear an attached/verified PDF,
+                        // display a portal timeout, or spam an intrusive error bulletin while discovery proceeds.
+                        boolean discoveryActiveOrAttached = stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty();
+                        if (discoveryActiveOrAttached) {
+                            showSuggestStatus("AI enrichment delayed \u2014 official discovery continues.", false);
+                        } else {
+                            showSuggestStatus(EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message), true);
                         }
-                        // R8: Gemini failure MUST NOT terminate independent official syllabus discovery.
+                        // R8/R31: Gemini failure MUST NOT terminate independent official syllabus discovery.
                         if (mode == MODE_CREATE_EXAM && EveExamDiscoveryCoordinator.shouldStartIndependentDiscovery(
                                 suggestion.officialName,
-                                stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty(),
+                                discoveryActiveOrAttached,
                                 false)) {
                             List<String> fallbackSrc = new ArrayList<>();
                             if (!suggestion.officialWebsiteUrl.isEmpty()) fallbackSrc.add(suggestion.officialWebsiteUrl);
                             startStageOfficialSyllabusPdf(
-                                    suggestion.officialWebsiteUrl,
+                                    "",
                                     suggestion.officialWebsiteUrl,
                                     suggestion.officialName,
                                     fallbackSrc,
@@ -3815,7 +3851,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @Nullable String examName,
             @Nullable byte[] preFetchedPdfBytes) {
         if (destroyed || mode != MODE_CREATE_EXAM) return;
-        final String sylUrl = officialSyllabusUrl.trim();
+        final String sylUrl = EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(officialSyllabusUrl, officialWebsiteUrl);
         final String webUrl = officialWebsiteUrl.trim();
         final List<String> candidateUrls = new ArrayList<>();
         if (!sylUrl.isEmpty()) candidateUrls.add(sylUrl);
@@ -3831,7 +3867,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         // S2C R6: Allow name-only official discovery with zero candidate URLs.
         if (effectiveExamName.isEmpty() && candidateUrls.isEmpty() && preFetchedPdfBytes == null) return;
 
-        final String primaryTargetUrl = !sylUrl.isEmpty() ? sylUrl : (!candidateUrls.isEmpty() ? candidateUrls.get(0) : "");
+        final String primaryTargetUrl = !sylUrl.isEmpty()
+                ? sylUrl
+                : (!candidateUrls.isEmpty() && !EveExamDiscoveryCoordinator.isBareHomepageUrl(candidateUrls.get(0))
+                        ? candidateUrls.get(0) : "");
         final EveAdminModels.SyllabusIdentityRequest identitySnapshot = buildCurrentIdentityRequest();
         final String requestKey = identitySnapshot.buildRequestKey(effectiveExamName, primaryTargetUrl);
         if (stagingSyllabusBusy && !requestKey.isEmpty() && requestKey.equals(stagedInFlightKey)) {
@@ -4042,7 +4081,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     stagedSyllabusStatusNote = "";
                                     expandSyllabus = true;
                                     updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
-                                    if (syllabusUrlInput != null && TextUtils.isEmpty(textOr(syllabusUrlInput, ""))) {
+                                    if (syllabusUrlInput != null
+                                            && TextUtils.isEmpty(textOr(syllabusUrlInput, ""))
+                                            && EveExamDiscoveryCoordinator.isDirectDocumentUrl(stagedOfficialSyllabusUrl)) {
                                         syllabusUrlInput.setText(stagedOfficialSyllabusUrl);
                                     }
                                 } else {
