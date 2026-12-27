@@ -99,8 +99,10 @@ public final class EveVirtualChatTransport {
     }
 
     private final EveBackendClient client = new EveBackendClient();
-    private final ExecutorService ioExecutor = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "eve-room-io");
+    // R9/R10: Bounded room IO pool (4 daemon threads) prevents unbounded thread spawning under burst traffic.
+    private final AtomicInteger ioThreadSeq = new AtomicInteger(1);
+    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "eve-room-io-" + ioThreadSeq.getAndIncrement());
         t.setDaemon(true);
         return t;
     });

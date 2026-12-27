@@ -32,7 +32,6 @@ import androidx.core.content.FileProvider;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
-import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.eve.admin.EveAdminUiChrome;
@@ -55,6 +54,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -78,6 +80,18 @@ public final class EvePdfHelper {
     public static final int OFFICIAL_MAX_PDF_BYTES = 15 * 1024 * 1024;
     private static final int FALLBACK_MAX_PDF_BYTES = OFFICIAL_MAX_PDF_BYTES;
     private static final int MAX_PDF_BYTES = 25 * 1024 * 1024;
+    // R9/R10: Dedicated bounded lane for PDF generation, download, and export IO so
+    // Telegram's shared Utilities.globalQueue (SQLite cache / drafts) is never blocked.
+    private static final AtomicInteger PDF_IO_THREAD_SEQ = new AtomicInteger(1);
+    private static final ExecutorService PDF_IO_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "eve-pdf-io-" + PDF_IO_THREAD_SEQ.getAndIncrement());
+        t.setDaemon(true);
+        return t;
+    });
+
+    public static void runOnPdfIoExecutor(@NonNull Runnable task) {
+        PDF_IO_EXECUTOR.execute(task);
+    }
     private static final String BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
@@ -1003,7 +1017,7 @@ public final class EvePdfHelper {
         BulletinFactory.of(fragment).createSimpleBulletin(
                 org.telegram.messenger.R.raw.info, "Preparing Result PDF...").show();
 
-        Utilities.globalQueue.postRunnable(() -> {
+        PDF_IO_EXECUTOR.execute(() -> {
             File outputFile = null;
             String safeName = sanitizeFileName(
                     (!TextUtils.isEmpty(result.examName) ? result.examName : "Result") + "_solutions_" + System.currentTimeMillis(),
@@ -1194,7 +1208,7 @@ public final class EvePdfHelper {
         final String safeName = sanitizePublicDownloadFileName(
                 !TextUtils.isEmpty(suggestedFileName) ? suggestedFileName : sourceFile.getName(),
                 "EVE Document.pdf");
-        Utilities.globalQueue.postRunnable(() -> {
+        PDF_IO_EXECUTOR.execute(() -> {
             boolean ok = false;
             String msg;
             try {
@@ -1277,7 +1291,7 @@ public final class EvePdfHelper {
                 ? suggestedFileName
                 : (!TextUtils.isEmpty(chooserTitle) ? chooserTitle : file.getName());
         final String safeExamPdfName = sanitizePublicDownloadFileName(rawDisplayName, "Syllabus.pdf");
-        Utilities.globalQueue.postRunnable(() -> {
+        PDF_IO_EXECUTOR.execute(() -> {
             File exportFile = null;
             try {
                 if (!isValidPdfFile(file)) {

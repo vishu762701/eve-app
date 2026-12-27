@@ -27,7 +27,6 @@ import org.json.JSONObject;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
-import org.telegram.messenger.Utilities;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
@@ -2836,10 +2835,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
     private void handlePickedAiSyllabusPdf(@NonNull android.net.Uri uri) {
         Activity act = getParentActivity();
         if (act == null) return;
-        Utilities.globalQueue.postRunnable(() -> {
+        // R9/R10: Capture applicationContext (avoid Activity leak) and keep 5 MB PDF read/Base64 off globalQueue.
+        final Context appCtx = act.getApplicationContext();
+        repo.runDownloadTask(() -> {
             try {
-                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(act, uri, MAX_AI_SYLLABUS_PDF_BYTES);
-                String name = EveAdminExamPromptFragment.resolveFileName(act, uri);
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_AI_SYLLABUS_PDF_BYTES);
+                String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 if (bytes == null || bytes.length == 0) {
                     AndroidUtilities.runOnUIThread(() -> {
                         if (!destroyed && BulletinFactory.canShowBulletin(this)) {

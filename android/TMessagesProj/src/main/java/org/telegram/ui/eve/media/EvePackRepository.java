@@ -39,7 +39,13 @@ public final class EvePackRepository {
     private static volatile EvePackRepository instance;
 
     private final EveBackendClient client;
-    private final ExecutorService executor = Executors.newCachedThreadPool();
+    // R9/R10: Bounded pool instead of unbounded cachedThreadPool to cap thread/RAM pressure on 3-4 GB devices.
+    private final java.util.concurrent.atomic.AtomicInteger packThreadSeq = new java.util.concurrent.atomic.AtomicInteger(1);
+    private final ExecutorService executor = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "eve-pack-io-" + packThreadSeq.getAndIncrement());
+        t.setDaemon(true);
+        return t;
+    });
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static EvePackRepository getInstance() {

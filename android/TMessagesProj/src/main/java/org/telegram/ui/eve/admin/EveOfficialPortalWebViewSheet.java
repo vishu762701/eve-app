@@ -40,7 +40,6 @@ import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.R;
-import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
@@ -401,7 +400,8 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
             return;
         }
         showLoadingBanner("Capturing official PDF (max 15 MB)...");
-        Utilities.globalQueue.postRunnable(() -> {
+        // R9/R10: Isolate up to 15 MB cookie-authenticated PDF downloads from Telegram's shared Utilities.globalQueue.
+        EveAdminRepository.getInstance().runDownloadTask(() -> {
             FetchOutcome outcome = fetchPdfWithCookies(pdfUrl, refererUrl, userAgent, contentDisposition);
             AndroidUtilities.runOnUIThread(() -> {
                 fetchingPdf.set(false);

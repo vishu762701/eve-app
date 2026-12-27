@@ -16,11 +16,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
@@ -40,6 +41,7 @@ import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
@@ -799,11 +801,11 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                 Theme.getColor(Theme.key_text_RedRegular, rp));
         root.addView(searchInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 20, 0, 20, 8));
 
-        ScrollView scrollView = new ScrollView(act);
-        LinearLayout listContainer = new LinearLayout(act);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        scrollView.addView(listContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        root.addView(scrollView, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, dp(320)));
+        // R11/R19: Telegram-native recycled RecyclerListView + SelectionAdapter instead of eager ScrollView/removeAllViews().
+        final List<EveAdminModels.AdminExamItem> filtered = new ArrayList<>(catalogExams);
+        RecyclerListView recycler = new RecyclerListView(act, rp);
+        recycler.setLayoutManager(new LinearLayoutManager(act, LinearLayoutManager.VERTICAL, false));
+        root.addView(recycler, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, dp(320)));
 
         TextView applyBtn = new TextView(act);
         applyBtn.setGravity(Gravity.CENTER);
@@ -823,8 +825,59 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
             applyBtn.setAlpha(pending.isEmpty() ? 0.5f : 1f);
         };
 
+        final RecyclerListView.SelectionAdapter adapter = new RecyclerListView.SelectionAdapter() {
+            @Override
+            public boolean isEnabled(RecyclerView.ViewHolder viewHolder) {
+                return true;
+            }
+
+            @Override
+            public int getItemCount() {
+                return filtered.size();
+            }
+
+            @NonNull
+            @Override
+            public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                CheckBoxCell cell = new CheckBoxCell(parent.getContext(), CheckBoxCell.TYPE_CHECK_BOX_DEFAULT, rp);
+                cell.setBackground(Theme.getSelectorDrawable(false));
+                cell.setLayoutParams(new RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+                return new RecyclerListView.Holder(cell);
+            }
+
+            @Override
+            public void onBindViewHolder(@NonNull RecyclerView.ViewHolder viewHolder, int position) {
+                if (position < 0 || position >= filtered.size()) return;
+                CheckBoxCell cell = (CheckBoxCell) viewHolder.itemView;
+                EveAdminModels.AdminExamItem item = filtered.get(position);
+                String statusBadge = item.isArchived() ? "Archived" : (item.isPaused() ? "Paused" : item.category);
+                boolean checked = pending.contains(item.id);
+                cell.setText(
+                        EveAnimatedEmojiHelper.decode(item.examName, cell.getTextView().getPaint().getFontMetricsInt()),
+                        statusBadge,
+                        checked,
+                        position < filtered.size() - 1,
+                        false);
+            }
+        };
+        recycler.setAdapter(adapter);
+        recycler.setOnItemClickListener((view, position) -> {
+            if (position < 0 || position >= filtered.size()) return;
+            EveAdminModels.AdminExamItem item = filtered.get(position);
+            CheckBoxCell cell = (CheckBoxCell) view;
+            boolean next = !pending.contains(item.id);
+            cell.setChecked(next, true);
+            if (next) {
+                pending.add(item.id);
+            } else {
+                pending.remove(item.id);
+            }
+            refreshControls.run();
+        });
+
         Runnable rebuildRows = () -> {
-            listContainer.removeAllViews();
+            filtered.clear();
             String q = searchInput.getText() != null ? searchInput.getText().toString().trim().toLowerCase(Locale.US) : "";
             for (int i = 0; i < catalogExams.size(); i++) {
                 EveAdminModels.AdminExamItem item = catalogExams.get(i);
@@ -834,28 +887,9 @@ public class EveAdminLeaderboardThemeFragment extends BaseFragment {
                         && !item.category.toLowerCase(Locale.US).contains(q)) {
                     continue;
                 }
-                CheckBoxCell cell = new CheckBoxCell(act, CheckBoxCell.TYPE_CHECK_BOX_DEFAULT, rp);
-                cell.setBackground(Theme.getSelectorDrawable(false));
-                String statusBadge = item.isArchived() ? "Archived" : (item.isPaused() ? "Paused" : item.category);
-                boolean checked = pending.contains(item.id);
-                cell.setText(
-                        EveAnimatedEmojiHelper.decode(item.examName, cell.getTextView().getPaint().getFontMetricsInt()),
-                        statusBadge,
-                        checked,
-                        true,
-                        false);
-                cell.setOnClickListener(v -> {
-                    boolean next = !cell.isChecked();
-                    cell.setChecked(next, true);
-                    if (next) {
-                        pending.add(item.id);
-                    } else {
-                        pending.remove(item.id);
-                    }
-                    refreshControls.run();
-                });
-                listContainer.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
+                filtered.add(item);
             }
+            adapter.notifyDataSetChanged();
             refreshControls.run();
         };
 

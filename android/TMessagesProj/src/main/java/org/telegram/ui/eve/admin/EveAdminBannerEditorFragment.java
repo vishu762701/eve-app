@@ -892,7 +892,8 @@ public class EveAdminBannerEditorFragment extends BaseFragment {
 
     private void extractVideoPosterFrameAsync(Context appContext, Uri videoUri) {
         Context app = appContext.getApplicationContext();
-        Utilities.globalQueue.postRunnable(() -> {
+        // R9/R10: Keep MediaMetadataRetriever codec decode off Telegram's shared Utilities.globalQueue.
+        EveAdminRepository.getInstance().runDownloadTask(() -> {
             byte[] extracted = null;
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
             try {

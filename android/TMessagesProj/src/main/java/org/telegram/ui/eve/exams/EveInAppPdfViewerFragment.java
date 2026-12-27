@@ -42,7 +42,6 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
@@ -844,7 +843,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         }
         final Context appCtx = context.getApplicationContext();
         showLoadingState("Loading syllabus PDF...");
-        Utilities.globalQueue.postRunnable(() -> {
+        EvePdfHelper.runOnPdfIoExecutor(() -> {
             File file = null;
             String error = null;
             try {
