@@ -14,6 +14,7 @@ import {
   isolatePaperPages,
 } from "../util/pdfText";
 import { sha256Hex } from "../util/syllabusSync";
+import { computePreviousPaperPatternSummary, PreviousPaperPatternSummary } from "./previousPaperEvidence";
 import {
   checkScopedDocumentCompatibility,
   isApprovedOfficialDocument,
@@ -1304,4 +1305,46 @@ export async function checkActiveSourceNotRevoked(
     }
   }
   return { ok: true };
+}
+
+/**
+ * R7: Connect reviewed official/admin-labelled PYQ evidence (migration 0078) to S3 blueprints
+ * without conflating generated mocks or historical schemes with current verified exam rules.
+ * Falls back cleanly when no PYQ records exist or 0078 is absent.
+ */
+export async function loadVerifiedBlueprintPyqContext(
+  db: D1Database,
+  exam: ExamRow,
+  activeLinked?: ActiveLinkedSyllabus | null
+): Promise<PreviousPaperPatternSummary> {
+  try {
+    return await computePreviousPaperPatternSummary({
+      db,
+      examId: String(exam.id || ""),
+      currentRules: {
+        questionCount: Number(exam.question_count || 0),
+        timeLimitMinutes: Number(exam.time_limit_minutes || 0),
+        negativeMarkingText: String(exam.negative_marking_text ?? "0"),
+        postKey: activeLinked?.postKey || undefined,
+        stageKey: activeLinked?.stageKey || undefined,
+        paperKey: activeLinked?.paperKey || undefined,
+        subjectKey: activeLinked?.subjectKey || undefined,
+      },
+    });
+  } catch {
+    return {
+      examId: String(exam.id || ""),
+      samplePaperCount: 0,
+      officialOriginalCount: 0,
+      adminLabelledPyqCount: 0,
+      excludedGeneratedMockCount: 0,
+      sampleQuestionCount: 0,
+      yearCoverage: [],
+      topicDistribution: [],
+      schemeChanges: [],
+      isOfficialWeightage: false,
+      latestRulesOverrideHistorical: true,
+      note: "No approved PYQ records available; generating strictly from verified syllabus.",
+    };
+  }
 }

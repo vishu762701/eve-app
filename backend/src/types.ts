@@ -32,6 +32,10 @@ export interface Env {
   GEMINI_API_KEY_4?: string;         // Admin AI Copilot Gemini key slot (priority 4)
   GEMINI_MODEL?: string;             // Optional Gemini model override (prepended to highest-free-model ladder)
   GEMINI_DAILY_CAP?: string;         // Optional global daily Admin AI Copilot call cap (default: 150)
+  GEMINI_PAID_EVIDENCE_ENABLED?: string; // Explicit "true" required for extra paid vision PDF calls (default: disabled)
+  GEMINI_EVIDENCE_MAX_PAGES?: string;    // Max pages per cold vision evidence extraction (default: 12)
+  GEMINI_EVIDENCE_MAX_TOKENS?: string;   // Max output/input token budget per cold call (default: 8192)
+  GEMINI_EVIDENCE_DAILY_SPEND_CAP_USD?: string; // Hard daily spend limit for evidence extraction (default: 0)
   CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string };
   APP_VERSION?: string;
 }

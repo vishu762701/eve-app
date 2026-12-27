@@ -93,6 +93,120 @@ const DEFAULT_MAX_LISTING_PAGES = 2;
 const DEFAULT_MAX_NEW_PDFS_PER_RUN = 2;
 const MAX_STORED_SEEN_LINKS = 300;
 const FRESHNESS_FETCH_TIMEOUT_MS = 8_000;
+const STABLE_URL_RECHECK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const BACKOFF_BASE_MS = 30 * 60 * 1000;
+const BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
+
+export type FreshnessChangeKind =
+  | "none"
+  | "new"
+  | "same_url_changed_bytes"
+  | "moved_identical_file"
+  | "revised_notification"
+  | "corrigendum"
+  | "withdrawn"
+  | "temporary_outage";
+
+const CORRIGENDUM_RE = /(corrigendum|amendment|addendum|errata|शुद्धिपत्र|संशोधन)/i;
+const REVISED_RE = /(revised|updated|new\s*edition|संशोधित)/i;
+
+function classifyLinkChangeLabel(title: string, fileName: string, hadPriorSha: boolean, shaChanged: boolean): FreshnessChangeKind {
+  const combined = `${title || ""} ${fileName || ""}`;
+  if (CORRIGENDUM_RE.test(combined)) return "corrigendum";
+  if (REVISED_RE.test(combined)) return "revised_notification";
+  if (hadPriorSha && shaChanged) return "same_url_changed_bytes";
+  return hadPriorSha ? "none" : "new";
+}
+
+function computeBackoffMs(consecutiveFailures: number): number {
+  const exp = Math.min(Math.max(0, consecutiveFailures - 1), 6);
+  return Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, exp));
+}
+
+async function recordUrlSnapshot(
+  db: D1Database,
+  entry: {
+    sourceUrl: string;
+    boardId: string;
+    sha256: string;
+    contentLength?: number;
+    httpStatus?: number;
+    outcome: string;
+    changeKind: FreshnessChangeKind;
+    failed?: boolean;
+    nowMs: number;
+  }
+): Promise<void> {
+  try {
+    const prev = await db
+      .prepare(
+        "SELECT last_sha256, consecutive_failures, history_json, last_changed_at FROM syllabus_url_snapshots WHERE source_url = ? LIMIT 1"
+      )
+      .bind(entry.sourceUrl)
+      .first<{
+        last_sha256?: string;
+        consecutive_failures?: number;
+        history_json?: string;
+        last_changed_at?: number;
+      }>();
+    const prevFailures = Number(prev?.consecutive_failures || 0);
+    const nextFailures = entry.failed ? prevFailures + 1 : 0;
+    const nextCheckAfterMs = entry.failed
+      ? entry.nowMs + computeBackoffMs(nextFailures)
+      : entry.nowMs + STABLE_URL_RECHECK_INTERVAL_MS;
+    const effectiveSha = entry.sha256 || prev?.last_sha256 || "";
+    const changed = entry.changeKind !== "none" && entry.changeKind !== "temporary_outage";
+    let hist: Array<{ at: number; sha: string; kind: string }> = [];
+    try {
+      const parsed = JSON.parse(prev?.history_json || "[]");
+      if (Array.isArray(parsed)) hist = parsed.slice(-19);
+    } catch {
+      hist = [];
+    }
+    if (changed || entry.failed) {
+      hist.push({ at: entry.nowMs, sha: effectiveSha.slice(0, 16), kind: entry.changeKind });
+    }
+    await db
+      .prepare(
+        `INSERT INTO syllabus_url_snapshots (
+           source_url, board_id, last_sha256, last_content_length, last_http_status,
+           last_outcome, change_kind, consecutive_failures, next_check_after_ms,
+           last_checked_at, last_changed_at, history_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source_url) DO UPDATE SET
+           board_id = excluded.board_id,
+           last_sha256 = CASE WHEN excluded.last_sha256 != '' THEN excluded.last_sha256 ELSE last_sha256 END,
+           last_content_length = CASE WHEN excluded.last_content_length > 0 THEN excluded.last_content_length ELSE last_content_length END,
+           last_http_status = excluded.last_http_status,
+           last_outcome = excluded.last_outcome,
+           change_kind = excluded.change_kind,
+           consecutive_failures = excluded.consecutive_failures,
+           next_check_after_ms = excluded.next_check_after_ms,
+           last_checked_at = excluded.last_checked_at,
+           last_changed_at = CASE WHEN excluded.last_changed_at > 0 THEN excluded.last_changed_at ELSE last_changed_at END,
+           history_json = excluded.history_json,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        entry.sourceUrl,
+        entry.boardId,
+        effectiveSha,
+        entry.contentLength ?? 0,
+        entry.httpStatus ?? 0,
+        entry.outcome,
+        entry.changeKind,
+        nextFailures,
+        nextCheckAfterMs,
+        entry.nowMs,
+        changed ? entry.nowMs : Number(prev?.last_changed_at || 0),
+        JSON.stringify(hist),
+        entry.nowMs
+      )
+      .run();
+  } catch {
+    // Non-fatal if migration 0078 is not applied in an older unit fixture.
+  }
+}
 
 function formatGatePageRange(pages?: [number, number]): string {
   if (!Array.isArray(pages) || pages.length < 2) return "";
@@ -334,10 +448,41 @@ export async function runDailySyllabusFreshnessCheck(
       continue;
     }
 
+    const liveUrlSet = new Set(listing.links.map((l) => l.url));
+    // R5: Detect withdrawn URLs (previously seen URL missing from a successful board listing)
+    // WITHOUT silently deleting approved exam attachments.
+    for (const prevUrl of prevLinks) {
+      if (!liveUrlSet.has(prevUrl)) {
+        await recordUrlSnapshot(db, {
+          sourceUrl: prevUrl,
+          boardId: adapter.id,
+          sha256: "",
+          outcome: "missing_from_listing",
+          changeKind: "withdrawn",
+          nowMs,
+        });
+      }
+    }
+
     const unseenLinks = listing.links.filter((l) => !prevSet.has(l.url));
+    // R5: Also include previously seen URLs whose bounded recheck interval is due so
+    // changed bytes at a stable URL are detected instead of skipped forever.
+    const dueRecheckLinks: typeof listing.links = [];
+    for (const link of listing.links) {
+      if (!prevSet.has(link.url)) continue;
+      const snap = await db
+        .prepare("SELECT next_check_after_ms FROM syllabus_url_snapshots WHERE source_url = ? LIMIT 1")
+        .bind(link.url)
+        .first<{ next_check_after_ms?: number }>()
+        .catch(() => null);
+      if (snap && Number(snap.next_check_after_ms || 0) <= nowMs) {
+        dueRecheckLinks.push(link);
+      }
+    }
+    const candidateLinks = [...unseenLinks, ...dueRecheckLinks];
     let queuedForBoard = 0;
 
-    for (const link of unseenLinks) {
+    for (const link of candidateLinks) {
       if (remainingPdfBudget <= 0) break;
 
       const preDeny = checkPreAiDenyList({
@@ -347,33 +492,94 @@ export async function runDailySyllabusFreshnessCheck(
       });
       if (preDeny.denied) continue;
 
-      // Skip URLs already known in official_documents or syllabus_pending_updates
-      const existingPending = await db
-        .prepare("SELECT id FROM syllabus_pending_updates WHERE source_url = ? LIMIT 1")
-        .bind(link.url)
-        .first<{ id: string }>()
-        .catch(() => null);
-      if (existingPending) continue;
-
+      // R5: Inspect prior URL/Vault state instead of blindly skipping existing URLs.
       const existingVaultByUrl = await db
-        .prepare("SELECT id, approved_at, revoked_at FROM official_documents WHERE source_url = ? LIMIT 1")
+        .prepare("SELECT id, sha256, approved_at, revoked_at FROM official_documents WHERE source_url = ? LIMIT 1")
         .bind(link.url)
-        .first<{ id: string; approved_at?: number | null; revoked_at?: number | null }>()
+        .first<{ id: string; sha256?: string; approved_at?: number | null; revoked_at?: number | null }>()
         .catch(() => null);
-      if (existingVaultByUrl && (existingVaultByUrl.approved_at || existingVaultByUrl.revoked_at)) continue;
+      const existingSnap = await db
+        .prepare("SELECT last_sha256, next_check_after_ms FROM syllabus_url_snapshots WHERE source_url = ? LIMIT 1")
+        .bind(link.url)
+        .first<{ last_sha256?: string; next_check_after_ms?: number }>()
+        .catch(() => null);
+      const knownShaForUrl = String(existingSnap?.last_sha256 || existingVaultByUrl?.sha256 || "").trim().toLowerCase();
+      if (existingVaultByUrl?.revoked_at) {
+        // Never reactivate a revoked document automatically.
+        await recordUrlSnapshot(db, {
+          sourceUrl: link.url,
+          boardId: adapter.id,
+          sha256: knownShaForUrl,
+          outcome: "revoked_skipped",
+          changeKind: "none",
+          nowMs,
+        });
+        continue;
+      }
 
       remainingPdfBudget -= 1;
 
       try {
         const fetched = await fetchOfficialUrlSafe(link.url, fetchImpl, FRESHNESS_FETCH_TIMEOUT_MS);
         if (fetched.kind !== "pdf" || !fetched.pdfBase64 || !isAllowlistedOfficialUrl(fetched.finalUrl)) {
+          await recordUrlSnapshot(db, {
+            sourceUrl: link.url,
+            boardId: adapter.id,
+            sha256: knownShaForUrl,
+            httpStatus: (fetched as any).status || 0,
+            outcome: fetched.kind || "non_pdf",
+            changeKind: (fetched as any).status >= 500 || (fetched as any).status === 429 ? "temporary_outage" : "none",
+            failed: (fetched as any).status >= 500 || (fetched as any).status === 429,
+            nowMs,
+          });
           continue;
         }
         const validated = await validatePdfBase64(fetched.pdfBase64);
         if (validated.bytes.byteLength > MAX_PDF_BYTES) continue;
 
+        const shaChangedAtSameUrl = Boolean(knownShaForUrl && validated.sha256.toLowerCase() !== knownShaForUrl);
+        if (knownShaForUrl && !shaChangedAtSameUrl) {
+          // Stable URL with identical bytes — record healthy snapshot and skip billable AI.
+          await recordUrlSnapshot(db, {
+            sourceUrl: fetched.finalUrl,
+            boardId: adapter.id,
+            sha256: validated.sha256,
+            contentLength: validated.bytes.byteLength,
+            httpStatus: 200,
+            outcome: "unchanged",
+            changeKind: "none",
+            nowMs,
+          });
+          continue;
+        }
+
         const existingHashDoc = await lookupOfficialDocumentByHash(db, validated.sha256);
+        if (existingHashDoc?.revokedAt) {
+          // Never reactivate a revoked SHA even at a moved URL.
+          await recordUrlSnapshot(db, {
+            sourceUrl: fetched.finalUrl,
+            boardId: adapter.id,
+            sha256: validated.sha256,
+            contentLength: validated.bytes.byteLength,
+            httpStatus: 200,
+            outcome: "revoked_sha_blocked",
+            changeKind: "none",
+            nowMs,
+          });
+          continue;
+        }
         if (existingHashDoc && existingHashDoc.approvedAt && !existingHashDoc.revokedAt) {
+          // R5: Moved identical file — record snapshot without duplicate billable AI or duplicate alert!
+          await recordUrlSnapshot(db, {
+            sourceUrl: fetched.finalUrl,
+            boardId: adapter.id,
+            sha256: validated.sha256,
+            contentLength: validated.bytes.byteLength,
+            httpStatus: 200,
+            outcome: "moved_identical_approved",
+            changeKind: "moved_identical_file",
+            nowMs,
+          });
           continue;
         }
         const existingPendingHash = await db
@@ -381,7 +587,35 @@ export async function runDailySyllabusFreshnessCheck(
           .bind(validated.sha256)
           .first<{ id: string }>()
           .catch(() => null);
-        if (existingPendingHash) continue;
+        if (existingPendingHash) {
+          await recordUrlSnapshot(db, {
+            sourceUrl: fetched.finalUrl,
+            boardId: adapter.id,
+            sha256: validated.sha256,
+            contentLength: validated.bytes.byteLength,
+            httpStatus: 200,
+            outcome: "pending_duplicate_sha",
+            changeKind: "moved_identical_file",
+            nowMs,
+          });
+          continue;
+        }
+        const detectedChangeKind = classifyLinkChangeLabel(
+          link.title || "",
+          link.fileName || "",
+          Boolean(knownShaForUrl),
+          shaChangedAtSameUrl
+        );
+        await recordUrlSnapshot(db, {
+          sourceUrl: fetched.finalUrl,
+          boardId: adapter.id,
+          sha256: validated.sha256,
+          contentLength: validated.bytes.byteLength,
+          httpStatus: 200,
+          outcome: "changed_queued_for_gate",
+          changeKind: detectedChangeKind,
+          nowMs,
+        });
 
         const targetHintName = `${link.title || ""} ${link.fileName || ""}`.trim() || adapter.displayName;
         const gateRes = await runOfficialDocGate({
@@ -470,7 +704,25 @@ export async function runDailySyllabusFreshnessCheck(
                official_year, edition_label, doc_type, verify_json,
                status, matched_exam_id, notified_at, reviewed_at, reviewed_by, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, '', ?, ?)
-             ON CONFLICT(source_url) DO NOTHING`
+             ON CONFLICT(source_url) DO UPDATE SET
+               sha256 = excluded.sha256,
+               storage_ref = excluded.storage_ref,
+               file_name = excluded.file_name,
+               detected_exam_name = excluded.detected_exam_name,
+               detected_subject = excluded.detected_subject,
+               detected_paper = excluded.detected_paper,
+               detected_department = excluded.detected_department,
+               official_year = excluded.official_year,
+               edition_label = excluded.edition_label,
+               doc_type = excluded.doc_type,
+               verify_json = excluded.verify_json,
+               status = 'pending',
+               matched_exam_id = excluded.matched_exam_id,
+               notified_at = excluded.notified_at,
+               reviewed_at = NULL,
+               reviewed_by = '',
+               updated_at = excluded.updated_at
+             WHERE syllabus_pending_updates.sha256 != excluded.sha256`
           )
           .bind(
             updateId,

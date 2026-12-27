@@ -1056,6 +1056,8 @@ export async function lookupOfficialDocumentsForExam(
     paperRole?: PaperRole;
     stage?: string;
     level?: string;
+    sectionLabel?: string;
+    syllabusPageRange?: string;
     officialYear?: number | null;
     requireVerifiedOfficial?: boolean;
     includeSuperseded?: boolean;
@@ -1234,8 +1236,19 @@ export async function lookupOfficialDocumentsForExam(
       const linkSourceUrl = String((row as any).link_source_url || "").trim();
       const linkFileName = String((row as any).link_file_name || "").trim();
       const linkSectionLabel = String((row as any).link_section_label || "").trim();
-
-      const dedupeKey = `${mapped.id}|${linkExamId}|${linkDept}|${linkSub}|${linkPaper}|${linkLevel}|${linkStage}|${linkRole}`;
+      const requestedRange = sanitizePageRange(params.syllabusPageRange || "");
+      const linkRangeNorm = sanitizePageRange(linkPageRange || mapped.syllabusPageRange || "");
+      if (requestedRange && linkRangeNorm && requestedRange !== linkRangeNorm) {
+        // R4: Never allow a warm Vault hit to silently ignore a different requested page range.
+        continue;
+      }
+      const requestedSection = String(params.sectionLabel || "").trim().toLowerCase();
+      if (requestedSection && linkSectionLabel && requestedSection !== linkSectionLabel.toLowerCase()) {
+        // R4: Never allow a warm Vault hit to silently ignore a different requested section.
+        continue;
+      }
+      const effYear = Number((row as any).official_year ?? mapped.officialYear ?? 0) || 0;
+      const dedupeKey = `${mapped.id}|${linkExamId}|${linkDept}|${linkSub}|${linkPaper}|${linkLevel}|${linkStage}|${linkRole}|${linkRangeNorm}|${linkSectionLabel.toLowerCase()}|${effYear}|${mapped.verifierVersion || ""}`;
       if (!seenKeys.has(dedupeKey)) {
         seenKeys.add(dedupeKey);
         const effVerStatus: OfficialDocVerificationStatus =

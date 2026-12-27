@@ -35,6 +35,19 @@ import {
 } from "../../services/syllabusFreshnessMonitor";
 import { classifyRetryableOutcome } from "../../services/examDiscoveryBudget";
 import { getBoardAdapterById } from "../../services/officialBoardAdapters";
+import { invalidateBlueprintsForExam } from "../../services/examGenerationBlueprint";
+import {
+  applyAdminCorrectionsToEvidence,
+  extractOrReuseOfficialExamEvidence,
+  recordAdminFieldCorrection,
+} from "../../services/officialExamEvidence";
+import {
+  computePreviousPaperPatternSummary,
+  importPreviousPaperRecord,
+  reviewPreviousPaperRecord,
+  revokePreviousPaperRecord,
+  upsertPreviousPaperQuestionEvidence,
+} from "../../services/previousPaperEvidence";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -582,6 +595,241 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: result });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus update decision");
+    }
+  });
+
+  // Part 2 R1/R2: POST /api/admin/ai/evidence/extract (Local-first + cache-reused per-field evidence)
+  router.post("/evidence/extract", requirePermission("manage_syllabus"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const pdfBase64 = typeof body.pdfBase64 === "string" ? body.pdfBase64.trim() : "";
+      if (!pdfBase64) {
+        return adminError(c, 400, "INVALID_REQUEST", "pdfBase64 is required for evidence extraction.");
+      }
+      const binary = Uint8Array.from(atob(pdfBase64), (ch) => ch.charCodeAt(0));
+      if (binary.byteLength > MAX_PDF_BYTES) {
+        return payloadTooLargeResponse(c);
+      }
+      const examId = typeof body.examId === "string" ? body.examId.trim() : "";
+      const scopeKey = typeof body.scopeKey === "string" ? body.scopeKey.trim() : "";
+      const pageRange = typeof body.pageRange === "string" ? body.pageRange.trim() : "";
+      let bundle = await extractOrReuseOfficialExamEvidence({
+        db: c.env.DB,
+        env: c.env,
+        pdfBytes: binary,
+        scopeKey,
+        pageRange,
+        authenticityStatus: "admin_uploaded_unverified",
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      if (examId) {
+        bundle = await applyAdminCorrectionsToEvidence(c.env.DB, examId, bundle);
+      }
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: bundle });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Evidence extraction");
+    }
+  });
+
+  // Part 2 R2: POST /api/admin/ai/evidence/correct (Audited admin correction; never labeled official extraction)
+  router.post("/evidence/correct", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const examId = typeof body.examId === "string" ? body.examId.trim() : "";
+      const fieldKey = typeof body.fieldKey === "string" ? body.fieldKey.trim() : "";
+      const allowedFields = new Set([
+        "questionCount",
+        "writtenMarks",
+        "timeLimitMinutes",
+        "negativeMarking",
+        "sections",
+        "syllabusUnits",
+        "instructions",
+      ]);
+      if (!examId || !allowedFields.has(fieldKey)) {
+        return adminError(c, 400, "INVALID_REQUEST", "Valid examId and supported fieldKey are required.");
+      }
+      const user = c.get("user");
+      const record = await recordAdminFieldCorrection({
+        db: c.env.DB,
+        examId,
+        fieldKey,
+        correctedValue: body.correctedValue,
+        priorExtractedValue: body.priorExtractedValue,
+        sourceDocumentId: typeof body.sourceDocumentId === "string" ? body.sourceDocumentId : "",
+        sourceSha256: typeof body.sourceSha256 === "string" ? body.sourceSha256 : "",
+        sourcePage: typeof body.sourcePage === "number" ? body.sourcePage : null,
+        reason: typeof body.reason === "string" ? body.reason : "",
+        correctedBy: user?.email || user?.uid || "admin",
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      await invalidateBlueprintsForExam(c.env.DB, examId, "admin_evidence_corrected").catch(() => {});
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: record });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Evidence correction");
+    }
+  });
+
+  // Part 2 R6: GET /api/admin/ai/pyq/summary/:examId
+  router.get("/pyq/summary/:examId", requirePermission("manage_exams"), async (c) => {
+    try {
+      const examId = String(c.req.param("examId") || "").trim();
+      const exam = await c.env.DB.prepare(
+        "SELECT question_count, time_limit_minutes, negative_marking_text FROM exams WHERE id = ? LIMIT 1"
+      )
+        .bind(examId)
+        .first<{ question_count?: number; time_limit_minutes?: number; negative_marking_text?: string }>();
+      const summary = await computePreviousPaperPatternSummary({
+        db: c.env.DB,
+        examId,
+        currentRules: {
+          questionCount: Number(exam?.question_count || 0),
+          timeLimitMinutes: Number(exam?.time_limit_minutes || 0),
+          negativeMarkingText: String(exam?.negative_marking_text ?? "0"),
+          postKey: c.req.query("post") || undefined,
+          stageKey: c.req.query("stage") || undefined,
+          paperKey: c.req.query("paper") || undefined,
+          subjectKey: c.req.query("subject") || undefined,
+        },
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: summary });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "PYQ summary");
+    }
+  });
+
+  // Part 2 R6: POST /api/admin/ai/pyq/import
+  router.post("/pyq/import", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const originType =
+        body.originType === "official_original" || body.originType === "admin_labelled_pyq" || body.originType === "generated_mock"
+          ? body.originType
+          : "admin_labelled_pyq";
+      const user = c.get("user");
+      const record = await importPreviousPaperRecord({
+        db: c.env.DB,
+        examId: String(body.examId || ""),
+        title: String(body.title || ""),
+        originType,
+        sourceDocumentId: typeof body.sourceDocumentId === "string" ? body.sourceDocumentId : undefined,
+        pdfSha256: typeof body.pdfSha256 === "string" ? body.pdfSha256 : undefined,
+        sourceUrl: typeof body.sourceUrl === "string" ? body.sourceUrl : undefined,
+        boardKey: typeof body.boardKey === "string" ? body.boardKey : undefined,
+        postKey: typeof body.postKey === "string" ? body.postKey : undefined,
+        stageKey: typeof body.stageKey === "string" ? body.stageKey : undefined,
+        paperKey: typeof body.paperKey === "string" ? body.paperKey : undefined,
+        subjectKey: typeof body.subjectKey === "string" ? body.subjectKey : undefined,
+        examYear: Number(body.examYear || 0),
+        pageRange: typeof body.pageRange === "string" ? body.pageRange : undefined,
+        questionCount: typeof body.questionCount === "number" ? body.questionCount : undefined,
+        writtenMarks: typeof body.writtenMarks === "number" ? body.writtenMarks : undefined,
+        timeLimitMinutes: typeof body.timeLimitMinutes === "number" ? body.timeLimitMinutes : undefined,
+        negativeMarkingText: typeof body.negativeMarkingText === "string" ? body.negativeMarkingText : undefined,
+        createdBy: user?.email || user?.uid || "admin",
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: record }, 201);
+    } catch (err: any) {
+      return adminError(c, 400, "INVALID_REQUEST", err instanceof Error ? err.message : "Could not import PYQ record.");
+    }
+  });
+
+  // Part 2 R6: POST /api/admin/ai/pyq/:id/review
+  router.post("/pyq/:id/review", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const decision = body.decision === "approved" || body.decision === "rejected" ? body.decision : null;
+      if (!decision) {
+        return adminError(c, 400, "INVALID_REQUEST", "decision must be 'approved' or 'rejected'.");
+      }
+      const user = c.get("user");
+      const updated = await reviewPreviousPaperRecord({
+        db: c.env.DB,
+        paperId: String(c.req.param("id") || ""),
+        decision,
+        reviewNotes: typeof body.reviewNotes === "string" ? body.reviewNotes : "",
+        reviewedBy: user?.email || user?.uid || "admin",
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      if (!updated) {
+        return adminError(c, 404, "NOT_FOUND", "PYQ record not found or revoked.");
+      }
+      await invalidateBlueprintsForExam(c.env.DB, updated.examId, "pyq_review_changed").catch(() => {});
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: updated });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "PYQ review");
+    }
+  });
+
+  // Part 2 R6: POST /api/admin/ai/pyq/:id/revoke
+  router.post("/pyq/:id/revoke", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const paperId = String(c.req.param("id") || "");
+      const existing = await c.env.DB.prepare("SELECT exam_id FROM previous_paper_records WHERE id = ? LIMIT 1")
+        .bind(paperId)
+        .first<{ exam_id?: string }>();
+      const user = c.get("user");
+      const ok = await revokePreviousPaperRecord({
+        db: c.env.DB,
+        paperId,
+        reason: typeof body.reason === "string" ? body.reason : "Revoked by admin",
+        revokedBy: user?.email || user?.uid || "admin",
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      if (!ok) {
+        return adminError(c, 404, "NOT_FOUND", "PYQ record not found.");
+      }
+      if (existing?.exam_id) {
+        await invalidateBlueprintsForExam(c.env.DB, existing.exam_id, "pyq_revoked").catch(() => {});
+      }
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: { revoked: true, paperId } });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "PYQ revoke");
+    }
+  });
+
+  // Part 2 R6: POST /api/admin/ai/pyq/:id/evidence
+  router.post("/pyq/:id/evidence", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const user = c.get("user");
+      const record = await upsertPreviousPaperQuestionEvidence({
+        db: c.env.DB,
+        paperId: String(c.req.param("id") || ""),
+        questionNumber: Number(body.questionNumber || 1),
+        questionId: typeof body.questionId === "string" ? body.questionId : "",
+        topic: String(body.topic || ""),
+        subtopic: typeof body.subtopic === "string" ? body.subtopic : "",
+        sourcePage: typeof body.sourcePage === "number" ? body.sourcePage : null,
+        excerpt: typeof body.excerpt === "string" ? body.excerpt : "",
+        confidence: body.confidence === "high" || body.confidence === "low" ? body.confidence : "medium",
+        verifiedBy: user?.email || user?.uid || "admin",
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({ success: true, data: record });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "PYQ question evidence");
     }
   });
 
