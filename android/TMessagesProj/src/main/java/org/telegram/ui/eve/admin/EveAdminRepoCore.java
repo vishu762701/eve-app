@@ -20,9 +20,12 @@ import org.telegram.ui.eve.storage.EveStorage;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -36,10 +39,37 @@ final class EveAdminRepoCore {
     private static final long DEFAULT_TOKEN_TTL_MS = 45L * 60_000L;
 
     final EveBackendClient client;
-    final ExecutorService executor = Executors.newFixedThreadPool(6);
-    // R18: Dedicated bounded lane for slow official portal / device-fallback PDF downloads
+    // R22: Bounded pending-work queues prevent unbounded task heap growth on 3-4 GB devices.
+    // Core threads time out when idle; overflow runs inline on bg threads (backpressure, zero loss)
+    // and never runs heavy IO or crashes on Android's UI thread.
+    private final AtomicInteger adminThreadSeq = new AtomicInteger(1);
+    final ExecutorService executor = createBoundedExecutor("eve-admin-io-", 6, 64, adminThreadSeq);
+    // R18/R22: Dedicated bounded lane for slow official portal / device-fallback PDF downloads
     // so they never block Telegram's shared Utilities.globalQueue (draft persistence / SQLite cache).
-    final ExecutorService downloadExecutor = Executors.newFixedThreadPool(2);
+    private final AtomicInteger downloadThreadSeq = new AtomicInteger(1);
+    final ExecutorService downloadExecutor = createBoundedExecutor("eve-admin-dl-", 2, 16, downloadThreadSeq);
+
+    private static ExecutorService createBoundedExecutor(
+            String prefix, int threads, int queueCap, AtomicInteger seq) {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                threads, threads, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(queueCap),
+                r -> {
+                    Thread t = new Thread(r, prefix + seq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    if (ex.isShutdown()) return;
+                    if (!isMainThread()) {
+                        r.run();
+                    } else if (Utilities.globalQueue != null) {
+                        Utilities.globalQueue.postRunnable(r);
+                    }
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     final Handler mainHandler = new Handler(Looper.getMainLooper());
     final ConcurrentHashMap<String, String> swrMemory = new ConcurrentHashMap<>();
     final ConcurrentHashMap<String, Object> parsedMemoryCache = new ConcurrentHashMap<>();

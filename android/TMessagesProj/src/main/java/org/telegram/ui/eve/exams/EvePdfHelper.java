@@ -54,8 +54,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,14 +82,31 @@ public final class EvePdfHelper {
     public static final int OFFICIAL_MAX_PDF_BYTES = 15 * 1024 * 1024;
     private static final int FALLBACK_MAX_PDF_BYTES = OFFICIAL_MAX_PDF_BYTES;
     private static final int MAX_PDF_BYTES = 25 * 1024 * 1024;
-    // R9/R10: Dedicated bounded lane for PDF generation, download, and export IO so
-    // Telegram's shared Utilities.globalQueue (SQLite cache / drafts) is never blocked.
+    // R9/R10/R22: Dedicated bounded lane (2 daemon threads, max 16 queued tasks) for PDF generation,
+    // download, and export IO so Telegram's shared Utilities.globalQueue is never blocked.
     private static final AtomicInteger PDF_IO_THREAD_SEQ = new AtomicInteger(1);
-    private static final ExecutorService PDF_IO_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "eve-pdf-io-" + PDF_IO_THREAD_SEQ.getAndIncrement());
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService PDF_IO_EXECUTOR = createBoundedPdfExecutor();
+
+    private static ExecutorService createBoundedPdfExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                2, 2, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(16),
+                r -> {
+                    Thread t = new Thread(r, "eve-pdf-io-" + PDF_IO_THREAD_SEQ.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    if (ex.isShutdown()) return;
+                    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                        r.run();
+                    } else if (org.telegram.messenger.Utilities.globalQueue != null) {
+                        org.telegram.messenger.Utilities.globalQueue.postRunnable(r);
+                    }
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public static void runOnPdfIoExecutor(@NonNull Runnable task) {
         PDF_IO_EXECUTOR.execute(task);

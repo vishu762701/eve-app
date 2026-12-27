@@ -99,13 +99,31 @@ public final class EveVirtualChatTransport {
     }
 
     private final EveBackendClient client = new EveBackendClient();
-    // R9/R10: Bounded room IO pool (4 daemon threads) prevents unbounded thread spawning under burst traffic.
+    // R9/R10/R22: Bounded room IO pool (4 daemon threads, max 64 queued tasks) prevents unbounded
+    // thread spawning and pending-task heap growth under burst traffic without running IO on UI thread.
     private final AtomicInteger ioThreadSeq = new AtomicInteger(1);
-    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "eve-room-io-" + ioThreadSeq.getAndIncrement());
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService ioExecutor = createBoundedIoExecutor();
+
+    private ExecutorService createBoundedIoExecutor() {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                4, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(64),
+                r -> {
+                    Thread t = new Thread(r, "eve-room-io-" + ioThreadSeq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    if (ex.isShutdown()) return;
+                    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                        r.run();
+                    } else if (org.telegram.messenger.Utilities.globalQueue != null) {
+                        org.telegram.messenger.Utilities.globalQueue.postRunnable(r);
+                    }
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private final ScheduledExecutorService pollerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "eve-room-poll");
         t.setDaemon(true);

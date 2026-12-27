@@ -15,8 +15,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Coordinates cloud pack catalogue browsing, offline manifest download + SHA-256 verification,
@@ -39,13 +42,30 @@ public final class EvePackRepository {
     private static volatile EvePackRepository instance;
 
     private final EveBackendClient client;
-    // R9/R10: Bounded pool instead of unbounded cachedThreadPool to cap thread/RAM pressure on 3-4 GB devices.
-    private final java.util.concurrent.atomic.AtomicInteger packThreadSeq = new java.util.concurrent.atomic.AtomicInteger(1);
-    private final ExecutorService executor = Executors.newFixedThreadPool(3, r -> {
-        Thread t = new Thread(r, "eve-pack-io-" + packThreadSeq.getAndIncrement());
-        t.setDaemon(true);
-        return t;
-    });
+    // R9/R10/R22: Bounded pool (3 daemon threads, max 32 queued tasks) caps thread/heap pressure on 3-4 GB devices.
+    private final AtomicInteger packThreadSeq = new AtomicInteger(1);
+    private final ExecutorService executor = createBoundedExecutor();
+
+    private ExecutorService createBoundedExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                3, 3, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(32),
+                r -> {
+                    Thread t = new Thread(r, "eve-pack-io-" + packThreadSeq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    if (ex.isShutdown()) return;
+                    if (Looper.myLooper() != Looper.getMainLooper()) {
+                        r.run();
+                    } else if (org.telegram.messenger.Utilities.globalQueue != null) {
+                        org.telegram.messenger.Utilities.globalQueue.postRunnable(r);
+                    }
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static EvePackRepository getInstance() {
