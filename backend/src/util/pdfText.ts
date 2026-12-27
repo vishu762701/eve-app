@@ -216,8 +216,16 @@ function detectPaperMarkersInText(text: string): string[] {
 
 function detectSubjectHeadersInText(text: string): string[] {
   const found: string[] = [];
+  // Look for explicit subject/paper header patterns so General Studies topics
+  // (e.g. "History of Rajasthan", "Geography of Rajasthan") do not cause false positives.
+  const headerSlices: string[] = [];
+  for (const m of text.matchAll(/(?:subject|paper\s*(?:iv|iii|ii|i|v|[1-5])|विषय)[\s._:\-–—]+([^\n.;]{2,40})/gi)) {
+    if (m[1]) headerSlices.push(m[1]);
+  }
+  const haystack = headerSlices.join(" \n ");
+  if (!haystack) return found;
   for (const [subj, re] of KNOWN_PAPER_SUBJECT_PATTERNS) {
-    if (re.test(text)) found.push(subj);
+    if (re.test(haystack)) found.push(subj);
   }
   return found;
 }
@@ -556,7 +564,10 @@ export function isolatePaperPages(
   }
 
   // Negative cross-paper & cross-subject isolation check on selected pages!
-  const targetPaper = String(options.targetPaperKey || "").trim().toLowerCase();
+  const rawTargetPaper = String(options.targetPaperKey || "").trim().toLowerCase();
+  const targetPaper = rawTargetPaper
+    ? (detectPaperMarkersInText(rawTargetPaper)[0] || rawTargetPaper.replace(/^(?:paper|पेपर|प्रश्न[\s_-]*पत्र)[\s._-]*/i, "").trim())
+    : "";
   const targetSubject = String(options.targetSubjectKey || "").trim().toLowerCase();
   for (const page of selected) {
     if (page.combinedPaperWarning) {

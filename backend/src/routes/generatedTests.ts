@@ -10,6 +10,7 @@ import {
 import { normalizeTestKind, parseAndValidateQuestions } from "../util/questionValidation";
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { parseExamSectionsSafe, validateTestPayloadWithReport } from "../util/difficultyEngine";
+import { verifyTestGenerationEvidenceForPublish } from "../mcp/eveMcpService";
 import {
   extractQuestionsListFromJson,
   resolveEffectiveMarkingRulesWithStatus,
@@ -361,15 +362,13 @@ generatedTestRoutes.post("/bulk-status", requirePermission("manage_generated_tes
   if (status === "live") {
     const placeholders = ids.map(() => "?").join(",");
     const { results: rows } = await db
-      .prepare(`SELECT id, question_count, questions_json FROM generated_tests WHERE id IN (${placeholders})`)
+      .prepare(`SELECT id, question_count, questions_json, validation_status, validation_report_json FROM generated_tests WHERE id IN (${placeholders})`)
       .bind(...ids)
-      .all<{ id: string; question_count: number; questions_json: string }>();
+      .all<{ id: string; question_count: number; questions_json: string; validation_status?: string; validation_report_json?: string }>();
     for (const r of rows || []) {
-      try {
-        const validated = parseAndValidateQuestions(r.questions_json);
-        if (validated.length !== r.question_count) throw new Error();
-      } catch {
-        return c.json({ success: false, error: `Test '${r.id}' has invalid questions; repair before publishing` }, 400);
+      const gate = await verifyTestGenerationEvidenceForPublish(db, r);
+      if (!gate.ok) {
+        return c.json({ success: false, code: gate.code, error: gate.error }, 400);
       }
     }
   }
@@ -450,6 +449,11 @@ generatedTestRoutes.post("/approve-all-clean", requirePermission("manage_generat
 
   for (const r of rows) {
     try {
+      const gate = await verifyTestGenerationEvidenceForPublish(db, r);
+      if (!gate.ok) {
+        skippedCount++;
+        continue;
+      }
       const exam = examMap.get(r.exam_id);
       const sections = exam ? parseExamSectionsSafe(exam.sections_json, exam.question_count || r.question_count) : [];
       const revalidated = validateTestPayloadWithReport(r.questions_json, { sections });
@@ -457,8 +461,16 @@ generatedTestRoutes.post("/approve-all-clean", requirePermission("manage_generat
         skippedCount++;
         continue;
       }
+      // Preserve recorded generationEvidence so future publish checks still enforce source integrity
+      let finalReportJson = revalidated.validationReportJson;
+      try {
+        const prev = JSON.parse(String(r.validation_report_json || "{}"));
+        if (prev && typeof prev === "object" && prev.generationEvidence) {
+          finalReportJson = JSON.stringify({ ...revalidated.validationReport, generationEvidence: prev.generationEvidence });
+        }
+      } catch {}
       approvedIds.push(r.id);
-      reportById.set(r.id, revalidated.validationReportJson);
+      reportById.set(r.id, finalReportJson);
     } catch {
       skippedCount++;
     }
@@ -880,10 +892,10 @@ generatedTestRoutes.put("/:id/status", requirePermission("manage_generated_tests
   const test = await db.prepare("SELECT * FROM generated_tests WHERE id = ?").bind(id).first<GeneratedTestRow>();
   if (!test) return c.json({ success: false, error: "Test not found" }, 404);
   if (["live", "published"].includes(status)) {
-    try {
-      const validated = parseAndValidateQuestions(test.questions_json);
-      if (validated.length !== test.question_count) throw new Error("Question count mismatch");
-    } catch { return c.json({ success: false, error: "Test has invalid questions or answer keys; repair it before publishing" }, 400); }
+    const gate = await verifyTestGenerationEvidenceForPublish(db, test);
+    if (!gate.ok) {
+      return c.json({ success: false, code: gate.code, error: gate.error }, 400);
+    }
   }
 
   const nextReviewStatus = ["live", "published"].includes(status)

@@ -326,7 +326,7 @@ export function createEveMcpServer(
     {
       title: "Get Exam Generation Context",
       description:
-        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns hasSavedPrompt, saved generation prompt, syllabus, sections & markingRules, uncoveredTopics, weakTopics, hardestQuestions, difficultyPerformance, generationRunId, difficultyMode, resolvedDifficulty (including Extreme/Random/Performance-Guided resolution), publishMode, effectivePublishStatus, test number, and promptFingerprint.",
+        "MUST be called directly before every mock test generation. Reads the selected exam live from D1 and returns effectiveGenerationInstruction, instructionSource, hasSavedPrompt, canGenerate, complete syllabusUnits, blueprint provenance, historicalPatternEvidence, evidenceLimitations, sections & markingRules, paginated uncoveredTopics, weakTopics, hardestQuestions, difficultyPerformance, generationRunId, resolvedDifficulty, publishMode, effectivePublishStatus, test number, and promptFingerprint.",
       inputSchema: {
         examId: z.string().min(1).describe("The exact EVE exam ID from eve_list_exams."),
         generationRunId: z
@@ -334,6 +334,19 @@ export function createEveMcpServer(
           .max(128)
           .optional()
           .describe("Optional generationRunId to refetch the exact locked resolvedDifficulty for an existing run."),
+        topicOffset: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Optional pagination offset for uncoveredTopics (default 0)."),
+        topicLimit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Optional pagination page size for uncoveredTopics (default 100, max 200)."),
       },
     },
     async (args) => {
@@ -341,7 +354,11 @@ export function createEveMcpServer(
         if (!grantedScopes.has("mcp:exams.read")) {
           return formatInsufficientScopeError("mcp:exams.read");
         }
-        const context = await getExamGenerationContextForMcp(c.env.DB, args.examId, args.generationRunId);
+        const context = await getExamGenerationContextForMcp(c.env.DB, args.examId, args.generationRunId, {
+          env: c.env,
+          topicOffset: args.topicOffset,
+          topicLimit: args.topicLimit,
+        });
         return formatToolSuccess(context);
       } catch (err) {
         return formatToolError(err);
@@ -658,6 +675,7 @@ export function createEveMcpServer(
           questions: args.questions,
           actor,
           canPublishLive: grantedScopes.has("mcp:admin.write"),
+          env: c.env,
         });
         if (!result.idempotentReplay) {
           await purgeStudentCatalogCache(c, ["/api/generated-tests", "/api/exams"]);

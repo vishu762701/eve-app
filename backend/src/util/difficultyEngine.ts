@@ -436,6 +436,14 @@ export interface ValidationReportPayload {
     similarity: number;
   }>;
   warnings: string[];
+  hardErrors?: string[];
+  wrongPaperTopicCount?: number;
+  unmappedTopicCount?: number;
+  missingUnitCount?: number;
+  historicalPatternStatus?: "available" | "unavailable";
+  evidenceDisclosures?: string[];
+  unsupportedOfficialMetadata?: string[];
+  semanticVerificationNote?: string;
   checkedAt: number;
 }
 
@@ -538,6 +546,11 @@ export function validateTestPayloadWithReport(
   options?: {
     sections?: ExamSectionRule[];
     existingQuestions?: Array<{ id?: string; questionText: string }>;
+    allowedTopics?: string[];
+    forbiddenWrongPaperTopics?: string[];
+    requiredUnitTitles?: string[];
+    historicalPatternStatus?: "available" | "unavailable";
+    unsupportedOfficialMetadata?: string[];
   }
 ): ValidatedTestWithReportResult {
   const rawString = typeof rawJsonOrArray === "string" ? rawJsonOrArray : JSON.stringify(rawJsonOrArray);
@@ -561,6 +574,19 @@ export function validateTestPayloadWithReport(
     const secCheck = validateSectionDistribution(questions, sections);
     if (!secCheck.valid) {
       throw new Error(secCheck.error);
+    }
+  }
+
+  const forbiddenTopics = (options?.forbiddenWrongPaperTopics || [])
+    .map((t) => String(t || "").trim().toLowerCase())
+    .filter((t) => t.length >= 3);
+  if (forbiddenTopics.length > 0) {
+    const forbiddenSet = new Set(forbiddenTopics);
+    for (let i = 0; i < questions.length; i++) {
+      const qTopic = String(questions[i].topic || "").trim().toLowerCase();
+      if (qTopic && forbiddenSet.has(qTopic)) {
+        throw new Error(`Question #${i + 1} references wrong-paper topic '${questions[i].topic}'`);
+      }
     }
   }
 
@@ -625,11 +651,52 @@ export function validateTestPayloadWithReport(
   }
 
   let missingTopicCount = 0;
+  let unmappedTopicCount = 0;
+  const allowedNorms = (options?.allowedTopics || [])
+    .map((t) => String(t || "").trim().toLowerCase())
+    .filter((t) => t.length >= 2);
+  const allowedSet = new Set(allowedNorms);
+
+  const presentTopicsLower: string[] = [];
   for (const q of questions) {
-    if (!q.topic || !q.topic.trim()) missingTopicCount++;
+    const qTopic = String(q.topic || "").trim();
+    if (!qTopic) {
+      missingTopicCount++;
+    } else {
+      const low = qTopic.toLowerCase();
+      presentTopicsLower.push(low);
+      if (allowedSet.size > 0) {
+        const matched = allowedSet.has(low) || allowedNorms.some((a) => a.includes(low) || low.includes(a));
+        if (!matched) unmappedTopicCount++;
+      }
+    }
   }
   if (missingTopicCount > Math.ceil(questions.length * 0.5) && questions.length >= 4) {
     warnings.push(`${missingTopicCount}/${questions.length} questions have no topic tag`);
+  }
+  if (unmappedTopicCount > 0) {
+    warnings.push(`${unmappedTopicCount} question(s) carry topic tags not directly matched in the active syllabus reference list (review recommended)`);
+  }
+
+  let missingUnitCount = 0;
+  const reqUnits = (options?.requiredUnitTitles || []).map((u) => String(u || "").trim()).filter((u) => u.length >= 3);
+  if (reqUnits.length > 0 && questions.length >= reqUnits.length) {
+    for (const unit of reqUnits) {
+      const uLow = unit.toLowerCase();
+      const hit = presentTopicsLower.some((t) => t.includes(uLow) || uLow.includes(t));
+      if (!hit) missingUnitCount++;
+    }
+    if (missingUnitCount > 0) {
+      warnings.push(`${missingUnitCount} syllabus unit(s) have no directly tagged question in this test`);
+    }
+  }
+
+  const evidenceDisclosures: string[] = [];
+  if (options?.unsupportedOfficialMetadata && options.unsupportedOfficialMetadata.length > 0) {
+    warnings.push(`Unsupported official metadata claim(s): ${options.unsupportedOfficialMetadata.slice(0, 5).join(", ")}`);
+  }
+  if (options?.historicalPatternStatus === "unavailable") {
+    evidenceDisclosures.push("Historical PYQ pattern evidence is unavailable; alignment relies on the verified official syllabus only.");
   }
   if (nearDuplicates.length > 0) {
     warnings.push(`${nearDuplicates.length} near-duplicate stem pair(s) detected`);
@@ -647,7 +714,7 @@ export function validateTestPayloadWithReport(
     validationStatus === "clean"
       ? "Clean — all structural, section, and duplicate checks passed"
       : validationStatus === "warnings"
-      ? `Warnings (${nearDuplicates.length} near-duplicate match${nearDuplicates.length === 1 ? "" : "es"})`
+      ? `Warnings (${warnings.length} item${warnings.length === 1 ? "" : "s"} requiring review)`
       : `Needs Review (${nearDuplicates.length} high-similarity duplicate warning${nearDuplicates.length === 1 ? "" : "s"})`;
 
   const report: ValidationReportPayload = {
@@ -657,6 +724,17 @@ export function validateTestPayloadWithReport(
     sectionMismatchCount: 0,
     nearDuplicates: nearDuplicates.slice(0, 20),
     warnings,
+    hardErrors: [],
+    wrongPaperTopicCount: 0,
+    unmappedTopicCount,
+    missingUnitCount,
+    ...(options?.historicalPatternStatus ? { historicalPatternStatus: options.historicalPatternStatus } : {}),
+    ...(evidenceDisclosures.length > 0 ? { evidenceDisclosures } : {}),
+    ...(options?.unsupportedOfficialMetadata && options.unsupportedOfficialMetadata.length > 0
+      ? { unsupportedOfficialMetadata: options.unsupportedOfficialMetadata.slice(0, 10) }
+      : {}),
+    semanticVerificationNote:
+      "Structural validation does not establish factual accuracy, mathematical correctness, or Hindi-English translation equivalence.",
     checkedAt: Date.now(),
   };
 

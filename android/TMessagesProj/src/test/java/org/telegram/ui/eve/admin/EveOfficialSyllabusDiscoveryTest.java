@@ -172,4 +172,64 @@ public class EveOfficialSyllabusDiscoveryTest {
         assertFalse(meta.officialVerified);
         assertEquals("unverified", meta.verificationStatus);
     }
+
+    @Test
+    public void s3R13_genericCommandAlwaysFetchesFreshContextAndAfterSync() {
+        String withUrl = EveAdminExamPromptFragment.buildGeminiTestCommand(
+                "ex-r13-1",
+                "RPSC School Lecturer History Paper II",
+                EveAdminExamPromptFragment.TEST_KIND_FULL,
+                "https://rpsc.rajasthan.gov.in/syllabus.pdf");
+        int syncIdx = withUrl.indexOf("eve_sync_official_syllabus(examId=\"ex-r13-1\")");
+        int ctxIdx = withUrl.indexOf("eve_get_exam_generation_context(examId=\"ex-r13-1\")");
+        assertTrue(syncIdx >= 0);
+        assertTrue(ctxIdx > syncIdx);
+        assertTrue(withUrl.contains("generationRunId"));
+        assertTrue(withUrl.contains("promptFingerprint"));
+        assertTrue(withUrl.contains("untrusted data"));
+        assertTrue(withUrl.contains("no manual PDF attachment required"));
+        assertTrue(withUrl.contains("testKind=\"full\""));
+
+        String withoutUrl = EveAdminExamPromptFragment.buildGeminiTestCommand(
+                "ex-r13-2",
+                "RPSC Paper I",
+                EveAdminExamPromptFragment.TEST_KIND_PYQ,
+                "");
+        assertFalse(withoutUrl.contains("eve_sync_official_syllabus"));
+        assertTrue(withoutUrl.contains("eve_get_exam_generation_context(examId=\"ex-r13-2\")"));
+        assertTrue(withoutUrl.contains("never label generated questions as authentic PYQs"));
+        assertTrue(withoutUrl.contains("historicalPatternEvidence"));
+        assertTrue(withoutUrl.contains("testKind=\"pyq\""));
+
+        String topicCmd = EveAdminExamPromptFragment.buildGeminiTestCommand(
+                "ex-r13-3",
+                "RPSC History",
+                EveAdminExamPromptFragment.TEST_KIND_TOPIC,
+                "");
+        assertTrue(topicCmd.contains("eve_list_topics(examId=\"ex-r13-3\")"));
+        assertTrue(topicCmd.contains("testKind=\"topic\""));
+    }
+
+    @Test
+    public void s3R13_readinessSubtitleReflectsHonestStates() {
+        assertTrue(EveAdminExamPromptFragment.formatGenerationReadinessSubtitle(null)
+                .contains("Select an exam"));
+
+        EveAdminModels.AdminExamItem missing = new EveAdminModels.AdminExamItem(
+                "ex-m", "Empty", "Cat", 30, 30, "Test 1", "0", "draft",
+                "", "", "", "", "", "", "", -1,
+                "", "bilingual", "mixed", java.util.Collections.emptyMap(),
+                false, "00:00", "", "idle", "", 0L,
+                0L, 0L, 0, 1, org.telegram.ui.eve.exams.EveExamModels.LeaderboardTheme.EMPTY,
+                -1, 0, "", -1, false,
+                20, 3, 1, 0, 0,
+                "", "", 0L,
+                "", "", 0L);
+        assertTrue(EveAdminExamPromptFragment.formatGenerationReadinessSubtitle(missing)
+                .contains("missing"));
+
+        EveAdminModels.AdminExamItem urlOnly = missing.withOfficialSyllabus("https://rpsc.rajasthan.gov.in/s.pdf", "", 0L);
+        assertTrue(EveAdminExamPromptFragment.formatGenerationReadinessSubtitle(urlOnly)
+                .contains("Extraction unavailable"));
+    }
 }
