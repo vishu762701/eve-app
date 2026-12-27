@@ -992,7 +992,10 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   const discoveredSubjects = new Set<string>();
   const discoveredPapers = new Set<string>();
 
-  const perRequestTimeout = () => Math.max(400, Math.min(timeoutMs, budget.remainingMs() || timeoutMs));
+  const perRequestTimeout = () => {
+    const rem = budget.remainingMs();
+    return rem >= 300 ? Math.min(timeoutMs, rem) : 0;
+  };
 
   const tryEvaluatePdfUrl = async (
     pdfUrl: string,
@@ -1000,13 +1003,18 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     fileNameHint?: string
   ): Promise<BoardAdapterDiscoveryResult | null> => {
     if (!budget.canFetchDoc() || !budget.canCallAi()) return null;
+    const reqTimeout = perRequestTimeout();
+    if (reqTimeout === 0) {
+      bestFailure = pickMoreSpecificFailureReason(bestFailure, "timeout");
+      return null;
+    }
     if (checkPreAiDenyList({ url: pdfUrl, fileName: fileNameHint }).denied) return null;
     if (!budget.markVisited(pdfUrl)) return null;
     budget.docFetches++;
     attemptedUrls.push(pdfUrl);
 
     try {
-      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, perRequestTimeout());
+      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, reqTimeout);
       if (fetchedPdf.kind !== "pdf" || !fetchedPdf.pdfBase64) {
         bestFailure = pickMoreSpecificFailureReason(bestFailure, "non_pdf_html");
         return null;
@@ -1014,6 +1022,11 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       const validated = await validatePdfBase64(fetchedPdf.pdfBase64);
       if (validated.bytes.byteLength > MAX_PDF_BYTES) {
         bestFailure = pickMoreSpecificFailureReason(bestFailure, "too_large");
+        return null;
+      }
+      const gateTimeout = perRequestTimeout();
+      if (gateTimeout === 0) {
+        bestFailure = pickMoreSpecificFailureReason(bestFailure, "timeout");
         return null;
       }
       const fName = fileNameHint || fileNameFromUrl(fetchedPdf.finalUrl);
@@ -1026,6 +1039,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
         fileName: fName,
         fetchImpl,
         nowMs,
+        timeoutMs: gateTimeout,
         classifier: params.classifier,
       });
 

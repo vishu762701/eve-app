@@ -11,6 +11,18 @@ import { recordAdminAction } from "../util/auditLog";
 import { formatRationalLabel, parseRationalInput, reduceRational } from "../util/examScoring";
 import { checkPreAiDenyList, isPrioritizedOfficialSyllabusUrl } from "./officialDocGate";
 import type { OfficialPdfClassifierFn } from "./officialDocGate";
+import {
+  classifyRetryableOutcome,
+  InFlightCoalescer,
+  LOOKUP_OPERATION_BUDGET_MS,
+  matchOfficialRegistryHints,
+  MIN_GEMINI_ATTEMPT_BUDGET_MS,
+  normalizeExamSearchQuery,
+  OperationDeadline,
+  SUGGEST_OPERATION_BUDGET_MS,
+} from "./examDiscoveryBudget";
+
+const suggestCoalescer = new InFlightCoalescer<ExamSuggestResult>();
 
 export const PROMPT_VERSION = "pack14-v1";
 export const SUGGEST_PROMPT_VERSION = "pack10a-suggest-v1";
@@ -297,6 +309,8 @@ export interface ExamSuggestResult {
   promptVersion: string;
   cached: boolean;
   fetchedAt: number;
+  aiEnrichmentStatus?: "ok" | "cache_hit" | "unavailable" | "rate_limited" | "timeout" | "invalid_output" | "skipped";
+  retryable?: boolean;
 }
 
 export interface CopilotDeps {
@@ -1885,6 +1899,7 @@ export async function executeGeminiWithFailover(params: {
   payload?: Record<string, unknown>;
   timeoutMs?: number;
   maxAttempts?: number;
+  deadline?: OperationDeadline;
   errorLabel?: string;
   shouldInterceptError?: (status: number, bodyText: string) => boolean;
   isGroundedRequest?: boolean;
@@ -1900,6 +1915,7 @@ export async function executeGeminiWithFailover(params: {
   const models = resolveGeminiModelLadder(params.env);
   const timeoutMs = params.timeoutMs ?? GEMINI_FETCH_TIMEOUT_MS;
   const maxAttempts = Math.max(1, params.maxAttempts ?? MAX_GEMINI_FAILOVER_ATTEMPTS);
+  const deadline = params.deadline ?? new OperationDeadline(LOOKUP_OPERATION_BUDGET_MS);
   const errorLabel = params.errorLabel || "Gemini request";
 
   let attempts = 0;
@@ -1908,9 +1924,18 @@ export async function executeGeminiWithFailover(params: {
   let sawAuth = 0;
   let sawModelUnavailable = 0;
   let sawTransient = 0;
+  let sawBudgetExhausted = false;
   let lastStatus = 0;
 
   // Outer loop: highest-free-model ladder; Inner loop: rotate keys on the SAME model before stepping down
+  if (!deadline.canRetry(MIN_GEMINI_ATTEMPT_BUDGET_MS)) {
+    throw new CopilotError(
+      504,
+      "AI_TIMEOUT",
+      "Examination lookup time budget reached before starting request. Please retry.",
+      { extra: { keysConfigured: keys.length, attempts: 0, retryable: true } }
+    );
+  }
   outer: for (const model of models) {
     const bodyPayload = params.payloadForModel ? params.payloadForModel(model) : params.payload || {};
     for (const keyEntry of keys) {
@@ -1933,11 +1958,17 @@ export async function executeGeminiWithFailover(params: {
       if (attempts >= maxAttempts) {
         break outer;
       }
+      // R5: Never launch a retry/attempt that cannot finish inside the remaining operation deadline.
+      const attemptTimeout = deadline.cappedTimeout(timeoutMs, MIN_GEMINI_ATTEMPT_BUDGET_MS);
+      if (attemptTimeout === 0) {
+        sawBudgetExhausted = true;
+        break outer;
+      }
       attempts++;
 
       let callRes: { ok: true; data: any } | { ok: false; status: number; bodyText: string };
       try {
-        callRes = await callGeminiApi(keyEntry.key, model, bodyPayload, params.fetchImpl, timeoutMs);
+        callRes = await callGeminiApi(keyEntry.key, model, bodyPayload, params.fetchImpl, attemptTimeout);
       } catch (err: any) {
         if (err instanceof CopilotError && (err.code === "AI_TIMEOUT" || err.code === "AI_NETWORK_ERROR")) {
           sawTransient++;
@@ -2024,6 +2055,14 @@ export async function executeGeminiWithFailover(params: {
   }
 
   // Crisp diagnostic error — NEVER includes raw keys, prefixes, or hashes
+  if (sawBudgetExhausted && attempts === 0) {
+    throw new CopilotError(
+      504,
+      "AI_TIMEOUT",
+      "Examination lookup time budget reached before starting retry. Please retry.",
+      { extra: { keysConfigured: keys.length, attempts: 0, retryable: true } }
+    );
+  }
   if (attempts === 0 && skippedCooldown > 0) {
     throw new CopilotError(
       429,
@@ -2061,6 +2100,14 @@ export async function executeGeminiWithFailover(params: {
   if (sawAuth > 0) reasons.push("401/403 auth");
   if (sawModelUnavailable > 0) reasons.push("404 model unavailable");
   if (sawTransient > 0) reasons.push(lastStatus === 504 ? "timeout" : "5xx/network");
+  if (sawTransient > 0 && lastStatus === 504 && saw429 === 0 && sawAuth === 0 && sawModelUnavailable === 0) {
+    throw new CopilotError(
+      504,
+      "AI_TIMEOUT",
+      `All ${keys.length} Gemini key(s) timed out across fallback models.`,
+      { extra: { keysConfigured: keys.length, attempts, retryable: true } }
+    );
+  }
   const detail = reasons.length > 0 ? reasons.join(", ") : "provider error";
   throw new CopilotError(
     saw429 > 0 && sawTransient === 0 && sawAuth === 0 ? 429 : 502,
@@ -2142,10 +2189,17 @@ async function runGeminiSearchWithGrounding(
     },
   };
 
+  // R5: Enforce ONE shared operation-level deadline across initial search + Fallback 1 + Fallback 2
+  // so worst-case latency stays strictly inside Android's 45s client deadline (zero 600s+ multiplication).
+  const deadline = new OperationDeadline(LOOKUP_OPERATION_BUDGET_MS);
+
   const first = await executeGeminiWithFailover({
     env,
     fetchImpl,
     nowMs,
+    deadline,
+    timeoutMs: Math.min(GEMINI_FETCH_TIMEOUT_MS, 12_000),
+    maxAttempts: 4,
     errorLabel: "Gemini search",
     isGroundedRequest: true,
     payload: oneShotPayload,
@@ -2164,6 +2218,10 @@ async function runGeminiSearchWithGrounding(
 
   // Fallback 1: If model does not support google_search + responseMimeType together, run 2 steps on the same key/model.
   if (isSchemaPlusGroundingUnsupported(first.status, first.bodyText)) {
+    const step1Timeout = deadline.cappedTimeout(10_000, MIN_GEMINI_ATTEMPT_BUDGET_MS);
+    if (step1Timeout === 0) {
+      return { groundingUnavailable: true, modelUsed: first.modelUsed, keySlot: first.keySlot };
+    }
     const step1 = await callGeminiApi(
       first.apiKey,
       first.modelUsed,
@@ -2181,7 +2239,8 @@ async function runGeminiSearchWithGrounding(
         tools: [{ google_search: {} }],
         generationConfig: { temperature: 0.1 },
       },
-      fetchImpl
+      fetchImpl,
+      step1Timeout
     );
     if (!step1.ok) {
       if (step1.status === 429 || isGroundingUnavailableResponse(step1.status, step1.bodyText)) {
@@ -2197,6 +2256,9 @@ async function runGeminiSearchWithGrounding(
         env,
         fetchImpl,
         nowMs,
+        deadline,
+        timeoutMs: Math.min(GEMINI_FETCH_TIMEOUT_MS, 10_000),
+        maxAttempts: 3,
         errorLabel: "Gemini structuring step",
         payload: {
           contents: [
@@ -2228,7 +2290,7 @@ async function runGeminiSearchWithGrounding(
   }
 
   // Fallback 2: Free-tier grounding unavailable/cooled down -> immediately retry NON-GROUNDED
-  // on the SAME key & model (returning empty groundingUrls -> verificationStatus: "unverified").
+  // within remaining operation deadline (returning empty groundingUrls -> verificationStatus: "unverified").
   const nonGroundedPayload: Record<string, unknown> = {
     contents: [
       {
@@ -2245,11 +2307,16 @@ async function runGeminiSearchWithGrounding(
       responseMimeType: "application/json",
     },
   };
+  const sameKeyTimeout = deadline.cappedTimeout(10_000, MIN_GEMINI_ATTEMPT_BUDGET_MS);
+  if (sameKeyTimeout === 0) {
+    return { groundingUnavailable: true, modelUsed: first.modelUsed, keySlot: first.keySlot };
+  }
   const sameKeyFallback = await callGeminiApi(
     first.apiKey,
     first.modelUsed,
     nonGroundedPayload,
-    fetchImpl
+    fetchImpl,
+    sameKeyTimeout
   );
   if (sameKeyFallback.ok) {
     return {
@@ -2264,11 +2331,17 @@ async function runGeminiSearchWithGrounding(
   } else if (sameKeyFallback.status === 401 || sameKeyFallback.status === 403) {
     markKeyModelCooldown(first.keySlot, first.modelUsed, COOLDOWN_AUTH_MS, nowMs);
   }
-  // Genuine non-grounded provider failure on same key -> rotate cleanly across remaining keys/models.
+  if (!deadline.canRetry(MIN_GEMINI_ATTEMPT_BUDGET_MS)) {
+    return { groundingUnavailable: true, modelUsed: first.modelUsed, keySlot: first.keySlot };
+  }
+  // Genuine non-grounded provider failure on same key -> rotate cleanly across remaining keys/models within deadline.
   const rotated = await executeGeminiWithFailover({
     env,
     fetchImpl,
     nowMs,
+    deadline,
+    timeoutMs: Math.min(GEMINI_FETCH_TIMEOUT_MS, 10_000),
+    maxAttempts: 3,
     errorLabel: "Gemini exam lookup fallback",
     payload: nonGroundedPayload,
   });
@@ -3054,6 +3127,128 @@ function safeOptionalFraction(raw: string | number | null | undefined, allowZero
   }
 }
 
+async function loadDeterministicSuggestCandidates(
+  db: D1Database,
+  rawQuery: string
+): Promise<ExamSuggestItem[]> {
+  const out: ExamSuggestItem[] = [];
+  const seen = new Set<string>();
+  const normQ = normalizeExamSearchQuery(rawQuery);
+  const likeTerm = `%${normQ.slice(0, 60)}%`;
+
+  // 1. Existing verified official_documents vault (genuinely verified_official only!)
+  try {
+    const { results: vaultRows } = await db
+      .prepare(
+        `SELECT exam_name, board_name, official_year, source_url, verification_status, capture_method
+         FROM official_documents
+         WHERE revoked_at IS NULL
+           AND approved_at IS NOT NULL
+           AND is_latest = 1
+           AND LOWER(COALESCE(doc_type, '')) IN ('syllabus', 'notification_with_syllabus')
+           AND (LOWER(exam_name) LIKE ? OR LOWER(exam_key) LIKE ? OR LOWER(board_name) LIKE ?)
+         ORDER BY updated_at DESC
+         LIMIT 4`
+      )
+      .bind(likeTerm, likeTerm, likeTerm)
+      .all<any>();
+    for (const r of vaultRows || []) {
+      const name = String(r.exam_name || "").trim();
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      const isVerified = r.verification_status === "verified_official" && r.capture_method === "worker_fetch";
+      const safeUrl = sanitizeDisplayUrl(String(r.source_url || ""));
+      out.push({
+        officialName: name,
+        conductingBoard: String(r.board_name || "").trim(),
+        category: normalizeExamCategory("", name),
+        isBundle: false,
+        shortMeta: isVerified ? "Verified Vault Syllabus" : "Saved Official Vault",
+        verificationStatus: isVerified ? "verified_official" : "admin_uploaded",
+        questionCount: null,
+        totalMarks: null,
+        timeLimitMinutes: null,
+        marksPerQuestion: "",
+        negativeMarkFraction: "",
+        officialWebsiteUrl: safeUrl,
+        officialYear: r.official_year ? Number(r.official_year) : null,
+        advisoryFifthOption: detectFifthOptionAdvisory(name, String(r.board_name || "")),
+        sourceUrls: safeUrl ? [safeUrl] : [],
+      });
+    }
+  } catch {
+    // Vault table may be absent in minimal legacy test DBs
+  }
+
+  // 2. Existing D1 exams catalog (never fabricates verification)
+  try {
+    const { results: examRows } = await db
+      .prepare(
+        `SELECT exam_name, category, question_count, time_limit_minutes, negative_marking_text, official_syllabus_url
+         FROM exams
+         WHERE COALESCE(deleted_at, 0) = 0
+           AND LOWER(exam_name) LIKE ?
+         ORDER BY exam_name ASC
+         LIMIT 4`
+      )
+      .bind(likeTerm)
+      .all<any>();
+    for (const r of examRows || []) {
+      const name = String(r.exam_name || "").trim();
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      const safeUrl = sanitizeDisplayUrl(String(r.official_syllabus_url || ""));
+      out.push({
+        officialName: name,
+        conductingBoard: "",
+        category: normalizeExamCategory(String(r.category || ""), name),
+        isBundle: false,
+        shortMeta: "Existing Catalog",
+        verificationStatus: "unverified",
+        questionCount: Number(r.question_count || 0) > 0 ? Number(r.question_count) : null,
+        totalMarks: null,
+        timeLimitMinutes: Number(r.time_limit_minutes || 0) > 0 ? Number(r.time_limit_minutes) : null,
+        marksPerQuestion: "",
+        negativeMarkFraction: String(r.negative_marking_text || "").trim(),
+        officialWebsiteUrl: safeUrl,
+        officialYear: null,
+        advisoryFifthOption: detectFifthOptionAdvisory(name, ""),
+        sourceUrls: safeUrl ? [safeUrl] : [],
+      });
+    }
+  } catch {
+    // ignore missing optional columns
+  }
+
+  // 3. Verified authority-backed registry hints (aliases like First Grade / 1st Grade -> School Lecturer)
+  for (const hint of matchOfficialRegistryHints(rawQuery, 5)) {
+    const key = hint.officialName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      officialName: hint.officialName,
+      conductingBoard: hint.conductingBoard,
+      category: normalizeExamCategory(hint.category, hint.officialName),
+      isBundle: hint.isBundle,
+      shortMeta: hint.shortMeta,
+      verificationStatus: "unverified",
+      questionCount: null,
+      totalMarks: null,
+      timeLimitMinutes: null,
+      marksPerQuestion: "",
+      negativeMarkFraction: "",
+      officialWebsiteUrl: hint.officialWebsiteUrl,
+      officialYear: null,
+      advisoryFifthOption: detectFifthOptionAdvisory(hint.officialName, hint.conductingBoard),
+      sourceUrls: [hint.officialWebsiteUrl],
+    });
+  }
+
+  return out.slice(0, 8);
+}
+
 export async function runAdminExamSuggest(
   db: D1Database,
   env: Env,
@@ -3080,215 +3275,282 @@ export async function runAdminExamSuggest(
     );
   }
   const normalizedQuery = parsedReq.data.query;
-  const queryHash = await sha256Hex(normalizedQuery.toLowerCase());
+  const canonicalQuery = normalizeExamSearchQuery(normalizedQuery) || normalizedQuery.toLowerCase();
+  const queryHash = await sha256Hex(canonicalQuery);
   const cacheKey = `${SUGGEST_PROMPT_VERSION}:suggest:${queryHash}`;
 
-  let auditStatus = "error";
-  let auditCached = false;
-  let auditModel = defaultModel;
-  let auditKeySlot: GeminiKeySlot | null = null;
-  let auditErrorCode = "";
+  const { promise } = suggestCoalescer.run(cacheKey, async (): Promise<ExamSuggestResult> => {
+    let auditStatus = "error";
+    let auditCached = false;
+    let auditModel = defaultModel;
+    let auditKeySlot: GeminiKeySlot | null = null;
+    let auditErrorCode = "";
 
-  try {
-    // 1. Check D1 cache first (zero Gemini quota consumed on cache hit)
-    const hit = await readGenericCacheEntry<ExamSuggestResult>(
-      db,
-      cacheKey,
-      nowMs,
-      SUGGEST_PROMPT_VERSION
-    );
-    if (hit && Array.isArray(hit.result?.suggestions)) {
-      auditStatus = "cache_hit";
-      auditCached = true;
-      auditModel = hit.modelUsed || hit.result.modelUsed || defaultModel;
-      auditKeySlot = hit.result.keySlot || null;
-      await recordUsageRow(db, adminEmail, endpoint, "search", "cache_hit", auditModel, nowMs);
-      return {
-        ...hit.result,
-        query: normalizedQuery,
-        cached: true,
-      };
-    }
-
-    // 2. Separate responsive per-admin hourly suggest budget (60/hr) + global daily cap
-    await enforceQuotaOrThrow(db, env, adminEmail, nowMs, { endpointBucket: "suggest" });
-
-    // 3. Require at least one configured Gemini API key slot
-    if (resolveGeminiKeys(env).length === 0) {
-      throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.");
-    }
-
-    const fencedQuery = `<<<UNTRUSTED_SEARCH_QUERY>>>\n${normalizedQuery}\n<<<END_UNTRUSTED_SEARCH_QUERY>>>`;
-    const promptText = `${EXAM_SUGGEST_SYSTEM_PROMPT}\n\nFind matching official Indian/State competitive exams for:\n${fencedQuery}`;
-
-    let rawText = "";
-    let groundingUrls: string[] = [];
-    let grounded = false;
-
-    // 4. Fast direct non-grounded structured JSON call (no google_search tool)
-    //    so live autocomplete responds fast on Free-tier Gemini keys with zero grounding 429s.
-    const plainTry = await executeGeminiWithFailover({
-      env,
-      fetchImpl,
-      nowMs,
-      timeoutMs: SUGGEST_FETCH_TIMEOUT_MS,
-      errorLabel: "Exam suggestions",
-      payload: {
-        contents: [{ role: "user", parts: [{ text: promptText }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
-      },
-    });
-    if (!plainTry.ok) {
-      throw new CopilotError(502, "AI_PROVIDER_ERROR", `Exam suggestions failed (HTTP ${plainTry.status}).`);
-    }
-    rawText = extractGeminiText(plainTry.data);
-    groundingUrls = [];
-    grounded = false;
-    auditModel = plainTry.modelUsed;
-    auditKeySlot = plainTry.keySlot;
-
-    const parsedJson = parseJsonObjectFromModelText(rawText);
-    const wrappedCandidate = Array.isArray(parsedJson) ? { suggestions: parsedJson } : parsedJson;
-    const checked = rawSuggestEnvelopeSchema.safeParse(wrappedCandidate);
-    if (!checked.success) {
-      throw new CopilotError(502, "AI_INVALID_OUTPUT", "AI returned invalid exam suggestions.");
-    }
-
-    const seenNames = new Set<string>();
-    const safeGroundingUrls = groundingUrls
-      .map((u) => sanitizeDisplayUrl(u))
-      .filter((u) => u && isAllowlistedOfficialUrl(u))
-      .slice(0, 4);
-
-    const suggestions: ExamSuggestItem[] = [];
-    for (const item of checked.data.suggestions) {
-      const normName = item.officialName.toLowerCase().trim();
-      if (!normName || seenNames.has(normName)) continue;
-      seenNames.add(normName);
-
-      const qCount = item.questionCount ?? null;
-      const tMarks = item.totalMarks ?? null;
-      const mpq =
-        safeOptionalFraction(item.marksPerQuestion, false) ||
-        (qCount && tMarks && qCount > 0 && tMarks > 0
-          ? (() => {
-              try {
-                return computeMarksPerQuestion(tMarks, qCount, undefined).text;
-              } catch {
-                return "";
-              }
-            })()
-          : "");
-      const neg = safeOptionalFraction(item.negativeMarkFraction, true);
-      const normalizedCategory = normalizeExamCategory(item.category, item.officialName);
-      const safeOfficialWebsiteUrl = sanitizeDisplayUrl(item.officialWebsiteUrl);
-      const itemSources = Array.from(
-        new Set(
-          [...(item.sourceUrls || []), safeOfficialWebsiteUrl, ...safeGroundingUrls]
-            .map((u) => sanitizeDisplayUrl(u))
-            .filter(Boolean)
-        )
-      ).slice(0, 4);
-
-      // Pack 18 R3: Suggestions carry no fetched official PDF bytes, so never claim verified_official.
-      const verificationStatus: VerificationStatus = "unverified";
-
-      const shortMetaParts: string[] = [];
-      if (item.isBundle) {
-        shortMetaParts.push("Multi-Paper Bundle");
-      } else if (qCount && qCount > 0) {
-        shortMetaParts.push(`${qCount} Qs`);
-      }
-      if (normalizedCategory) {
-        shortMetaParts.push(normalizedCategory);
-      }
-      const shortMeta = (item.shortMeta || "").trim() || shortMetaParts.join(" \u2022 ");
-
-      suggestions.push({
-        officialName: item.officialName,
-        conductingBoard: item.conductingBoard || "",
-        category: normalizedCategory,
-        isBundle: Boolean(item.isBundle),
-        shortMeta,
-        verificationStatus,
-        questionCount: qCount,
-        totalMarks: tMarks,
-        timeLimitMinutes: item.timeLimitMinutes ?? null,
-        marksPerQuestion: mpq,
-        negativeMarkFraction: neg,
-        officialWebsiteUrl: safeOfficialWebsiteUrl,
-        officialYear: item.officialYear ?? null,
-        advisoryFifthOption: detectFifthOptionAdvisory(
-          item.officialName,
-          item.conductingBoard || "",
-          item.advisoryFifthOption
-        ),
-        sourceUrls: itemSources,
-      });
-      if (suggestions.length >= 8) break;
-    }
-
-    const result: ExamSuggestResult = {
-      query: normalizedQuery,
-      suggestions,
-      grounded,
-      modelUsed: auditModel,
-      keySlot: auditKeySlot || undefined,
-      promptVersion: SUGGEST_PROMPT_VERSION,
-      cached: false,
-      fetchedAt: nowMs,
-    };
-
-    await writeGenericCacheEntry(db, cacheKey, "exam_suggest", result, auditModel, nowMs, {
-      promptVersion: SUGGEST_PROMPT_VERSION,
-      ttlMs: SUGGEST_CACHE_TTL_MS,
-    });
-    await recordUsageRow(db, adminEmail, endpoint, "search", "ok", auditModel, nowMs);
-    auditStatus = "ok";
-    return result;
-  } catch (err: any) {
-    const code = err instanceof CopilotError ? err.code : "INTERNAL_ERROR";
-    auditErrorCode = code;
-    if (err instanceof CopilotError && err.status === 429 && (code === "RATE_LIMIT_EXCEEDED" || code === "DAILY_QUOTA_EXCEEDED")) {
-      auditStatus = "rate_limited";
-      await recordUsageRow(db, adminEmail, endpoint, "search", "rate_limited", auditModel, nowMs);
-    } else if (err instanceof CopilotError && err.status === 504) {
-      auditStatus = "timeout";
-      await recordUsageRow(db, adminEmail, endpoint, "search", "timeout", auditModel, nowMs);
-    } else if (err instanceof CopilotError && code === "AI_INVALID_OUTPUT") {
-      auditStatus = "invalid_output";
-      await recordUsageRow(db, adminEmail, endpoint, "search", "invalid_output", auditModel, nowMs);
-    } else {
-      auditStatus = "error";
-    }
-    throw err;
-  } finally {
     try {
-      await recordAdminAction(db, user, {
-        actionType: "EXAM_AI_SUGGEST",
-        description: `AI Exam Suggest — ${auditStatus}${auditCached ? " (cached)" : ""}`,
-        targetType: "exam_ai_copilot",
-        targetId: "suggest",
-        metadata: {
-          endpoint,
-          modelUsed: auditModel,
-          keySlot: auditKeySlot,
+      // 1. Check D1 cache first (zero Gemini quota consumed on cache hit)
+      const hit = await readGenericCacheEntry<ExamSuggestResult>(
+        db,
+        cacheKey,
+        nowMs,
+        SUGGEST_PROMPT_VERSION
+      );
+      if (hit && Array.isArray(hit.result?.suggestions)) {
+        auditStatus = "cache_hit";
+        auditCached = true;
+        auditModel = hit.modelUsed || hit.result.modelUsed || defaultModel;
+        auditKeySlot = hit.result.keySlot || null;
+        await recordUsageRow(db, adminEmail, endpoint, "search", "cache_hit", auditModel, nowMs);
+        return {
+          ...hit.result,
+          query: normalizedQuery,
+          cached: true,
+          aiEnrichmentStatus: "cache_hit",
+          retryable: false,
+        };
+      }
+
+      // 2. Always prepare deterministic local/vault/registry candidates so Gemini is OPTIONAL enrichment (R3).
+      const localFallback = await loadDeterministicSuggestCandidates(db, normalizedQuery);
+      const buildFallbackResult = (
+        status: ExamSuggestResult["aiEnrichmentStatus"],
+        retryable: boolean,
+        errorCode: string
+      ): ExamSuggestResult => {
+        auditStatus = status === "unavailable" ? "fallback_registry" : String(status || "error");
+        auditErrorCode = errorCode;
+        return {
+          query: normalizedQuery,
+          suggestions: localFallback,
+          grounded: false,
+          modelUsed: "registry-fallback",
           promptVersion: SUGGEST_PROMPT_VERSION,
-          cached: auditCached,
-          status: auditStatus,
-          errorCode: auditErrorCode || null,
-        },
-        source: "server",
+          cached: false,
+          fetchedAt: nowMs,
+          aiEnrichmentStatus: status,
+          retryable,
+        };
+      };
+
+      // 3. Separate responsive per-admin hourly suggest budget (60/hr) + global daily cap
+      try {
+        await enforceQuotaOrThrow(db, env, adminEmail, nowMs, { endpointBucket: "suggest" });
+      } catch (qErr: any) {
+        if (qErr instanceof CopilotError && qErr.status === 429 && localFallback.length > 0) {
+          return buildFallbackResult("rate_limited", true, qErr.code);
+        }
+        throw qErr;
+      }
+
+      // 4. Optional Gemini enrichment — if unconfigured, still return deterministic candidates honestly!
+      if (resolveGeminiKeys(env).length === 0) {
+        if (localFallback.length > 0) {
+          return buildFallbackResult("unavailable", false, "AI_NOT_CONFIGURED");
+        }
+        throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.");
+      }
+
+      const fencedQuery = `<<<UNTRUSTED_SEARCH_QUERY>>>\n${normalizedQuery}\n<<<END_UNTRUSTED_SEARCH_QUERY>>>`;
+      const promptText = `${EXAM_SUGGEST_SYSTEM_PROMPT}\n\nFind matching official Indian/State competitive exams for:\n${fencedQuery}`;
+
+      const deadline = new OperationDeadline(SUGGEST_OPERATION_BUDGET_MS);
+      let rawText = "";
+      let groundingUrls: string[] = [];
+      let grounded = false;
+
+      try {
+        const plainTry = await executeGeminiWithFailover({
+          env,
+          fetchImpl,
+          nowMs,
+          deadline,
+          timeoutMs: Math.min(SUGGEST_FETCH_TIMEOUT_MS, 7_500),
+          maxAttempts: 3,
+          errorLabel: "Exam suggestions",
+          payload: {
+            contents: [{ role: "user", parts: [{ text: promptText }] }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: "application/json",
+            },
+          },
+        });
+        if (!plainTry.ok) {
+          if (localFallback.length > 0) {
+            return buildFallbackResult("unavailable", true, `AI_HTTP_${plainTry.status}`);
+          }
+          throw new CopilotError(502, "AI_PROVIDER_ERROR", `Exam suggestions failed (HTTP ${plainTry.status}).`);
+        }
+        rawText = extractGeminiText(plainTry.data);
+        groundingUrls = [];
+        grounded = false;
+        auditModel = plainTry.modelUsed;
+        auditKeySlot = plainTry.keySlot;
+      } catch (aiErr: any) {
+        if (localFallback.length > 0 && aiErr instanceof CopilotError) {
+          const outcome = classifyRetryableOutcome({ status: aiErr.status, code: aiErr.code });
+          const enrichStatus: ExamSuggestResult["aiEnrichmentStatus"] =
+            outcome.category === "timeout"
+              ? "timeout"
+              : outcome.category === "rate_limit"
+              ? "rate_limited"
+              : "unavailable";
+          return buildFallbackResult(enrichStatus, outcome.retryable, aiErr.code);
+        }
+        throw aiErr;
+      }
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = parseJsonObjectFromModelText(rawText);
+      } catch (parseErr: any) {
+        if (localFallback.length > 0) {
+          return buildFallbackResult("invalid_output", true, "AI_INVALID_OUTPUT");
+        }
+        throw parseErr;
+      }
+      const wrappedCandidate = Array.isArray(parsedJson) ? { suggestions: parsedJson } : parsedJson;
+      const checked = rawSuggestEnvelopeSchema.safeParse(wrappedCandidate);
+      if (!checked.success) {
+        if (localFallback.length > 0) {
+          return buildFallbackResult("invalid_output", true, "AI_INVALID_OUTPUT");
+        }
+        throw new CopilotError(502, "AI_INVALID_OUTPUT", "AI returned invalid exam suggestions.");
+      }
+
+      const seenNames = new Set<string>();
+      const safeGroundingUrls = groundingUrls
+        .map((u) => sanitizeDisplayUrl(u))
+        .filter((u) => u && isAllowlistedOfficialUrl(u))
+        .slice(0, 4);
+
+      const suggestions: ExamSuggestItem[] = [];
+      for (const item of localFallback) {
+        if (item.verificationStatus === "verified_official") {
+          seenNames.add(item.officialName.toLowerCase());
+          suggestions.push(item);
+        }
+      }
+      for (const item of checked.data.suggestions) {
+        const normName = item.officialName.toLowerCase().trim();
+        if (!normName || seenNames.has(normName)) continue;
+        seenNames.add(normName);
+
+        const qCount = item.questionCount ?? null;
+        const tMarks = item.totalMarks ?? null;
+        const mpq =
+          safeOptionalFraction(item.marksPerQuestion, false) ||
+          (qCount && tMarks && qCount > 0 && tMarks > 0
+            ? (() => {
+                try {
+                  return computeMarksPerQuestion(tMarks, qCount, undefined).text;
+                } catch {
+                  return "";
+                }
+              })()
+            : "");
+        const neg = safeOptionalFraction(item.negativeMarkFraction, true);
+        const normalizedCategory = normalizeExamCategory(item.category, item.officialName);
+        const safeOfficialWebsiteUrl = sanitizeDisplayUrl(item.officialWebsiteUrl);
+        const itemSources = Array.from(
+          new Set(
+            [...(item.sourceUrls || []), safeOfficialWebsiteUrl, ...safeGroundingUrls]
+              .map((u) => sanitizeDisplayUrl(u))
+              .filter(Boolean)
+          )
+        ).slice(0, 4);
+
+        const shortMetaParts: string[] = [];
+        if (item.isBundle) shortMetaParts.push("Multi-Paper Bundle");
+        else if (qCount && qCount > 0) shortMetaParts.push(`${qCount} Qs`);
+        if (normalizedCategory) shortMetaParts.push(normalizedCategory);
+        const shortMeta = (item.shortMeta || "").trim() || shortMetaParts.join(" \u2022 ");
+
+        suggestions.push({
+          officialName: item.officialName,
+          conductingBoard: item.conductingBoard || "",
+          category: normalizedCategory,
+          isBundle: Boolean(item.isBundle),
+          shortMeta,
+          verificationStatus: "unverified",
+          questionCount: qCount,
+          totalMarks: tMarks,
+          timeLimitMinutes: item.timeLimitMinutes ?? null,
+          marksPerQuestion: mpq,
+          negativeMarkFraction: neg,
+          officialWebsiteUrl: safeOfficialWebsiteUrl,
+          officialYear: item.officialYear ?? null,
+          advisoryFifthOption: detectFifthOptionAdvisory(
+            item.officialName,
+            item.conductingBoard || "",
+            item.advisoryFifthOption
+          ),
+          sourceUrls: itemSources,
+        });
+        if (suggestions.length >= 8) break;
+      }
+
+      const result: ExamSuggestResult = {
+        query: normalizedQuery,
+        suggestions,
+        grounded,
+        modelUsed: auditModel,
+        keySlot: auditKeySlot || undefined,
+        promptVersion: SUGGEST_PROMPT_VERSION,
+        cached: false,
+        fetchedAt: nowMs,
+        aiEnrichmentStatus: "ok",
+        retryable: false,
+      };
+
+      await writeGenericCacheEntry(db, cacheKey, "exam_suggest", result, auditModel, nowMs, {
+        promptVersion: SUGGEST_PROMPT_VERSION,
+        ttlMs: SUGGEST_CACHE_TTL_MS,
       });
-    } catch (logErr) {
-      console.warn("Failed to record EXAM_AI_SUGGEST audit log", {
-        err: logErr instanceof Error ? logErr.message : String(logErr),
-      });
+      await recordUsageRow(db, adminEmail, endpoint, "search", "ok", auditModel, nowMs);
+      auditStatus = "ok";
+      return result;
+    } catch (err: any) {
+      const code = err instanceof CopilotError ? err.code : "INTERNAL_ERROR";
+      auditErrorCode = code;
+      if (err instanceof CopilotError && err.status === 429 && (code === "RATE_LIMIT_EXCEEDED" || code === "DAILY_QUOTA_EXCEEDED")) {
+        auditStatus = "rate_limited";
+        await recordUsageRow(db, adminEmail, endpoint, "search", "rate_limited", auditModel, nowMs);
+      } else if (err instanceof CopilotError && err.status === 504) {
+        auditStatus = "timeout";
+        await recordUsageRow(db, adminEmail, endpoint, "search", "timeout", auditModel, nowMs);
+      } else if (err instanceof CopilotError && code === "AI_INVALID_OUTPUT") {
+        auditStatus = "invalid_output";
+        await recordUsageRow(db, adminEmail, endpoint, "search", "invalid_output", auditModel, nowMs);
+      } else {
+        auditStatus = "error";
+      }
+      throw err;
+    } finally {
+      try {
+        await recordAdminAction(db, user, {
+          actionType: "EXAM_AI_SUGGEST",
+          description: `AI Exam Suggest — ${auditStatus}${auditCached ? " (cached)" : ""}`,
+          targetType: "exam_ai_copilot",
+          targetId: "suggest",
+          metadata: {
+            endpoint,
+            modelUsed: auditModel,
+            keySlot: auditKeySlot,
+            promptVersion: SUGGEST_PROMPT_VERSION,
+            cached: auditCached,
+            status: auditStatus,
+            errorCode: auditErrorCode || null,
+          },
+          source: "server",
+        });
+      } catch (logErr) {
+        console.warn("Failed to record EXAM_AI_SUGGEST audit log", {
+          err: logErr instanceof Error ? logErr.message : String(logErr),
+        });
+      }
     }
-  }
+  });
+  return promise;
 }
 
 // ---------- Pack 18 R4: PDF-Only Metadata Extractor (Zero Memory Fabrication) ----------

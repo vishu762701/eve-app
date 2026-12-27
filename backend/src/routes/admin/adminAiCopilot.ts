@@ -33,6 +33,7 @@ import {
   listPendingSyllabusUpdates,
   runDailySyllabusFreshnessCheck,
 } from "../../services/syllabusFreshnessMonitor";
+import { classifyRetryableOutcome } from "../../services/examDiscoveryBudget";
 import { getBoardAdapterById } from "../../services/officialBoardAdapters";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
@@ -161,10 +162,18 @@ function handleCopilotRouteError(c: Context<AdminAppEnv>, err: any, fallbackLabe
         c.header(k, v);
       }
     }
-    return adminError(c, err.status, err.code, err.message, err.extra);
+    const outcome = classifyRetryableOutcome({ status: err.status, code: err.code });
+    return adminError(c, err.status, err.code, err.message, {
+      ...(err.extra || {}),
+      retryable: err.extra?.retryable !== undefined ? Boolean(err.extra.retryable) : outcome.retryable,
+      category: outcome.category,
+    });
   }
   console.error(`Admin AI Copilot error (${fallbackLabel})`, { name: err?.name });
-  return adminError(c, 500, "AI_COPILOT_ERROR", `${fallbackLabel} failed unexpectedly. Please retry.`);
+  return adminError(c, 500, "AI_COPILOT_ERROR", `${fallbackLabel} failed unexpectedly. Please retry.`, {
+    retryable: true,
+    category: "provider_error",
+  });
 }
 
 export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {

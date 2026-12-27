@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { Env } from "../types";
+import { MIN_HTTP_FETCH_BUDGET_MS, OperationDeadline } from "./examDiscoveryBudget";
 import {
   COOLDOWN_429_MS,
   COOLDOWN_AUTH_MS,
@@ -1213,6 +1214,16 @@ export async function runOfficialDocGate(
   const fetchImpl = params.fetchImpl ?? fetch;
   const nowMs = params.nowMs ?? Date.now();
   const timeoutMs = params.timeoutMs ?? GEMINI_FETCH_TIMEOUT_MS;
+  const gateDeadline = new OperationDeadline(timeoutMs);
+
+  if (params.timeoutMs !== undefined && !gateDeadline.hasBudgetFor(MIN_HTTP_FETCH_BUDGET_MS)) {
+    return rejectResult(
+      "Syllabus verification skipped because the operation time budget expired. Retry to verify.",
+      sourceUrl,
+      undefined,
+      { errorCode: "BUDGET_EXHAUSTED", ...mirrorExtra }
+    );
+  }
 
   if (!params.pdfBytes || params.pdfBytes.byteLength < 5) {
     return rejectResult("Invalid or empty PDF payload.", sourceUrl, undefined, {
@@ -1277,6 +1288,12 @@ export async function runOfficialDocGate(
 
   // Upload raw bytes once per key we try, poll until ACTIVE, classify blind via file_data.file_uri, then delete.
   for (const keyEntry of keys) {
+    const attemptBudgetMs = gateDeadline.cappedTimeout(timeoutMs, MIN_HTTP_FETCH_BUDGET_MS);
+    if (attemptBudgetMs === 0) {
+      lastErrorCode = "BUDGET_EXHAUSTED";
+      lastErrorMsg = "Syllabus verification time budget reached. Please retry.";
+      break;
+    }
     if (models.every((m) => isKeyModelCoolingDown(keyEntry.slot, m, nowMs))) {
       lastErrorCode = "AI_RATE_LIMIT";
       lastErrorMsg = "Syllabus verification is temporarily rate-limited. Please retry.";
@@ -1287,7 +1304,7 @@ export async function runOfficialDocGate(
       keyEntry.key,
       params.pdfBytes,
       fetchImpl,
-      timeoutMs
+      attemptBudgetMs
     );
     if ("error" in uploaded) {
       lastErrorCode = uploaded.status === 504 ? "AI_TIMEOUT" : `FILES_API_${uploaded.status}`;

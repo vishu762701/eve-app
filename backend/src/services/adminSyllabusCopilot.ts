@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { AssetStorage } from "../storage";
+import { MIN_HTTP_FETCH_BUDGET_MS, STAGE_OPERATION_BUDGET_MS } from "./examDiscoveryBudget";
 import { AuthUser, Env, ExamRow, ExamTopicRow } from "../types";
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
@@ -4123,7 +4124,7 @@ export async function stageOfficialSyllabusPdf(
     maxListingFetches: 5,
     maxDocFetches: 3,
     maxAiCalls: 3,
-    totalBudgetMs: 12_000,
+    totalBudgetMs: STAGE_OPERATION_BUDGET_MS,
     startedMs: Date.now(),
   });
 
@@ -4159,7 +4160,19 @@ export async function stageOfficialSyllabusPdf(
           ? safeSyllabusFileName(parsed.data.fileName)
           : (originalUrlName && originalUrlName !== "official-syllabus.pdf" ? originalUrlName : displayFileName);
 
-    // 0. Run BLIND official syllabus gate BEFORE storing or staging!
+    // 0. Run BLIND official syllabus gate BEFORE storing or staging (strictly bounded by remaining budget)!
+    const gateRemainingMs = discoveryBudget.remainingMs();
+    if (!opts?.preVerifiedGateResult && gateRemainingMs < MIN_HTTP_FETCH_BUDGET_MS && !deps?.classifyOfficialPdf) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: resolvedOfficialUrl,
+        officialSyllabusUrl: resolvedOfficialUrl,
+        recommendedPortalUrl: opts?.recommendedPortalUrl || defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "budget_exhausted",
+        reason: "Official discovery time budget expired before verification. Retry to continue.",
+      });
+    }
     const gateRes =
       opts?.preVerifiedGateResult && opts.preVerifiedGateResult.decision === "NEEDS_CONFIRM"
         ? opts.preVerifiedGateResult
@@ -4173,6 +4186,7 @@ export async function stageOfficialSyllabusPdf(
             fileName: resolvedName,
             fetchImpl,
             nowMs,
+            timeoutMs: Math.max(MIN_HTTP_FETCH_BUDGET_MS, Math.min(20_000, gateRemainingMs)),
             classifier: deps?.classifyOfficialPdf,
           });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
@@ -4560,7 +4574,18 @@ export async function stageOfficialSyllabusPdf(
     if (isPdfGuess) discoveryBudget.docFetches++;
     else discoveryBudget.listingFetches++;
 
-    const remainingTimeout = Math.max(250, Math.min(8_000, discoveryBudget.remainingMs() || 0));
+    const remFetchMs = discoveryBudget.remainingMs();
+    if (remFetchMs < MIN_HTTP_FETCH_BUDGET_MS) {
+      budgetExhausted = true;
+      return finalizeDiscoveryResult({
+        staged: false,
+        recommendedPortalUrl: defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "budget_exhausted",
+        reason: "Official discovery time budget exhausted. Retry to continue.",
+      });
+    }
+    const remainingTimeout = Math.min(8_000, remFetchMs);
     let fetched;
     try {
       fetched = await fetchOfficialUrlSafe(candidateUrl, fetchImpl, remainingTimeout);
@@ -4574,11 +4599,22 @@ export async function stageOfficialSyllabusPdf(
     }
 
     if (fetched.kind !== "pdf" || !fetched.pdfBase64) {
+      const remHtmlMs = discoveryBudget.remainingMs();
+      if (remHtmlMs < MIN_HTTP_FETCH_BUDGET_MS) {
+        budgetExhausted = true;
+        return finalizeDiscoveryResult({
+          staged: false,
+          recommendedPortalUrl: defaultPortalUrl || undefined,
+          budgetStats: discoveryBudget.stats(),
+          failureReason: "budget_exhausted",
+          reason: "Official discovery time budget exhausted. Retry to continue.",
+        });
+      }
       const discovered = await tryDiscoverPdfFromHtml(
         fetched,
         [parsed.data.examName, parsed.data.fileName, parsed.data.subject, candidateUrl],
         fetchImpl,
-        Math.max(250, Math.min(8_000, discoveryBudget.remainingMs() || 0)),
+        Math.min(8_000, remHtmlMs),
         discoveryBudget
       );
       if (discovered.pdf && discovered.pdf.kind === "pdf" && discovered.pdf.pdfBase64) {
