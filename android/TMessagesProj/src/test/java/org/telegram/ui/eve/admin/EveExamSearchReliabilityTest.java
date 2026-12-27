@@ -28,13 +28,23 @@ public class EveExamSearchReliabilityTest {
     }
 
     @Test
-    public void shouldSkipDuplicateSuggest_deduplicatesInFlightAndFreshCompletedQueries() {
+    public void evaluateSuggestCache_deduplicatesInFlightAndFreshCompletedQueries() {
         long now = 10_000L;
-        assertTrue(EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest("  ", null, null, now, 0L, 30_000L));
-        assertTrue(EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest("RPSC Paper II", "rpsc paper 2", null, now, 0L, 30_000L));
-        assertTrue(EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest("RPSC Paper 2", null, "rpsc paper 2", now, 5_000L, 30_000L));
-        assertFalse(EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest("RPSC Paper 2", null, "rpsc paper 2", now + 40_000L, 5_000L, 30_000L));
-        assertFalse(EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest("SSC CGL", "rpsc paper 2", "rpsc paper 2", now, 5_000L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.SKIP_IN_FLIGHT,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("  ", null, null, false, now, 0L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.SKIP_IN_FLIGHT,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper II", "rpsc paper 2", null, false, now, 0L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.RETURN_CACHED,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper 2", null, "rpsc paper 2", true, now, 5_000L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.FETCH,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper 2", null, "rpsc paper 2", true, now + 40_000L, 5_000L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.FETCH,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("SSC CGL", "rpsc paper 2", "rpsc paper 2", true, now, 5_000L, 30_000L));
     }
 
     @Test
@@ -182,5 +192,80 @@ public class EveExamSearchReliabilityTest {
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("retryable_provider_failure").contains("Verification service"));
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("document_unavailable").contains("not found yet"));
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("timeout").contains("Portal timed out"));
+    }
+
+    @Test
+    public void r16_cacheHitIsNeverClassifiedAsFallback() throws Exception {
+        assertFalse(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus(""));
+        assertFalse(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus("ok"));
+        assertFalse(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus("cache_hit"));
+        assertTrue(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus("rate_limited"));
+        assertTrue(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus("unavailable"));
+        assertTrue(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus("timeout"));
+        assertTrue(EveAdminModels.AiExamSuggestResult.isFallbackEnrichStatus("invalid_output"));
+
+        org.json.JSONObject cacheHitJson = new org.json.JSONObject(
+                "{\"query\":\"rpsc\",\"aiEnrichmentStatus\":\"cache_hit\",\"cached\":true,\"suggestions\":[]}");
+        EveAdminModels.AiExamSuggestResult cacheHit = EveAdminModels.AiExamSuggestResult.fromJson(cacheHitJson);
+        assertFalse(cacheHit.isFallback);
+        assertTrue(cacheHit.cached);
+        assertEquals("cache_hit", cacheHit.aiEnrichmentStatus);
+
+        org.json.JSONObject degradedJson = new org.json.JSONObject(
+                "{\"query\":\"rpsc\",\"aiEnrichmentStatus\":\"timeout\",\"retryable\":true,\"suggestions\":[]}");
+        EveAdminModels.AiExamSuggestResult degraded = EveAdminModels.AiExamSuggestResult.fromJson(degradedJson);
+        assertTrue(degraded.isFallback);
+        assertTrue(degraded.retryable);
+    }
+
+    @Test
+    public void r6_officialUrlTaxonomySeparatesHomepageListingAndDirectDocument() {
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.EMPTY,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl(""));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.HOMEPAGE,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("https://police.rajasthan.gov.in/"));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.LISTING_PAGE,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("https://police.rajasthan.gov.in/Recruitment"));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.LISTING_PAGE,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("https://rpsc.rajasthan.gov.in/syllabus"));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.LISTING_PAGE,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("https://upsc.gov.in/examinations/active-exams"));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.DIRECT_DOCUMENT,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf"));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.DIRECT_DOCUMENT,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("https://example.gov.in/getfile?id=1360"));
+        assertEquals(EveExamDiscoveryCoordinator.OfficialUrlKind.DIRECT_DOCUMENT,
+                EveExamDiscoveryCoordinator.classifyOfficialUrl("tg:123:abc"));
+
+        // Listing page MUST NOT pass as direct syllabus URL!
+        assertEquals("", EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
+                "https://police.rajasthan.gov.in/Recruitment",
+                "https://police.rajasthan.gov.in/"));
+        assertEquals("https://example.gov.in/getfile?id=1360",
+                EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(
+                        "https://example.gov.in/getfile?id=1360",
+                        "https://example.gov.in/"));
+    }
+
+    @Test
+    public void r10_canonicalIdentityDetectsScopeDifferencesEvenWithSameName() {
+        assertTrue(EveExamDiscoveryCoordinator.isSameCanonicalIdentity(
+                "RPSC", "School Lecturer", "School Education", "Lecturer", "PG", "Mains",
+                "Paper II", "History", 2025,
+                "RPSC", "School Lecturer", "School Education", "Lecturer", "PG", "Mains",
+                "Paper 2", "History", 2025));
+        assertFalse(EveExamDiscoveryCoordinator.isSameCanonicalIdentity(
+                "RPSC", "School Lecturer", "School Education", "Lecturer", "PG", "Mains",
+                "Paper II", "History", 2025,
+                "RPSC", "School Lecturer", "School Education", "Lecturer", "PG", "Mains",
+                "Paper II", "Geography", 2025));
+        assertFalse(EveExamDiscoveryCoordinator.isSameCanonicalIdentity(
+                "RPSC", "School Lecturer", "School Education", "Lecturer", "PG", "Mains",
+                "Paper II", "History", 2025,
+                "RPSC", "School Lecturer", "Sanskrit Education", "Lecturer", "PG", "Mains",
+                "Paper II", "History", 2025));
+        assertFalse(EveExamDiscoveryCoordinator.isSameCanonicalIdentity(
+                "RPSC", "School Lecturer", "", "", "", "", "", "", 2024,
+                "RPSC", "School Lecturer", "", "", "", "", "", "", 2025));
     }
 }

@@ -3429,6 +3429,15 @@ public final class EveAdminModels {
             }
         }
 
+        /**
+         * R16: "ok", "cache_hit", and empty status represent successful (non-fallback) enrichment.
+         * Only degraded statuses ("rate_limited", "unavailable", "timeout", "invalid_output") are fallbacks.
+         */
+        public static boolean isFallbackEnrichStatus(@Nullable String status) {
+            String clean = status != null ? status.trim().toLowerCase(Locale.US) : "";
+            return !clean.isEmpty() && !"ok".equals(clean) && !"cache_hit".equals(clean);
+        }
+
         public static AiExamSuggestResult fromJson(@Nullable JSONObject o) {
             if (o == null) {
                 return new AiExamSuggestResult("", null, false, "", "", false, 0L);
@@ -3446,7 +3455,7 @@ public final class EveAdminModels {
                 }
             }
             String enrichStatus = EveAdminSystemModels.clean(o, "aiEnrichmentStatus", "");
-            boolean fallback = !enrichStatus.isEmpty() && !"ok".equalsIgnoreCase(enrichStatus);
+            boolean fallback = isFallbackEnrichStatus(enrichStatus);
             return new AiExamSuggestResult(
                     EveAdminSystemModels.clean(o, "query", ""),
                     list,

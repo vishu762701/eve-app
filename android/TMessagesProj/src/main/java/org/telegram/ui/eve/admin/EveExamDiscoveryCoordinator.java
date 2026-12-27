@@ -26,6 +26,14 @@ public final class EveExamDiscoveryCoordinator {
         SKIP_IN_FLIGHT
     }
 
+    public enum OfficialUrlKind {
+        EMPTY,
+        HOMEPAGE,
+        LISTING_PAGE,
+        DIRECT_DOCUMENT,
+        CANDIDATE_URL
+    }
+
     public interface ChoiceSelectedListener {
         void onSelected(@NonNull String choice);
     }
@@ -84,26 +92,6 @@ public final class EveExamDiscoveryCoordinator {
             return SuggestCacheDecision.RETURN_CACHED;
         }
         return SuggestCacheDecision.FETCH;
-    }
-
-    /**
-     * Deduplicate identical normalized searches already in flight or freshly completed.
-     */
-    public static boolean shouldSkipDuplicateSuggest(
-            @Nullable String rawQuery,
-            @Nullable String inFlightNormalizedQuery,
-            @Nullable String lastCompletedNormalizedQuery,
-            long nowMs,
-            long lastCompletedAtMs,
-            long ttlMs) {
-        return evaluateSuggestCache(
-                rawQuery,
-                inFlightNormalizedQuery,
-                lastCompletedNormalizedQuery,
-                true,
-                nowMs,
-                lastCompletedAtMs,
-                ttlMs) != SuggestCacheDecision.FETCH;
     }
 
     /**
@@ -242,27 +230,112 @@ public final class EveExamDiscoveryCoordinator {
     }
 
     /**
-     * R31: Returns true for direct document URLs (e.g. PDF links) that are never bare homepages.
+     * R6: Classify an official URL into EMPTY, HOMEPAGE, LISTING_PAGE, DIRECT_DOCUMENT,
+     * or generic CANDIDATE_URL. Never treats a bare homepage or HTML listing page as a PDF.
+     * Supports extensionless document-delivery endpoints (/download, /getfile, /document/,
+     * /api/exams/.../syllabus, tg:...) whose final MIME/bytes are verified server-side.
      */
-    public static boolean isDirectDocumentUrl(@Nullable String rawUrl) {
-        if (rawUrl == null) return false;
+    @NonNull
+    public static OfficialUrlKind classifyOfficialUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return OfficialUrlKind.EMPTY;
         String trimmed = rawUrl.trim();
-        if (trimmed.isEmpty() || isBareHomepageUrl(trimmed)) return false;
+        if (trimmed.isEmpty()) return OfficialUrlKind.EMPTY;
+        if (trimmed.startsWith("tg:")) return OfficialUrlKind.DIRECT_DOCUMENT;
+        if (isBareHomepageUrl(trimmed)) return OfficialUrlKind.HOMEPAGE;
         String lower = trimmed.toLowerCase(Locale.US);
-        return lower.contains(".pdf") || lower.contains("/static/syllabus/");
+        if (lower.matches(".*\\.pdf([?#&].*)?$")
+                || lower.contains(".pdf?")
+                || lower.contains("/static/syllabus/")
+                || lower.contains("/uploads/")
+                || lower.contains("/api/exams/") && lower.contains("/syllabus")
+                || lower.contains("/getfile")
+                || lower.contains("/download") && (lower.contains("id=") || lower.contains("file=") || lower.contains("doc="))
+                || lower.contains("/document/")
+                || lower.contains("?file=")
+                || lower.contains("&file=")
+                || lower.contains("?doc=")
+                || lower.contains("&doc=")) {
+            if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".aspx")
+                    || lower.endsWith(".php") || lower.endsWith(".jsp")) {
+                return OfficialUrlKind.LISTING_PAGE;
+            }
+            return OfficialUrlKind.DIRECT_DOCUMENT;
+        }
+        try {
+            java.net.URI uri = new java.net.URI(trimmed);
+            String path = uri.getPath() != null ? uri.getPath().trim().toLowerCase(Locale.US) : "";
+            String query = uri.getQuery() != null ? uri.getQuery().trim() : "";
+            if (query.isEmpty() && (
+                    path.endsWith("/recruitment") || path.endsWith("/recruitment/")
+                    || path.endsWith("/recruitments") || path.endsWith("/recruitments/")
+                    || path.endsWith("/syllabus") || path.endsWith("/syllabus/")
+                    || path.endsWith("/syllabi") || path.endsWith("/syllabi/")
+                    || path.endsWith("/active-exams") || path.endsWith("/active-exams/")
+                    || path.endsWith("/examinations") || path.endsWith("/examinations/")
+                    || path.endsWith("/vacancies") || path.endsWith("/vacancies/")
+                    || path.endsWith("/notifications") || path.endsWith("/notifications/")
+                    || path.endsWith("/careers") || path.endsWith("/careers/")
+                    || path.endsWith("/downloads") || path.endsWith("/downloads/")
+                    || path.endsWith(".html") || path.endsWith(".htm")
+                    || path.endsWith(".aspx") || path.endsWith(".php") || path.endsWith(".jsp"))) {
+                return OfficialUrlKind.LISTING_PAGE;
+            }
+        } catch (Throwable ignored) {
+            return OfficialUrlKind.CANDIDATE_URL;
+        }
+        return OfficialUrlKind.CANDIDATE_URL;
     }
 
     /**
-     * R31: Select strictly an actual syllabus document URL — NEVER fall back to officialWebsiteUrl
-     * or a bare homepage URL.
+     * R31/R6: Returns true for direct document URLs (including extensionless verified
+     * document-delivery endpoints), never bare homepages or HTML listing pages.
+     */
+    public static boolean isDirectDocumentUrl(@Nullable String rawUrl) {
+        return classifyOfficialUrl(rawUrl) == OfficialUrlKind.DIRECT_DOCUMENT;
+    }
+
+    /**
+     * R31/R6: Select strictly a direct syllabus document URL — NEVER fall back to
+     * officialWebsiteUrl, a bare homepage, or an HTML listing page.
      */
     @NonNull
     public static String selectDirectSyllabusUrl(@Nullable String officialSyllabusUrl, @Nullable String officialWebsiteUrl) {
         String syl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
-        if (!syl.isEmpty() && !isBareHomepageUrl(syl)) {
+        if (isDirectDocumentUrl(syl)) {
             return syl;
         }
         return "";
+    }
+
+    /**
+     * R10: Compare full canonical examination identity rather than officialName alone.
+     * Any differing populated dimension (board, name, dept, post, level, stage, paper,
+     * subject, or cycle year) is treated as a distinct examination identity.
+     */
+    public static boolean isSameCanonicalIdentity(
+            @Nullable String curBoard, @Nullable String curName, @Nullable String curDept,
+            @Nullable String curPost, @Nullable String curLevel, @Nullable String curStage,
+            @Nullable String curPaper, @Nullable String curSubject, int curYear,
+            @Nullable String nextBoard, @Nullable String nextName, @Nullable String nextDept,
+            @Nullable String nextPost, @Nullable String nextLevel, @Nullable String nextStage,
+            @Nullable String nextPaper, @Nullable String nextSubject, int nextYear) {
+        if (!sameDim(curName, nextName)) return false;
+        if (!sameDim(curBoard, nextBoard)) return false;
+        if (!sameDim(curDept, nextDept)) return false;
+        if (!sameDim(curPost, nextPost)) return false;
+        if (!sameDim(curLevel, nextLevel)) return false;
+        if (!sameDim(curStage, nextStage)) return false;
+        if (!sameDim(curPaper, nextPaper)) return false;
+        if (!sameDim(curSubject, nextSubject)) return false;
+        if (curYear >= 1990 && nextYear >= 1990 && curYear != nextYear) return false;
+        return true;
+    }
+
+    private static boolean sameDim(@Nullable String a, @Nullable String b) {
+        String na = a != null ? normalizeQuery(a) : "";
+        String nb = b != null ? normalizeQuery(b) : "";
+        if (na.isEmpty() || nb.isEmpty()) return true;
+        return na.equals(nb);
     }
 
     /**

@@ -1449,10 +1449,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void handlePickedAiPdfUri(@NonNull Uri uri) {
         Activity act = getParentActivity();
         if (act == null) return;
-        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+        // R23/R24: Capture applicationContext (avoid Activity leak) and keep 5 MB PDF read/Base64 off globalQueue.
+        final Context appCtx = act.getApplicationContext();
+        repo.runDownloadTask(() -> {
             try {
-                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(act, uri, MAX_AI_PDF_BYTES);
-                String name = EveAdminExamPromptFragment.resolveFileName(act, uri);
+                byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_AI_PDF_BYTES);
+                String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 if (bytes == null || bytes.length == 0) {
                     AndroidUtilities.runOnUIThread(() -> {
                         if (!destroyed && BulletinFactory.canShowBulletin(this)) {
@@ -2093,10 +2095,17 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String currentDisplay = (nameInput != null && nameInput.getText() != null)
                 ? nameInput.getText().toString().trim()
                 : "";
+        // R10: Compare full canonical identity (not officialName alone) so board/cycle/name shifts invalidate cleanly.
         boolean isDifferentExamIdentity = linkedExamActive
                 && !linkedOfficialName.isEmpty()
                 && !result.officialName.isEmpty()
-                && !linkedOfficialName.equalsIgnoreCase(result.officialName.trim());
+                && !EveExamDiscoveryCoordinator.isSameCanonicalIdentity(
+                        linkedConductingBoard, linkedOfficialName, selectedDepartment,
+                        selectedPost, selectedLevel, selectedStage,
+                        selectedPaper, selectedSubject, selectedOfficialYear,
+                        result.conductingBoard, result.officialName, "",
+                        "", "", "",
+                        "", "", result.officialYear);
         if (isDifferentExamIdentity) {
             selectionGeneration++;
             stagedPdfSeq++;
@@ -3261,6 +3270,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             return;
                         }
                         if (result.isMultiPaper()) {
+                            // R10: An initially non-bundle suggestion that resolves to a multi-paper exam
+                            // MUST discard any early generic unverified/in-flight staged PDF before selection.
+                            if (stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty()) {
+                                discardStagedSyllabusPdf(false);
+                            }
                             suppressSuggestSearch = true;
                             try {
                                 applyAiExamLookup(result);
