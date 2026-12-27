@@ -2305,9 +2305,71 @@ public final class EveAdminModels {
         return "unverified";
     }
 
-    /** Pack 10A/18.1/20A/20B: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
+    /** S2C R7: Canonical paper/subject identity forwarded across JSON, binary, multipart, and cache keys. */
+    public static final class SyllabusIdentityRequest {
+        public final String boardName;
+        public final String department;
+        public final String post;
+        public final String level;
+        public final String stage;
+        public final String paper;
+        public final String paperRole;
+        public final String subject;
+        public final String sectionLabel;
+        public final int officialYear;
+        public final String syllabusPageRange;
+        public final boolean forceRefresh;
+
+        public SyllabusIdentityRequest(
+                @Nullable String boardName,
+                @Nullable String department,
+                @Nullable String post,
+                @Nullable String level,
+                @Nullable String stage,
+                @Nullable String paper,
+                @Nullable String paperRole,
+                @Nullable String subject,
+                @Nullable String sectionLabel,
+                int officialYear,
+                @Nullable String syllabusPageRange,
+                boolean forceRefresh) {
+            this.boardName = boardName != null ? boardName.trim() : "";
+            this.department = department != null ? department.trim() : "";
+            this.post = post != null ? post.trim() : "";
+            this.level = level != null ? level.trim() : "";
+            this.stage = stage != null ? stage.trim() : "";
+            this.paper = paper != null ? paper.trim() : "";
+            this.paperRole = paperRole != null ? paperRole.trim() : "";
+            this.subject = subject != null ? subject.trim() : "";
+            this.sectionLabel = sectionLabel != null ? sectionLabel.trim() : "";
+            this.officialYear = (officialYear >= 1990 && officialYear <= 2100) ? officialYear : 0;
+            this.syllabusPageRange = syllabusPageRange != null ? syllabusPageRange.trim() : "";
+            this.forceRefresh = forceRefresh;
+        }
+
+        /** Identity-aware in-flight and reuse key (replaces unsafe URL-only deduplication). */
+        @NonNull
+        public String buildRequestKey(@Nullable String examName, @Nullable String primaryUrl) {
+            String namePart = examName != null ? examName.trim().toLowerCase(Locale.US) : "";
+            String urlPart = primaryUrl != null ? primaryUrl.trim() : "";
+            return namePart
+                    + "|b=" + boardName.toLowerCase(Locale.US)
+                    + "|d=" + department.toLowerCase(Locale.US)
+                    + "|st=" + stage.toLowerCase(Locale.US)
+                    + "|p=" + paper.toLowerCase(Locale.US)
+                    + "|r=" + paperRole.toLowerCase(Locale.US)
+                    + "|s=" + subject.toLowerCase(Locale.US)
+                    + "|y=" + officialYear
+                    + "|pg=" + syllabusPageRange.toLowerCase(Locale.US)
+                    + "|u=" + urlPart;
+        }
+    }
+
+    /** Pack 10A/18.1/20A/20B/S2C: Result of POST /api/admin/ai/syllabus-stage (pre-create PDF staging). */
     public static final class StagedSyllabusResult {
         public final boolean staged;
+        public final String discoveryStatus;
+        public final String documentId;
         public final String syllabusUrl;
         public final String syllabusFileName;
         public final String officialSyllabusUrl;
@@ -2328,6 +2390,16 @@ public final class EveAdminModels {
         public final String gateRejectReason;
         public final String mirrorSourceUrl;
         public final String sourceMirrorHost;
+        public final String subject;
+        public final String paper;
+        public final String department;
+        public final String stage;
+        public final String paperRole;
+        public final String sectionLabel;
+        public final String adapterId;
+        public final String recommendedPortalUrl;
+        public final List<String> availableSubjects;
+        public final List<String> availablePapers;
 
         public StagedSyllabusResult(
                 boolean staged,
@@ -2385,6 +2457,47 @@ public final class EveAdminModels {
                 @Nullable String gateRejectReason,
                 @Nullable String mirrorSourceUrl,
                 @Nullable String sourceMirrorHost) {
+            this(staged, syllabusUrl, syllabusFileName, officialSyllabusUrl, sizeBytes, sha256, reason,
+                    verificationStatus, captureMethod, syllabusPageRange, boardName, officialYear,
+                    sourceUrl, failureReason, reusedFromVault, docType, page1Heading, gateDecision,
+                    gateRejectReason, mirrorSourceUrl, sourceMirrorHost,
+                    "", "", "", "", "", "", "", "", "", "", null, null);
+        }
+
+        public StagedSyllabusResult(
+                boolean staged,
+                @Nullable String syllabusUrl,
+                @Nullable String syllabusFileName,
+                @Nullable String officialSyllabusUrl,
+                long sizeBytes,
+                @Nullable String sha256,
+                @Nullable String reason,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String syllabusPageRange,
+                @Nullable String boardName,
+                int officialYear,
+                @Nullable String sourceUrl,
+                @Nullable String failureReason,
+                boolean reusedFromVault,
+                @Nullable String docType,
+                @Nullable String page1Heading,
+                @Nullable String gateDecision,
+                @Nullable String gateRejectReason,
+                @Nullable String mirrorSourceUrl,
+                @Nullable String sourceMirrorHost,
+                @Nullable String discoveryStatus,
+                @Nullable String documentId,
+                @Nullable String subject,
+                @Nullable String paper,
+                @Nullable String department,
+                @Nullable String stage,
+                @Nullable String paperRole,
+                @Nullable String sectionLabel,
+                @Nullable String adapterId,
+                @Nullable String recommendedPortalUrl,
+                @Nullable List<String> availableSubjects,
+                @Nullable List<String> availablePapers) {
             this.staged = staged;
             this.syllabusUrl = syllabusUrl != null ? syllabusUrl.trim() : "";
             this.syllabusFileName = syllabusFileName != null ? syllabusFileName.trim() : "";
@@ -2406,6 +2519,106 @@ public final class EveAdminModels {
             this.gateRejectReason = gateRejectReason != null ? gateRejectReason.trim() : "";
             this.mirrorSourceUrl = mirrorSourceUrl != null ? mirrorSourceUrl.trim() : "";
             this.sourceMirrorHost = sourceMirrorHost != null ? sourceMirrorHost.trim() : "";
+            this.discoveryStatus = normalizeDiscoveryStatus(
+                    this.staged, discoveryStatus, this.verificationStatus, this.captureMethod,
+                    this.mirrorSourceUrl, this.sourceMirrorHost, this.gateDecision, this.failureReason);
+            this.documentId = documentId != null ? documentId.trim() : "";
+            this.subject = subject != null ? subject.trim() : "";
+            this.paper = paper != null ? paper.trim() : "";
+            this.department = department != null ? department.trim() : "";
+            this.stage = stage != null ? stage.trim() : "";
+            this.paperRole = paperRole != null ? paperRole.trim() : "";
+            this.sectionLabel = sectionLabel != null ? sectionLabel.trim() : "";
+            this.adapterId = adapterId != null ? adapterId.trim() : "";
+            this.recommendedPortalUrl = recommendedPortalUrl != null ? recommendedPortalUrl.trim() : "";
+            this.availableSubjects = availableSubjects != null
+                    ? Collections.unmodifiableList(new ArrayList<>(availableSubjects))
+                    : Collections.emptyList();
+            this.availablePapers = availablePapers != null
+                    ? Collections.unmodifiableList(new ArrayList<>(availablePapers))
+                    : Collections.emptyList();
+        }
+
+        /** S2C R1/R9: Green official badge requires authoritative verified server fetch with zero mirror provenance. */
+        public static boolean isAuthoritativelyVerified(
+                boolean staged,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String mirrorSourceUrl,
+                @Nullable String sourceMirrorHost) {
+            return staged
+                    && "verified_official".equals(normalizeOfficialVerificationStatus(verificationStatus))
+                    && "worker_fetch".equals(captureMethod != null ? captureMethod.trim() : "")
+                    && (mirrorSourceUrl == null || mirrorSourceUrl.trim().isEmpty())
+                    && (sourceMirrorHost == null || sourceMirrorHost.trim().isEmpty());
+        }
+
+        public boolean isAuthoritativelyVerified() {
+            return isAuthoritativelyVerified(staged, verificationStatus, captureMethod, mirrorSourceUrl, sourceMirrorHost);
+        }
+
+        @NonNull
+        public static String normalizeDiscoveryStatus(
+                boolean staged,
+                @Nullable String rawStatus,
+                @Nullable String verificationStatus,
+                @Nullable String captureMethod,
+                @Nullable String mirrorSourceUrl,
+                @Nullable String sourceMirrorHost,
+                @Nullable String gateDecision,
+                @Nullable String failureReason) {
+            if (staged) {
+                return isAuthoritativelyVerified(staged, verificationStatus, captureMethod, mirrorSourceUrl, sourceMirrorHost)
+                        ? "verified_document"
+                        : "unverified_manual_attachment";
+            }
+            String clean = rawStatus != null ? rawStatus.trim().toLowerCase(Locale.US) : "";
+            if ("paper_selection_required".equals(clean)
+                    || "subject_selection_required".equals(clean)
+                    || "multiple_exams_found".equals(clean)
+                    || "official_document_unavailable".equals(clean)
+                    || "latest_edition_unestablished".equals(clean)
+                    || "portal_temporarily_inaccessible".equals(clean)
+                    || "device_capture_required".equals(clean)
+                    || "invalid_or_mismatched_document".equals(clean)
+                    || "retryable_provider_failure".equals(clean)) {
+                return clean;
+            }
+            String dec = gateDecision != null ? gateDecision.trim().toUpperCase(Locale.US) : "";
+            String fail = failureReason != null ? failureReason.trim().toLowerCase(Locale.US) : "";
+            if ("NEEDS_PAPER".equals(dec) || "needs_paper".equals(fail)) {
+                return "paper_selection_required";
+            }
+            if ("NEEDS_SUBJECT".equals(dec) || "needs_subject".equals(fail)) {
+                return "subject_selection_required";
+            }
+            if ("budget_exhausted".equals(fail)) {
+                return "retryable_provider_failure";
+            }
+            if ("http_403_waf".equals(fail)) {
+                return "device_capture_required";
+            }
+            if ("timeout".equals(fail) || "http_5xx".equals(fail) || "network_error".equals(fail) || "ssl_error".equals(fail)) {
+                return "portal_temporarily_inaccessible";
+            }
+            if ("doc_gate_rejected".equals(fail) || "invalid_pdf_magic".equals(fail) || "too_large".equals(fail) || "REJECT".equals(dec)) {
+                return "invalid_or_mismatched_document";
+            }
+            return "official_document_unavailable";
+        }
+
+        private static List<String> parseStringList(@Nullable JSONArray arr) {
+            if (arr == null || arr.length() == 0) {
+                return Collections.emptyList();
+            }
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                String v = arr.optString(i, "").trim();
+                if (!v.isEmpty() && !out.contains(v)) {
+                    out.add(v);
+                }
+            }
+            return out;
         }
 
         public static StagedSyllabusResult fromJson(@Nullable JSONObject o) {
@@ -2427,6 +2640,8 @@ public final class EveAdminModels {
             String mirrorSourceUrl = EveAdminSystemModels.clean(o, "mirrorSourceUrl", "");
             String sourceMirrorHost = EveAdminSystemModels.clean(o, "sourceMirrorHost", "");
             String gateRejectReason = EveAdminSystemModels.clean(o, "gateRejectReason", "");
+            List<String> availSubjects = parseStringList(o.optJSONArray("availableSubjects"));
+            List<String> availPapers = parseStringList(o.optJSONArray("availablePapers"));
             JSONObject gateObj = o.optJSONObject("gateResult");
             if (gateObj != null) {
                 if (gateDecision.isEmpty()) {
@@ -2441,15 +2656,23 @@ public final class EveAdminModels {
                 if (sourceMirrorHost.isEmpty()) {
                     sourceMirrorHost = EveAdminSystemModels.clean(gateObj, "sourceMirrorHost", "");
                 }
-                if (gateRejectReason.isEmpty() && ("REJECT".equalsIgnoreCase(gateDecision) || "NEEDS_SUBJECT".equalsIgnoreCase(gateDecision))) {
+                if (availPapers.isEmpty()) {
+                    availPapers = parseStringList(gateObj.optJSONArray("availablePapers"));
+                }
+                if (gateRejectReason.isEmpty()
+                        && ("REJECT".equalsIgnoreCase(gateDecision)
+                        || "NEEDS_SUBJECT".equalsIgnoreCase(gateDecision)
+                        || "NEEDS_PAPER".equalsIgnoreCase(gateDecision))) {
                     gateRejectReason = EveAdminSystemModels.clean(gateObj, "reason", "");
                 }
             }
             if (gateRejectReason.isEmpty() && !o.optBoolean("staged", false)
                     && ("doc_gate_rejected".equalsIgnoreCase(failReason)
                     || "needs_subject".equalsIgnoreCase(failReason)
+                    || "needs_paper".equalsIgnoreCase(failReason)
                     || "REJECT".equalsIgnoreCase(gateDecision)
-                    || "NEEDS_SUBJECT".equalsIgnoreCase(gateDecision))) {
+                    || "NEEDS_SUBJECT".equalsIgnoreCase(gateDecision)
+                    || "NEEDS_PAPER".equalsIgnoreCase(gateDecision))) {
                 gateRejectReason = reason;
             }
             return new StagedSyllabusResult(
@@ -2473,7 +2696,19 @@ public final class EveAdminModels {
                     gateDecision,
                     gateRejectReason,
                     mirrorSourceUrl,
-                    sourceMirrorHost);
+                    sourceMirrorHost,
+                    EveAdminSystemModels.clean(o, "discoveryStatus", ""),
+                    EveAdminSystemModels.clean(o, "documentId", ""),
+                    EveAdminSystemModels.clean(o, "subject", ""),
+                    EveAdminSystemModels.clean(o, "paper", ""),
+                    EveAdminSystemModels.clean(o, "department", ""),
+                    EveAdminSystemModels.clean(o, "stage", ""),
+                    EveAdminSystemModels.clean(o, "paperRole", ""),
+                    EveAdminSystemModels.clean(o, "sectionLabel", ""),
+                    EveAdminSystemModels.clean(o, "adapterId", ""),
+                    EveAdminSystemModels.clean(o, "recommendedPortalUrl", ""),
+                    availSubjects,
+                    availPapers);
         }
     }
 

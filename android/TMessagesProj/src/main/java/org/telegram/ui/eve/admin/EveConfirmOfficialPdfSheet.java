@@ -84,8 +84,13 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
     private RadialProgressView confirmSpinner;
 
     private String extractedOutline = "";
+    @Nullable private EveAdminModels.SyllabusIdentityRequest canonicalIdentity;
     private boolean uploading = false;
     private boolean sheetDismissed = false;
+
+    public void setCanonicalIdentity(@Nullable EveAdminModels.SyllabusIdentityRequest identity) {
+        this.canonicalIdentity = identity;
+    }
 
     public EveConfirmOfficialPdfSheet(
             @NonNull BaseFragment parentFragment,
@@ -519,7 +524,8 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                 };
         repo.runWithAdminToken(cb, token -> {
             EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
-                    token, pdfBytes, fileName, sourceUrl, captureMethod, boardName, examName, officialYear, pageRange, examId);
+                    token, pdfBytes, fileName, sourceUrl, captureMethod, boardName, examName,
+                    officialYear, pageRange, examId, canonicalIdentity);
             repo.postSuccess(cb, res);
         });
     }

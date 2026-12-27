@@ -325,6 +325,22 @@ public final class EveAdminExamsRepository {
             @Nullable String examName,
             @Nullable String boardName,
             @Nullable String pdfBase64) throws EveBackendClient.BackendException {
+        return stageOfficialSyllabusPdf(
+                token, officialSyllabusUrl, officialWebsiteUrl, preferredFileName,
+                sourceUrls, examName, boardName, pdfBase64, null);
+    }
+
+    /** S2C R7: Canonical identity-aware official syllabus discovery and staging over JSON. */
+    public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdf(
+            String token,
+            @Nullable String officialSyllabusUrl,
+            @Nullable String officialWebsiteUrl,
+            @Nullable String preferredFileName,
+            @Nullable List<String> sourceUrls,
+            @Nullable String examName,
+            @Nullable String boardName,
+            @Nullable String pdfBase64,
+            @Nullable EveAdminModels.SyllabusIdentityRequest identity) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
             if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
@@ -339,8 +355,30 @@ public final class EveAdminExamsRepository {
             if (examName != null && !examName.trim().isEmpty()) {
                 payload.put("examName", examName.trim());
             }
-            if (boardName != null && !boardName.trim().isEmpty()) {
-                payload.put("boardName", boardName.trim());
+            String effBoard = (identity != null && !identity.boardName.isEmpty())
+                    ? identity.boardName
+                    : (boardName != null ? boardName.trim() : "");
+            if (!effBoard.isEmpty()) {
+                payload.put("boardName", effBoard);
+            }
+            if (identity != null) {
+                if (!identity.department.isEmpty()) payload.put("department", identity.department);
+                if (!identity.post.isEmpty()) payload.put("post", identity.post);
+                if (!identity.level.isEmpty()) payload.put("level", identity.level);
+                if (!identity.stage.isEmpty()) payload.put("stage", identity.stage);
+                if (!identity.paper.isEmpty()) payload.put("paper", identity.paper);
+                if (!identity.paperRole.isEmpty()) payload.put("paperRole", identity.paperRole);
+                if (!identity.subject.isEmpty()) payload.put("subject", identity.subject);
+                if (!identity.sectionLabel.isEmpty()) payload.put("sectionLabel", identity.sectionLabel);
+                if (identity.officialYear >= 1990 && identity.officialYear <= 2100) {
+                    payload.put("officialYear", identity.officialYear);
+                }
+                if (!identity.syllabusPageRange.isEmpty()) {
+                    payload.put("syllabusPageRange", identity.syllabusPageRange);
+                }
+                if (identity.forceRefresh) {
+                    payload.put("forceRefresh", true);
+                }
             }
             if (pdfBase64 != null && !pdfBase64.trim().isEmpty()) {
                 payload.put("pdfBase64", pdfBase64.trim());
@@ -397,6 +435,24 @@ public final class EveAdminExamsRepository {
             int officialYear,
             @Nullable String syllabusPageRange,
             @Nullable String examId) throws EveBackendClient.BackendException {
+        return stageOfficialSyllabusPdfMultipart(
+                token, pdfBytes, fileName, sourceUrl, captureMethod, boardName, examName,
+                officialYear, syllabusPageRange, examId, null);
+    }
+
+    /** S2C R7: Binary multipart/form-data staging with full canonical paper identity parity (up to 15 MB, zero base64). */
+    public EveAdminModels.StagedSyllabusResult stageOfficialSyllabusPdfMultipart(
+            String token,
+            @NonNull byte[] pdfBytes,
+            @Nullable String fileName,
+            @Nullable String sourceUrl,
+            @Nullable String captureMethod,
+            @Nullable String boardName,
+            @Nullable String examName,
+            int officialYear,
+            @Nullable String syllabusPageRange,
+            @Nullable String examId,
+            @Nullable EveAdminModels.SyllabusIdentityRequest identity) throws EveBackendClient.BackendException {
         java.util.Map<String, String> fields = new java.util.LinkedHashMap<>();
         String safeName = fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "official-syllabus.pdf";
         fields.put("fileName", safeName);
@@ -406,17 +462,36 @@ public final class EveAdminExamsRepository {
         if (captureMethod != null && !captureMethod.trim().isEmpty()) {
             fields.put("captureMethod", captureMethod.trim());
         }
-        if (boardName != null && !boardName.trim().isEmpty()) {
-            fields.put("boardName", boardName.trim());
+        String effBoard = (identity != null && !identity.boardName.isEmpty())
+                ? identity.boardName
+                : (boardName != null ? boardName.trim() : "");
+        if (!effBoard.isEmpty()) {
+            fields.put("boardName", effBoard);
         }
         if (examName != null && !examName.trim().isEmpty()) {
             fields.put("examName", examName.trim());
         }
-        if (officialYear >= 1990 && officialYear <= 2100) {
-            fields.put("officialYear", String.valueOf(officialYear));
+        int effYear = (officialYear >= 1990 && officialYear <= 2100)
+                ? officialYear
+                : (identity != null ? identity.officialYear : 0);
+        if (effYear >= 1990 && effYear <= 2100) {
+            fields.put("officialYear", String.valueOf(effYear));
         }
-        if (syllabusPageRange != null && !syllabusPageRange.trim().isEmpty()) {
-            fields.put("syllabusPageRange", syllabusPageRange.trim());
+        String effPageRange = (syllabusPageRange != null && !syllabusPageRange.trim().isEmpty())
+                ? syllabusPageRange.trim()
+                : (identity != null ? identity.syllabusPageRange : "");
+        if (!effPageRange.isEmpty()) {
+            fields.put("syllabusPageRange", effPageRange);
+        }
+        if (identity != null) {
+            if (!identity.department.isEmpty()) fields.put("department", identity.department);
+            if (!identity.post.isEmpty()) fields.put("post", identity.post);
+            if (!identity.level.isEmpty()) fields.put("level", identity.level);
+            if (!identity.stage.isEmpty()) fields.put("stage", identity.stage);
+            if (!identity.paper.isEmpty()) fields.put("paper", identity.paper);
+            if (!identity.paperRole.isEmpty()) fields.put("paperRole", identity.paperRole);
+            if (!identity.subject.isEmpty()) fields.put("subject", identity.subject);
+            if (!identity.sectionLabel.isEmpty()) fields.put("sectionLabel", identity.sectionLabel);
         }
         if (examId != null && !examId.trim().isEmpty()) {
             fields.put("examId", examId.trim());
