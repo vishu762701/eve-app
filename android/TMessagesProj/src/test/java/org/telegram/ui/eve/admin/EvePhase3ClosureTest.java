@@ -602,18 +602,23 @@ public class EvePhase3ClosureTest {
                 v.minutesError.toLowerCase(java.util.Locale.US).contains("untimed"));
     }
 
-    @Test
+    @Test(timeout = 5_000L)
     public void r14_readStreamBoundedWithDeadlineUnblocksHangingStreamAndCancellation() throws Exception {
         java.io.PipedOutputStream pos = new java.io.PipedOutputStream();
         java.io.PipedInputStream pis = new java.io.PipedInputStream(pos);
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(120L);
-        long startMs = System.currentTimeMillis();
-        byte[] out = EvePdfHelper.readStreamBoundedWithDeadline(pis, deadline, 1024);
-        long elapsedMs = System.currentTimeMillis() - startMs;
-        assertEquals(null, out);
-        assertTrue("Hanging read must return promptly near deadline (got " + elapsedMs + "ms)",
-                elapsedMs >= 90L && elapsedMs < 1_500L);
-        pos.close();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(120L);
+            long startMs = System.currentTimeMillis();
+            byte[] out = EvePdfHelper.readStreamBoundedWithDeadline(pis, deadline, 1024);
+            long elapsedMs = System.currentTimeMillis() - startMs;
+            assertEquals(null, out);
+            assertTrue("Hanging read must return promptly near deadline (got " + elapsedMs + "ms)",
+                    elapsedMs >= 90L && elapsedMs < 1_500L);
+            assertFalse("Watcher must not leak thread interrupt status", Thread.currentThread().isInterrupted());
+        } finally {
+            try { pos.close(); } catch (Throwable ignored) {}
+            try { pis.close(); } catch (Throwable ignored) {}
+        }
 
         java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(true);
         assertEquals(null, EvePdfHelper.readStreamBoundedWithDeadline(

@@ -785,9 +785,18 @@ public final class EvePdfHelper {
         if (maxBytes <= 0 || remainingNanos <= 0L || (cancelled != null && cancelled.get())) {
             return null;
         }
+        final Thread readerThread = Thread.currentThread();
+        final Object stateLock = new Object();
+        final java.util.concurrent.atomic.AtomicBoolean readerDone = new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.ScheduledFuture<?> watcher = PDF_DEADLINE_WATCHER.schedule(() -> {
-            timedOut.set(true);
+            synchronized (stateLock) {
+                if (readerDone.get()) {
+                    return;
+                }
+                timedOut.set(true);
+                readerThread.interrupt();
+            }
             try {
                 is.close();
             } catch (Throwable ignored) {
@@ -831,6 +840,12 @@ public final class EvePdfHelper {
             byte[] bytes = baos.toByteArray();
             return bytes.length > 0 ? bytes : null;
         } finally {
+            synchronized (stateLock) {
+                readerDone.set(true);
+                if (timedOut.get()) {
+                    Thread.interrupted();
+                }
+            }
             watcher.cancel(false);
         }
     }
