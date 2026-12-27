@@ -683,6 +683,13 @@ export async function discoverSyllabusFromTrustedMirror(params: {
         targetExam: {
           examName,
           boardName,
+          subject: (params as any).subject,
+          paper: (params as any).paper,
+          level: (params as any).level,
+          post: (params as any).post,
+          department: (params as any).department,
+          stage: (params as any).stage,
+          paperRole: (params as any).paperRole,
           officialYear: params.officialYear ?? (detailPage.year || null),
         },
         sourceUrl: fetchedPdf.finalUrl,

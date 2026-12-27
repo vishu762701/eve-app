@@ -11,13 +11,18 @@ import {
   COOLDOWN_429_MS,
   COOLDOWN_AUTH_MS,
   extractGeminiText,
+  extractPaperNumbers,
+  extractStageToken,
   GEMINI_FETCH_TIMEOUT_MS,
   isKeyModelCoolingDown,
   isModelUnavailableResponse,
   markKeyModelCooldown,
+  normalizePaperRole,
+  PaperRole,
   parseJsonObjectFromModelText,
   resolveGeminiKeys,
   resolveGeminiModelLadder,
+  stripDepartmentMentions,
 } from "./adminAiCopilot";
 
 export const OFFICIAL_DOC_VERIFIER_VERSION = "pack20b-blind-v2";
@@ -38,7 +43,7 @@ export const OFFICIAL_DOC_TYPES = [
 
 export type OfficialDocType = (typeof OFFICIAL_DOC_TYPES)[number];
 
-export type OfficialDocGateDecision = "NEEDS_CONFIRM" | "NEEDS_SUBJECT" | "REJECT";
+export type OfficialDocGateDecision = "NEEDS_CONFIRM" | "NEEDS_SUBJECT" | "NEEDS_PAPER" | "REJECT";
 
 export interface OfficialDocTopicSample {
   page: number;
@@ -71,6 +76,8 @@ export interface OfficialDocTargetExam {
   level?: string;
   post?: string;
   paper?: string;
+  stage?: string;
+  paperRole?: PaperRole;
   officialYear?: number | null;
 }
 
@@ -82,6 +89,7 @@ export interface OfficialDocGateResult {
   sourceUrl: string;
   sourceIsMirror?: boolean;
   sourceMirrorHost?: string;
+  availablePapers?: string[];
   doc_type?: OfficialDocType;
   is_original_govt_document?: boolean;
   has_third_party_branding?: boolean;
@@ -345,22 +353,27 @@ export function canonicalBoard(raw: string | undefined | null): string {
 }
 
 export function canonicalSubject(raw: string | undefined | null): string {
-  const s = String(raw || "").trim();
-  if (!s) return "";
+  const original = String(raw || "").trim();
+  if (!original) return "";
+  // Strip department phrases first so "History (Sanskrit Education)" never resolves to Sanskrit subject.
+  const stripped = stripDepartmentMentions(original).trim();
+  const s = stripped || original;
   const norm = normalizePlain(s);
   if (GENERIC_SUBJECT_VALUES.has(norm)) return "";
   for (const [id, re] of SUBJECT_PATTERNS) {
     if (re.test(s)) return id;
   }
-  return norm;
+  return stripped ? norm : "";
 }
 
 export function detectKnownSubjects(raw: string | undefined | null): string[] {
-  const s = String(raw || "").trim();
-  if (!s) return [];
+  const original = String(raw || "").trim();
+  if (!original) return [];
+  const stripped = stripDepartmentMentions(original).trim();
+  if (!stripped) return [];
   const found: string[] = [];
   for (const [id, re] of SUBJECT_PATTERNS) {
-    if (re.test(s)) found.push(id);
+    if (re.test(stripped)) found.push(id);
   }
   return found;
 }
@@ -421,19 +434,13 @@ export function extractQualificationLevel(raw: string | undefined | null): strin
 export function extractPaperToken(raw: string | undefined | null): string {
   const s = String(raw || "").trim();
   if (!s) return "";
-  const m = s.match(/\bpaper[\s._-]*(iv|iii|ii|i|v|[1-5]|[a-e])\b/i);
-  if (m) {
-    const val = m[1].toLowerCase();
-    const num = romanToNumber(val);
-    return num !== null ? String(num) : val;
-  }
-  const bareNum = s.match(/^\s*(iv|iii|ii|i|v|[1-5])\s*$/i);
-  if (bareNum) {
-    const num = romanToNumber(bareNum[1]);
-    return num !== null ? String(num) : "";
-  }
+  const nums = extractPaperNumbers(s);
+  if (nums.length === 1) return nums[0];
+  if (nums.length > 1) return "";
   const bareLetter = s.match(/^\s*([a-e])\s*$/i);
   if (bareLetter) return bareLetter[1].toLowerCase();
+  const paperLetter = s.match(/\bpaper[\s._-]*([a-e])\b/i);
+  if (paperLetter) return paperLetter[1].toLowerCase();
   return "";
 }
 
@@ -613,15 +620,85 @@ export function evaluateOfficialDocGate(
     );
   }
 
-  // 6. Paper mismatch check (only when both explicitly state a paper)
-  const targetPaper = extractPaperToken(targetExam?.paper) || extractPaperToken(targetName);
-  const docPaper = extractPaperToken(c.paper) || extractPaperToken(c.page1_heading);
-  if (targetPaper && docPaper && targetPaper !== docPaper) {
+  // 5c. Stage mismatch check (e.g., Prelims vs Mains, Tier I vs Tier II)
+  const targetStage = extractStageToken(targetExam?.stage) || extractStageToken(targetName);
+  const docStage = extractStageToken(c.level) || extractStageToken(`${c.post} ${c.page1_heading}`);
+  if (targetStage && docStage && targetStage !== docStage) {
+    return rejectResult(
+      `Stage mismatch: PDF is for ${humanizeToken(docStage)}, not ${humanizeToken(targetStage)}.`,
+      sourceUrl,
+      c,
+      { ...metaExtra, errorCode: "STAGE_MISMATCH" }
+    );
+  }
+
+  // 6. Paper check (EN+HI labels, Roman/numeric, combined multi-paper PDFs)
+  const targetPaperNums = extractPaperNumbers(`${targetExam?.paper || ""} ${stripDepartmentMentions(targetName)}`);
+  const targetPaper =
+    (targetPaperNums.length === 1 ? targetPaperNums[0] : "") ||
+    extractPaperToken(targetExam?.paper) ||
+    (targetPaperNums.length > 1 ? "" : extractPaperToken(stripDepartmentMentions(targetName)));
+  const docPaperNums = extractPaperNumbers(`${c.paper || ""} ${stripDepartmentMentions(c.page1_heading)}`);
+  const docPaper =
+    (docPaperNums.length === 1 ? docPaperNums[0] : "") ||
+    extractPaperToken(c.paper) ||
+    (docPaperNums.length > 1 ? "" : extractPaperToken(stripDepartmentMentions(c.page1_heading)));
+  if (docPaperNums.length > 1 && !targetPaper) {
+    const availablePapers = docPaperNums.map((n) => `Paper ${n}`);
+    return {
+      decision: "NEEDS_PAPER",
+      approved: false,
+      reason: `This PDF covers multiple papers (${availablePapers.join(", ")}). Select an exact paper before attaching.`,
+      verifierVersion: OFFICIAL_DOC_VERIFIER_VERSION,
+      sourceUrl,
+      ...mirrorExtra,
+      availablePapers,
+      doc_type: c.doc_type,
+      is_original_govt_document: c.is_original_govt_document,
+      has_third_party_branding: c.has_third_party_branding,
+      page1_heading: c.page1_heading,
+      board: c.board,
+      department: c.department,
+      post: c.post,
+      level: c.level,
+      subject: c.subject,
+      paper: c.paper,
+      advt_no: c.advt_no,
+      issue_date: c.issue_date,
+      cycle_year: c.cycle_year,
+      syllabus_pages: c.syllabus_pages,
+      topic_samples: validSamples,
+      classification: c,
+      ...(opts?.modelUsed ? { modelUsed: opts.modelUsed } : {}),
+      errorCode: "NEEDS_PAPER",
+    };
+  }
+  if (targetPaper && docPaperNums.length > 0 && !docPaperNums.includes(targetPaper)) {
+    return rejectResult(
+      `Paper mismatch: PDF is for Paper ${docPaperNums.join("/")}, not Paper ${targetPaper.toUpperCase()}.`,
+      sourceUrl,
+      c,
+      { ...metaExtra, errorCode: "PAPER_MISMATCH" }
+    );
+  }
+  if (targetPaper && docPaper && docPaperNums.length === 0 && targetPaper !== docPaper) {
     return rejectResult(
       `Paper mismatch: PDF is for Paper ${docPaper.toUpperCase()}, not Paper ${targetPaper.toUpperCase()}.`,
       sourceUrl,
       c,
       { ...metaExtra, errorCode: "PAPER_MISMATCH" }
+    );
+  }
+
+  // 6b. Paper role safety: subject-specific request must not silently accept a common subjectless paper
+  const targetRole = normalizePaperRole(targetExam?.paperRole);
+  const docSubjectPreview = canonicalSubject(c.subject);
+  if (targetRole === "subject_specific" && !docSubjectPreview && /\b(common paper|general paper)\b/i.test(`${c.paper} ${c.page1_heading}`)) {
+    return rejectResult(
+      "Paper role mismatch: PDF is a common general paper, not a subject-specific paper.",
+      sourceUrl,
+      c,
+      { ...metaExtra, errorCode: "PAPER_ROLE_MISMATCH" }
     );
   }
 
@@ -638,9 +715,25 @@ export function evaluateOfficialDocGate(
     }
   }
 
+  // 7b. Explicit requested cycle year check: never silently promote an older edition when a newer cycle was explicitly requested
+  if (
+    targetExam?.officialYear &&
+    Number.isInteger(targetExam.officialYear) &&
+    c.cycle_year &&
+    Number.isInteger(c.cycle_year) &&
+    c.cycle_year < targetExam.officialYear
+  ) {
+    return rejectResult(
+      `Latest edition not established: PDF is for cycle ${c.cycle_year}, older than requested ${targetExam.officialYear}.`,
+      sourceUrl,
+      c,
+      { ...metaExtra, errorCode: "LATEST_EDITION_UNESTABLISHED" }
+    );
+  }
+
   // 8. Subject check: NEEDS_SUBJECT when PDF is subject-specific & target exam names no subject;
   // REJECT when both name subjects and they conflict (e.g., History syllabus for Sanskrit exam).
-  const docSubject = canonicalSubject(c.subject);
+  const docSubject = docSubjectPreview;
   const targetSubjectExplicit = canonicalSubject(targetExam?.subject);
   const targetSubjectsInName = detectKnownSubjects(targetName);
   const targetSubjects = targetSubjectExplicit
@@ -1004,6 +1097,11 @@ const PRE_AI_DENY_RULES: ReadonlyArray<{ id: string; re: RegExp; reason: string 
     id: "cut_off",
     re: /(?:^|[^a-z0-9\u0900-\u097f])(?:cut[\s_-]*offs?)(?:$|[^a-z0-9\u0900-\u097f])/i,
     reason: "This URL or link appears to be a cutoff notice, not a syllabus.",
+  },
+  {
+    id: "withdrawn_or_cancelled",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:withdrawn|cancell?ed|superseded|revoked|replaced[\s_-]*by|निरस्त|रद्द|वापस[\s_-]*लिया|अधिक्रमित)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This document has been withdrawn, cancelled, or superseded.",
   },
 ];
 

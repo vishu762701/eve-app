@@ -267,7 +267,12 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       }
       const parsed = await readBoundedJsonBody(c);
       if (!parsed.ok) return parsed.response;
-      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), parsed.body, deps);
+      // S2B R8: Automatic official-first HTTP staging is strictly official-only (no third-party mirror fallback).
+      const routeBody =
+        parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
+          ? { ...(parsed.body as Record<string, unknown>), allowMirrorFallback: false }
+          : parsed.body;
+      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, deps);
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: result });
     } catch (err: any) {

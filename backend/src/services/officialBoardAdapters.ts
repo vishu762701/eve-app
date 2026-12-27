@@ -10,6 +10,8 @@ import { Env } from "../types";
 import {
   classifyFetchFailureReason,
   CopilotError,
+  extractPaperNumbers,
+  extractStageToken,
   FetchFailureReason,
   fetchOfficialUrlSafe,
   isAllowlistedOfficialHost,
@@ -19,6 +21,7 @@ import {
   pickMoreSpecificFailureReason,
   sanitizeDisplayUrl,
   sha256Hex,
+  stripDepartmentMentions,
   upgradeAllowlistedHttpToHttps,
   validatePdfBase64,
 } from "./adminAiCopilot";
@@ -79,6 +82,98 @@ export interface BoardSubPageCandidate {
   score: number;
 }
 
+export interface DiscoveryBudgetStats {
+  listingFetches: number;
+  docFetches: number;
+  aiCalls: number;
+  visitedCount: number;
+  aborted: boolean;
+  elapsedMs: number;
+}
+
+export class DiscoveryBudget {
+  readonly maxListingFetches: number;
+  readonly maxDocFetches: number;
+  readonly maxAiCalls: number;
+  readonly deadlineMs: number;
+  readonly startedMs: number;
+  readonly visitedUrls = new Set<string>();
+  readonly abortController = new AbortController();
+  listingFetches = 0;
+  docFetches = 0;
+  aiCalls = 0;
+
+  constructor(opts?: {
+    maxListingFetches?: number;
+    maxDocFetches?: number;
+    maxAiCalls?: number;
+    totalBudgetMs?: number;
+    startedMs?: number;
+  }) {
+    this.maxListingFetches = Math.max(1, opts?.maxListingFetches ?? DEFAULT_MAX_LISTING_PAGES + DEFAULT_MAX_SUBPAGES);
+    this.maxDocFetches = Math.max(1, opts?.maxDocFetches ?? DEFAULT_MAX_CANDIDATE_PDFS);
+    this.maxAiCalls = Math.max(0, opts?.maxAiCalls ?? DEFAULT_MAX_CANDIDATE_PDFS);
+    this.startedMs = opts?.startedMs ?? Date.now();
+    this.deadlineMs = this.startedMs + Math.max(500, opts?.totalBudgetMs ?? 12_000);
+  }
+
+  remainingMs(nowMs = Date.now()): number {
+    return Math.max(0, this.deadlineMs - nowMs);
+  }
+
+  isExhausted(nowMs = Date.now()): boolean {
+    if (this.abortController.signal.aborted || this.remainingMs(nowMs) <= 0) {
+      if (!this.abortController.signal.aborted) this.abortController.abort();
+      return true;
+    }
+    return false;
+  }
+
+  markVisited(url: string): boolean {
+    const key = normalizeDiscoveryUrlKey(url);
+    if (!key || this.visitedUrls.has(key)) return false;
+    this.visitedUrls.add(key);
+    return true;
+  }
+
+  canFetchListing(nowMs = Date.now()): boolean {
+    return !this.isExhausted(nowMs) && this.listingFetches < this.maxListingFetches;
+  }
+
+  canFetchDoc(nowMs = Date.now()): boolean {
+    return !this.isExhausted(nowMs) && this.docFetches < this.maxDocFetches;
+  }
+
+  canCallAi(nowMs = Date.now()): boolean {
+    return !this.isExhausted(nowMs) && this.aiCalls < this.maxAiCalls;
+  }
+
+  stats(nowMs = Date.now()): DiscoveryBudgetStats {
+    return {
+      listingFetches: this.listingFetches,
+      docFetches: this.docFetches,
+      aiCalls: this.aiCalls,
+      visitedCount: this.visitedUrls.size,
+      aborted: this.abortController.signal.aborted,
+      elapsedMs: Math.max(0, nowMs - this.startedMs),
+    };
+  }
+}
+
+function normalizeDiscoveryUrlKey(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    u.hash = "";
+    u.hostname = u.hostname.toLowerCase();
+    const sortedParams = Array.from(u.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
+    u.search = "";
+    for (const [k, v] of sortedParams) u.searchParams.append(k, v);
+    return u.toString().replace(/\/+$/, "");
+  } catch {
+    return rawUrl.trim().toLowerCase();
+  }
+}
+
 export interface BoardAdapterDiscoveryResult {
   found: boolean;
   adapterId?: BoardAdapterId;
@@ -90,7 +185,10 @@ export interface BoardAdapterDiscoveryResult {
   sourceUrl?: string;
   gateResult?: OfficialDocGateResult;
   needsSubjectResult?: OfficialDocGateResult;
+  needsPaperResult?: OfficialDocGateResult;
   availableSubjects?: string[];
+  availablePapers?: string[];
+  budgetStats?: DiscoveryBudgetStats;
   failureReason?: FetchFailureReason;
   lastRejectReason?: string;
   attemptedUrls: string[];
@@ -546,11 +644,15 @@ function extractAnchorContext(html: string, startIdx: number, endIdx: number, an
   return `${anchorText} ${stripTags(html.slice(winStart, winEnd))}`.trim().slice(0, 420);
 }
 
+const WITHDRAWN_TRAP_RE =
+  /(?:^|[^a-z0-9\u0900-\u097f])(?:withdrawn|cancell?ed|superseded|revoked|replaced[\s_-]*by|निरस्त|रद्द|वापस[\s_-]*लिया|अधिक्रमित)(?:$|[^a-z0-9\u0900-\u097f])/i;
+
 function isConflictingLinkForTarget(
   combinedSignal: string,
   target: OfficialDocTargetExam
 ): boolean {
-  const targetName = String(target.examName || "").trim();
+  const targetName = stripDepartmentMentions(String(target.examName || "").trim()) || String(target.examName || "").trim();
+  const candStripped = stripDepartmentMentions(combinedSignal);
   const targetPosts = detectPosts(`${target.post || ""} ${targetName}`);
   const candPosts = detectPosts(combinedSignal);
   if (targetPosts.length > 0 && candPosts.length > 0) {
@@ -564,20 +666,30 @@ function isConflictingLinkForTarget(
     return true;
   }
 
-  const targetDept = extractDepartmentToken(target.department) || extractDepartmentToken(targetName);
+  const targetDept = extractDepartmentToken(target.department) || extractDepartmentToken(target.examName);
   const candDept = extractDepartmentToken(combinedSignal);
   if (targetDept && candDept && targetDept !== candDept) {
     return true;
   }
 
-  const targetPaper = extractPaperToken(target.paper) || extractPaperToken(targetName);
-  const candPaper = extractPaperToken(combinedSignal);
-  if (targetPaper && candPaper && targetPaper !== candPaper) {
+  const targetStage = extractStageToken(target.stage) || extractStageToken(target.examName);
+  const candStage = extractStageToken(combinedSignal);
+  if (targetStage && candStage && targetStage !== candStage) {
+    return true;
+  }
+
+  const targetPaperNums = extractPaperNumbers(`${target.paper || ""} ${targetName}`);
+  const targetPaper =
+    (targetPaperNums.length === 1 ? targetPaperNums[0] : "") ||
+    extractPaperToken(target.paper) ||
+    (targetPaperNums.length > 1 ? "" : extractPaperToken(targetName));
+  const candPaperNums = extractPaperNumbers(candStripped || combinedSignal);
+  if (targetPaper && candPaperNums.length > 0 && !candPaperNums.includes(targetPaper)) {
     return true;
   }
 
   const explicitSub = canonicalSubject(target.subject);
-  const nameSubs = detectKnownSubjects(targetName);
+  const nameSubs = detectKnownSubjects(target.examName);
   const targetSubs = explicitSub ? [explicitSub] : nameSubs;
   const candSubs = detectKnownSubjects(combinedSignal);
   if (targetSubs.length > 0 && candSubs.length > 0) {
@@ -636,7 +748,7 @@ export function extractBoardCandidateLinksFromHtml(
     if (checkPreAiDenyList({ url: urlStr, fileName, linkText: anchorText || contextText }).denied) {
       return;
     }
-    if (TRAINING_TRAP_RE.test(combined)) {
+    if (TRAINING_TRAP_RE.test(combined) || WITHDRAWN_TRAP_RE.test(combined)) {
       return;
     }
 
@@ -828,6 +940,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   timeoutMs?: number;
   maxListingPages?: number;
   maxCandidatePdfs?: number;
+  budget?: DiscoveryBudget;
 }): Promise<BoardAdapterDiscoveryResult> {
   const attemptedUrls: string[] = [];
   const fetchImpl = params.fetchImpl ?? fetch;
@@ -835,6 +948,15 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   const timeoutMs = params.timeoutMs ?? DEFAULT_ADAPTER_TIMEOUT_MS;
   const maxListingPages = params.maxListingPages ?? DEFAULT_MAX_LISTING_PAGES;
   const maxCandidatePdfs = params.maxCandidatePdfs ?? DEFAULT_MAX_CANDIDATE_PDFS;
+  const budget =
+    params.budget ??
+    new DiscoveryBudget({
+      maxListingFetches: maxListingPages + DEFAULT_MAX_SUBPAGES,
+      maxDocFetches: maxCandidatePdfs,
+      maxAiCalls: maxCandidatePdfs,
+      totalBudgetMs: Math.max(timeoutMs * 2, 12_000),
+      startedMs: Date.now(),
+    });
 
   const adapters = resolveBoardAdaptersForExam(
     params.targetExam.examName,
@@ -842,7 +964,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     params.explicitUrls || []
   );
   if (adapters.length === 0) {
-    return { found: false, attemptedUrls };
+    return { found: false, attemptedUrls, budgetStats: budget.stats() };
   }
 
   const primaryAdapter = adapters[0];
@@ -857,8 +979,9 @@ export async function discoverSyllabusFromBoardAdapter(params: {
         if (/\bneet\b/.test(targetLower) && url.includes("jeemain.nta.nic.in")) continue;
         if (/\bjee\b/.test(targetLower) && url.includes("neet.nta.nic.in")) continue;
       }
-      if (!seenListing.has(url)) {
-        seenListing.add(url);
+      const key = normalizeDiscoveryUrlKey(url);
+      if (!seenListing.has(key)) {
+        seenListing.add(key);
         listingCandidates.push({ url, adapter });
       }
     }
@@ -866,21 +989,24 @@ export async function discoverSyllabusFromBoardAdapter(params: {
 
   let bestFailure: FetchFailureReason | undefined;
   let lastRejectReason = "";
-  let pdfAttempts = 0;
   const discoveredSubjects = new Set<string>();
+  const discoveredPapers = new Set<string>();
+
+  const perRequestTimeout = () => Math.max(400, Math.min(timeoutMs, budget.remainingMs() || timeoutMs));
 
   const tryEvaluatePdfUrl = async (
     pdfUrl: string,
     adapter: OfficialBoardAdapter,
     fileNameHint?: string
   ): Promise<BoardAdapterDiscoveryResult | null> => {
-    if (pdfAttempts >= maxCandidatePdfs) return null;
+    if (!budget.canFetchDoc() || !budget.canCallAi()) return null;
     if (checkPreAiDenyList({ url: pdfUrl, fileName: fileNameHint }).denied) return null;
-    pdfAttempts++;
+    if (!budget.markVisited(pdfUrl)) return null;
+    budget.docFetches++;
     attemptedUrls.push(pdfUrl);
 
     try {
-      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, timeoutMs);
+      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, perRequestTimeout());
       if (fetchedPdf.kind !== "pdf" || !fetchedPdf.pdfBase64) {
         bestFailure = pickMoreSpecificFailureReason(bestFailure, "non_pdf_html");
         return null;
@@ -891,6 +1017,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
         return null;
       }
       const fName = fileNameHint || fileNameFromUrl(fetchedPdf.finalUrl);
+      budget.aiCalls++;
       const gateRes = await runOfficialDocGate({
         env: params.env,
         pdfBytes: validated.bytes,
@@ -913,6 +1040,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
           fileName: fName,
           sourceUrl: fetchedPdf.finalUrl,
           gateResult: gateRes,
+          budgetStats: budget.stats(),
           attemptedUrls,
         };
       }
@@ -924,7 +1052,23 @@ export async function discoverSyllabusFromBoardAdapter(params: {
           recommendedPortalUrl,
           needsSubjectResult: gateRes,
           availableSubjects: Array.from(discoveredSubjects),
+          budgetStats: budget.stats(),
           failureReason: "needs_subject",
+          lastRejectReason: gateRes.reason,
+          attemptedUrls,
+        };
+      }
+      if (gateRes.decision === "NEEDS_PAPER") {
+        for (const p of gateRes.availablePapers || []) discoveredPapers.add(p);
+        return {
+          found: false,
+          adapterId: adapter.id,
+          adapterName: adapter.displayName,
+          recommendedPortalUrl,
+          needsPaperResult: gateRes,
+          availablePapers: Array.from(discoveredPapers),
+          budgetStats: budget.stats(),
+          failureReason: "doc_gate_rejected",
           lastRejectReason: gateRes.reason,
           attemptedUrls,
         };
@@ -941,20 +1085,40 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     }
   };
 
-  for (const item of listingCandidates.slice(0, maxListingPages)) {
-    if (pdfAttempts >= maxCandidatePdfs) break;
-    attemptedUrls.push(item.url);
-
-    let doc;
-    try {
-      doc = await fetchOfficialUrlSafe(item.url, fetchImpl, timeoutMs);
-    } catch (err: any) {
-      bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
-      continue;
+  // Bounded concurrent fetch for primary listing pages (concurrency = 2) to prevent sequential timeout multiplication.
+  const primaryBatch = listingCandidates.slice(0, maxListingPages);
+  const fetchedListings: Array<{
+    adapter: OfficialBoardAdapter;
+    doc: Awaited<ReturnType<typeof fetchOfficialUrlSafe>>;
+  }> = [];
+  for (let i = 0; i < primaryBatch.length; i += 2) {
+    if (!budget.canFetchListing()) break;
+    const chunk = primaryBatch.slice(i, i + 2).filter((item) => budget.markVisited(item.url));
+    if (chunk.length === 0) continue;
+    const settled = await Promise.all(
+      chunk.map(async (item) => {
+        if (!budget.canFetchListing()) return null;
+        budget.listingFetches++;
+        attemptedUrls.push(item.url);
+        try {
+          const doc = await fetchOfficialUrlSafe(item.url, fetchImpl, perRequestTimeout());
+          return { adapter: item.adapter, doc };
+        } catch (err: any) {
+          bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
+          return null;
+        }
+      })
+    );
+    for (const s of settled) {
+      if (s) fetchedListings.push(s);
     }
+  }
+
+  for (const { doc, adapter } of fetchedListings) {
+    if (!budget.canFetchDoc()) break;
 
     if (doc.kind === "pdf" && doc.pdfBase64) {
-      const hit = await tryEvaluatePdfUrl(doc.finalUrl, item.adapter);
+      const hit = await tryEvaluatePdfUrl(doc.finalUrl, adapter);
       if (hit) return hit;
       continue;
     }
@@ -967,24 +1131,26 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       doc.rawHtml,
       doc.finalUrl,
       params.targetExam,
-      item.adapter
+      adapter
     );
     for (const s of extracted.discoveredSubjects) discoveredSubjects.add(s);
 
     for (const cand of extracted.pdfCandidates.slice(0, maxCandidatePdfs)) {
-      if (pdfAttempts >= maxCandidatePdfs) break;
-      const hit = await tryEvaluatePdfUrl(cand.url, item.adapter, cand.fileName);
+      if (!budget.canFetchDoc()) break;
+      const hit = await tryEvaluatePdfUrl(cand.url, adapter, cand.fileName);
       if (hit) return hit;
     }
 
     // 1-hop subpage traversal if direct listing PDFs did not succeed
     for (const sub of extracted.subPageCandidates.slice(0, DEFAULT_MAX_SUBPAGES)) {
-      if (pdfAttempts >= maxCandidatePdfs) break;
+      if (!budget.canFetchDoc() || !budget.canFetchListing()) break;
+      if (!budget.markVisited(sub.url)) continue;
+      budget.listingFetches++;
       attemptedUrls.push(sub.url);
       try {
-        const subDoc = await fetchOfficialUrlSafe(sub.url, fetchImpl, timeoutMs);
+        const subDoc = await fetchOfficialUrlSafe(sub.url, fetchImpl, perRequestTimeout());
         if (subDoc.kind === "pdf" && subDoc.pdfBase64) {
-          const hit = await tryEvaluatePdfUrl(subDoc.finalUrl, item.adapter);
+          const hit = await tryEvaluatePdfUrl(subDoc.finalUrl, adapter);
           if (hit) return hit;
           continue;
         }
@@ -993,12 +1159,12 @@ export async function discoverSyllabusFromBoardAdapter(params: {
             subDoc.rawHtml,
             subDoc.finalUrl,
             params.targetExam,
-            item.adapter
+            adapter
           );
           for (const s of subExtracted.discoveredSubjects) discoveredSubjects.add(s);
           for (const cand of subExtracted.pdfCandidates.slice(0, maxCandidatePdfs)) {
-            if (pdfAttempts >= maxCandidatePdfs) break;
-            const hit = await tryEvaluatePdfUrl(cand.url, item.adapter, cand.fileName);
+            if (!budget.canFetchDoc()) break;
+            const hit = await tryEvaluatePdfUrl(cand.url, adapter, cand.fileName);
             if (hit) return hit;
           }
         }
@@ -1014,6 +1180,8 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     adapterName: primaryAdapter.displayName,
     recommendedPortalUrl,
     availableSubjects: Array.from(discoveredSubjects),
+    availablePapers: Array.from(discoveredPapers),
+    budgetStats: budget.stats(),
     failureReason: bestFailure || "non_pdf_html",
     lastRejectReason: lastRejectReason || undefined,
     attemptedUrls,

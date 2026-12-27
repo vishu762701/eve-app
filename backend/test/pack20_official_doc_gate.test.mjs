@@ -7,8 +7,10 @@ import {
   DEFAULT_GEMINI_MODEL,
   extractCandidatePdfUrlsFromHtml,
   extractCandidateSubPageUrlsFromHtml,
+  extractGroundingUrls,
   GEMINI_MODEL_LADDER,
   isAllowlistedOfficialUrl,
+  isGoogleGroundingRedirectUrl,
   isKeyModelCoolingDown,
   resetGeminiFailoverStateForTests,
   SUBPAGE_KEYWORD_RE,
@@ -808,4 +810,218 @@ test("Pack20A_R4_allowlistHostsModelLadderAndPromptVersion", () => {
   assert.equal(GEMINI_MODEL_LADDER.includes("gemini-2.5-flash-lite"), false);
   assert.equal(DEFAULT_GEMINI_MODEL, "gemini-3.8-flash");
   assert.equal(SYLLABUS_PROMPT_VERSION, "pack20a-v1");
+});
+
+test("S2B_PackageB_groundingBoundarySanskritDeptHindiPapersWithdrawnAndCycles", () => {
+  // R4: Google Search Grounding redirect URLs MUST NEVER be collected or crawled
+  assert.equal(
+    isGoogleGroundingRedirectUrl("https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ123abc"),
+    true
+  );
+  assert.equal(
+    isGoogleGroundingRedirectUrl("https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS.pdf"),
+    false
+  );
+  const extractedUrls = extractGroundingUrls({
+    candidates: [
+      {
+        groundingMetadata: {
+          groundingChunks: [
+            { web: { uri: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ_SECRET" } },
+            { web: { uri: "https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS.pdf" } },
+          ],
+        },
+      },
+    ],
+  });
+  assert.deepEqual(extractedUrls, ["https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS.pdf"]);
+
+  // R6: Sanskrit Education department MUST NOT silently become Sanskrit subject
+  const histSanskritDept = evaluateOfficialDocGate(
+    {
+      doc_type: "syllabus",
+      is_original_govt_document: true,
+      has_third_party_branding: false,
+      page1_heading: "RPSC Assistant Professor (Sanskrit Education) History Paper II",
+      board: "RPSC",
+      department: "Sanskrit Education",
+      post: "Assistant Professor",
+      level: "",
+      subject: "History",
+      paper: "Paper II",
+      advt_no: "02/2026",
+      issue_date: "2026-01-15",
+      cycle_year: 2026,
+      syllabus_pages: [1, 6],
+      topic_samples: [
+        { page: 1, text: "Ancient Indian History and Culture" },
+        { page: 2, text: "Medieval India Administrative Reforms" },
+        { page: 3, text: "Modern Indian Freedom Struggle" },
+      ],
+    },
+    {
+      examName: "RPSC Assistant Professor History (Sanskrit Education) Paper II",
+      boardName: "RPSC",
+      department: "Sanskrit Education",
+      paper: "Paper II",
+    }
+  );
+  assert.equal(histSanskritDept.decision, "NEEDS_CONFIRM");
+
+  // History PDF rejected for Geography target
+  const geoReject = evaluateOfficialDocGate(
+    {
+      doc_type: "syllabus",
+      is_original_govt_document: true,
+      has_third_party_branding: false,
+      page1_heading: "RPSC School Lecturer Paper II History",
+      board: "RPSC",
+      department: "Secondary Education",
+      post: "School Lecturer",
+      level: "",
+      subject: "History",
+      paper: "Paper II",
+      advt_no: "",
+      issue_date: "2026-01-15",
+      cycle_year: 2026,
+      syllabus_pages: [1, 4],
+      topic_samples: [
+        { page: 1, text: "Ancient India" },
+        { page: 2, text: "Medieval India" },
+        { page: 3, text: "Modern India" },
+      ],
+    },
+    {
+      examName: "RPSC School Lecturer Paper II Geography",
+      boardName: "RPSC",
+      subject: "Geography",
+      paper: "Paper II",
+    }
+  );
+  assert.equal(geoReject.decision, "REJECT");
+  assert.equal(geoReject.errorCode, "SUBJECT_MISMATCH");
+
+  // Hindi paper label matched against Roman Paper II
+  const hindiPaperOk = evaluateOfficialDocGate(
+    {
+      doc_type: "syllabus",
+      is_original_govt_document: true,
+      has_third_party_branding: false,
+      page1_heading: "आरपीएससी द्वितीय प्रश्न पत्र इतिहास",
+      board: "RPSC",
+      department: "",
+      post: "School Lecturer",
+      level: "",
+      subject: "History",
+      paper: "द्वितीय प्रश्न पत्र",
+      advt_no: "",
+      issue_date: "2026-01-01",
+      cycle_year: 2026,
+      syllabus_pages: [1, 5],
+      topic_samples: [
+        { page: 1, text: "मौर्य साम्राज्य" },
+        { page: 2, text: "गुप्त काल" },
+        { page: 3, text: "आधुनिक भारत" },
+      ],
+    },
+    { examName: "RPSC School Lecturer History Paper II", boardName: "RPSC", subject: "History", paper: "Paper II" }
+  );
+  assert.equal(hindiPaperOk.decision, "NEEDS_CONFIRM");
+
+  // Combined multi-paper PDF with no target paper returns NEEDS_PAPER
+  const multiPaperNoTarget = evaluateOfficialDocGate(
+    {
+      doc_type: "syllabus",
+      is_original_govt_document: true,
+      has_third_party_branding: false,
+      page1_heading: "RPSC School Lecturer Paper I & II Combined Syllabus",
+      board: "RPSC",
+      department: "",
+      post: "School Lecturer",
+      level: "",
+      subject: "",
+      paper: "Paper I & II",
+      advt_no: "",
+      issue_date: "2026-01-01",
+      cycle_year: 2026,
+      syllabus_pages: [1, 10],
+      topic_samples: [
+        { page: 1, text: "History of Rajasthan" },
+        { page: 2, text: "Mental Ability Test" },
+        { page: 5, text: "Subject Knowledge" },
+      ],
+    },
+    { examName: "RPSC School Lecturer", boardName: "RPSC" }
+  );
+  assert.equal(multiPaperNoTarget.decision, "NEEDS_PAPER");
+  assert.deepEqual(multiPaperNoTarget.availablePapers, ["Paper 1", "Paper 2"]);
+
+  // Selecting Paper II inside combined PDF succeeds!
+  const multiPaperWithTarget = evaluateOfficialDocGate(
+    {
+      doc_type: "syllabus",
+      is_original_govt_document: true,
+      has_third_party_branding: false,
+      page1_heading: "RPSC School Lecturer Paper I & II Combined Syllabus",
+      board: "RPSC",
+      department: "",
+      post: "School Lecturer",
+      level: "",
+      subject: "",
+      paper: "Paper I & II",
+      advt_no: "",
+      issue_date: "2026-01-01",
+      cycle_year: 2026,
+      syllabus_pages: [1, 10],
+      topic_samples: [
+        { page: 1, text: "History of Rajasthan" },
+        { page: 2, text: "Mental Ability Test" },
+        { page: 5, text: "Subject Knowledge" },
+      ],
+    },
+    { examName: "RPSC School Lecturer Paper II", boardName: "RPSC", paper: "Paper II" }
+  );
+  assert.equal(multiPaperWithTarget.decision, "NEEDS_CONFIRM");
+
+  // Missing latest syllabus: explicitly requested 2026 MUST NOT silently accept 2024 edition
+  const olderCycle = evaluateOfficialDocGate(
+    {
+      doc_type: "syllabus",
+      is_original_govt_document: true,
+      has_third_party_branding: false,
+      page1_heading: "RPSC RAS Syllabus 2024",
+      board: "RPSC",
+      department: "",
+      post: "RAS",
+      level: "",
+      subject: "",
+      paper: "",
+      advt_no: "",
+      issue_date: "2026-05-01", // Upload/issue date MUST NOT override cycle_year 2024!
+      cycle_year: 2024,
+      syllabus_pages: [1, 8],
+      topic_samples: [
+        { page: 1, text: "Rajasthan History" },
+        { page: 2, text: "Indian Polity" },
+        { page: 3, text: "Economy" },
+      ],
+    },
+    { examName: "RPSC RAS", boardName: "RPSC", officialYear: 2026 }
+  );
+  assert.equal(olderCycle.decision, "REJECT");
+  assert.equal(olderCycle.errorCode, "LATEST_EDITION_UNESTABLISHED");
+
+  // Withdrawn / cancelled EN + HI pre-AI deny list
+  assert.equal(
+    checkPreAiDenyList({ url: "https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_Withdrawn_2025.pdf" }).denied,
+    true
+  );
+  assert.equal(
+    checkPreAiDenyList({ url: "https://rpsc.rajasthan.gov.in/Static/Syllabus/doc_123.pdf", linkText: "निरस्त पाठ्यक्रम 2025" }).denied,
+    true
+  );
+  assert.equal(
+    checkPreAiDenyList({ url: "https://rpsc.rajasthan.gov.in/Static/Syllabus/doc_456.pdf", linkText: "रद्द विज्ञप्ति" }).denied,
+    true
+  );
 });

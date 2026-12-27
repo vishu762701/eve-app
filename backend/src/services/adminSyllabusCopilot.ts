@@ -29,6 +29,7 @@ import {
   GeminiKeySlot,
   isAllowlistedOfficialUrl,
   isBareHomepageUrl,
+  isGoogleGroundingRedirectUrl,
   isGroundingUnavailableResponse,
   isSchemaPlusGroundingUnsupported,
   MAX_HTML_TEXT_CHARS,
@@ -80,6 +81,8 @@ import {
 
 import {
   BoardAdapterId,
+  DiscoveryBudget,
+  DiscoveryBudgetStats,
   discoverSyllabusFromBoardAdapter,
   getBoardListingUrlsForTarget,
 } from "./officialBoardAdapters";
@@ -3743,11 +3746,25 @@ export const stageSyllabusRequestSchema = z.object({
   captureMethod: z.enum(["worker_fetch", "webview_capture", "admin_upload"]).optional(),
   examId: z.string().trim().max(160).optional().default(""),
   forceRefresh: z.boolean().optional().default(false),
+  allowMirrorFallback: z.boolean().optional(),
   pdfBase64: z.string().max(Math.ceil((MAX_PDF_BYTES * 4) / 3) + 256).optional(),
 });
 
+export type DiscoveryStatus =
+  | "verified_document"
+  | "paper_selection_required"
+  | "subject_selection_required"
+  | "multiple_exams_found"
+  | "official_document_unavailable"
+  | "latest_edition_unestablished"
+  | "portal_temporarily_inaccessible"
+  | "device_capture_required"
+  | "invalid_or_mismatched_document"
+  | "retryable_provider_failure";
+
 export interface StageSyllabusResult {
   staged: boolean;
+  discoveryStatus?: DiscoveryStatus;
   syllabusUrl?: string;
   syllabusFileName?: string;
   officialSyllabusUrl?: string;
@@ -3766,6 +3783,9 @@ export interface StageSyllabusResult {
   adapterId?: BoardAdapterId;
   recommendedPortalUrl?: string;
   availableSubjects?: string[];
+  availablePapers?: string[];
+  candidateMatches?: Array<{ url: string; fileName?: string; reason?: string }>;
+  budgetStats?: DiscoveryBudgetStats;
   failureReason?: string;
   reason?: string;
   gateDecision?: OfficialDocGateDecision;
@@ -3779,6 +3799,58 @@ export interface StageSyllabusResult {
   department?: string;
   syllabus_pages?: [number, number];
   topic_samples?: Array<{ page: number; text: string }>;
+}
+
+export function classifyStageDiscoveryStatus(res: Partial<StageSyllabusResult>): DiscoveryStatus {
+  if (res.staged) return "verified_document";
+  const decision = res.gateDecision || res.gateResult?.decision;
+  const errCode = String(res.gateResult?.errorCode || "").toUpperCase();
+  const failure = String(res.failureReason || "").toLowerCase();
+
+  if (decision === "NEEDS_PAPER" || errCode === "NEEDS_PAPER" || failure === "needs_paper") {
+    return "paper_selection_required";
+  }
+  if (decision === "NEEDS_SUBJECT" || errCode === "NEEDS_SUBJECT" || failure === "needs_subject") {
+    return "subject_selection_required";
+  }
+  if (errCode === "LATEST_EDITION_UNESTABLISHED") {
+    return "latest_edition_unestablished";
+  }
+  if (
+    errCode === "AI_TIMEOUT" ||
+    errCode === "AI_RATE_LIMIT" ||
+    errCode === "AI_NETWORK_ERROR" ||
+    errCode === "AI_NOT_CONFIGURED" ||
+    errCode === "CLASSIFIER_ERROR" ||
+    errCode.startsWith("AI_HTTP_5")
+  ) {
+    return "retryable_provider_failure";
+  }
+  if (failure === "http_403_waf") {
+    return "device_capture_required";
+  }
+  if (
+    failure === "timeout" ||
+    failure === "http_5xx" ||
+    failure === "network_error" ||
+    failure === "ssl_error"
+  ) {
+    return "portal_temporarily_inaccessible";
+  }
+  if (
+    failure === "doc_gate_rejected" ||
+    failure === "invalid_pdf_magic" ||
+    failure === "too_large" ||
+    decision === "REJECT"
+  ) {
+    return "invalid_or_mismatched_document";
+  }
+  return "official_document_unavailable";
+}
+
+function finalizeDiscoveryResult(res: StageSyllabusResult): StageSyllabusResult {
+  if (res.discoveryStatus) return res;
+  return { ...res, discoveryStatus: classifyStageDiscoveryStatus(res) };
 }
 
 async function tryDiscoverPdfFromHtml(
@@ -3901,8 +3973,20 @@ export async function stageOfficialSyllabusPdf(
     level: parsed.data.level || "",
     post: parsed.data.post || "",
     department: parsed.data.department || "",
+    stage: parsed.data.stage || "",
+    paperRole: (parsed.data.paperRole || "") as PaperRole,
     officialYear: parsed.data.officialYear ?? null,
   };
+  // S2B R8: HTTP route explicitly forces allowMirrorFallback=false (official-only automatic staging).
+  // Legacy direct helper calls (without flag) remain compatible until pack20b test suite migrates.
+  const allowMirrorFallback = parsed.data.allowMirrorFallback ?? true;
+  const discoveryBudget = new DiscoveryBudget({
+    maxListingFetches: 5,
+    maxDocFetches: 3,
+    maxAiCalls: 3,
+    totalBudgetMs: 12_000,
+    startedMs: Date.now(),
+  });
 
   const finalizeStagedPdf = async (
     pdfBytes: Uint8Array,
@@ -3953,7 +4037,7 @@ export async function stageOfficialSyllabusPdf(
             classifier: deps?.classifyOfficialPdf,
           });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
-      return {
+      return finalizeDiscoveryResult({
         staged: false,
         sourceUrl: resolvedOfficialUrl,
         officialSyllabusUrl: resolvedOfficialUrl,
@@ -3961,7 +4045,14 @@ export async function stageOfficialSyllabusPdf(
         ...(sourceMirrorHost ? { sourceMirrorHost } : {}),
         ...(opts?.adapterId ? { adapterId: opts.adapterId } : {}),
         ...(opts?.recommendedPortalUrl ? { recommendedPortalUrl: opts.recommendedPortalUrl } : {}),
-        failureReason: gateRes.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
+        ...(gateRes.availablePapers?.length ? { availablePapers: gateRes.availablePapers } : {}),
+        budgetStats: discoveryBudget.stats(),
+        failureReason:
+          gateRes.decision === "NEEDS_PAPER"
+            ? "needs_paper"
+            : gateRes.decision === "NEEDS_SUBJECT"
+              ? "needs_subject"
+              : "doc_gate_rejected",
         reason: gateRes.reason,
         gateDecision: gateRes.decision,
         gateResult: gateRes,
@@ -3974,7 +4065,7 @@ export async function stageOfficialSyllabusPdf(
         department: gateRes.department,
         syllabus_pages: gateRes.syllabus_pages,
         topic_samples: gateRes.topic_samples,
-      };
+      });
     }
 
     const derivedPageRange =
@@ -4052,13 +4143,14 @@ export async function stageOfficialSyllabusPdf(
             nowMs,
           });
           const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingRef)}&name=${encodeURIComponent(doc?.fileName || resolvedName)}`;
-          return {
+          return finalizeDiscoveryResult({
             staged: true,
             syllabusUrl: stagedUrl,
             syllabusFileName: doc?.fileName || existingExam?.syllabus_file_name || resolvedName,
             officialSyllabusUrl: doc?.sourceUrl || resolvedOfficialUrl,
             sourceUrl: doc?.sourceUrl || resolvedOfficialUrl,
             ...mirrorFields,
+            budgetStats: discoveryBudget.stats(),
             sizeBytes: pdfBytes.byteLength,
             sha256,
             deduplicated: true,
@@ -4079,7 +4171,7 @@ export async function stageOfficialSyllabusPdf(
             department: gateRes.department,
             syllabus_pages: gateRes.syllabus_pages,
             topic_samples: gateRes.topic_samples,
-          };
+          });
         }
       } catch {
         // ignore exam lookup error
@@ -4109,13 +4201,14 @@ export async function stageOfficialSyllabusPdf(
     const finalName = doc?.fileName || resolvedName;
     const stagedUrl =
       `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
-    return {
+    return finalizeDiscoveryResult({
       staged: true,
       syllabusUrl: stagedUrl,
       syllabusFileName: finalName,
       officialSyllabusUrl: doc?.sourceUrl || resolvedOfficialUrl,
       sourceUrl: doc?.sourceUrl || resolvedOfficialUrl,
       ...mirrorFields,
+      budgetStats: discoveryBudget.stats(),
       sizeBytes: pdfBytes.byteLength,
       sha256,
       deduplicated: vaultRes.deduplicated,
@@ -4136,7 +4229,7 @@ export async function stageOfficialSyllabusPdf(
       department: gateRes.department,
       syllabus_pages: gateRes.syllabus_pages,
       topic_samples: gateRes.topic_samples,
-    };
+    });
   };
 
   // Phone-side India-IP / WebView / Admin upload payload: validated %PDF- bytes
@@ -4181,13 +4274,15 @@ export async function stageOfficialSyllabusPdf(
       department: parsed.data.department,
       subject: parsed.data.subject,
       paper: parsed.data.paper,
+      stage: parsed.data.stage || undefined,
+      paperRole: (parsed.data.paperRole || undefined) as PaperRole | undefined,
       level: parsed.data.level,
       officialYear: parsed.data.officialYear ?? null,
     });
     if (existingDoc) {
       const stagedUrl =
         `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingDoc.storageRef)}&name=${encodeURIComponent(existingDoc.fileName)}`;
-      return {
+      return finalizeDiscoveryResult({
         staged: true,
         syllabusUrl: stagedUrl,
         syllabusFileName: existingDoc.fileName,
@@ -4202,11 +4297,12 @@ export async function stageOfficialSyllabusPdf(
         syllabusPageRange: existingDoc.syllabusPageRange,
         boardName: existingDoc.boardName,
         officialYear: existingDoc.officialYear,
+        budgetStats: discoveryBudget.stats(),
         doc_type: existingDoc.docType,
         subject: existingDoc.subject,
         paper: existingDoc.paper,
         department: existingDoc.department,
-      };
+      });
     }
   }
 
@@ -4214,7 +4310,7 @@ export async function stageOfficialSyllabusPdf(
     new Set(
       [parsed.data.officialSyllabusUrl, ...(parsed.data.sourceUrls || []), parsed.data.officialWebsiteUrl]
         .map((u) => sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(u)))
-        .filter((u) => u && isAllowlistedOfficialUrl(u))
+        .filter((u) => u && !isGoogleGroundingRedirectUrl(u) && isAllowlistedOfficialUrl(u))
     )
   );
   const specificCandidates = [
@@ -4230,7 +4326,8 @@ export async function stageOfficialSyllabusPdf(
     fallbackReason: string,
     recommendedPortalUrl?: string
   ): Promise<StageSyllabusResult> => {
-    if (parsed.data.examName && parsed.data.examName.trim().length > 0) {
+    // S2B R8: Third-party mirrors NEVER participate when allowMirrorFallback is false (automatic HTTP discovery).
+    if (allowMirrorFallback && parsed.data.examName && parsed.data.examName.trim().length > 0) {
       const mirrorRes = await discoverSyllabusFromTrustedMirror({
         env,
         examName: parsed.data.examName,
@@ -4258,24 +4355,30 @@ export async function stageOfficialSyllabusPdf(
             }
           );
         } catch {
-          return { staged: false, reason: "Failed to store mirror-discovered PDF in Media Vault." };
+          return finalizeDiscoveryResult({
+            staged: false,
+            budgetStats: discoveryBudget.stats(),
+            reason: "Failed to store mirror-discovered PDF in Media Vault.",
+          });
         }
       }
       if (!fallbackReason && mirrorRes.lastRejectReason) {
-        return {
+        return finalizeDiscoveryResult({
           staged: false,
           ...(recommendedPortalUrl ? { recommendedPortalUrl } : {}),
+          budgetStats: discoveryBudget.stats(),
           failureReason: "doc_gate_rejected",
           reason: mirrorRes.lastRejectReason,
-        };
+        });
       }
     }
-    return {
+    return finalizeDiscoveryResult({
       staged: false,
       ...(recommendedPortalUrl ? { recommendedPortalUrl } : {}),
+      budgetStats: discoveryBudget.stats(),
       failureReason: fallbackFailureReason || "network_error",
       reason: fallbackReason || "No valid official syllabus PDF could be reached.",
-    };
+    });
   };
 
   let bestReason = "";
@@ -4372,9 +4475,13 @@ export async function stageOfficialSyllabusPdf(
         return stagedRes;
       }
       lastRejectedGateRes = stagedRes;
+      if (stagedRes.gateDecision === "NEEDS_PAPER") {
+        recordStageFailure("doc_gate_rejected", stagedRes.reason || "Paper selection required.");
+        return finalizeDiscoveryResult(stagedRes);
+      }
       if (stagedRes.gateDecision === "NEEDS_SUBJECT") {
         recordStageFailure("needs_subject", stagedRes.reason || "Subject required.");
-        return stagedRes;
+        return finalizeDiscoveryResult(stagedRes);
       }
       recordStageFailure(
         "doc_gate_rejected",
@@ -4404,18 +4511,45 @@ export async function stageOfficialSyllabusPdf(
       fetchImpl,
       nowMs,
       classifier: deps?.classifyOfficialPdf,
+      budget: discoveryBudget,
     });
     for (const u of boardRes.attemptedUrls) boardAttempted.add(u);
     if (boardRes.recommendedPortalUrl) boardRecommendedUrl = boardRes.recommendedPortalUrl;
 
+    if (boardRes.needsPaperResult) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: boardRes.needsPaperResult.sourceUrl || boardRecommendedUrl,
+        officialSyllabusUrl: boardRes.needsPaperResult.sourceUrl || boardRecommendedUrl,
+        adapterId: boardRes.adapterId,
+        recommendedPortalUrl: boardRecommendedUrl,
+        availablePapers: boardRes.availablePapers || boardRes.needsPaperResult.availablePapers,
+        budgetStats: boardRes.budgetStats || discoveryBudget.stats(),
+        failureReason: "needs_paper",
+        reason: boardRes.needsPaperResult.reason,
+        gateDecision: "NEEDS_PAPER",
+        gateResult: boardRes.needsPaperResult,
+        doc_type: boardRes.needsPaperResult.doc_type,
+        docType: boardRes.needsPaperResult.doc_type,
+        page1_heading: boardRes.needsPaperResult.page1_heading,
+        page1Heading: boardRes.needsPaperResult.page1_heading,
+        subject: boardRes.needsPaperResult.subject,
+        paper: boardRes.needsPaperResult.paper,
+        department: boardRes.needsPaperResult.department,
+        syllabus_pages: boardRes.needsPaperResult.syllabus_pages,
+        topic_samples: boardRes.needsPaperResult.topic_samples,
+      });
+    }
+
     if (boardRes.needsSubjectResult) {
-      return {
+      return finalizeDiscoveryResult({
         staged: false,
         sourceUrl: boardRes.needsSubjectResult.sourceUrl || boardRecommendedUrl,
         officialSyllabusUrl: boardRes.needsSubjectResult.sourceUrl || boardRecommendedUrl,
         adapterId: boardRes.adapterId,
         recommendedPortalUrl: boardRecommendedUrl,
         availableSubjects: boardRes.availableSubjects,
+        budgetStats: boardRes.budgetStats || discoveryBudget.stats(),
         failureReason: "needs_subject",
         reason: boardRes.needsSubjectResult.reason,
         gateDecision: "NEEDS_SUBJECT",
@@ -4429,7 +4563,7 @@ export async function stageOfficialSyllabusPdf(
         department: boardRes.needsSubjectResult.department,
         syllabus_pages: boardRes.needsSubjectResult.syllabus_pages,
         topic_samples: boardRes.needsSubjectResult.topic_samples,
-      };
+      });
     }
 
     if (boardRes.found && boardRes.pdfBytes && boardRes.sha256 && boardRes.sourceUrl && boardRes.gateResult) {
@@ -4567,11 +4701,17 @@ export async function stageBinaryOfficialSyllabusPdf(
     classifier: deps?.classifyOfficialPdf,
   });
   if (gateRes.decision !== "NEEDS_CONFIRM") {
-    return {
+    return finalizeDiscoveryResult({
       staged: false,
       sourceUrl: safeOfficialUrl,
       officialSyllabusUrl: safeOfficialUrl,
-      failureReason: gateRes.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
+      ...(gateRes.availablePapers?.length ? { availablePapers: gateRes.availablePapers } : {}),
+      failureReason:
+        gateRes.decision === "NEEDS_PAPER"
+          ? "needs_paper"
+          : gateRes.decision === "NEEDS_SUBJECT"
+            ? "needs_subject"
+            : "doc_gate_rejected",
       reason: gateRes.reason,
       gateDecision: gateRes.decision,
       gateResult: gateRes,
@@ -4582,7 +4722,7 @@ export async function stageBinaryOfficialSyllabusPdf(
       department: gateRes.department,
       syllabus_pages: gateRes.syllabus_pages,
       topic_samples: gateRes.topic_samples,
-    };
+    });
   }
 
   const derivedPageRange =
@@ -4625,7 +4765,7 @@ export async function stageBinaryOfficialSyllabusPdf(
     const finalName = doc?.fileName || originalName;
     const stagedUrl =
       `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
-    return {
+    return finalizeDiscoveryResult({
       staged: true,
       syllabusUrl: stagedUrl,
       syllabusFileName: finalName,
@@ -4649,7 +4789,7 @@ export async function stageBinaryOfficialSyllabusPdf(
       department: gateRes.department,
       syllabus_pages: gateRes.syllabus_pages,
       topic_samples: gateRes.topic_samples,
-    };
+    });
   } catch {
     return { staged: false, reason: "Failed to store uploaded PDF in Media Vault." };
   }

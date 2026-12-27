@@ -1762,3 +1762,198 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
   const linksAfter = sqlite.prepare("SELECT COUNT(*) AS c FROM official_document_links").get().c;
   assert.equal(linksAfter, linksBefore);
 });
+
+test("S2B_PackageB_officialOnlyHttpNameOnlyDiscoveryBudgetRevokedCacheAndRbac", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_785_000_000_000;
+  seedOwner(sqlite, now);
+
+  const randomPdfBytes = makePdfBytes("RANDOM_FILENAME_SYLLABUS_2026");
+  const fakeHtmlPdfBytes = new TextEncoder().encode("<html><body>Not a PDF</body></html>");
+
+  let mirrorRequests = 0;
+  let officialPdfFetches = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes("api.telegram.org") && s.includes("/sendDocument")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 1200, document: { file_id: "S2B_VAULT_FILE" } } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (s.includes("sarkariresult") || s.includes("sarkariresults")) {
+      mirrorRequests++;
+      return new Response("mirror must not be called", { status: 500 });
+    }
+    if (s === "https://rpsc.rajasthan.gov.in/Static/Syllabus/x9k2a7.pdf") {
+      officialPdfFetches++;
+      return mockResponsePdf(randomPdfBytes);
+    }
+    if (s === "https://rpsc.rajasthan.gov.in/Static/Syllabus/disguised_fake.pdf") {
+      return new Response(fakeHtmlPdfBytes, { status: 200, headers: { "content-type": "application/pdf" } });
+    }
+    if (s === "https://rpsc.rajasthan.gov.in/syllabus" || s === "https://rpsc.rajasthan.gov.in/Static/Syllabus/") {
+      // Large official listing with withdrawn, duplicate, invalid, and random-filename links
+      const noiseLinks = Array.from({ length: 30 }, (_, i) =>
+        `<a href="/Static/Syllabus/old_${i}.pdf">Old Notice ${i}</a>`
+      ).join("\n");
+      return mockResponseHtml(`
+        <html><body>
+          <a href="/Static/Syllabus/ras_withdrawn_2025.pdf">RPSC School Lecturer Paper I Withdrawn Syllabus 2025</a>
+          <a href="/Static/Syllabus/x9k2a7.pdf">RPSC School Lecturer Paper I Common General Studies Revised Syllabus 2026</a>
+          <a href="/Static/Syllabus/x9k2a7.pdf">Duplicate Link RPSC School Lecturer Paper I Revised 2026</a>
+          <a href="/Static/Syllabus/disguised_fake.pdf">RPSC School Lecturer Fake PDF</a>
+          ${noiseLinks}
+        </body></html>
+      `);
+    }
+    if (s.startsWith("https://police.rajasthan.gov.in/")) {
+      return new Response("Portal Down", { status: 503 });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const { request } = makeApp(d1, {
+      now: () => now,
+      classifyOfficialPdf: async () => ({
+        modelUsed: "recorded-json",
+        classification: {
+          doc_type: "syllabus",
+          is_original_govt_document: true,
+          has_third_party_branding: false,
+          page1_heading: "RPSC School Lecturer Paper I Common General Studies 2026",
+          board: "RPSC",
+          department: "Secondary Education",
+          post: "School Lecturer",
+          level: "",
+          subject: "",
+          paper: "Paper I",
+          advt_no: "03/2026",
+          issue_date: "2026-02-01",
+          cycle_year: 2026,
+          syllabus_pages: [1, 4],
+          topic_samples: [
+            { page: 1, text: "History of Rajasthan and Indian History" },
+            { page: 2, text: "Mental Ability Test and Statistics" },
+            { page: 3, text: "General Science Indian Polity Geography" },
+          ],
+        },
+      }),
+    });
+
+    // 1. Name-only discovery with EMPTY URLs succeeds via official listing with random filename,
+    //    NEVER touches mirrors, and returns R10 discoveryStatus="verified_document" + budgetStats!
+    const nameOnlyRes = await request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC School Lecturer Paper I",
+        boardName: "RPSC",
+        paper: "Paper I",
+        paperRole: "common",
+        officialSyllabusUrl: "",
+        sourceUrls: [],
+      }),
+    });
+    assert.equal(nameOnlyRes.status, 200);
+    const nameOnlyJson = await nameOnlyRes.json();
+    assert.equal(nameOnlyJson.data.staged, true);
+    assert.equal(nameOnlyJson.data.discoveryStatus, "verified_document");
+    assert.equal(nameOnlyJson.data.verificationStatus, "verified_official");
+    assert.equal(officialPdfFetches, 1, "Duplicate link suppressed & large listing bounded");
+    assert.equal(mirrorRequests, 0, "Third-party mirrors MUST NOT be called on HTTP automatic staging");
+    assert.ok(nameOnlyJson.data.budgetStats);
+    assert.ok(nameOnlyJson.data.budgetStats.docFetches <= 3);
+
+    // 2. Second request hits verified vault WITHOUT re-fetching official portal
+    const vaultHitRes = await request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC School Lecturer Paper I",
+        boardName: "RPSC",
+        paper: "Paper I",
+        paperRole: "common",
+      }),
+    });
+    const vaultHitJson = await vaultHitRes.json();
+    assert.equal(vaultHitJson.data.staged, true);
+    assert.equal(vaultHitJson.data.reusedFromVault, true);
+    assert.equal(officialPdfFetches, 1, "Verified vault hit MUST NOT re-fetch official PDF");
+
+    // 3. Cross-paper isolation: asking for Paper II History MUST NOT reuse Paper I common vault hit!
+    const p2VaultCheck = await lookupOfficialDocumentByExam(d1, {
+      examName: "RPSC School Lecturer History Paper II",
+      boardName: "RPSC",
+      subject: "History",
+      paper: "Paper II",
+      paperRole: "subject_specific",
+    });
+    assert.equal(p2VaultCheck, null);
+
+    // 4. Revoking the document invalidates vault hit immediately (stale cache safety)
+    sqlite.prepare("UPDATE official_documents SET revoked_at = ?, revoke_reason = 'Withdrawn' WHERE sha256 = ?")
+      .run(now + 1000, nameOnlyJson.data.sha256);
+    const afterRevoke = await lookupOfficialDocumentByExam(d1, {
+      examName: "RPSC School Lecturer Paper I",
+      boardName: "RPSC",
+      paper: "Paper I",
+      paperRole: "common",
+    });
+    assert.equal(afterRevoke, null);
+
+    // 5. Official portal temporarily unavailable (503) MUST NOT hit mirrors & returns honest status
+    const downRes = await request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "Rajasthan Police Constable",
+        boardName: "Rajasthan Police",
+        officialSyllabusUrl: "",
+      }),
+    });
+    assert.equal(downRes.status, 200);
+    const downJson = await downRes.json();
+    assert.equal(downJson.data.staged, false);
+    assert.equal(downJson.data.discoveryStatus, "portal_temporarily_inaccessible");
+    assert.equal(mirrorRequests, 0, "HTTP route must stay official-only even when portal is 503");
+
+    // 6. Provider failure MUST NOT fabricate verification
+    const failProviderApp = makeApp(d1, {
+      now: () => now,
+      classifyOfficialPdf: async () => {
+        throw new Error("GEMINI_PROVIDER_DOWN");
+      },
+    });
+    const provFailRes = await failProviderApp.request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC School Lecturer Paper I",
+        boardName: "RPSC",
+        officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/x9k2a7.pdf",
+      }),
+    });
+    const provFailJson = await provFailRes.json();
+    assert.equal(provFailJson.data.staged, false);
+    assert.equal(provFailJson.data.discoveryStatus, "retryable_provider_failure");
+
+    // 7. RBAC preserved: non-admin user gets 403 on syllabus-stage
+    const stuApp = new Hono();
+    stuApp.use("*", async (c, next) => {
+      c.set("user", { uid: "stu-1", email: "stu@eve.test", isAdmin: false, isOwner: false, rights: [] });
+      await next();
+    });
+    stuApp.route("/api/admin/ai", createAdminAiCopilotRoutes({ now: () => now }));
+    const stuRes = await stuApp.request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ examName: "RPSC School Lecturer Paper I" }),
+    }, makeEnv(d1));
+    assert.equal(stuRes.status, 403);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

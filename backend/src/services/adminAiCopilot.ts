@@ -1732,6 +1732,25 @@ export function extractGeminiText(data: any): string {
     .trim();
 }
 
+export function isGoogleGroundingRedirectUrl(rawUrl: string): boolean {
+  const s = String(rawUrl || "").trim();
+  if (!s) return false;
+  try {
+    const parsed = new URL(s);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (host === "vertexaisearch.cloud.google.com" && path.includes("grounding-api-redirect")) {
+      return true;
+    }
+    if (path.includes("/grounding-api-redirect/")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return /grounding-api-redirect/i.test(s);
+  }
+}
+
 export function extractGroundingUrls(data: any): string[] {
   const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks;
   if (!Array.isArray(chunks)) return [];
@@ -1739,7 +1758,8 @@ export function extractGroundingUrls(data: any): string[] {
   const out: string[] = [];
   for (const chunk of chunks) {
     const uri = typeof chunk?.web?.uri === "string" ? chunk.web.uri.trim() : "";
-    if (uri && !seen.has(uri)) {
+    // R4 Grounding boundary: never collect, resolve, crawl, or persist Google Search Grounding redirect links.
+    if (uri && !isGoogleGroundingRedirectUrl(uri) && !seen.has(uri)) {
       seen.add(uri);
       out.push(uri);
     }
