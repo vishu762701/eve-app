@@ -1760,7 +1760,7 @@ CRITICAL SECURITY RULES:
 - Never invent or estimate cutoff marks. Never return cutoffs.
 - Always express marksPerQuestion and negativeMarkFraction as exact reduced fractions (examples: "1", "2", "4/3", "1/3", "1/4", "2/3", "1/8", "0"). Never use rounded decimals like 0.33 or 0.67.
 - UNKNOWN vs ZERO: If questionCount, totalMarks, timeLimitMinutes, marksPerQuestion, negativeMarkFraction, or omrFifthOptionExtraMinutes is NOT stated in the official source, return null (NEVER fabricate 1 mark, 60 minutes, 25 questions, or "0" negative marking). Return "0" or 0 ONLY when the official source explicitly states zero penalty, zero extra minutes, or untimed (set isUntimed=true).
-- If the exam has multiple distinct posts, papers, tiers, levels, or subjects (e.g., REET Level 1 + 2, SSC CGL Tier I + II, RPSC Paper I + Subject Paper II), set isBundle=true, populate subExams[] with EACH paper's own independent identity, marking, duration, instructions, syllabusOutline, syllabusPageRange, officialSyllabusUrl, sourceUrls, documentCandidates, availablePapers, and availableSubjects. Never copy sibling paper values across papers.
+- If the exam has multiple distinct posts, papers, tiers, levels, or subjects (e.g., REET Level 1 + 2, SSC CGL Tier I + II, RPSC Paper I + Subject Paper II), set isBundle=true, populate subExams[] with EACH paper's own independent identity, marking, duration, instructions, topicsSummary, syllabusPageRange, officialSyllabusUrl, sourceUrls, documentCandidates, availablePapers, and availableSubjects. Never copy sibling paper values across papers.
 - officialYear must be the notification/syllabus year actually present in the official source (null if unknown). Never guess 2024.
 - Set advisoryFifthOption.suggested=true if the board (e.g. RPSC, RSSB/RSMSSB) mandates an OMR 5th option E, with a short reason. Report base timeLimitMinutes EXCLUDING any optional 5th-option extra minutes, and put the extra minutes in omrFifthOptionExtraMinutes (null if not explicitly stated, 0 if explicitly none).
 - Set scannedOrGarbled=true if the PDF/text appears scanned, low-quality, or has garbled Hindi legacy fonts (like Kruti Dev).
@@ -1804,7 +1804,7 @@ CRITICAL SECURITY RULES:
     "negativeMarkFraction": fraction string|null,
     "sections": [{ "name": string, "questionCount": integer|null, "marks": number|null, "timeMinutes": integer|null }],
     "instructions": string|null,
-    "syllabusOutline": string|null,
+    "topicsSummary": string|null,
     "syllabusPageRange": string|null,
     "officialWebsiteUrl": string|null,
     "officialSyllabusUrl": string|null,
