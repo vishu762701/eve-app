@@ -659,15 +659,29 @@ public class EvePhase3ClosureTest {
         assertNotNull(ok);
         assertEquals("%PDF-1.4", new String(ok));
 
-        // Pre-existing unrelated interrupt status MUST be preserved!
+        // Pre-existing unrelated interrupt status MUST be preserved (both normal read and InterruptedIOException)!
+        try {
+            Thread.currentThread().interrupt();
+            byte[] preIntNormal = EvePdfHelper.readStreamBoundedWithDeadline(
+                    new ByteArrayInputStream("ok".getBytes()),
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(2), 1024);
+            assertEquals("ok", new String(preIntNormal));
+            assertTrue("Pre-existing unrelated thread interrupt must be preserved on normal read",
+                    Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
         java.io.PipedOutputStream pos = new java.io.PipedOutputStream();
         java.io.PipedInputStream pis = new java.io.PipedInputStream(pos);
         try {
             Thread.currentThread().interrupt();
-            byte[] interruptedOut = EvePdfHelper.readStreamBoundedWithDeadline(
-                    pis, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100L), 1024);
-            assertEquals(null, interruptedOut);
-            assertTrue("Pre-existing unrelated thread interrupt must be preserved",
+            try {
+                EvePdfHelper.readStreamBoundedWithDeadline(
+                        pis, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100L), 1024);
+            } catch (java.io.InterruptedIOException expected) {
+                // Expected when caller entered already interrupted and PipedInputStream checks wait().
+            }
+            assertTrue("Pre-existing unrelated thread interrupt must be preserved after InterruptedIOException",
                     Thread.currentThread().isInterrupted());
         } finally {
             Thread.interrupted(); // Clean up test thread state

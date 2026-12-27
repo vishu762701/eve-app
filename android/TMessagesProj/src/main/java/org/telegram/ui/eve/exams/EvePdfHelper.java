@@ -877,11 +877,11 @@ public final class EvePdfHelper {
             synchronized (stateLock) {
                 readerDone.set(true);
                 if (watcherInterrupted.get()) {
-                    // Clear our watcher's interrupt, then restore unrelated pre-existing interrupt if present.
+                    // Clear our watcher's interrupt before restoring any pre-existing caller interrupt.
                     Thread.interrupted();
-                    if (wasAlreadyInterrupted) {
-                        readerThread.interrupt();
-                    }
+                }
+                if (wasAlreadyInterrupted) {
+                    readerThread.interrupt();
                 }
             }
             watcher.cancel(false);
