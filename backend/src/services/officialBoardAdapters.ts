@@ -741,10 +741,13 @@ export function extractBoardCandidateLinksFromHtml(
     const urlStr = resolved.toString();
     const fileName = fileNameFromUrl(urlStr);
     const decodedPath = safeDecode(resolved.pathname + resolved.search);
+    // R6: Recognize both .pdf URLs and extensionless official document-delivery endpoints
+    // (actual bytes are validated via %PDF- magic header before acceptance).
     const isPdfLink =
       /\.pdf(\?|$)/i.test(resolved.pathname) ||
       /\.pdf(\b|&|$)/i.test(resolved.search) ||
-      /[?&](file|doc|document|download|pdf)=[^&]*\.pdf/i.test(resolved.search);
+      /[?&](file|doc|document|download|pdf)=[^&]*\.pdf/i.test(resolved.search) ||
+      /\/(getfile|downloadfile|downloadpdf|document\/view|attachment\/download)(\/|\?|$)/i.test(resolved.pathname + resolved.search);
     if (!isPdfLink) return;
 
     const combined = `${decodedPath} ${fileName} ${contextText}`;

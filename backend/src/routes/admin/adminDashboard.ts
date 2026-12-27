@@ -123,7 +123,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
                    ELSE ?
                  END AS effective_mode
                  FROM exams
-                 WHERE COALESCE(deleted_at, 0) = 0
+                 WHERE deleted_at = 0
                )`
             )
             .bind(defaultMode)
@@ -140,7 +140,7 @@ adminDashboardRoutes.get("/dashboard", async (c) => {
     canViewExamCatalog
       ? runSafely("EXAMS_QUERY_FAILED", [] as any[], async () => {
           const { results } = await db
-            .prepare("SELECT * FROM exams WHERE COALESCE(deleted_at, 0) = 0 ORDER BY display_order ASC, exam_name ASC LIMIT ? OFFSET ?")
+            .prepare("SELECT * FROM exams WHERE deleted_at = 0 ORDER BY display_order ASC, exam_name ASC LIMIT ? OFFSET ?")
             .bind(examLimit, examOffset)
             .all<any>();
           return results || [];

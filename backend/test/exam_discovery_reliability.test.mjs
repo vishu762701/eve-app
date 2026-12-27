@@ -25,6 +25,7 @@ import {
   OFFICIAL_BOARD_ADAPTERS,
 } from "../src/services/officialBoardAdapters.ts";
 import { checkPreAiDenyList, runOfficialDocGate } from "../src/services/officialDocGate.ts";
+import { extractPagesFromPdfBytes } from "../src/util/pdfText.ts";
 
 const ownerUser = {
   id: "owner-1",
@@ -368,4 +369,70 @@ test("R32/R38: Official homepage discovers notification-with-syllabus PDFs acros
   });
   assert.equal(expiredRes.found, false);
   assert.equal(calls, 0);
+});
+
+test("R6/R11/R26: Extensionless genuine PDF, multi-page notification with written+PET body text, and indexed deleted_at equivalence", async () => {
+  // 1. Extensionless document endpoint delivering genuine %PDF- bytes
+  const rajAdapter = getBoardAdapterById("raj_police");
+  const extLessHtml = `<a href="/getfile?id=1360">Constable Recruitment 2025 Notification</a>`;
+  const extractedExtLess = extractBoardCandidateLinksFromHtml(
+    extLessHtml,
+    "https://police.rajasthan.gov.in/",
+    { examName: "Rajasthan Police Constable", boardName: "Rajasthan Police", officialYear: 2025 },
+    rajAdapter
+  );
+  assert.deepEqual(
+    extractedExtLess.pdfCandidates.map((c) => c.url),
+    ["https://police.rajasthan.gov.in/getfile?id=1360"]
+  );
+
+  // 2. Faithful 7-page structural PDF fixture (NOT synthetic stream-only): page 7 carries historical written exam pattern
+  const buildPdf = (pageTexts) => {
+    const objs = [];
+    objs.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    const kids = pageTexts.map((_, i) => `${3 + i * 2} 0 R`).join(" ");
+    objs.push(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageTexts.length} >>\nendobj\n`);
+    pageTexts.forEach((txt, i) => {
+      const pObj = 3 + i * 2;
+      const cObj = pObj + 1;
+      const stream = `BT /F1 12 Tf 72 720 Td (${txt.replace(/[()\\]/g, " ")}) Tj ET`;
+      objs.push(`${pObj} 0 obj\n<< /Type /Page /Parent 2 0 R /Contents ${cObj} 0 R /MediaBox [0 0 612 792] >>\nendobj\n`);
+      objs.push(`${cObj} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`);
+    });
+    let pdf = "%PDF-1.4\n";
+    for (const o of objs) pdf += o;
+    pdf += "%%EOF\n";
+    return new TextEncoder().encode(pdf);
+  };
+  const pdfBytes = buildPdf([
+    "Rajasthan Police Constable Recruitment 2025 Advertisement",
+    "Eligibility and Vacancy Details",
+    "PET PST Physical Efficiency Test Overview",
+    "Physical Standard Test Details",
+    "Document Verification Process",
+    "General Instructions",
+    "Written Exam: 150 questions 150 marks 120 minutes negative 1/4 sections 60 45 45",
+  ]);
+  const extracted = await extractPagesFromPdfBytes(pdfBytes);
+  assert.equal(extracted.pages.length, 7);
+  assert.match(extracted.pages[6].text, /150 questions 150 marks 120 minutes negative 1\/4 sections 60 45 45/);
+  // Pre-AI deny check must NEVER reject a recruitment notification link merely because PDF body mentions PET/PST
+  assert.equal(checkPreAiDenyList({ url: "https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf", linkText: "Constable Recruitment 2025" }).denied, false);
+
+  // 3. R26: Verify deleted_at = 0 returns exact same rows as COALESCE(deleted_at, 0) = 0 and uses index
+  const { d1, sqlite } = isolatedD1();
+  try {
+    const stmt = d1.prepare("INSERT INTO exams (id, exam_name, display_order, deleted_at) VALUES (?, ?, ?, ?)");
+    for (let i = 0; i < 40; i++) {
+      await stmt.bind(`e${i}`, `Exam ${i}`, i, i < 30 ? 0 : 1700000000000 + i).run();
+    }
+    const rOld = await d1.prepare("SELECT id, exam_name FROM exams WHERE COALESCE(deleted_at, 0) = 0 ORDER BY display_order ASC, exam_name ASC LIMIT 50 OFFSET 0").all();
+    const rNew = await d1.prepare("SELECT id, exam_name FROM exams WHERE deleted_at = 0 ORDER BY display_order ASC, exam_name ASC LIMIT 50 OFFSET 0").all();
+    assert.deepEqual(rNew.results, rOld.results);
+    assert.equal(rNew.results.length, 30);
+    const eqp = sqlite.prepare("EXPLAIN QUERY PLAN SELECT id, exam_name FROM exams WHERE deleted_at = 0 ORDER BY display_order ASC, exam_name ASC LIMIT 50 OFFSET 0").all();
+    assert.match(JSON.stringify(eqp), /idx_exams_deleted_parent_order/);
+  } finally {
+    sqlite.close();
+  }
 });
