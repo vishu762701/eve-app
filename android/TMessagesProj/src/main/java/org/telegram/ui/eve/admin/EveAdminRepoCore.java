@@ -45,13 +45,13 @@ final class EveAdminRepoCore {
     // Core threads time out when idle; overflow runs inline on bg threads (backpressure, zero loss)
     // and never runs heavy IO or crashes on Android's UI thread.
     private final AtomicInteger adminThreadSeq = new AtomicInteger(1);
+    private final java.util.concurrent.atomic.AtomicLong adminRejectedCount = new java.util.concurrent.atomic.AtomicLong(0L);
     final ExecutorService executor = createBoundedExecutor("eve-admin-io-", 6, 64, adminThreadSeq, adminRejectedCount);
     // R18/R22: Dedicated bounded lane for slow official portal / device-fallback PDF downloads
     // so they never block Telegram's shared Utilities.globalQueue (draft persistence / SQLite cache).
     private final AtomicInteger downloadThreadSeq = new AtomicInteger(1);
     final java.util.concurrent.atomic.AtomicLong downloadRejectedCount = new java.util.concurrent.atomic.AtomicLong(0L);
     final ExecutorService downloadExecutor = createBoundedExecutor("eve-admin-dl-", 2, 16, downloadThreadSeq, downloadRejectedCount);
-    private final java.util.concurrent.atomic.AtomicLong adminRejectedCount = new java.util.concurrent.atomic.AtomicLong(0L);
 
     private static ExecutorService createBoundedExecutor(
             String prefix,
@@ -443,7 +443,7 @@ final class EveAdminRepoCore {
                     postError(callback, wrapped.getMessage() != null ? wrapped.getMessage() : "Admin operation failed.", wrapped.httpStatus, formatBackendErrorContext(wrapped));
                 }
             });
-        });
+        }, () -> postError(callback, "Admin service busy — please retry.", 429, "EXECUTOR_BUSY"));
     }
 
     <T> void postSuccess(EveAdminRepository.ResultCallback<T> callback, T value) {
