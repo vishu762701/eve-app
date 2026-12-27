@@ -3332,21 +3332,31 @@ export async function runAdminExamSuggest(
       };
 
       // 3. Separate responsive per-admin hourly suggest budget (60/hr) + global daily cap
+      //    R5: Strictly preserve HTTP 429 + Retry-After quota control while attaching safe fallback candidates.
       try {
         await enforceQuotaOrThrow(db, env, adminEmail, nowMs, { endpointBucket: "suggest" });
       } catch (qErr: any) {
         if (qErr instanceof CopilotError && qErr.status === 429 && localFallback.length > 0) {
-          return buildFallbackResult("rate_limited", true, qErr.code);
+          throw new CopilotError(qErr.status, qErr.code, qErr.message, {
+            headers: qErr.headers,
+            extra: {
+              ...(qErr.extra || {}),
+              fallbackSuggestions: localFallback,
+              aiEnrichmentStatus: "rate_limited",
+              retryable: true,
+            },
+          });
         }
         throw qErr;
       }
 
-      // 4. Optional Gemini enrichment — if unconfigured, still return deterministic candidates honestly!
+      // 4. Optional Gemini enrichment — preserve 503 AI_NOT_CONFIGURED while attaching safe fallback candidates.
       if (resolveGeminiKeys(env).length === 0) {
-        if (localFallback.length > 0) {
-          return buildFallbackResult("unavailable", false, "AI_NOT_CONFIGURED");
-        }
-        throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.");
+        throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.", {
+          extra: localFallback.length > 0
+            ? { fallbackSuggestions: localFallback, aiEnrichmentStatus: "unavailable", retryable: false }
+            : undefined,
+        });
       }
 
       const fencedQuery = `<<<UNTRUSTED_SEARCH_QUERY>>>\n${normalizedQuery}\n<<<END_UNTRUSTED_SEARCH_QUERY>>>`;
@@ -3386,14 +3396,21 @@ export async function runAdminExamSuggest(
         auditModel = plainTry.modelUsed;
         auditKeySlot = plainTry.keySlot;
       } catch (aiErr: any) {
+        if (aiErr instanceof CopilotError && aiErr.status === 429) {
+          throw new CopilotError(aiErr.status, aiErr.code, aiErr.message, {
+            headers: aiErr.headers,
+            extra: {
+              ...(aiErr.extra || {}),
+              ...(localFallback.length > 0 ? { fallbackSuggestions: localFallback } : {}),
+              aiEnrichmentStatus: "rate_limited",
+              retryable: true,
+            },
+          });
+        }
         if (localFallback.length > 0 && aiErr instanceof CopilotError) {
           const outcome = classifyRetryableOutcome({ status: aiErr.status, code: aiErr.code });
           const enrichStatus: ExamSuggestResult["aiEnrichmentStatus"] =
-            outcome.category === "timeout"
-              ? "timeout"
-              : outcome.category === "rate_limit"
-              ? "rate_limited"
-              : "unavailable";
+            outcome.category === "timeout" ? "timeout" : "unavailable";
           return buildFallbackResult(enrichStatus, outcome.retryable, aiErr.code);
         }
         throw aiErr;

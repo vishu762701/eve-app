@@ -127,28 +127,31 @@ test("Phase 3 Search Independence (R3/R4): autocomplete stays useful when Gemini
       )
       .run(now, now, now);
 
-    // 1. No Gemini key configured -> still returns deterministic registry + vault candidates honestly!
-    const noKeyRes = await runAdminExamSuggest(d1, { DB: d1 }, ownerUser, { query: "RPSC First Grade" });
-    assert.ok(noKeyRes.suggestions.length >= 1);
-    assert.ok(noKeyRes.suggestions.some((s) => /School Lecturer/i.test(s.officialName)));
-    assert.equal(noKeyRes.aiEnrichmentStatus, "unavailable");
-    assert.equal(noKeyRes.retryable, false);
-    // Registry hints stay strictly unverified!
-    for (const s of noKeyRes.suggestions) {
-      if (s.shortMeta !== "Verified Vault Syllabus") {
-        assert.equal(s.verificationStatus, "unverified");
-      }
-    }
+    // 1. No Gemini key configured -> preserves strict 503 AI_NOT_CONFIGURED while attaching deterministic fallbackSuggestions!
+    await assert.rejects(
+      () => runAdminExamSuggest(d1, { DB: d1 }, ownerUser, { query: "RPSC First Grade" }),
+      (err) =>
+        err?.status === 503 &&
+        err?.code === "AI_NOT_CONFIGURED" &&
+        Array.isArray(err?.extra?.fallbackSuggestions) &&
+        err.extra.fallbackSuggestions.some((s) => /School Lecturer/i.test(s.officialName)) &&
+        err.extra.fallbackSuggestions.every((s) => s.shortMeta === "Verified Vault Syllabus" || s.verificationStatus === "unverified")
+    );
 
-    // 2. Gemini returns HTTP 429 rate limit -> still returns useful candidates!
+    // 2. Gemini returns HTTP 429 rate limit -> preserves strict 429 quota signal AND attaches fallbackSuggestions!
     const envWithKey = { DB: d1, GEMINI_API_KEY_1: "synthetic-test-key" };
-    const rateRes = await runAdminExamSuggest(d1, envWithKey, ownerUser, { query: "SSC CGL" }, {
-      fetchImpl: async () => new Response("quota exceeded", { status: 429 }),
-      now: () => now + 1000,
-    });
-    assert.ok(rateRes.suggestions.some((s) => /SSC CGL/i.test(s.officialName)));
-    assert.equal(rateRes.aiEnrichmentStatus, "rate_limited");
-    assert.equal(rateRes.retryable, true);
+    await assert.rejects(
+      () =>
+        runAdminExamSuggest(d1, envWithKey, ownerUser, { query: "SSC CGL" }, {
+          fetchImpl: async () => new Response("quota exceeded", { status: 429 }),
+          now: () => now + 1000,
+        }),
+      (err) =>
+        err?.status === 429 &&
+        Array.isArray(err?.extra?.fallbackSuggestions) &&
+        err.extra.fallbackSuggestions.some((s) => /SSC CGL/i.test(s.officialName)) &&
+        err.extra.retryable === true
+    );
 
     // 3. Gemini returns malformed JSON -> still returns useful candidates!
     const malRes = await runAdminExamSuggest(d1, { DB: d1, GEMINI_API_KEY_2: "synthetic-key-2" }, ownerUser, { query: "UPSC Civil Services" }, {
@@ -172,11 +175,14 @@ test("Phase 3 Search Independence (R3/R4): autocomplete stays useful when Gemini
     assert.equal(toRes.aiEnrichmentStatus, "timeout");
     assert.equal(toRes.retryable, true);
 
-    // 5. Vault hit surfaces verified_official directly on matching query!
-    const vaultRes = await runAdminExamSuggest(d1, { DB: d1 }, ownerUser, { query: "RPSC School Lecturer" });
-    const vaultMatch = vaultRes.suggestions.find((s) => s.officialName === "RPSC School Lecturer Paper I");
-    assert.ok(vaultMatch);
-    assert.equal(vaultMatch.verificationStatus, "verified_official");
+    // 5. Vault hit surfaces verified_official directly on matching query (even with Gemini unconfigured)!
+    await assert.rejects(
+      () => runAdminExamSuggest(d1, { DB: d1 }, ownerUser, { query: "RPSC School Lecturer" }),
+      (err) => {
+        const vaultMatch = err?.extra?.fallbackSuggestions?.find((s) => s.officialName === "RPSC School Lecturer Paper I");
+        return err?.status === 503 && vaultMatch && vaultMatch.verificationStatus === "verified_official";
+      }
+    );
   } finally {
     sqlite.close();
   }
