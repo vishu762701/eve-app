@@ -1588,9 +1588,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     if (stageOnlyViaMultipart && fetched != null) {
                                         pendingDeviceFallbackOfficialUrl = fetched.finalUrl;
                                         pendingDeviceFallbackPdfBytes = fetched.bytes;
+                                        String nameText = (nameInput != null && nameInput.getText() != null)
+                                                ? nameInput.getText().toString().trim()
+                                                : "";
                                         String safeTarget = !TextUtils.isEmpty(linkedOfficialName)
                                                 ? linkedOfficialName
-                                                : textOr(nameInput, "official");
+                                                : (!nameText.isEmpty() ? nameText : "official");
                                         startStageOfficialSyllabusPdf(
                                                 fetched.finalUrl,
                                                 "",
