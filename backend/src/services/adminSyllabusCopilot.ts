@@ -604,23 +604,45 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
 
 function parseMetaFromVerifyJson(verifyJson: string): {
   department: string;
+  post: string;
+  level: string;
+  stage: string;
+  paperRole: string;
+  sectionLabel: string;
   subject: string;
   paper: string;
   issueDate: string;
   page1Heading: string;
 } {
-  if (!verifyJson) return { department: "", subject: "", paper: "", issueDate: "", page1Heading: "" };
+  const empty = {
+    department: "",
+    post: "",
+    level: "",
+    stage: "",
+    paperRole: "",
+    sectionLabel: "",
+    subject: "",
+    paper: "",
+    issueDate: "",
+    page1Heading: "",
+  };
+  if (!verifyJson) return empty;
   try {
     const parsed = JSON.parse(verifyJson);
     return {
       department: String(parsed?.department || "").trim(),
+      post: String(parsed?.post || "").trim(),
+      level: String(parsed?.level || "").trim(),
+      stage: String(parsed?.stage || "").trim(),
+      paperRole: String(parsed?.paperRole || parsed?.paper_role || "").trim(),
+      sectionLabel: String(parsed?.sectionLabel || parsed?.section_label || "").trim(),
       subject: String(parsed?.subject || "").trim(),
       paper: String(parsed?.paper || "").trim(),
       issueDate: String(parsed?.issue_date || "").trim(),
       page1Heading: String(parsed?.page1_heading || "").trim(),
     };
   } catch {
-    return { department: "", subject: "", paper: "", issueDate: "", page1Heading: "" };
+    return empty;
   }
 }
 
@@ -1298,6 +1320,7 @@ export async function lookupOfficialDocumentByExam(
     examName?: string;
     boardName?: string;
     department?: string;
+    post?: string;
     subject?: string;
     paper?: string;
     paperRole?: PaperRole;
@@ -4425,6 +4448,7 @@ export async function stageOfficialSyllabusPdf(
       examName: parsed.data.examName,
       boardName: parsed.data.boardName,
       department: parsed.data.department,
+      post: parsed.data.post,
       subject: parsed.data.subject,
       paper: parsed.data.paper,
       stage: parsed.data.stage || undefined,
@@ -4435,8 +4459,10 @@ export async function stageOfficialSyllabusPdf(
     if (existingDoc) {
       const stagedUrl =
         `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingDoc.storageRef)}&name=${encodeURIComponent(existingDoc.fileName)}`;
+      const vjMeta = parseMetaFromVerifyJson(existingDoc.verifyJson);
       return finalizeDiscoveryResult({
         staged: true,
+        documentId: existingDoc.id,
         syllabusUrl: stagedUrl,
         syllabusFileName: existingDoc.fileName,
         officialSyllabusUrl: existingDoc.sourceUrl,
@@ -4452,6 +4478,11 @@ export async function stageOfficialSyllabusPdf(
         officialYear: existingDoc.officialYear,
         budgetStats: discoveryBudget.stats(),
         doc_type: existingDoc.docType,
+        post: vjMeta.post || parsed.data.post || "",
+        level: vjMeta.level || parsed.data.level || "",
+        stage: vjMeta.stage || parsed.data.stage || "",
+        paperRole: (vjMeta.paperRole || parsed.data.paperRole || "") as PaperRole,
+        sectionLabel: vjMeta.sectionLabel || "",
         subject: existingDoc.subject,
         paper: existingDoc.paper,
         department: existingDoc.department,

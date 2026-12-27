@@ -317,6 +317,15 @@ function detectSubjectHeadersInText(text: string): string[] {
   return found;
 }
 
+const LEGACY_DEVANAGARI_HINT_RE = /\b(jktLFkku|iqfyl|ijkØe|;kstuk|ikB~;Øe|ijh\{kk|fu;qfDr|foKfIr|iz'u[\s-]*i=|vad|le;|Hkkx|vH;FkhZ|fyf\[kr)\b/;
+
+export function hasLegacyDevanagariMojibake(text: string): boolean {
+  const s = String(text || "");
+  if (s.length < 20) return false;
+  const matches = s.match(new RegExp(LEGACY_DEVANAGARI_HINT_RE.source, "g"));
+  return Boolean(matches && matches.length >= 2);
+}
+
 export function classifyTextQuality(text: string): {
   quality: ExtractedPdfPage["quality"];
   reason: string;
@@ -333,6 +342,12 @@ export function classifyTextQuality(text: string): {
     return {
       quality: "garbled",
       reason: "Extracted text contains garbled or broken font glyphs (unreliable Unicode/Devanagari mapping).",
+    };
+  }
+  if (hasLegacyDevanagariMojibake(clean)) {
+    return {
+      quality: "garbled",
+      reason: "Legacy Devanagari font encoding detected (e.g. KrutiDev/DevLys); manual or vision-assisted review required.",
     };
   }
   // Check for mojibake / KrutiDev-style ASCII garbage where punctuation/symbols dominate words
@@ -1263,5 +1278,179 @@ export async function ingestStoredSyllabusPdfLocally(
     method: "sparse",
     updated: false,
     message: "PDF appears scanned or image-only; edit Syllabus Outline manually.",
+  };
+}
+
+export interface ExtractedWrittenCredentialSection {
+  name: string;
+  questionCount: number | null;
+  marks: number | null;
+  pageNumber: number;
+}
+
+export interface ExtractedWrittenExamCredentials {
+  questionCount: number | null;
+  writtenMarks: number | null;
+  timeLimitMinutes: number | null;
+  negativeMarkFraction: string | null;
+  sections: ExtractedWrittenCredentialSection[];
+  excludedStageTotals: Array<{ label: string; marks: number; pageNumber: number }>;
+  sourcePages: number[];
+  factSource: "pdf_extracted";
+  confidence: "high" | "partial" | "none";
+}
+
+function reducePercentToFraction(pct: number): string | null {
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) return null;
+  if (pct === 0) return "0";
+  const rounded = Math.round(pct * 100);
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const d = gcd(rounded, 10000);
+  return `${rounded / d}/${10000 / d}`;
+}
+
+/**
+ * R10/R12: Deterministically extract written-examination credentials from isolated PDF pages
+ * while explicitly separating overall recruitment-stage totals (e.g., PET/PST/proficiency/overall total)
+ * so they NEVER replace written-examination marks. Zero hardcoded exam values.
+ */
+export function extractWrittenExamCredentialsFromPages(
+  pages: ExtractedPdfPage[]
+): ExtractedWrittenExamCredentials {
+  let questionCount: number | null = null;
+  let writtenMarks: number | null = null;
+  let timeLimitMinutes: number | null = null;
+  let negativeMarkFraction: string | null = null;
+  const sections: ExtractedWrittenCredentialSection[] = [];
+  const excludedStageTotals: Array<{ label: string; marks: number; pageNumber: number }> = [];
+  const sourcePages = new Set<number>();
+
+  const STAGE_TOTAL_LINE_RE =
+    /\b(overall|grand\s+total|recruitment\s+(?:stage\s+)?total|total\s+selection\s+marks|pet|pst|physical\s+(?:efficiency|standard)|proficiency\s+test|skill\s+test|total\s+marks\s*\(\s*(?:written|stage))/i;
+
+  for (const page of pages || []) {
+    if (!page || page.quality !== "readable" || !page.text) continue;
+    const norm = normalizeDevanagariDigitsLocal(page.text);
+    const lines = norm.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
+
+    let inWrittenContext = /\bwritten\s+exam(?:ination)?\b|लिखित\s*परीक्षा/i.test(norm);
+    for (const line of lines) {
+      if (/\bwritten\s+exam(?:ination)?\b|लिखित\s*परीक्षा/i.test(line)) {
+        inWrittenContext = true;
+      }
+      if (/\b(?:physical\s+efficiency|pet\s*\/?\s*pst|proficiency\s+test|skill\s+test|overall\s+stage|grand\s+total)\b/i.test(line)
+          && !/\bwritten\s+exam(?:ination)?\b/i.test(line)) {
+        const mTotal = line.match(/\b(\d{2,4})\s*(?:marks?|अंक)\b/i);
+        if (mTotal) {
+          excludedStageTotals.push({
+            label: line.slice(0, 120),
+            marks: Number(mTotal[1]),
+            pageNumber: page.pageNumber,
+          });
+        }
+        inWrittenContext = false;
+        continue;
+      }
+
+      if (STAGE_TOTAL_LINE_RE.test(line) && !/\bwritten\s+exam(?:ination)?\b/i.test(line)) {
+        const mTotal = line.match(/\b(\d{2,4})\s*(?:marks?|अंक)\b/i);
+        if (mTotal) {
+          excludedStageTotals.push({
+            label: line.slice(0, 120),
+            marks: Number(mTotal[1]),
+            pageNumber: page.pageNumber,
+          });
+        }
+        continue;
+      }
+
+      if (inWrittenContext) {
+        if (questionCount === null) {
+          const qMatch =
+            line.match(/\b(\d{2,3})\s*(?:objective\s+|mcq\s+)?(?:questions?|qs\.?|प्रश्न)\b/i) ||
+            line.match(/\b(?:total\s+questions?|questions?|कुल\s*प्रश्न)\s*[:=-]?\s*(\d{2,3})\b/i);
+          if (qMatch) {
+            const val = Number(qMatch[1]);
+            if (Number.isInteger(val) && val > 0 && val <= 500) {
+              questionCount = val;
+              sourcePages.add(page.pageNumber);
+            }
+          }
+        }
+        if (writtenMarks === null) {
+          const mMatch =
+            line.match(/\bwritten(?:\s+exam(?:ination)?)?(?:\s+marks?)?\s*[:=-]?\s*(\d{2,4})\s*(?:marks?|अंक)?\b/i) ||
+            line.match(/\b(\d{2,4})\s*(?:written\s+)?(?:marks?|अंक)\b/i);
+          if (mMatch && !/section|part\s+[a-d]|भाग/i.test(line)) {
+            const val = Number(mMatch[1]);
+            if (Number.isInteger(val) && val > 0 && val <= 5000) {
+              writtenMarks = val;
+              sourcePages.add(page.pageNumber);
+            }
+          }
+        }
+        if (timeLimitMinutes === null) {
+          const minMatch = line.match(/\b(\d{2,3})\s*(?:minutes?|mins?\.?|मिनट)\b/i);
+          const hrMatch = line.match(/\b(\d)\s*(?:hours?|hrs?\.?|घंटे)\b/i);
+          if (minMatch) {
+            const val = Number(minMatch[1]);
+            if (val > 0 && val <= 600) {
+              timeLimitMinutes = val;
+              sourcePages.add(page.pageNumber);
+            }
+          } else if (hrMatch) {
+            const val = Number(hrMatch[1]) * 60;
+            if (val > 0 && val <= 600) {
+              timeLimitMinutes = val;
+              sourcePages.add(page.pageNumber);
+            }
+          }
+        }
+        if (negativeMarkFraction === null) {
+          const fracMatch = line.match(/\bnegative\s+mark(?:ing)?[^0-9]{0,24}(\d+)\s*\/\s*(\d+)\b/i)
+            || line.match(/\b(\d+)\s*\/\s*(\d+)\s*(?:negative|deduct(?:ed|ion)?|penalty|ऋणात्मक)\b/i);
+          const pctMatch = line.match(/\b(\d{1,2}(?:\.\d+)?)\s*%\s*(?:negative|deduct(?:ed|ion)?|penalty|mark[s]?\s+deducted|ऋणात्मक)\b/i)
+            || line.match(/\b(?:negative\s+mark(?:ing)?|penalty|deduct(?:ed|ion)?|ऋणात्मक)[^0-9]{0,24}(\d{1,2}(?:\.\d+)?)\s*%/i);
+          const zeroMatch = /\b(?:no\s+negative\s+mark(?:ing)?|zero\s+negative|कोई\s+ऋणात्मक\s+अंक\s+नहीं)\b/i.test(line);
+          if (fracMatch) {
+            negativeMarkFraction = `${Number(fracMatch[1])}/${Number(fracMatch[2])}`;
+            sourcePages.add(page.pageNumber);
+          } else if (pctMatch) {
+            const frac = reducePercentToFraction(Number(pctMatch[1]));
+            if (frac !== null) {
+              negativeMarkFraction = frac;
+              sourcePages.add(page.pageNumber);
+            }
+          } else if (zeroMatch) {
+            negativeMarkFraction = "0";
+            sourcePages.add(page.pageNumber);
+          }
+        }
+
+        const secMatch = line.match(/^(?:part|section|भाग)\s*([A-Za-z0-9क-घ]+)[\s:.\-–—]+(.+?)\s+(\d{1,3})\s*(?:qs?|questions?|प्रश्न)?\s+(\d{1,4})\s*(?:marks?|अंक)\b/i);
+        if (secMatch) {
+          sections.push({
+            name: `${secMatch[1]}: ${secMatch[2].trim()}`.slice(0, 140),
+            questionCount: Number(secMatch[3]),
+            marks: Number(secMatch[4]),
+            pageNumber: page.pageNumber,
+          });
+          sourcePages.add(page.pageNumber);
+        }
+      }
+    }
+  }
+
+  const foundCount = [questionCount, writtenMarks, timeLimitMinutes, negativeMarkFraction].filter((v) => v !== null).length;
+  return {
+    questionCount,
+    writtenMarks,
+    timeLimitMinutes,
+    negativeMarkFraction,
+    sections,
+    excludedStageTotals,
+    sourcePages: Array.from(sourcePages).sort((a, b) => a - b),
+    factSource: "pdf_extracted",
+    confidence: foundCount >= 3 ? "high" : foundCount > 0 ? "partial" : "none",
   };
 }

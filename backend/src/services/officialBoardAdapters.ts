@@ -52,7 +52,8 @@ export type BoardAdapterId =
   | "rrb"
   | "ibps"
   | "sbi"
-  | "rbse_reet";
+  | "rbse_reet"
+  | "generic_official";
 
 export interface OfficialBoardAdapter {
   id: BoardAdapterId;
@@ -970,7 +971,39 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     params.explicitUrls || []
   );
   if (adapters.length === 0) {
-    return { found: false, attemptedUrls, budgetStats: budget.stats() };
+    // R8: Reusable discovery path for allowlisted non-adapter official authorities (e.g. UPPSC, BPSC, MPSC, etc.)
+    // Strictly limited to already-allowlisted official URLs — zero blanket allowlist expansion.
+    const validExplicit = Array.from(
+      new Set(
+        (params.explicitUrls || [])
+          .map((u) => sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(u)))
+          .filter((u) => u && isAllowlistedOfficialUrl(u))
+      )
+    ).slice(0, maxListingPages);
+    if (validExplicit.length === 0) {
+      return { found: false, attemptedUrls, budgetStats: budget.stats() };
+    }
+    const hosts = Array.from(
+      new Set(
+        validExplicit
+          .map((u) => {
+            try {
+              return new URL(u).hostname.toLowerCase();
+            } catch {
+              return "";
+            }
+          })
+          .filter(Boolean)
+      )
+    );
+    adapters.push({
+      id: "generic_official",
+      displayName: String(params.targetExam.boardName || hosts[0] || "Official Authority").trim(),
+      canonicalBoardId: canonicalBoard(params.targetExam.boardName || hosts[0] || ""),
+      officialHosts: hosts,
+      listingUrls: validExplicit,
+      matchKeywords: [],
+    });
   }
 
   const primaryAdapter = adapters[0];
@@ -1003,6 +1036,94 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     return rem >= 300 ? Math.min(timeoutMs, rem) : 0;
   };
 
+  const evaluatePrefetchedPdf = async (
+    fetchedPdf: Awaited<ReturnType<typeof fetchOfficialUrlSafe>>,
+    adapter: OfficialBoardAdapter,
+    fileNameHint?: string
+  ): Promise<BoardAdapterDiscoveryResult | null> => {
+    if (!budget.canCallAi()) return null;
+    if (fetchedPdf.kind !== "pdf" || !fetchedPdf.pdfBase64) {
+      bestFailure = pickMoreSpecificFailureReason(bestFailure, "non_pdf_html");
+      return null;
+    }
+    if (checkPreAiDenyList({ url: fetchedPdf.finalUrl, fileName: fileNameHint }).denied) {
+      return null;
+    }
+    // Deduplicate final URL if distinct from the already-visited entry URL, without dropping direct PDFs.
+    budget.markVisited(fetchedPdf.finalUrl);
+    const validated = await validatePdfBase64(fetchedPdf.pdfBase64);
+    if (validated.bytes.byteLength > MAX_PDF_BYTES) {
+      bestFailure = pickMoreSpecificFailureReason(bestFailure, "too_large");
+      return null;
+    }
+    const gateTimeout = perRequestTimeout();
+    if (gateTimeout === 0) {
+      bestFailure = pickMoreSpecificFailureReason(bestFailure, "timeout");
+      return null;
+    }
+    const fName = fileNameHint || fileNameFromUrl(fetchedPdf.finalUrl);
+    budget.aiCalls++;
+    const gateRes = await runOfficialDocGate({
+      env: params.env,
+      pdfBytes: validated.bytes,
+      targetExam: params.targetExam,
+      sourceUrl: fetchedPdf.finalUrl,
+      fileName: fName,
+      fetchImpl,
+      nowMs,
+      timeoutMs: gateTimeout,
+      classifier: params.classifier,
+    });
+
+    if (gateRes.decision === "NEEDS_CONFIRM") {
+      return {
+        found: true,
+        adapterId: adapter.id,
+        adapterName: adapter.displayName,
+        recommendedPortalUrl,
+        pdfBytes: validated.bytes,
+        sha256: validated.sha256,
+        fileName: fName,
+        sourceUrl: fetchedPdf.finalUrl,
+        gateResult: gateRes,
+        budgetStats: budget.stats(),
+        attemptedUrls,
+      };
+    }
+    if (gateRes.decision === "NEEDS_SUBJECT") {
+      return {
+        found: false,
+        adapterId: adapter.id,
+        adapterName: adapter.displayName,
+        recommendedPortalUrl,
+        needsSubjectResult: gateRes,
+        availableSubjects: Array.from(discoveredSubjects),
+        budgetStats: budget.stats(),
+        failureReason: "needs_subject",
+        lastRejectReason: gateRes.reason,
+        attemptedUrls,
+      };
+    }
+    if (gateRes.decision === "NEEDS_PAPER") {
+      for (const p of gateRes.availablePapers || []) discoveredPapers.add(p);
+      return {
+        found: false,
+        adapterId: adapter.id,
+        adapterName: adapter.displayName,
+        recommendedPortalUrl,
+        needsPaperResult: gateRes,
+        availablePapers: Array.from(discoveredPapers),
+        budgetStats: budget.stats(),
+        failureReason: "doc_gate_rejected",
+        lastRejectReason: gateRes.reason,
+        attemptedUrls,
+      };
+    }
+    bestFailure = pickMoreSpecificFailureReason(bestFailure, "doc_gate_rejected");
+    lastRejectReason = gateRes.reason || lastRejectReason;
+    return null;
+  };
+
   const tryEvaluatePdfUrl = async (
     pdfUrl: string,
     adapter: OfficialBoardAdapter,
@@ -1021,81 +1142,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
 
     try {
       const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, reqTimeout);
-      if (fetchedPdf.kind !== "pdf" || !fetchedPdf.pdfBase64) {
-        bestFailure = pickMoreSpecificFailureReason(bestFailure, "non_pdf_html");
-        return null;
-      }
-      const validated = await validatePdfBase64(fetchedPdf.pdfBase64);
-      if (validated.bytes.byteLength > MAX_PDF_BYTES) {
-        bestFailure = pickMoreSpecificFailureReason(bestFailure, "too_large");
-        return null;
-      }
-      const gateTimeout = perRequestTimeout();
-      if (gateTimeout === 0) {
-        bestFailure = pickMoreSpecificFailureReason(bestFailure, "timeout");
-        return null;
-      }
-      const fName = fileNameHint || fileNameFromUrl(fetchedPdf.finalUrl);
-      budget.aiCalls++;
-      const gateRes = await runOfficialDocGate({
-        env: params.env,
-        pdfBytes: validated.bytes,
-        targetExam: params.targetExam,
-        sourceUrl: fetchedPdf.finalUrl,
-        fileName: fName,
-        fetchImpl,
-        nowMs,
-        timeoutMs: gateTimeout,
-        classifier: params.classifier,
-      });
-
-      if (gateRes.decision === "NEEDS_CONFIRM") {
-        return {
-          found: true,
-          adapterId: adapter.id,
-          adapterName: adapter.displayName,
-          recommendedPortalUrl,
-          pdfBytes: validated.bytes,
-          sha256: validated.sha256,
-          fileName: fName,
-          sourceUrl: fetchedPdf.finalUrl,
-          gateResult: gateRes,
-          budgetStats: budget.stats(),
-          attemptedUrls,
-        };
-      }
-      if (gateRes.decision === "NEEDS_SUBJECT") {
-        return {
-          found: false,
-          adapterId: adapter.id,
-          adapterName: adapter.displayName,
-          recommendedPortalUrl,
-          needsSubjectResult: gateRes,
-          availableSubjects: Array.from(discoveredSubjects),
-          budgetStats: budget.stats(),
-          failureReason: "needs_subject",
-          lastRejectReason: gateRes.reason,
-          attemptedUrls,
-        };
-      }
-      if (gateRes.decision === "NEEDS_PAPER") {
-        for (const p of gateRes.availablePapers || []) discoveredPapers.add(p);
-        return {
-          found: false,
-          adapterId: adapter.id,
-          adapterName: adapter.displayName,
-          recommendedPortalUrl,
-          needsPaperResult: gateRes,
-          availablePapers: Array.from(discoveredPapers),
-          budgetStats: budget.stats(),
-          failureReason: "doc_gate_rejected",
-          lastRejectReason: gateRes.reason,
-          attemptedUrls,
-        };
-      }
-      bestFailure = pickMoreSpecificFailureReason(bestFailure, "doc_gate_rejected");
-      lastRejectReason = gateRes.reason || lastRejectReason;
-      return null;
+      return await evaluatePrefetchedPdf(fetchedPdf, adapter, fileNameHint);
     } catch (err: any) {
       bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
       if (err instanceof CopilotError && err.message && !lastRejectReason) {
@@ -1135,11 +1182,19 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   }
 
   for (const { doc, adapter } of fetchedListings) {
-    if (!budget.canFetchDoc()) break;
+    if (!budget.canCallAi()) break;
 
     if (doc.kind === "pdf" && doc.pdfBase64) {
-      const hit = await tryEvaluatePdfUrl(doc.finalUrl, adapter);
-      if (hit) return hit;
+      // R9: Reuse the already-retrieved PDF bytes directly instead of re-fetching or dropping on markVisited!
+      try {
+        const hit = await evaluatePrefetchedPdf(doc, adapter);
+        if (hit) return hit;
+      } catch (err: any) {
+        bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
+        if (err instanceof CopilotError && err.message && !lastRejectReason) {
+          lastRejectReason = err.message;
+        }
+      }
       continue;
     }
     if (doc.kind !== "html" || !doc.rawHtml) {
@@ -1170,7 +1225,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       try {
         const subDoc = await fetchOfficialUrlSafe(sub.url, fetchImpl, perRequestTimeout());
         if (subDoc.kind === "pdf" && subDoc.pdfBase64) {
-          const hit = await tryEvaluatePdfUrl(subDoc.finalUrl, adapter);
+          const hit = await evaluatePrefetchedPdf(subDoc, adapter);
           if (hit) return hit;
           continue;
         }

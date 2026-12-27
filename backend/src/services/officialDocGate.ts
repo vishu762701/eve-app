@@ -958,14 +958,15 @@ async function waitForGeminiFileActive(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), reqRemainingMs);
     let res: Response;
+    let text = "";
     try {
       res = await fetchImpl(pollUrl, {
         method: "GET",
         headers: { "x-goog-api-key": apiKey },
         signal: controller.signal,
       });
+      text = await res.text().catch(() => "");
     } catch (err: any) {
-      clearTimeout(timer);
       if (err?.name === "AbortError" || controller.signal.aborted) {
         return {
           ok: false,
@@ -980,10 +981,10 @@ async function waitForGeminiFileActive(
         errorCode: "FILES_API_POLL_ERROR",
         error: "Could not check uploaded PDF processing status.",
       };
+    } finally {
+      clearTimeout(timer);
     }
-    clearTimeout(timer);
 
-    const text = await res.text().catch(() => "");
     if (!res.ok) {
       return {
         ok: false,
@@ -1056,13 +1057,18 @@ async function deleteGeminiUploadedFile(
   if (!fileName) return;
   const cleanName = fileName.replace(/^\/+/, "");
   const url = `https://generativelanguage.googleapis.com/v1beta/${cleanName}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_000);
   try {
     await fetchImpl(url, {
       method: "DELETE",
       headers: { "x-goog-api-key": apiKey },
+      signal: controller.signal,
     });
   } catch {
-    // Best-effort cleanup only.
+    // Best-effort bounded cleanup only.
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1337,9 +1343,15 @@ export async function runOfficialDocGate(
     }
 
     try {
+      const pollBudgetMs = gateDeadline.cappedTimeout(timeoutMs, MIN_HTTP_FETCH_BUDGET_MS);
+      if (pollBudgetMs === 0) {
+        lastErrorCode = "BUDGET_EXHAUSTED";
+        lastErrorMsg = "Syllabus verification time budget reached before polling. Please retry.";
+        break;
+      }
       const activeFile = await waitForGeminiFileActive(keyEntry.key, uploaded, fetchImpl, {
         nowMs,
-        timeoutMs,
+        timeoutMs: pollBudgetMs,
         maxPolls: maxPollAttempts,
         pollIntervalMs,
       });
@@ -1384,10 +1396,17 @@ export async function runOfficialDocGate(
 
       for (const model of models) {
         if (isKeyModelCoolingDown(keyEntry.slot, model, nowMs)) continue;
+        const classifyBudgetMs = gateDeadline.cappedTimeout(timeoutMs, MIN_HTTP_FETCH_BUDGET_MS);
+        if (classifyBudgetMs === 0) {
+          lastErrorCode = "BUDGET_EXHAUSTED";
+          lastErrorMsg = "Syllabus verification time budget reached before classification. Please retry.";
+          return rejectResult(lastErrorMsg, sourceUrl, undefined, { errorCode: lastErrorCode, ...mirrorExtra });
+        }
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const timer = setTimeout(() => controller.abort(), classifyBudgetMs);
         let res: Response;
+        let bodyText = "";
         try {
           res = await fetchImpl(url, {
             method: "POST",
@@ -1398,8 +1417,8 @@ export async function runOfficialDocGate(
             body: JSON.stringify(payload),
             signal: controller.signal,
           });
+          bodyText = await res.text().catch(() => "");
         } catch (err: any) {
-          clearTimeout(timer);
           if (err?.name === "AbortError" || controller.signal.aborted) {
             lastErrorCode = "AI_TIMEOUT";
             lastErrorMsg = "Syllabus verification timed out. Please retry.";
@@ -1408,10 +1427,10 @@ export async function runOfficialDocGate(
           lastErrorCode = "AI_NETWORK_ERROR";
           lastErrorMsg = "Network error during syllabus verification.";
           continue;
+        } finally {
+          clearTimeout(timer);
         }
-        clearTimeout(timer);
 
-        const bodyText = await res.text().catch(() => "");
         if (!res.ok) {
           if (res.status === 429) {
             markKeyModelCooldown(keyEntry.slot, model, COOLDOWN_429_MS, nowMs);

@@ -263,12 +263,16 @@ export class InFlightCoalescer<T> {
   }
 }
 
+export type ExamSelectionDimension = "none" | "post" | "paper" | "stage" | "subject" | "cycle";
+
 export interface OfficialRegistryHint {
   officialName: string;
   conductingBoard: string;
   category: string;
   officialWebsiteUrl: string;
   isBundle: boolean;
+  selectionDimension?: ExamSelectionDimension;
+  post?: string;
   keywords: readonly string[];
   shortMeta: string;
 }
@@ -285,6 +289,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Teaching",
     officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
     isBundle: true,
+    selectionDimension: "paper",
     keywords: ["rpsc", "first grade", "1st grade", "grade 1", "school lecturer", "pratham shreni", "प्रथम श्रेणी", "स्कूल व्याख्याता"],
     shortMeta: "RPSC • Teaching • Select Paper",
   },
@@ -294,6 +299,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Teaching",
     officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
     isBundle: true,
+    selectionDimension: "paper",
     keywords: ["rpsc", "second grade", "2nd grade", "grade 2", "senior teacher", "वरिष्ठ अध्यापक", "द्वितीय श्रेणी"],
     shortMeta: "RPSC • Teaching • Select Paper",
   },
@@ -303,6 +309,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "RAS / State PCS",
     officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
     isBundle: true,
+    selectionDimension: "stage",
     keywords: ["rpsc", "ras", "rts", "rajasthan administrative", "आरएएस", "state pcs"],
     shortMeta: "RPSC • RAS / State PCS • Multi-Paper",
   },
@@ -312,8 +319,53 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Police & Defence",
     officialWebsiteUrl: "https://police.rajasthan.gov.in/",
     isBundle: true,
-    keywords: ["rajasthan police", "raj police", "constable", "sub inspector", "si", "राजस्थान पुलिस"],
+    selectionDimension: "post",
+    keywords: ["rajasthan police", "raj police", "राजस्थान पुलिस"],
     shortMeta: "Rajasthan Police • Select Post",
+  },
+  {
+    officialName: "Rajasthan Police Constable",
+    conductingBoard: "Rajasthan Police",
+    category: "Police & Defence",
+    officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+    isBundle: false,
+    selectionDimension: "none",
+    post: "Constable",
+    keywords: ["rajasthan police constable", "raj police constable", "police constable", "constable general", "constable", "कांस्टेबल"],
+    shortMeta: "Rajasthan Police • Constable • Single Written Paper",
+  },
+  {
+    officialName: "Rajasthan Police Constable Driver",
+    conductingBoard: "Rajasthan Police",
+    category: "Police & Defence",
+    officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+    isBundle: false,
+    selectionDimension: "none",
+    post: "Constable Driver",
+    keywords: ["rajasthan police constable driver", "constable driver", "police driver", "चालक कांस्टेबल"],
+    shortMeta: "Rajasthan Police • Constable Driver",
+  },
+  {
+    officialName: "Rajasthan Police Constable Band",
+    conductingBoard: "Rajasthan Police",
+    category: "Police & Defence",
+    officialWebsiteUrl: "https://police.rajasthan.gov.in/",
+    isBundle: false,
+    selectionDimension: "none",
+    post: "Constable Band",
+    keywords: ["rajasthan police constable band", "constable band", "police band", "बैंड कांस्टेबल"],
+    shortMeta: "Rajasthan Police • Constable Band",
+  },
+  {
+    officialName: "Rajasthan Police Sub Inspector (SI)",
+    conductingBoard: "RPSC",
+    category: "Police & Defence",
+    officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
+    isBundle: true,
+    selectionDimension: "paper",
+    post: "Sub Inspector",
+    keywords: ["rajasthan police si", "raj police si", "sub inspector", "rpsc si", "पुलिस उप निरीक्षक", "एसआई"],
+    shortMeta: "RPSC • Sub Inspector • Select Paper",
   },
   {
     officialName: "RSSB (RSMSSB) Recruitment Examination",
@@ -321,8 +373,31 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Rajasthan Govt",
     officialWebsiteUrl: "https://rssb.rajasthan.gov.in/",
     isBundle: true,
-    keywords: ["rssb", "rsmssb", "cet", "patwar", "ldc", "vdo", "gram sevak"],
+    selectionDimension: "post",
+    keywords: ["rssb", "rsmssb", "rajasthan staff selection"],
     shortMeta: "RSSB • Rajasthan Govt • Select Post",
+  },
+  {
+    officialName: "RSSB Patwar Examination",
+    conductingBoard: "RSSB",
+    category: "Rajasthan Govt",
+    officialWebsiteUrl: "https://rssb.rajasthan.gov.in/",
+    isBundle: false,
+    selectionDimension: "none",
+    post: "Patwar",
+    keywords: ["patwar", "patwari", "rssb patwar", "rsmssb patwari", "पटवारी"],
+    shortMeta: "RSSB • Patwar • Written Exam",
+  },
+  {
+    officialName: "RSSB CET (Common Eligibility Test)",
+    conductingBoard: "RSSB",
+    category: "Rajasthan Govt",
+    officialWebsiteUrl: "https://rssb.rajasthan.gov.in/",
+    isBundle: true,
+    selectionDimension: "paper",
+    post: "CET",
+    keywords: ["cet", "rssb cet", "rsmssb cet"],
+    shortMeta: "RSSB • CET • Select Level",
   },
   {
     officialName: "RBSE REET (Rajasthan Eligibility Exam for Teachers)",
@@ -330,6 +405,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Teaching",
     officialWebsiteUrl: "https://rajeduboard.rajasthan.gov.in/",
     isBundle: true,
+    selectionDimension: "stage",
     keywords: ["reet", "rbse", "रीट", "level 1", "level 2"],
     shortMeta: "RBSE • Teaching • Level 1 / 2",
   },
@@ -339,6 +415,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "UPSC / Civil Services",
     officialWebsiteUrl: "https://upsc.gov.in/",
     isBundle: true,
+    selectionDimension: "stage",
     keywords: ["upsc", "civil services", "cse", "ias", "ips", "सिविल सेवा"],
     shortMeta: "UPSC • Prelims / Mains • Multi-Paper",
   },
@@ -348,6 +425,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "SSC",
     officialWebsiteUrl: "https://ssc.gov.in/",
     isBundle: true,
+    selectionDimension: "stage",
     keywords: ["ssc", "cgl", "combined graduate level", "ssc cgl"],
     shortMeta: "SSC • Tier I / Tier II",
   },
@@ -357,6 +435,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Teaching",
     officialWebsiteUrl: "https://ugcnet.nta.ac.in/",
     isBundle: true,
+    selectionDimension: "paper",
     keywords: ["ugc net", "nta net", "net jrf", "ugc", "नेट"],
     shortMeta: "NTA • Paper I / Subject Paper II",
   },
@@ -366,6 +445,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Medical & Engineering",
     officialWebsiteUrl: "https://neet.nta.nic.in/",
     isBundle: false,
+    selectionDimension: "none",
     keywords: ["neet", "neet ug", "medical", "nmc", "नीट"],
     shortMeta: "NTA • Medical Entrance",
   },
@@ -375,6 +455,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Railways",
     officialWebsiteUrl: "https://www.rrbcdg.gov.in/",
     isBundle: true,
+    selectionDimension: "stage",
     keywords: ["rrb", "railway", "ntpc", "group d", "alp", "रेलवे"],
     shortMeta: "RRB • Railways • CBT 1 / 2",
   },
@@ -384,8 +465,31 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Banking",
     officialWebsiteUrl: "https://www.ibps.in/",
     isBundle: true,
-    keywords: ["ibps", "ibps po", "ibps clerk", "banking"],
-    shortMeta: "IBPS • Banking • Prelims / Mains",
+    selectionDimension: "post",
+    keywords: ["ibps", "banking"],
+    shortMeta: "IBPS • Banking • Select Post",
+  },
+  {
+    officialName: "IBPS PO (Probationary Officer)",
+    conductingBoard: "IBPS",
+    category: "Banking",
+    officialWebsiteUrl: "https://www.ibps.in/",
+    isBundle: true,
+    selectionDimension: "stage",
+    post: "Probationary Officer",
+    keywords: ["ibps po", "probationary officer"],
+    shortMeta: "IBPS • PO • Prelims / Mains",
+  },
+  {
+    officialName: "IBPS Clerk (CSA)",
+    conductingBoard: "IBPS",
+    category: "Banking",
+    officialWebsiteUrl: "https://www.ibps.in/",
+    isBundle: true,
+    selectionDimension: "stage",
+    post: "Clerk",
+    keywords: ["ibps clerk", "ibps csa"],
+    shortMeta: "IBPS • Clerk • Prelims / Mains",
   },
   {
     officialName: "SBI PO / Clerk Examination",
@@ -393,10 +497,149 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     category: "Banking",
     officialWebsiteUrl: "https://sbi.co.in/",
     isBundle: true,
-    keywords: ["sbi", "sbi po", "sbi clerk", "state bank"],
-    shortMeta: "SBI • Banking • Prelims / Mains",
+    selectionDimension: "post",
+    keywords: ["sbi", "state bank"],
+    shortMeta: "SBI • Banking • Select Post",
+  },
+  {
+    officialName: "SBI PO (Probationary Officer)",
+    conductingBoard: "SBI",
+    category: "Banking",
+    officialWebsiteUrl: "https://sbi.co.in/",
+    isBundle: true,
+    selectionDimension: "stage",
+    post: "Probationary Officer",
+    keywords: ["sbi po"],
+    shortMeta: "SBI • PO • Prelims / Mains",
+  },
+  {
+    officialName: "SBI Clerk (Junior Associate)",
+    conductingBoard: "SBI",
+    category: "Banking",
+    officialWebsiteUrl: "https://sbi.co.in/",
+    isBundle: true,
+    selectionDimension: "stage",
+    post: "Clerk",
+    keywords: ["sbi clerk", "junior associate"],
+    shortMeta: "SBI • Clerk • Prelims / Mains",
   },
 ];
+
+export interface ExamAmbiguityClassification {
+  dimension: ExamSelectionDimension;
+  needsSelection: boolean;
+  reason: string;
+}
+
+/**
+ * R7: Distinguish post, paper, stage, subject, and recruitment cycle ambiguity
+ * so an explicit query (e.g. "Rajasthan Police Constable") is never forced through
+ * unrelated post ambiguity (e.g. SI).
+ */
+export function classifyExamAmbiguity(input: {
+  query?: string;
+  post?: string;
+  paper?: string;
+  stage?: string;
+  subject?: string;
+  availablePosts?: string[];
+  availablePapers?: string[];
+  availableStages?: string[];
+  availableSubjects?: string[];
+  availableCycles?: number[];
+}): ExamAmbiguityClassification {
+  const posts = (input.availablePosts || []).filter(Boolean);
+  const papers = (input.availablePapers || []).filter(Boolean);
+  const stages = (input.availableStages || []).filter(Boolean);
+  const subjects = (input.availableSubjects || []).filter(Boolean);
+  const cycles = (input.availableCycles || []).filter((y) => Number.isInteger(y) && y >= 1990);
+
+  if (posts.length > 1 && !String(input.post || "").trim()) {
+    return { dimension: "post", needsSelection: true, reason: "Select a specific post before attaching credentials or documents." };
+  }
+  if (stages.length > 1 && !String(input.stage || "").trim()) {
+    return { dimension: "stage", needsSelection: true, reason: "Select a specific examination stage/tier." };
+  }
+  if (papers.length > 1 && !String(input.paper || "").trim()) {
+    return { dimension: "paper", needsSelection: true, reason: "Select a specific paper." };
+  }
+  if (subjects.length > 1 && !String(input.subject || "").trim()) {
+    return { dimension: "subject", needsSelection: true, reason: "Select a specific subject for this paper." };
+  }
+  if (cycles.length > 1) {
+    return { dimension: "cycle", needsSelection: true, reason: "Multiple recruitment cycles detected — choose the cycle year." };
+  }
+  return { dimension: "none", needsSelection: false, reason: "" };
+}
+
+export interface BilingualResearchQueryInput {
+  query: string;
+  boardName?: string;
+  department?: string;
+  post?: string;
+  stage?: string;
+  level?: string;
+  paper?: string;
+  paperRole?: string;
+  subject?: string;
+  officialYear?: number | null;
+  maxQueries?: number;
+}
+
+/**
+ * R6: Construct bounded, targeted bilingual (English + Hindi) official research queries
+ * covering syllabus, examination scheme, detailed advertisement / notification, written exam
+ * pattern, subject-specific syllabus, and revisions/corrigenda.
+ */
+export function buildBilingualExamResearchQueries(input: BilingualResearchQueryInput): string[] {
+  const maxQueries = Math.max(1, Math.min(8, input.maxQueries ?? 6));
+  const clean = (v?: string | null) => String(v || "").replace(/\s+/g, " ").trim();
+  const baseQuery = clean(input.query);
+  const parts: string[] = [];
+  if (clean(input.boardName) && !baseQuery.toLowerCase().includes(clean(input.boardName).toLowerCase())) {
+    parts.push(clean(input.boardName));
+  }
+  if (baseQuery) parts.push(baseQuery);
+  const pushMissing = (val?: string | null) => {
+    const s = clean(val);
+    if (!s) return;
+    const hay = parts.join(" ").toLowerCase();
+    if (!hay.includes(s.toLowerCase())) parts.push(s);
+  };
+  pushMissing(input.department);
+  pushMissing(input.post);
+  pushMissing(input.level);
+  pushMissing(input.stage);
+  pushMissing(input.paper);
+  pushMissing(input.subject);
+  if (typeof input.officialYear === "number" && Number.isInteger(input.officialYear) && input.officialYear >= 1990) {
+    pushMissing(String(input.officialYear));
+  }
+  const core = parts.join(" ").trim();
+  if (!core) return [];
+
+  const queries: string[] = [];
+  const add = (q: string) => {
+    const trimmed = q.replace(/\s+/g, " ").trim();
+    if (trimmed && !queries.includes(trimmed)) queries.push(trimmed);
+  };
+
+  add(`${core} official syllabus exam scheme written exam pattern pdf`);
+  add(`${core} detailed advertisement recruitment notification pdf`);
+  if (clean(input.subject)) {
+    add(`${core} ${clean(input.subject)} subject syllabus पाठ्यक्रम pdf`);
+  }
+  // Include alias expansion when applicable (e.g., First Grade <-> School Lecturer)
+  const aliases = expandExamSearchTokens(core).filter((t) => t !== normalizeExamSearchQuery(core));
+  if (aliases.length > 0) {
+    add(`${aliases[0]} official syllabus notification scheme pdf`);
+  }
+  // Hindi bilingual research query (vigyapti / pathyakram / sanshodhan)
+  add(`${core} विस्तृत विज्ञप्ति पाठ्यक्रम परीक्षा योजना लिखित परीक्षा पैटर्न`);
+  add(`${core} corrigendum revised syllabus amendment शुद्धिपत्र संशोधित पाठ्यक्रम`);
+
+  return queries.slice(0, maxQueries);
+}
 
 export function matchOfficialRegistryHints(rawQuery: string, limit: number = 6): OfficialRegistryHint[] {
   const expanded = expandExamSearchTokens(rawQuery);
@@ -405,19 +648,47 @@ export function matchOfficialRegistryHints(rawQuery: string, limit: number = 6):
   const primaryTokens = primary.split(/\s+/).filter((t) => t.length >= 2);
   const scored: Array<{ score: number; hint: OfficialRegistryHint }> = [];
 
+  const hasExplicitConstable = /\bconstable\b|कांस्टेबल/i.test(primary);
+  const hasExplicitDriver = /\bdriver\b|चालक/i.test(primary);
+  const hasExplicitBand = /\bband\b|बैंड/i.test(primary);
+  const hasExplicitSi = /\b(si|sub\s*inspector)\b|उप\s*निरीक्षक|एसआई/i.test(primary);
+  const hasExplicitPo = /\bpo\b|probationary\s*officer/i.test(primary);
+  const hasExplicitClerk = /\bclerk\b|csa|junior\s*associate/i.test(primary);
+
   for (const hint of OFFICIAL_EXAM_REGISTRY_HINTS) {
     const nameLower = hint.officialName.toLowerCase();
+    // R7: Do not surface generic bundle/other-post hints ahead of an explicit post query.
+    if (hasExplicitConstable && !hasExplicitSi && hint.selectionDimension === "post" && nameLower.includes("constable / si")) {
+      continue;
+    }
+    if (hasExplicitConstable && !hasExplicitDriver && nameLower.includes("constable driver")) {
+      continue;
+    }
+    if (hasExplicitConstable && !hasExplicitBand && nameLower.includes("constable band")) {
+      continue;
+    }
+    if (hasExplicitSi && !hasExplicitConstable && hint.selectionDimension === "post" && nameLower.includes("constable / si")) {
+      continue;
+    }
+    if ((hasExplicitPo || hasExplicitClerk) && !(hasExplicitPo && hasExplicitClerk) && hint.selectionDimension === "post" && nameLower.includes("po / clerk")) {
+      continue;
+    }
+
     let score = 0;
     for (const term of expanded) {
       if (nameLower.includes(term)) score += 6;
       for (const kw of hint.keywords) {
-        if (term === kw) score += 10;
-        else if (term.includes(kw) || kw.includes(term)) score += 4;
+        if (term === kw) score += 12;
+        else if (term.includes(kw)) score += 5;
+        else if (kw.includes(term)) score += 3;
       }
     }
     for (const tok of primaryTokens) {
       if (nameLower.includes(tok)) score += 2;
       if (hint.keywords.some((kw) => kw.includes(tok))) score += 2;
+    }
+    if (hint.post && primary.includes(hint.post.toLowerCase())) {
+      score += 10;
     }
     if (score > 0) scored.push({ score, hint });
   }
