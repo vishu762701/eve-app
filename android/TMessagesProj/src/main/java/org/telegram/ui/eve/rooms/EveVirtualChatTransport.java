@@ -102,6 +102,7 @@ public final class EveVirtualChatTransport {
     // R9/R10/R22: Bounded room IO pool (4 daemon threads, max 64 queued tasks) prevents unbounded
     // thread spawning and pending-task heap growth under burst traffic without running IO on UI thread.
     private final AtomicInteger ioThreadSeq = new AtomicInteger(1);
+    private final java.util.concurrent.atomic.AtomicLong ioRejectedCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private final ExecutorService ioExecutor = createBoundedIoExecutor();
 
     private ExecutorService createBoundedIoExecutor() {
@@ -114,12 +115,11 @@ public final class EveVirtualChatTransport {
                     return t;
                 },
                 (r, ex) -> {
-                    if (ex.isShutdown()) return;
-                    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-                        r.run();
-                    } else if (org.telegram.messenger.Utilities.globalQueue != null) {
-                        org.telegram.messenger.Utilities.globalQueue.postRunnable(r);
-                    }
+                    // R22: Never spill rejected room IO onto Utilities.globalQueue or run inline on caller/UI threads.
+                    ioRejectedCount.incrementAndGet();
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "eve-room-io executor saturated (active=" + ex.getActiveCount()
+                                    + ", queued=" + ex.getQueue().size() + ")");
                 });
         pool.allowCoreThreadTimeOut(true);
         return pool;

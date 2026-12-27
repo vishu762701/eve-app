@@ -2008,11 +2008,13 @@ public final class EveAdminModels {
                 double marks = o.isNull("totalMarks") ? 0.0 : Math.max(0.0, o.optDouble("totalMarks", 0.0));
                 int mins = o.isNull("timeLimitMinutes") ? 0 : Math.max(0, o.optInt("timeLimitMinutes", 0));
                 boolean totalsUnknown = o.optBoolean("totalsUnknown", false) || qs <= 0 || marks <= 0.0 || mins <= 0;
-                String mpq = EveAdminSystemModels.clean(o, "marksPerQuestion", "1");
-                int[] mpqFrac = MarkingRules.parseRatio(mpq);
-                int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
-                int mpqDen = o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1]));
-                String neg = o.isNull("negativeMarkFraction")
+                String mpq = o.isNull("marksPerQuestion")
+                        ? ""
+                        : EveAdminSystemModels.clean(o, "marksPerQuestion", "");
+                int[] mpqFrac = mpq.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(mpq);
+                int mpqNum = !mpq.isEmpty() ? o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0])) : 0;
+                int mpqDen = !mpq.isEmpty() ? o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1])) : 1;
+                String neg = (o.isNull("negativeMarkFraction") || o.optBoolean("negativeMarkUnknown", false))
                         ? ""
                         : EveAdminSystemModels.clean(o, "negativeMarkFraction", "");
                 int[] negFrac = neg.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(neg);
@@ -2050,7 +2052,7 @@ public final class EveAdminModels {
                         EveAdminSystemModels.clean(o, "sectionLabel", ""),
                         o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0)),
                         qs, marks, mins,
-                        mpq, Math.max(1, mpqNum), Math.max(1, mpqDen),
+                        mpq, Math.max(0, mpqNum), Math.max(1, mpqDen),
                         neg, Math.max(0, negNum), Math.max(1, negDen),
                         AiExamSection.parseList(o.optJSONArray("sections")),
                         outline,
@@ -2305,12 +2307,13 @@ public final class EveAdminModels {
             this.subExams = subExams != null ? Collections.unmodifiableList(new ArrayList<>(subExams)) : Collections.emptyList();
             this.questionCount = Math.max(0, questionCount);
             this.totalMarks = totalMarks > 0.0 ? totalMarks : 0.0;
-            this.timeLimitMinutes = Math.max(1, timeLimitMinutes);
-            this.baseTimeLimitMinutes = Math.max(1, baseTimeLimitMinutes > 0 ? baseTimeLimitMinutes : timeLimitMinutes);
+            this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
+            this.baseTimeLimitMinutes = Math.max(0, baseTimeLimitMinutes > 0 ? baseTimeLimitMinutes : timeLimitMinutes);
             this.omrFifthOptionExtraMinutes = Math.max(0, Math.min(60, omrFifthOptionExtraMinutes));
-            this.totalsUnknown = totalsUnknown || (this.questionCount <= 0 || this.totalMarks <= 0.0);
-            this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
-            this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
+            this.totalsUnknown = totalsUnknown || (this.questionCount <= 0 || this.totalMarks <= 0.0 || this.timeLimitMinutes <= 0);
+            String cleanMpq = marksPerQuestion != null ? marksPerQuestion.trim() : "";
+            this.marksPerQuestion = cleanMpq;
+            this.marksPerQuestionNum = Math.max(0, marksPerQuestionNum);
             this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
             String cleanNeg = negativeMarkFraction != null ? negativeMarkFraction.trim() : "";
             this.negativeMarkFraction = cleanNeg;
@@ -2369,21 +2372,23 @@ public final class EveAdminModels {
 
         public static AiExamLookupResult fromJson(@Nullable JSONObject o) {
             if (o == null) {
-                return new AiExamLookupResult("", "", "General", false, null, 0, 0.0, 120,
-                        "1", 1, 1, "", 0, 1, null, "", "", null,
+                return new AiExamLookupResult("", "", "General", false, null, 0, 0.0, 0,
+                        "", 0, 1, "", 0, 1, null, "", "", null,
                         false, "", false, 0, false, "", null, false, "", "", "", false, 0L);
             }
             String cat = EveAdminSystemModels.clean(o, "category", "General");
-            int qs = Math.max(0, o.optInt("questionCount", 0));
-            double marks = o.optDouble("totalMarks", qs > 0 ? qs : 0.0);
-            int mins = Math.max(1, o.optInt("timeLimitMinutes", 120));
-            int baseMins = Math.max(1, o.optInt("baseTimeLimitMinutes", mins));
-            boolean totalsUnknown = o.optBoolean("totalsUnknown", qs <= 0 || marks <= 0.0);
-            String mpq = EveAdminSystemModels.clean(o, "marksPerQuestion", "1");
-            int[] mpqFrac = MarkingRules.parseRatio(mpq);
-            int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
-            int mpqDen = o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1]));
-            String neg = o.isNull("negativeMarkFraction")
+            int qs = o.isNull("questionCount") ? 0 : Math.max(0, o.optInt("questionCount", 0));
+            double marks = o.isNull("totalMarks") ? 0.0 : Math.max(0.0, o.optDouble("totalMarks", 0.0));
+            int mins = o.isNull("timeLimitMinutes") ? 0 : Math.max(0, o.optInt("timeLimitMinutes", 0));
+            int baseMins = o.isNull("baseTimeLimitMinutes") ? mins : Math.max(0, o.optInt("baseTimeLimitMinutes", mins));
+            boolean totalsUnknown = o.optBoolean("totalsUnknown", false) || qs <= 0 || marks <= 0.0 || mins <= 0;
+            String mpq = o.isNull("marksPerQuestion")
+                    ? ""
+                    : EveAdminSystemModels.clean(o, "marksPerQuestion", "");
+            int[] mpqFrac = mpq.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(mpq);
+            int mpqNum = !mpq.isEmpty() ? o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0])) : 0;
+            int mpqDen = !mpq.isEmpty() ? o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1])) : 1;
+            String neg = (o.isNull("negativeMarkFraction") || o.optBoolean("negativeMarkUnknown", false))
                     ? ""
                     : EveAdminSystemModels.clean(o, "negativeMarkFraction", "");
             int[] negFrac = neg.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(neg);
@@ -2403,8 +2408,8 @@ public final class EveAdminModels {
             boolean advSuggested = adv != null && adv.optBoolean("suggested", false);
             String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
             int extraMinE = o.has("omrFifthOptionExtraMinutes") && !o.isNull("omrFifthOptionExtraMinutes")
-                    ? Math.max(0, Math.min(60, o.optInt("omrFifthOptionExtraMinutes", advSuggested ? 10 : 0)))
-                    : (advSuggested ? 10 : 0);
+                    ? Math.max(0, Math.min(60, o.optInt("omrFifthOptionExtraMinutes", 0)))
+                    : 0;
             int year = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
             String verStatus = EveAdminSystemModels.clean(o, "verificationStatus", "unverified");
             String normVerStatus = normalizeOfficialVerificationStatus(verStatus);
@@ -2425,7 +2430,7 @@ public final class EveAdminModels {
                     o.optBoolean("isBundle", false) || !subs.isEmpty(),
                     subs,
                     qs, marks, mins, baseMins, extraMinE, totalsUnknown,
-                    mpq, Math.max(1, mpqNum), Math.max(1, mpqDen),
+                    mpq, Math.max(0, mpqNum), Math.max(1, mpqDen),
                     neg, Math.max(0, negNum), Math.max(1, negDen),
                     secs,
                     EveAdminSystemModels.clean(o, "officialWebsiteUrl", ""),

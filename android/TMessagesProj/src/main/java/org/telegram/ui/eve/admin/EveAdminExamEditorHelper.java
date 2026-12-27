@@ -440,8 +440,8 @@ public final class EveAdminExamEditorHelper {
                 payload.put("syllabusUrl", trimmedSyllabusInput);
             } else {
                 payload.put("syllabusUrl", "");
-                // R31: Never persist a bare website homepage as officialSyllabusUrl.
-                if (!trimmedSyllabusInput.isEmpty() && !EveExamDiscoveryCoordinator.isBareHomepageUrl(trimmedSyllabusInput)) {
+                // R15/R31: Never persist a bare website homepage or HTML listing page as officialSyllabusUrl.
+                if (EveExamDiscoveryCoordinator.isDirectDocumentUrl(trimmedSyllabusInput)) {
                     payload.put("officialSyllabusUrl", trimmedSyllabusInput);
                 }
             }
@@ -619,7 +619,7 @@ public final class EveAdminExamEditorHelper {
             if (stagedSha256 != null && stagedSha256.trim().length() == 64) {
                 payload.put("syllabusHash", stagedSha256.trim().toLowerCase(java.util.Locale.US));
             }
-            if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
+            if (officialSyllabusUrl != null && EveExamDiscoveryCoordinator.isDirectDocumentUrl(officialSyllabusUrl.trim())) {
                 payload.put("officialSyllabusUrl", officialSyllabusUrl.trim());
             }
         } catch (JSONException ignored) {
@@ -1250,17 +1250,14 @@ public final class EveAdminExamEditorHelper {
             ownSections.add(paper.sections.get(i).toExamSectionItem(i));
         }
 
-        String sylUrl = !paper.officialSyllabusUrl.isEmpty()
-                ? paper.officialSyllabusUrl
-                : parentResult.officialSyllabusUrl;
-        String webUrl = !paper.officialWebsiteUrl.isEmpty()
-                ? paper.officialWebsiteUrl
-                : parentResult.officialWebsiteUrl;
-        List<String> srcUrls = !paper.sourceUrls.isEmpty() ? paper.sourceUrls : parentResult.sourceUrls;
+        // R3: Never inherit parent bundle syllabus URLs, source URLs, OMR extra minutes, or advisory flags.
+        // Shared authority website URL may remain a discovery seed only.
+        String sylUrl = paper.officialSyllabusUrl;
+        String webUrl = !paper.officialWebsiteUrl.isEmpty() ? paper.officialWebsiteUrl : parentResult.officialWebsiteUrl;
+        List<String> srcUrls = paper.sourceUrls;
 
-        int extraMin = paper.omrFifthOptionExtraMinutes > 0
-                ? paper.omrFifthOptionExtraMinutes
-                : (parentResult.omrFifthOptionExtraMinutes > 0 ? parentResult.omrFifthOptionExtraMinutes : 0);
+        // Preserve explicit zero extra minutes on the selected paper; never fall back to parent's value.
+        int extraMin = paper.omrFifthOptionExtraMinutes > 0 ? paper.omrFifthOptionExtraMinutes : 0;
 
         return new SinglePaperCredentials(
                 offName,
@@ -1280,7 +1277,7 @@ public final class EveAdminExamEditorHelper {
                 marks,
                 mins,
                 extraMin,
-                paper.advisoryFifthOptionSuggested || parentResult.advisoryFifthOptionSuggested,
+                paper.advisoryFifthOptionSuggested,
                 paper.marksPerQuestion,
                 paper.hasExplicitNegativeMark ? paper.negativeMarkFraction : "",
                 ownSections,

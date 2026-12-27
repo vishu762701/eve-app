@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.Nullable;
+
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
@@ -44,6 +46,7 @@ public final class EvePackRepository {
     private final EveBackendClient client;
     // R9/R10/R22: Bounded pool (3 daemon threads, max 32 queued tasks) caps thread/heap pressure on 3-4 GB devices.
     private final AtomicInteger packThreadSeq = new AtomicInteger(1);
+    private final java.util.concurrent.atomic.AtomicLong rejectedTaskCount = new java.util.concurrent.atomic.AtomicLong(0L);
     private final ExecutorService executor = createBoundedExecutor();
 
     private ExecutorService createBoundedExecutor() {
@@ -56,12 +59,11 @@ public final class EvePackRepository {
                     return t;
                 },
                 (r, ex) -> {
-                    if (ex.isShutdown()) return;
-                    if (Looper.myLooper() != Looper.getMainLooper()) {
-                        r.run();
-                    } else if (org.telegram.messenger.Utilities.globalQueue != null) {
-                        org.telegram.messenger.Utilities.globalQueue.postRunnable(r);
-                    }
+                    // R22: Never spill rejected pack IO onto Utilities.globalQueue or run inline on caller/UI threads.
+                    rejectedTaskCount.incrementAndGet();
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "eve-pack-io executor saturated (active=" + ex.getActiveCount()
+                                    + ", queued=" + ex.getQueue().size() + ")");
                 });
         pool.allowCoreThreadTimeOut(true);
         return pool;
@@ -178,8 +180,22 @@ public final class EvePackRepository {
         void onToken(String token);
     }
 
+    private void executeSafely(Runnable task, @Nullable Runnable onOverload) {
+        try {
+            executor.execute(task);
+        } catch (java.util.concurrent.RejectedExecutionException ex) {
+            if (onOverload != null) {
+                mainHandler.post(onOverload);
+            }
+        }
+    }
+
+    private void withOptionalToken(TokenConsumer consumer, @Nullable Runnable onOverload) {
+        getFreshIdToken(true, token -> executeSafely(() -> consumer.onToken(token), onOverload));
+    }
+
     private void withOptionalToken(TokenConsumer consumer) {
-        getFreshIdToken(true, token -> executor.execute(() -> consumer.onToken(token)));
+        withOptionalToken(consumer, null);
     }
 
     private <T> void withRequiredAdminToken(Callback<T> callback, TokenTask task) {
@@ -188,7 +204,7 @@ public final class EvePackRepository {
                 postError(callback, "Sign in with an authorized EVE admin Google account first.", 401, "UNAUTHORIZED");
                 return;
             }
-            executor.execute(() -> {
+            executeSafely(() -> {
                 try {
                     task.run(token);
                 } catch (EveBackendClient.BackendException e) {
@@ -196,7 +212,7 @@ public final class EvePackRepository {
                 } catch (Throwable t) {
                     postError(callback, t.getMessage(), 0, "");
                 }
-            });
+            }, () -> postError(callback, "Media pack service busy — please retry.", 429, "EXECUTOR_BUSY"));
         });
     }
 

@@ -339,6 +339,65 @@ public final class EveExamDiscoveryCoordinator {
     }
 
     /**
+     * R14: Strict identity compatibility for automatic verified document attachment.
+     * Unlike partial enrichment, missing identity on either side when the other side is
+     * populated does NOT establish positive compatibility.
+     */
+    public static boolean isStrictCanonicalIdentityCompatible(
+            @Nullable String curBoard, @Nullable String curName, @Nullable String curDept,
+            @Nullable String curPost, @Nullable String curLevel, @Nullable String curStage,
+            @Nullable String curPaper, @Nullable String curSubject, int curYear,
+            @Nullable String nextBoard, @Nullable String nextName, @Nullable String nextDept,
+            @Nullable String nextPost, @Nullable String nextLevel, @Nullable String nextStage,
+            @Nullable String nextPaper, @Nullable String nextSubject, int nextYear) {
+        if (!strictSameDim(curName, nextName, true)) return false;
+        if (!strictSameDim(curBoard, nextBoard, false)) return false;
+        if (!strictSameDim(curDept, nextDept, false)) return false;
+        if (!strictSameDim(curPost, nextPost, false)) return false;
+        if (!strictSameDim(curLevel, nextLevel, false)) return false;
+        if (!strictSameDim(curStage, nextStage, false)) return false;
+        if (!strictSameDim(curPaper, nextPaper, false)) return false;
+        if (!strictSameDim(curSubject, nextSubject, false)) return false;
+        if (curYear >= 1990 && nextYear >= 1990 && curYear != nextYear) return false;
+        if ((curYear >= 1990) != (nextYear >= 1990)) return false;
+        return true;
+    }
+
+    private static boolean strictSameDim(@Nullable String a, @Nullable String b, boolean required) {
+        String na = a != null ? normalizeQuery(a) : "";
+        String nb = b != null ? normalizeQuery(b) : "";
+        if (required && (na.isEmpty() || nb.isEmpty())) return false;
+        if (na.isEmpty() && nb.isEmpty()) return true;
+        if (na.isEmpty() || nb.isEmpty()) return false;
+        return na.equals(nb);
+    }
+
+    /**
+     * R18: Allow device-side India-IP fallback strictly for eligible official portal
+     * retrieval failures. Never trigger on admin permission denials (API HTTP 403),
+     * auth expiry (401), quota/rate limits (429), invalid requests (400), oversized PDFs (413),
+     * AI unavailable (503), budget exhaustion, or verification rejections.
+     */
+    public static boolean isEligibleForDevicePortalFallback(
+            @Nullable String serverFailureReason,
+            int apiHttpStatus) {
+        if (apiHttpStatus == 400 || apiHttpStatus == 401 || apiHttpStatus == 403
+                || apiHttpStatus == 413 || apiHttpStatus == 429 || apiHttpStatus == 503) {
+            return false;
+        }
+        String r = serverFailureReason != null ? serverFailureReason.trim().toLowerCase(Locale.US) : "";
+        if (r.isEmpty()) {
+            return apiHttpStatus == 502 || apiHttpStatus == 504 || apiHttpStatus == 0;
+        }
+        return "http_403_waf".equals(r)
+                || "http_404".equals(r)
+                || "http_5xx".equals(r)
+                || "ssl_error".equals(r)
+                || "timeout".equals(r)
+                || "network_error".equals(r);
+    }
+
+    /**
      * R34: Once an unambiguous non-bundle exam identity is selected, overlap independent
      * official discovery alongside AI credential enrichment instead of waiting 32s sequentially.
      * Bundles wait for multi-paper disambiguation before attaching a document.

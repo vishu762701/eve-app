@@ -85,6 +85,9 @@ public final class EvePdfHelper {
     // R9/R10/R22: Dedicated bounded lane (2 daemon threads, max 16 queued tasks) for PDF generation,
     // download, and export IO so Telegram's shared Utilities.globalQueue is never blocked.
     private static final AtomicInteger PDF_IO_THREAD_SEQ = new AtomicInteger(1);
+    private static final java.util.concurrent.atomic.AtomicLong PDF_IO_REJECTED_COUNT = new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final long DEVICE_FETCH_TOTAL_BUDGET_MS = 20_000L;
+    private static final int DEVICE_FETCH_MIN_REQUEST_BUDGET_MS = 500;
     private static final ExecutorService PDF_IO_EXECUTOR = createBoundedPdfExecutor();
 
     private static ExecutorService createBoundedPdfExecutor() {
@@ -97,19 +100,28 @@ public final class EvePdfHelper {
                     return t;
                 },
                 (r, ex) -> {
-                    if (ex.isShutdown()) return;
-                    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-                        r.run();
-                    } else if (org.telegram.messenger.Utilities.globalQueue != null) {
-                        org.telegram.messenger.Utilities.globalQueue.postRunnable(r);
-                    }
+                    // R22: Never redirect rejected PDF tasks to Utilities.globalQueue or run inline on caller/UI threads.
+                    PDF_IO_REJECTED_COUNT.incrementAndGet();
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "eve-pdf-io executor saturated (active=" + ex.getActiveCount()
+                                    + ", queued=" + ex.getQueue().size() + ")");
                 });
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
 
     public static void runOnPdfIoExecutor(@NonNull Runnable task) {
-        PDF_IO_EXECUTOR.execute(task);
+        runOnPdfIoExecutor(task, null);
+    }
+
+    public static void runOnPdfIoExecutor(@NonNull Runnable task, @Nullable Runnable onOverload) {
+        try {
+            PDF_IO_EXECUTOR.execute(task);
+        } catch (java.util.concurrent.RejectedExecutionException ex) {
+            if (onOverload != null) {
+                onOverload.run();
+            }
+        }
     }
     private static final String BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -626,6 +638,16 @@ public final class EvePdfHelper {
     public static ClientFetchedPdf fetchOfficialPdfFromDevice(
             @NonNull List<String> candidateUrls,
             @Nullable String hint) {
+        return fetchOfficialPdfFromDevice(candidateUrls, hint, DEVICE_FETCH_TOTAL_BUDGET_MS);
+    }
+
+    @Nullable
+    public static ClientFetchedPdf fetchOfficialPdfFromDevice(
+            @NonNull List<String> candidateUrls,
+            @Nullable String hint,
+            long totalBudgetMs) {
+        long safeBudget = totalBudgetMs > 0L ? totalBudgetMs : DEVICE_FETCH_TOTAL_BUDGET_MS;
+        long deadlineMs = System.currentTimeMillis() + safeBudget;
         List<String> ordered = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String u : candidateUrls) {
@@ -642,12 +664,12 @@ public final class EvePdfHelper {
         }
         int tried = 0;
         for (String candidate : ordered) {
-            if (tried >= 6) {
+            if (tried >= 6 || !hasRemainingBudget(deadlineMs)) {
                 break;
             }
             tried++;
             try {
-                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate);
+                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate, deadlineMs);
                 if (doc == null) {
                     continue;
                 }
@@ -658,11 +680,11 @@ public final class EvePdfHelper {
                 List<String> discovered = extractCandidatePdfUrlsFromHtml(html, doc.finalUrl, hint);
                 int subTries = 0;
                 for (String pdfUrl : discovered) {
-                    if (subTries >= 4) {
+                    if (subTries >= 4 || !hasRemainingBudget(deadlineMs)) {
                         break;
                     }
                     subTries++;
-                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl);
+                    RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineMs);
                     if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
                         return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
                     }
@@ -670,11 +692,11 @@ public final class EvePdfHelper {
                 List<String> subPages = extractCandidateSubPageUrlsFromHtml(html, doc.finalUrl, hint);
                 int pageTries = 0;
                 for (String subUrl : subPages) {
-                    if (pageTries >= 2) {
+                    if (pageTries >= 2 || !hasRemainingBudget(deadlineMs)) {
                         break;
                     }
                     pageTries++;
-                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl);
+                    RawHttpDoc subDoc = fetchAllowlistedDocBounded(subUrl, deadlineMs);
                     if (subDoc == null) {
                         continue;
                     }
@@ -685,11 +707,11 @@ public final class EvePdfHelper {
                     List<String> nestedPdfs = extractCandidatePdfUrlsFromHtml(subHtml, subDoc.finalUrl, hint);
                     int nestedTries = 0;
                     for (String pdfUrl : nestedPdfs) {
-                        if (nestedTries >= 3) {
+                        if (nestedTries >= 3 || !hasRemainingBudget(deadlineMs)) {
                             break;
                         }
                         nestedTries++;
-                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl);
+                        RawHttpDoc pdfDoc = fetchAllowlistedDocBounded(pdfUrl, deadlineMs);
                         if (pdfDoc != null && hasPdfMagicBytes(pdfDoc.bytes)) {
                             return new ClientFetchedPdf(pdfDoc.bytes, pdfDoc.finalUrl);
                         }
@@ -700,6 +722,18 @@ public final class EvePdfHelper {
             }
         }
         return null;
+    }
+
+    private static boolean hasRemainingBudget(long deadlineMs) {
+        return (deadlineMs - System.currentTimeMillis()) >= DEVICE_FETCH_MIN_REQUEST_BUDGET_MS;
+    }
+
+    private static int remainingTimeoutMs(long deadlineMs, int capMs) {
+        long rem = deadlineMs - System.currentTimeMillis();
+        if (rem < DEVICE_FETCH_MIN_REQUEST_BUDGET_MS) {
+            return 0;
+        }
+        return (int) Math.min(capMs, rem);
     }
 
     private static final class RawHttpDoc {
@@ -713,19 +747,24 @@ public final class EvePdfHelper {
     }
 
     @Nullable
-    private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl) throws Exception {
+    private static RawHttpDoc fetchAllowlistedDocBounded(@NonNull String startUrl, long deadlineMs) throws Exception {
         String current = upgradeAllowlistedHttpToHttps(startUrl);
         if (!isAllowlistedOfficialUrl(current)) {
             return null;
         }
         HttpURLConnection conn = null;
         for (int hop = 0; hop <= 4; hop++) {
+            int connectTimeout = remainingTimeoutMs(deadlineMs, CONNECT_TIMEOUT_MS);
+            int readTimeout = remainingTimeoutMs(deadlineMs, 15_000);
+            if (connectTimeout <= 0 || readTimeout <= 0) {
+                return null;
+            }
             URI currentUri = new URI(current);
             String origin = currentUri.getScheme() + "://" + currentUri.getHost() + "/";
             conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(15_000);
+            conn.setConnectTimeout(connectTimeout);
+            conn.setReadTimeout(readTimeout);
             conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("Accept", "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
             conn.setRequestProperty("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8");

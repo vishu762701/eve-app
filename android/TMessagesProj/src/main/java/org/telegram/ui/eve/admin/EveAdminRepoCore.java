@@ -3,6 +3,8 @@ package org.telegram.ui.eve.admin;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.Nullable;
+
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
@@ -43,14 +45,20 @@ final class EveAdminRepoCore {
     // Core threads time out when idle; overflow runs inline on bg threads (backpressure, zero loss)
     // and never runs heavy IO or crashes on Android's UI thread.
     private final AtomicInteger adminThreadSeq = new AtomicInteger(1);
-    final ExecutorService executor = createBoundedExecutor("eve-admin-io-", 6, 64, adminThreadSeq);
+    final ExecutorService executor = createBoundedExecutor("eve-admin-io-", 6, 64, adminThreadSeq, adminRejectedCount);
     // R18/R22: Dedicated bounded lane for slow official portal / device-fallback PDF downloads
     // so they never block Telegram's shared Utilities.globalQueue (draft persistence / SQLite cache).
     private final AtomicInteger downloadThreadSeq = new AtomicInteger(1);
-    final ExecutorService downloadExecutor = createBoundedExecutor("eve-admin-dl-", 2, 16, downloadThreadSeq);
+    final java.util.concurrent.atomic.AtomicLong downloadRejectedCount = new java.util.concurrent.atomic.AtomicLong(0L);
+    final ExecutorService downloadExecutor = createBoundedExecutor("eve-admin-dl-", 2, 16, downloadThreadSeq, downloadRejectedCount);
+    private final java.util.concurrent.atomic.AtomicLong adminRejectedCount = new java.util.concurrent.atomic.AtomicLong(0L);
 
     private static ExecutorService createBoundedExecutor(
-            String prefix, int threads, int queueCap, AtomicInteger seq) {
+            String prefix,
+            int threads,
+            int queueCap,
+            AtomicInteger seq,
+            java.util.concurrent.atomic.AtomicLong rejectedCounter) {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
                 threads, threads, 60L, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(queueCap),
@@ -60,12 +68,11 @@ final class EveAdminRepoCore {
                     return t;
                 },
                 (r, ex) -> {
-                    if (ex.isShutdown()) return;
-                    if (!isMainThread()) {
-                        r.run();
-                    } else if (Utilities.globalQueue != null) {
-                        Utilities.globalQueue.postRunnable(r);
-                    }
+                    // R22: Never redirect rejected heavy tasks to Utilities.globalQueue or run inline on caller/UI threads.
+                    rejectedCounter.incrementAndGet();
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            prefix + " executor saturated (active=" + ex.getActiveCount()
+                                    + ", queued=" + ex.getQueue().size() + ")");
                 });
         pool.allowCoreThreadTimeOut(true);
         return pool;
@@ -92,21 +99,33 @@ final class EveAdminRepoCore {
         }
     }
 
-    void runOnBackgroundQueue(Runnable task) {
+    void executeSafely(ExecutorService pool, Runnable task, @Nullable Runnable onOverload) {
         if (task == null) return;
         try {
-            if (Utilities.globalQueue != null) {
-                Utilities.globalQueue.postRunnable(task);
-                return;
+            pool.execute(task);
+        } catch (java.util.concurrent.RejectedExecutionException ex) {
+            if (onOverload != null) {
+                if (isMainThread()) {
+                    onOverload.run();
+                } else {
+                    mainHandler.post(onOverload);
+                }
             }
-        } catch (Throwable ignored) {
         }
-        executor.execute(task);
+    }
+
+    void runOnBackgroundQueue(Runnable task) {
+        if (task == null) return;
+        executeSafely(executor, task, null);
     }
 
     void runDownloadTask(Runnable task) {
+        runDownloadTask(task, null);
+    }
+
+    void runDownloadTask(Runnable task, @Nullable Runnable onOverload) {
         if (task == null) return;
-        downloadExecutor.execute(task);
+        executeSafely(downloadExecutor, task, onOverload);
     }
 
     static EveStorage storage() {
@@ -347,7 +366,7 @@ final class EveAdminRepoCore {
     }
 
     private void withAdminTokenInternal(EveAdminRepository.ResultCallback<?> callback, EveAdminRepository.TokenWork work, boolean allowRetryOn401) {
-        executor.execute(() -> {
+        executeSafely(executor, () -> {
             FirebaseUser user = resolveFirebaseUser();
             if (user == null || user.isAnonymous()) {
                 clearTokenCache();
