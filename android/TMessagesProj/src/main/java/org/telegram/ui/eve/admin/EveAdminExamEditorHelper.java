@@ -1101,6 +1101,229 @@ public final class EveAdminExamEditorHelper {
         }
     }
 
+    /** R1: Returns true when AI lookup represents multiple independent papers requiring selection before apply. */
+    public static boolean shouldRequireIndividualPaperSelection(@Nullable EveAdminModels.AiExamLookupResult result) {
+        return result != null && result.isMultiPaper();
+    }
+
+    /** R1: Immutable single-paper credential bundle bound strictly to ONE chosen paper (never parent aggregates). */
+    public static final class SinglePaperCredentials {
+        public final String officialName;
+        public final String displayName;
+        public final String conductingBoard;
+        public final String category;
+        public final String post;
+        public final String department;
+        public final String level;
+        public final String stage;
+        public final String paper;
+        public final String paperRole;
+        public final String subject;
+        public final String sectionLabel;
+        public final int officialYear;
+        public final int questionCount;
+        public final double totalMarks;
+        public final int timeLimitMinutes;
+        public final int omrFifthOptionExtraMinutes;
+        public final boolean advisoryFifthOptionSuggested;
+        public final String marksPerQuestion;
+        public final String negativeMarkFraction;
+        public final List<EveAdminModels.ExamSectionItem> sections;
+        public final String instructions;
+        public final String syllabusOutline;
+        public final String officialSyllabusUrl;
+        public final String officialWebsiteUrl;
+        public final List<String> sourceUrls;
+        public final String syllabusPageRange;
+        public final String verificationStatus;
+        public final String captureMethod;
+        public final boolean officialVerified;
+        public final boolean totalsUnknown;
+
+        public SinglePaperCredentials(
+                String officialName,
+                String displayName,
+                String conductingBoard,
+                String category,
+                String post,
+                String department,
+                String level,
+                String stage,
+                String paper,
+                String paperRole,
+                String subject,
+                String sectionLabel,
+                int officialYear,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                int omrFifthOptionExtraMinutes,
+                boolean advisoryFifthOptionSuggested,
+                String marksPerQuestion,
+                String negativeMarkFraction,
+                List<EveAdminModels.ExamSectionItem> sections,
+                String instructions,
+                String syllabusOutline,
+                String officialSyllabusUrl,
+                String officialWebsiteUrl,
+                List<String> sourceUrls,
+                String syllabusPageRange,
+                String verificationStatus,
+                String captureMethod,
+                boolean officialVerified,
+                boolean totalsUnknown) {
+            this.officialName = officialName;
+            this.displayName = displayName;
+            this.conductingBoard = conductingBoard;
+            this.category = category;
+            this.post = post;
+            this.department = department;
+            this.level = level;
+            this.stage = stage;
+            this.paper = paper;
+            this.paperRole = paperRole;
+            this.subject = subject;
+            this.sectionLabel = sectionLabel;
+            this.officialYear = officialYear;
+            this.questionCount = questionCount;
+            this.totalMarks = totalMarks;
+            this.timeLimitMinutes = timeLimitMinutes;
+            this.omrFifthOptionExtraMinutes = omrFifthOptionExtraMinutes;
+            this.advisoryFifthOptionSuggested = advisoryFifthOptionSuggested;
+            this.marksPerQuestion = marksPerQuestion;
+            this.negativeMarkFraction = negativeMarkFraction;
+            this.sections = sections;
+            this.instructions = instructions;
+            this.syllabusOutline = syllabusOutline;
+            this.officialSyllabusUrl = officialSyllabusUrl;
+            this.officialWebsiteUrl = officialWebsiteUrl;
+            this.sourceUrls = sourceUrls;
+            this.syllabusPageRange = syllabusPageRange;
+            this.verificationStatus = verificationStatus;
+            this.captureMethod = captureMethod;
+            this.officialVerified = officialVerified;
+            this.totalsUnknown = totalsUnknown;
+        }
+    }
+
+    /**
+     * R1/R2: Bind strictly ONE paper's own credentials, identity, sections, instructions, and outline.
+     * Never falls back to parent bundle aggregate totals (questionCount / totalMarks / timeLimitMinutes / sections).
+     * Lookup metadata alone NEVER mints officialVerified=true (requires Vault verification).
+     */
+    @NonNull
+    public static SinglePaperCredentials buildSinglePaperCredentials(
+            @NonNull EveAdminModels.AiExamLookupResult parentResult,
+            @NonNull EveAdminModels.AiExamSubPaper paper) {
+        String offName = !paper.officialName.isEmpty()
+                ? paper.officialName
+                : (!paper.examName.isEmpty() ? paper.examName : parentResult.officialName);
+        String dispName = !paper.examName.isEmpty()
+                ? suggestShortDisplayName(paper.examName)
+                : suggestShortDisplayName(offName);
+        String board = !paper.conductingBoard.isEmpty() ? paper.conductingBoard : parentResult.conductingBoard;
+        String cat = !paper.category.isEmpty() ? paper.category : parentResult.category;
+        // R2: Accept ONLY explicit role on the selected paper — never reuse previous paper's role or guess from substrings.
+        String role = resolveExplicitPaperRole(paper.paperRole);
+        String paperLabel = !paper.paper.isEmpty() ? paper.paper : paper.examName;
+        int year = paper.officialYear >= 1990 ? paper.officialYear : parentResult.officialYear;
+        int qCount = paper.questionCount > 0 ? paper.questionCount : 0;
+        double marks = paper.totalMarks > 0.0 ? paper.totalMarks : 0.0;
+        int mins = paper.timeLimitMinutes > 0 ? paper.timeLimitMinutes : 0;
+        boolean unknown = paper.totalsUnknown || qCount <= 0 || marks <= 0.0 || mins <= 0;
+
+        List<EveAdminModels.ExamSectionItem> ownSections = new java.util.ArrayList<>();
+        for (int i = 0; i < paper.sections.size(); i++) {
+            ownSections.add(paper.sections.get(i).toExamSectionItem(i));
+        }
+
+        String sylUrl = !paper.officialSyllabusUrl.isEmpty()
+                ? paper.officialSyllabusUrl
+                : parentResult.officialSyllabusUrl;
+        String webUrl = !paper.officialWebsiteUrl.isEmpty()
+                ? paper.officialWebsiteUrl
+                : parentResult.officialWebsiteUrl;
+        List<String> srcUrls = !paper.sourceUrls.isEmpty() ? paper.sourceUrls : parentResult.sourceUrls;
+
+        int extraMin = paper.omrFifthOptionExtraMinutes > 0
+                ? paper.omrFifthOptionExtraMinutes
+                : (parentResult.omrFifthOptionExtraMinutes > 0 ? parentResult.omrFifthOptionExtraMinutes : 0);
+
+        return new SinglePaperCredentials(
+                offName,
+                dispName,
+                board,
+                cat,
+                paper.post,
+                paper.department,
+                paper.level,
+                paper.stage,
+                paperLabel,
+                role,
+                paper.subject,
+                paper.sectionLabel,
+                year,
+                qCount,
+                marks,
+                mins,
+                extraMin,
+                paper.advisoryFifthOptionSuggested || parentResult.advisoryFifthOptionSuggested,
+                paper.marksPerQuestion,
+                paper.hasExplicitNegativeMark ? paper.negativeMarkFraction : "",
+                ownSections,
+                paper.instructions,
+                paper.syllabusOutline,
+                sylUrl,
+                webUrl,
+                srcUrls,
+                paper.syllabusPageRange,
+                "unverified",
+                paper.captureMethod,
+                false,
+                unknown);
+    }
+
+    /** R2: Build immutable owner identity key binding Telegram user id and Eve auth uid. */
+    @NonNull
+    public static String buildOwnerIdentityKey(long telegramClientUserId, @Nullable String eveAuthUid) {
+        String cleanUid = eveAuthUid != null ? eveAuthUid.trim() : "";
+        return "tg:" + telegramClientUserId + "|uid:" + cleanUid;
+    }
+
+    /** R2: Case-insensitive Devanagari-aware filter for searchable paper/subject pickers. */
+    @NonNull
+    public static List<String> filterChoices(@Nullable List<String> choices, @Nullable String query) {
+        if (choices == null || choices.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String q = normalizeDevanagariDigits(query != null ? query.trim() : "").toLowerCase(Locale.US);
+        List<String> out = new java.util.ArrayList<>();
+        for (String item : choices) {
+            if (item == null || item.trim().isEmpty()) continue;
+            if (q.isEmpty() || normalizeDevanagariDigits(item).toLowerCase(Locale.US).contains(q)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    /** R2: Match a restored draft attachment strictly against current owner and identity scope. */
+    public static boolean isDraftAttachmentCompatible(
+            @Nullable String currentOwnerUid,
+            @Nullable String draftOwnerUid,
+            @Nullable String currentIdentityKey,
+            @Nullable String draftIdentityKey,
+            boolean draftRevoked) {
+        if (draftRevoked) return false;
+        String curOwner = currentOwnerUid != null ? currentOwnerUid.trim() : "";
+        String drOwner = draftOwnerUid != null ? draftOwnerUid.trim() : "";
+        if (!drOwner.isEmpty() && !curOwner.equals(drOwner)) return false;
+        String curKey = currentIdentityKey != null ? currentIdentityKey.trim() : "";
+        String drKey = draftIdentityKey != null ? draftIdentityKey.trim() : "";
+        if (curKey.isEmpty() || drKey.isEmpty()) return false;
+        return curKey.equals(drKey);
+    }
+
     private static int[] reduceLongFraction(long num, long den) {
         if (num <= 0 || den <= 0) {
             return new int[] { 1, 1 };

@@ -11865,4 +11865,14 @@
     <string name="EveSyllabusChangePaper">Change Paper</string>
     <string name="EveSyllabusChangeSubject">Change Subject</string>
     <string name="EveSyllabusRevokedCleared">Official syllabus was revoked — verification badge cleared</string>
+    <string name="EveMultiPaperSelectTitle">Select Individual Paper</string>
+    <string name="EveMultiPaperAggregateBlocked">Multiple papers found — pick one paper to load its own credentials (no combined totals).</string>
+    <string name="EveReadinessContextReady">Verified generation context ready</string>
+    <string name="EveReadinessOfficialVerified">Official source verified • Blueprint not built yet</string>
+    <string name="EveReadinessExtractionPending">Official source linked • Extraction pending</string>
+    <string name="EveReadinessAttachmentPresent">Attachment present • Server verification unavailable</string>
+    <string name="EveReadinessManualAttachment">Manual attachment • Not officially verified</string>
+    <string name="EveReadinessRevokedOrStale">Evidence revoked or stale • Refresh official source</string>
+    <string name="EveReadinessReviewRequired">Review required • Check scope or PDF quality</string>
+    <string name="EveReadinessHistoricalUnavailable">Historical pattern unavailable</string>
 </resources>

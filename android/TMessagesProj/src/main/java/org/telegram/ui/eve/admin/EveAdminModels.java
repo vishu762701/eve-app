@@ -1826,7 +1826,18 @@ public final class EveAdminModels {
 
     public static final class AiExamSubPaper {
         public final String examName;
+        public final String officialName;
+        public final String conductingBoard;
         public final String category;
+        public final String post;
+        public final String department;
+        public final String level;
+        public final String stage;
+        public final String paper;
+        public final String paperRole;
+        public final String subject;
+        public final String sectionLabel;
+        public final int officialYear;
         public final int questionCount;
         public final double totalMarks;
         public final int timeLimitMinutes;
@@ -1838,6 +1849,18 @@ public final class EveAdminModels {
         public final int negativeMarkDen;
         public final boolean hasExplicitNegativeMark;
         public final List<AiExamSection> sections;
+        public final String syllabusOutline;
+        public final String officialSyllabusUrl;
+        public final String officialWebsiteUrl;
+        public final List<String> sourceUrls;
+        public final String syllabusPageRange;
+        public final String instructions;
+        public final int omrFifthOptionExtraMinutes;
+        public final boolean advisoryFifthOptionSuggested;
+        public final String advisoryFifthOptionReason;
+        public final String verificationStatus;
+        public final String captureMethod;
+        public final boolean totalsUnknown;
 
         public AiExamSubPaper(
                 String examName,
@@ -1852,11 +1875,67 @@ public final class EveAdminModels {
                 int negativeMarkNum,
                 int negativeMarkDen,
                 List<AiExamSection> sections) {
+            this(examName, examName, "", category, "", "", "", "", "", "", "", "", 0,
+                    questionCount, totalMarks, timeLimitMinutes,
+                    marksPerQuestion, marksPerQuestionNum, marksPerQuestionDen,
+                    negativeMarkFraction, negativeMarkNum, negativeMarkDen,
+                    sections, "", "", "", null, "", "",
+                    0, false, "", "unverified", "",
+                    questionCount <= 0 || totalMarks <= 0.0 || timeLimitMinutes <= 0);
+        }
+
+        public AiExamSubPaper(
+                String examName,
+                String officialName,
+                String conductingBoard,
+                String category,
+                String post,
+                String department,
+                String level,
+                String stage,
+                String paper,
+                String paperRole,
+                String subject,
+                String sectionLabel,
+                int officialYear,
+                int questionCount,
+                double totalMarks,
+                int timeLimitMinutes,
+                String marksPerQuestion,
+                int marksPerQuestionNum,
+                int marksPerQuestionDen,
+                String negativeMarkFraction,
+                int negativeMarkNum,
+                int negativeMarkDen,
+                List<AiExamSection> sections,
+                String syllabusOutline,
+                String officialSyllabusUrl,
+                String officialWebsiteUrl,
+                @Nullable List<String> sourceUrls,
+                String syllabusPageRange,
+                String instructions,
+                int omrFifthOptionExtraMinutes,
+                boolean advisoryFifthOptionSuggested,
+                String advisoryFifthOptionReason,
+                String verificationStatus,
+                String captureMethod,
+                boolean totalsUnknown) {
             this.examName = examName != null ? examName.trim() : "";
+            this.officialName = officialName != null && !officialName.trim().isEmpty() ? officialName.trim() : this.examName;
+            this.conductingBoard = conductingBoard != null ? conductingBoard.trim() : "";
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "General";
-            this.questionCount = Math.max(1, questionCount);
-            this.totalMarks = totalMarks > 0.0 ? totalMarks : this.questionCount;
-            this.timeLimitMinutes = Math.max(1, timeLimitMinutes);
+            this.post = post != null ? post.trim() : "";
+            this.department = department != null ? department.trim() : "";
+            this.level = level != null ? level.trim() : "";
+            this.stage = stage != null ? stage.trim() : "";
+            this.paper = paper != null ? paper.trim() : "";
+            this.paperRole = paperRole != null ? paperRole.trim() : "";
+            this.subject = subject != null ? subject.trim() : "";
+            this.sectionLabel = sectionLabel != null ? sectionLabel.trim() : "";
+            this.officialYear = (officialYear >= 1990 && officialYear <= 2100) ? officialYear : 0;
+            this.questionCount = Math.max(0, questionCount);
+            this.totalMarks = totalMarks > 0.0 ? totalMarks : 0.0;
+            this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
             this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
             this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
             this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
@@ -1866,14 +1945,29 @@ public final class EveAdminModels {
             this.negativeMarkNum = Math.max(0, negativeMarkNum);
             this.negativeMarkDen = Math.max(1, negativeMarkDen);
             this.sections = sections != null ? Collections.unmodifiableList(new ArrayList<>(sections)) : Collections.emptyList();
+            this.syllabusOutline = syllabusOutline != null ? syllabusOutline.trim() : "";
+            this.officialSyllabusUrl = officialSyllabusUrl != null ? officialSyllabusUrl.trim() : "";
+            this.officialWebsiteUrl = officialWebsiteUrl != null ? officialWebsiteUrl.trim() : "";
+            this.sourceUrls = sourceUrls != null ? Collections.unmodifiableList(new ArrayList<>(sourceUrls)) : Collections.emptyList();
+            this.syllabusPageRange = syllabusPageRange != null ? syllabusPageRange.trim() : "";
+            this.instructions = instructions != null ? instructions.trim() : "";
+            this.omrFifthOptionExtraMinutes = Math.max(0, Math.min(60, omrFifthOptionExtraMinutes));
+            this.advisoryFifthOptionSuggested = advisoryFifthOptionSuggested;
+            this.advisoryFifthOptionReason = advisoryFifthOptionReason != null ? advisoryFifthOptionReason.trim() : "";
+            this.verificationStatus = normalizeOfficialVerificationStatus(verificationStatus);
+            this.captureMethod = captureMethod != null ? captureMethod.trim() : "";
+            this.totalsUnknown = totalsUnknown || this.questionCount <= 0 || this.totalMarks <= 0.0 || this.timeLimitMinutes <= 0;
         }
 
         public PresetSubExamBlueprint toBlueprint() {
             // Strictly keep omrFifthOptionEnabled = false (advisory only)
             String effectiveNeg = hasExplicitNegativeMark ? negativeMarkFraction : "0";
+            int safeQs = Math.max(1, questionCount);
+            double safeMarks = totalMarks > 0.0 ? totalMarks : safeQs;
+            int safeMins = Math.max(1, timeLimitMinutes);
             MarkingRules mr = new MarkingRules(
-                    totalMarks,
-                    questionCount,
+                    safeMarks,
+                    safeQs,
                     marksPerQuestionNum,
                     marksPerQuestionDen,
                     hasExplicitNegativeMark ? negativeMarkNum : 0,
@@ -1891,8 +1985,8 @@ public final class EveAdminModels {
             return new PresetSubExamBlueprint(
                     examName,
                     category,
-                    timeLimitMinutes,
-                    questionCount,
+                    safeMins,
+                    safeQs,
                     effectiveNeg,
                     mr,
                     convertedSections);
@@ -1905,10 +1999,14 @@ public final class EveAdminModels {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
                 String name = EveAdminSystemModels.clean(o, "examName", "");
+                if (name.isEmpty()) {
+                    name = EveAdminSystemModels.clean(o, "paper", "");
+                }
                 if (name.isEmpty()) continue;
-                int qs = Math.max(1, o.optInt("questionCount", 100));
-                double marks = o.optDouble("totalMarks", qs);
-                int mins = Math.max(1, o.optInt("timeLimitMinutes", 60));
+                int qs = o.isNull("questionCount") ? 0 : Math.max(0, o.optInt("questionCount", 0));
+                double marks = o.isNull("totalMarks") ? 0.0 : Math.max(0.0, o.optDouble("totalMarks", 0.0));
+                int mins = o.isNull("timeLimitMinutes") ? 0 : Math.max(0, o.optInt("timeLimitMinutes", 0));
+                boolean totalsUnknown = o.optBoolean("totalsUnknown", false) || qs <= 0 || marks <= 0.0 || mins <= 0;
                 String mpq = EveAdminSystemModels.clean(o, "marksPerQuestion", "1");
                 int[] mpqFrac = MarkingRules.parseRatio(mpq);
                 int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
@@ -1919,13 +2017,53 @@ public final class EveAdminModels {
                 int[] negFrac = neg.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(neg);
                 int negNum = !neg.isEmpty() ? o.optInt("negativeMarkNum", negFrac[0]) : 0;
                 int negDen = !neg.isEmpty() ? o.optInt("negativeMarkDen", Math.max(1, negFrac[1])) : 1;
+                List<String> srcUrls = new ArrayList<>();
+                JSONArray sArr = o.optJSONArray("sourceUrls");
+                if (sArr != null) {
+                    for (int j = 0; j < sArr.length(); j++) {
+                        String u = sArr.optString(j, "").trim();
+                        if (!u.isEmpty()) srcUrls.add(u);
+                    }
+                }
+                JSONObject adv = o.optJSONObject("advisoryFifthOption");
+                boolean advSuggested = adv != null && adv.optBoolean("suggested", false);
+                String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
+                int extraMin = o.has("omrFifthOptionExtraMinutes") && !o.isNull("omrFifthOptionExtraMinutes")
+                        ? Math.max(0, Math.min(60, o.optInt("omrFifthOptionExtraMinutes", 0)))
+                        : 0;
+                String outline = EveAdminSystemModels.clean(o, "syllabusOutline", "");
+                if (outline.isEmpty()) outline = EveAdminSystemModels.clean(o, "topicsSummary", "");
+                if (outline.isEmpty()) outline = EveAdminSystemModels.clean(o, "syllabus_outline", "");
                 out.add(new AiExamSubPaper(
                         name,
+                        EveAdminSystemModels.clean(o, "officialName", name),
+                        EveAdminSystemModels.clean(o, "conductingBoard", ""),
                         EveAdminSystemModels.clean(o, "category", fallbackCat),
+                        EveAdminSystemModels.clean(o, "post", ""),
+                        EveAdminSystemModels.clean(o, "department", ""),
+                        EveAdminSystemModels.clean(o, "level", ""),
+                        EveAdminSystemModels.clean(o, "stage", ""),
+                        EveAdminSystemModels.clean(o, "paper", ""),
+                        EveAdminSystemModels.clean(o, "paperRole", ""),
+                        EveAdminSystemModels.clean(o, "subject", ""),
+                        EveAdminSystemModels.clean(o, "sectionLabel", ""),
+                        o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0)),
                         qs, marks, mins,
                         mpq, Math.max(1, mpqNum), Math.max(1, mpqDen),
                         neg, Math.max(0, negNum), Math.max(1, negDen),
-                        AiExamSection.parseList(o.optJSONArray("sections"))));
+                        AiExamSection.parseList(o.optJSONArray("sections")),
+                        outline,
+                        EveAdminSystemModels.clean(o, "officialSyllabusUrl", ""),
+                        EveAdminSystemModels.clean(o, "officialWebsiteUrl", ""),
+                        srcUrls,
+                        EveAdminSystemModels.clean(o, "syllabusPageRange", ""),
+                        EveAdminSystemModels.clean(o, "instructions", ""),
+                        extraMin,
+                        advSuggested,
+                        advReason,
+                        EveAdminSystemModels.clean(o, "verificationStatus", "unverified"),
+                        EveAdminSystemModels.clean(o, "captureMethod", ""),
+                        totalsUnknown));
             }
             return out;
         }
@@ -1972,6 +2110,11 @@ public final class EveAdminModels {
         public final String promptVersion;
         public final boolean cached;
         public final long fetchedAt;
+
+        /** True when lookup describes multiple independent paper candidates requiring explicit selection. */
+        public boolean isMultiPaper() {
+            return subExams.size() > 1 || (isBundle && !subExams.isEmpty());
+        }
 
         public AiExamLookupResult(
                 String officialName,
@@ -2433,6 +2576,7 @@ public final class EveAdminModels {
         public final String sha256;
         public final String boardName;
         public final String department;
+        public final String post;
         public final String subject;
         public final String paper;
         public final String paperRole;
@@ -2450,6 +2594,9 @@ public final class EveAdminModels {
         public final long revokedAt;
         public final String revokeReason;
         public final boolean isLatest;
+        public final String sourceMirrorHost;
+        public final String blueprintStatus;
+        public final String historicalPatternStatus;
 
         public OfficialSyllabusMeta(
                 String documentId,
@@ -2474,11 +2621,45 @@ public final class EveAdminModels {
                 long revokedAt,
                 String revokeReason,
                 boolean isLatest) {
+            this(documentId, linkId, sha256, boardName, department, "", subject, paper, paperRole,
+                    stage, level, sectionLabel, officialYear, syllabusPageRange, sourceUrl, fileName,
+                    captureMethod, verificationStatus, officialVerified, revoked, revokedAt, revokeReason,
+                    isLatest, "", "", "");
+        }
+
+        public OfficialSyllabusMeta(
+                String documentId,
+                String linkId,
+                String sha256,
+                String boardName,
+                String department,
+                String post,
+                String subject,
+                String paper,
+                String paperRole,
+                String stage,
+                String level,
+                String sectionLabel,
+                int officialYear,
+                String syllabusPageRange,
+                String sourceUrl,
+                String fileName,
+                String captureMethod,
+                String verificationStatus,
+                boolean officialVerified,
+                boolean revoked,
+                long revokedAt,
+                String revokeReason,
+                boolean isLatest,
+                String sourceMirrorHost,
+                String blueprintStatus,
+                String historicalPatternStatus) {
             this.documentId = documentId != null ? documentId.trim() : "";
             this.linkId = linkId != null ? linkId.trim() : "";
             this.sha256 = sha256 != null ? sha256.trim() : "";
             this.boardName = boardName != null ? boardName.trim() : "";
             this.department = department != null ? department.trim() : "";
+            this.post = post != null ? post.trim() : "";
             this.subject = subject != null ? subject.trim() : "";
             this.paper = paper != null ? paper.trim() : "";
             this.paperRole = paperRole != null ? paperRole.trim() : "";
@@ -2490,6 +2671,9 @@ public final class EveAdminModels {
             this.sourceUrl = sourceUrl != null ? sourceUrl.trim() : "";
             this.fileName = fileName != null ? fileName.trim() : "";
             this.captureMethod = captureMethod != null ? captureMethod.trim() : "";
+            this.sourceMirrorHost = sourceMirrorHost != null ? sourceMirrorHost.trim().toLowerCase(Locale.US) : "";
+            this.blueprintStatus = blueprintStatus != null ? blueprintStatus.trim().toLowerCase(Locale.US) : "";
+            this.historicalPatternStatus = historicalPatternStatus != null ? historicalPatternStatus.trim().toLowerCase(Locale.US) : "";
             String normVer = normalizeOfficialVerificationStatus(verificationStatus);
             this.verificationStatus = revoked ? "unverified" : normVer;
             this.revoked = revoked;
@@ -2497,6 +2681,7 @@ public final class EveAdminModels {
             this.revokeReason = revokeReason != null ? revokeReason.trim() : "";
             this.isLatest = isLatest;
             this.officialVerified = !revoked && isLatest && officialVerified
+                    && this.sourceMirrorHost.isEmpty()
                     && "verified_official".equals(this.verificationStatus)
                     && "worker_fetch".equals(this.captureMethod);
         }
@@ -2512,6 +2697,7 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "sha256", ""),
                     EveAdminSystemModels.clean(o, "boardName", ""),
                     EveAdminSystemModels.clean(o, "department", ""),
+                    EveAdminSystemModels.clean(o, "post", ""),
                     EveAdminSystemModels.clean(o, "subject", ""),
                     EveAdminSystemModels.clean(o, "paper", ""),
                     EveAdminSystemModels.clean(o, "paperRole", ""),
@@ -2528,7 +2714,10 @@ public final class EveAdminModels {
                     o.optBoolean("revoked", false),
                     o.isNull("revokedAt") ? 0L : o.optLong("revokedAt", 0L),
                     EveAdminSystemModels.clean(o, "revokeReason", ""),
-                    o.optBoolean("isLatest", true));
+                    o.optBoolean("isLatest", true),
+                    EveAdminSystemModels.clean(o, "sourceMirrorHost", ""),
+                    EveAdminSystemModels.clean(o, "blueprintStatus", ""),
+                    EveAdminSystemModels.clean(o, "historicalPatternStatus", ""));
         }
     }
 

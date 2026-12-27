@@ -201,6 +201,19 @@ public final class EveAdminExamsRepository {
         core.invalidateExamAndTestCaches(examId);
     }
 
+    /** R2/R3: Fetch server-authoritative official syllabus metadata & readiness on exam reopen. */
+    @Nullable
+    public EveAdminModels.OfficialSyllabusMeta fetchExamOfficialSyllabusMeta(
+            String token,
+            @NonNull String examId) throws EveBackendClient.BackendException {
+        String cleanId = examId.trim();
+        if (cleanId.isEmpty()) return null;
+        JSONObject root = core.client.getJsonRoot("/api/exams/" + EveAdminRepoCore.encode(cleanId), token);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        if (data == null) return null;
+        return EveAdminModels.OfficialSyllabusMeta.fromJson(data.optJSONObject("officialSyllabusMeta"));
+    }
+
     @SuppressWarnings("unchecked")
     public List<EveAdminModels.ExamPresetItem> getCachedExamPresets() {
         Object mem = core.parsedMemoryCache.get("parsed:exam_presets");

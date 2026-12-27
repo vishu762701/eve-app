@@ -92,6 +92,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private boolean savingPrompt = false;
     private boolean destroyed = false;
+    private int readinessLoadSeq = 0;
+    @Nullable private EveAdminModels.OfficialSyllabusMeta authoritativeSyllabusMeta;
+    private final int boundAccount = org.telegram.messenger.UserConfig.selectedAccount;
 
     public static void openPicker(
             @Nullable BaseFragment fragment,
@@ -212,6 +215,8 @@ public class EveAdminExamPromptFragment extends BaseFragment {
             syncSaveIcon();
         }
 
+        loadAuthoritativeReadiness(exam);
+
         fragmentView = chrome.rootView;
         return chrome.rootView;
     }
@@ -294,7 +299,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                 R.drawable.msg_bot,
                 "Create Test with Gemini",
-                formatGenerationReadinessSubtitle(exam),
+                formatGenerationReadinessSubtitle(exam, authoritativeSyllabusMeta),
                 "Open"));
         items.add(UItem.asShadow(
                 "No manual PDF re-attachment needed. Copied commands always fetch fresh eve_get_exam_generation_context (including verified syllabus units, historical pattern status, generationRunId, and exact promptFingerprint)."));
@@ -324,27 +329,116 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         return s == null || s.trim().isEmpty();
     }
 
+    /**
+     * R3: Pure-Java honest generation readiness badge.
+     * NEVER infers "Verified syllabus ready" from filename, URL, SHA-256 string length,
+     * or local staged attachment alone.
+     */
     public static String formatGenerationReadinessSubtitle(@Nullable EveAdminModels.AdminExamItem exam) {
+        return formatGenerationReadinessSubtitle(exam, null);
+    }
+
+    public static String formatGenerationReadinessSubtitle(
+            @Nullable EveAdminModels.AdminExamItem exam,
+            @Nullable EveAdminModels.OfficialSyllabusMeta meta) {
         if (exam == null) {
             return "Select an exam to prepare generation context";
         }
+        String histSuffix = "";
+        if (meta != null && ("unavailable".equals(meta.historicalPatternStatus)
+                || "none".equals(meta.historicalPatternStatus))) {
+            histSuffix = " \u2022 Historical pattern unavailable";
+        }
+        if (meta != null) {
+            // 1. Revoked or stale/superseded evidence always wins immediately.
+            if (meta.revoked || !meta.isLatest
+                    || "invalidated".equals(meta.blueprintStatus)
+                    || "revoked".equals(meta.blueprintStatus)
+                    || "stale".equals(meta.blueprintStatus)
+                    || "superseded".equals(meta.blueprintStatus)) {
+                return "Evidence revoked or stale \u2022 Refresh official source" + histSuffix;
+            }
+            // 2. Manual / mirror / admin-uploaded attachment.
+            if ("admin_uploaded".equals(meta.verificationStatus)
+                    || "admin_upload".equals(meta.captureMethod)
+                    || "webview_capture".equals(meta.captureMethod)
+                    || !meta.sourceMirrorHost.isEmpty()) {
+                return "Manual attachment \u2022 Not officially verified" + histSuffix;
+            }
+            // 3. Review required (scope mismatch, garbled text, unverified doc).
+            if ("review_required".equals(meta.blueprintStatus)
+                    || "garbled_text".equals(meta.blueprintStatus)
+                    || "extraction_unavailable".equals(meta.blueprintStatus)) {
+                return "Review required \u2022 Check scope or PDF quality" + histSuffix;
+            }
+            // 4. Verified generation context ready (requires BOTH authoritative official verification AND ready blueprint).
+            if (meta.officialVerified && "ready".equals(meta.blueprintStatus)) {
+                return "Verified generation context ready \u2022 Pick Full Mock, Topic-Wise, or PYQ" + histSuffix;
+            }
+            // 5. Extraction pending / blueprint building.
+            if ("pending".equals(meta.blueprintStatus)
+                    || "building".equals(meta.blueprintStatus)
+                    || "extracting".equals(meta.blueprintStatus)) {
+                return "Official source linked \u2022 Extraction pending" + histSuffix;
+            }
+            // 6. Official source verified without a ready blueprint yet.
+            if (meta.officialVerified) {
+                return "Official source verified \u2022 Blueprint not built yet" + histSuffix;
+            }
+            // 7. Attachment present without official verification.
+            if (!isBlank(meta.fileName) || !isBlank(exam.syllabusFileName) || !isBlank(exam.syllabusUrl)) {
+                return "Attachment present \u2022 Official verification not confirmed" + histSuffix;
+            }
+        }
+        // Fallback when authoritative server readiness metadata has not loaded or is unavailable.
         boolean hasPdf = !isBlank(exam.syllabusFileName) || !isBlank(exam.syllabusUrl);
         boolean hasUrl = !isBlank(exam.officialSyllabusUrl);
-        boolean hasHash = !isBlank(exam.syllabusHash) && exam.syllabusHash.trim().length() >= 8;
         boolean hasSavedPrompt = !isBlank(exam.aiPrompt) || !isBlank(exam.generationPrompt);
-        if (hasPdf && hasHash) {
-            return "Verified syllabus ready \u2022 Pick Full Mock, Topic-Wise, or PYQ";
-        }
         if (hasPdf) {
-            return "Official source requires review \u2022 Verify hash before live generation";
+            return "Attachment present \u2022 Server verification unavailable";
         }
         if (hasUrl) {
-            return "Extraction unavailable (PDF not attached) \u2022 Context will check URL";
+            return "Official URL configured \u2022 Extraction pending / not verified";
         }
         if (hasSavedPrompt) {
-            return "Custom prompt ready \u2022 Historical pattern status checked live in MCP";
+            return "Custom prompt saved \u2022 Official source not verified";
         }
-        return "Official syllabus & prompt missing \u2022 Refresh or attach verified PDF first";
+        return "Readiness unavailable \u2022 Attach verified official source or add prompt";
+    }
+
+    private void loadAuthoritativeReadiness(@Nullable EveAdminModels.AdminExamItem targetExam) {
+        if (targetExam == null || isBlank(targetExam.id)) {
+            authoritativeSyllabusMeta = null;
+            return;
+        }
+        final int seq = ++readinessLoadSeq;
+        final String targetId = targetExam.id.trim();
+        final int acct = boundAccount;
+        authoritativeSyllabusMeta = null;
+        EveAdminRepository.ResultCallback<EveAdminModels.OfficialSyllabusMeta> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.OfficialSyllabusMeta>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.OfficialSyllabusMeta meta) {
+                        if (destroyed || seq != readinessLoadSeq
+                                || acct != org.telegram.messenger.UserConfig.selectedAccount
+                                || exam == null || !targetId.equals(exam.id)) {
+                            return;
+                        }
+                        authoritativeSyllabusMeta = meta;
+                        updateList();
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (destroyed || seq != readinessLoadSeq) return;
+                        authoritativeSyllabusMeta = null;
+                        updateList();
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.OfficialSyllabusMeta meta = repo.exams.fetchExamOfficialSyllabusMeta(token, targetId);
+            repo.postSuccess(cb, meta);
+        });
     }
 
     private static String buildSyllabusSubtitle(@NonNull EveAdminModels.AdminExamItem exam) {
@@ -596,8 +690,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 availableExams,
                 (pickerFragment, picked, all) -> {
                     this.exam = picked;
+                    this.authoritativeSyllabusMeta = null;
                     if (promptForm != null) promptForm.bindExam(picked);
                     updateList();
+                    loadAuthoritativeReadiness(picked);
                     pickerFragment.finishFragment();
                 }));
         if (hasUnsavedPromptChanges()) {
@@ -673,12 +769,14 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
     private void replaceCurrentExam(EveAdminModels.AdminExamItem updated) {
         this.exam = updated;
+        this.authoritativeSyllabusMeta = null;
         for (int i = 0; i < availableExams.size(); i++) {
             if (availableExams.get(i).id.equals(updated.id)) {
                 availableExams.set(i, updated);
                 break;
             }
         }
+        loadAuthoritativeReadiness(updated);
     }
 
     static byte[] readUriBytes(Context context, Uri uri, int maxBytes) throws Exception {
