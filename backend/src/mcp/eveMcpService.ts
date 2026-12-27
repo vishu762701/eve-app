@@ -50,6 +50,13 @@ import {
   FetchedOfficialSyllabus,
   validateOfficialSyllabusUrl,
 } from "../util/syllabusSync";
+import {
+  BlueprintDeps,
+  buildGenericGenerationInstruction,
+  ExamGenerationBlueprint,
+  getOrBuildExamGenerationBlueprint,
+  resolveActiveLinkedSyllabusForExam,
+} from "../services/examGenerationBlueprint";
 
 export const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 export const VALID_AI_DIFFICULTIES = VALID_EXAM_DIFFICULTIES;
@@ -2460,7 +2467,9 @@ export async function syncOfficialSyllabusForMcp(
     throw new McpDomainError("EXAM_NOT_FOUND", `Exam '${examId}' not found`);
   }
 
-  let targetUrl = String(existing.official_syllabus_url ?? "").trim();
+  const activeLinked = await resolveActiveLinkedSyllabusForExam(db, existing);
+
+  let targetUrl = String(existing.official_syllabus_url ?? "").trim() || String(activeLinked?.doc.sourceUrl || "").trim();
   if (input.officialSyllabusUrl !== undefined) {
     const check = validateOfficialSyllabusUrl(input.officialSyllabusUrl);
     if (!check.valid) {
@@ -2482,6 +2491,21 @@ export async function syncOfficialSyllabusForMcp(
   try {
     fetched = await fetchAndHashOfficialSyllabus(targetUrl, { fetchImpl });
   } catch (err: any) {
+    const status = Number(err?.httpStatus || 0);
+    if (status === 404 || status === 410) {
+      return {
+        examId: existing.id,
+        examName: existing.exam_name,
+        changed: false,
+        applied: false,
+        requiresAdminReview: true,
+        syncStatus: "source_withdrawn",
+        httpStatus: status,
+        officialSyllabusUrl: targetUrl,
+        reason: `Official source returned HTTP ${status} (withdrawn or moved). Existing active syllabus preserved pending administrator review.`,
+        promptFingerprint: await computePromptFingerprint(existing),
+      };
+    }
     throw new McpDomainError(
       "SYLLABUS_FETCH_FAILED",
       err?.message || "Failed to fetch official syllabus URL"
@@ -2495,6 +2519,78 @@ export async function syncOfficialSyllabusForMcp(
   const newHash = fetched.hash;
   const changed = previousHash !== newHash;
   const applyUpdate = input.applyUpdate !== false;
+  const checkedAt = Date.now();
+  const hasManualSyllabus = String(existing.syllabus ?? "").trim().length > 0;
+  const hasActiveVaultSyllabus = Boolean(activeLinked && activeLinked.doc.revokedAt === null && activeLinked.linkIsLatest);
+
+  // S3 R6: Never bypass the authoritative Vault, paper scope, or admin approval queue.
+  // If an approved/vault-linked syllabus or existing manual syllabus differs, queue for review instead of overwriting.
+  if (changed && (hasActiveVaultSyllabus || (applyUpdate && hasManualSyllabus && previousHash !== "" && previousHash !== newHash))) {
+    let pendingUpdateId = "";
+    if (hasActiveVaultSyllabus) {
+      const pendingCols = await getTableColumns(db, "syllabus_pending_updates").catch(() => new Set<string>());
+      if (pendingCols.size > 0) {
+        pendingUpdateId = `supd_${crypto.randomUUID().slice(0, 16)}`;
+        try {
+          await db
+            .prepare(
+              `INSERT INTO syllabus_pending_updates (
+                 id, board_id, board_name, source_url, file_name, sha256, storage_ref,
+                 detected_exam_name, detected_subject, detected_paper, detected_department,
+                 official_year, edition_label, doc_type, status, matched_exam_id,
+                 created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, 'pending', ?, ?, ?)`
+            )
+            .bind(
+              pendingUpdateId,
+              String(activeLinked?.boardKey || "mcp_sync").toLowerCase().slice(0, 64),
+              String(activeLinked?.doc.boardName || activeLinked?.boardKey || "").slice(0, 180),
+              fetched.finalUrl,
+              String(activeLinked?.doc.fileName || "official-syllabus.pdf").slice(0, 180),
+              newHash,
+              String(existing.exam_name || "").slice(0, 180),
+              String(activeLinked?.subjectKey || "").slice(0, 160),
+              String(activeLinked?.paperKey || "").slice(0, 100),
+              String(activeLinked?.departmentKey || "").slice(0, 160),
+              activeLinked?.cycleYear ?? null,
+              fetched.contentKind === "pdf" ? "syllabus" : "unchecked",
+              examId,
+              checkedAt,
+              checkedAt
+            )
+            .run();
+        } catch {
+          pendingUpdateId = "";
+        }
+      }
+    }
+    const examCols = await getTableColumns(db, "exams");
+    if (examCols.has("syllabus_checked_at")) {
+      await db.prepare("UPDATE exams SET syllabus_checked_at = ? WHERE id = ?").bind(checkedAt, examId).run().catch(() => {});
+    }
+    return {
+      examId: existing.id,
+      examName: existing.exam_name,
+      changed: true,
+      applied: false,
+      requiresAdminReview: true,
+      syncStatus: hasActiveVaultSyllabus ? "update_pending_review" : "review_required",
+      ...(pendingUpdateId ? { pendingUpdateId } : {}),
+      previousHash,
+      newHash,
+      officialSyllabusUrl: targetUrl,
+      finalUrl: fetched.finalUrl,
+      syllabusCheckedAt: checkedAt,
+      contentKind: fetched.contentKind,
+      fetchedBytes: fetched.fetchedBytes,
+      fetchedChars: fetched.fetchedChars,
+      preview: fetched.text.slice(0, 600),
+      reason: hasActiveVaultSyllabus
+        ? "Discovered a changed official syllabus edition; queued for administrator review without overwriting the approved active syllabus."
+        : "Detected a changed syllabus while manual syllabus text exists; administrator review required before replacing.",
+      promptFingerprint: await computePromptFingerprint(existing),
+    };
+  }
 
   if (!applyUpdate) {
     return {
@@ -2502,6 +2598,8 @@ export async function syncOfficialSyllabusForMcp(
       examName: existing.exam_name,
       changed,
       applied: false,
+      requiresAdminReview: changed,
+      syncStatus: changed ? "preview_changed" : "unchanged",
       previousHash,
       newHash,
       officialSyllabusUrl: targetUrl,
@@ -2515,20 +2613,19 @@ export async function syncOfficialSyllabusForMcp(
     };
   }
 
-  const checkedAt = Date.now();
   const examCols = await getTableColumns(db, "exams");
   const assignments: string[] = [];
   const binds: Array<string | number> = [];
 
-  if (changed || !String(existing.syllabus ?? "").trim()) {
+  if (!hasActiveVaultSyllabus && !hasManualSyllabus) {
     assignments.push("syllabus = ?");
     binds.push(fetched.text);
   }
-  if (examCols.has("official_syllabus_url")) {
+  if (examCols.has("official_syllabus_url") && !hasActiveVaultSyllabus) {
     assignments.push("official_syllabus_url = ?");
     binds.push(targetUrl);
   }
-  if (examCols.has("syllabus_hash")) {
+  if (examCols.has("syllabus_hash") && !hasActiveVaultSyllabus) {
     assignments.push("syllabus_hash = ?");
     binds.push(newHash);
   }
@@ -2544,7 +2641,7 @@ export async function syncOfficialSyllabusForMcp(
       .bind(...binds);
     const { stmt: auditStmt } = prepareAdminAuditLog(db, resolveMcpActor(actor), {
       actionType: "EXAM_SYLLABUS_SYNCED",
-      description: `Synced official syllabus for '${existing.exam_name}' (${examId})`,
+      description: `Synced official syllabus status for '${existing.exam_name}' (${examId})`,
       targetType: "exam",
       targetId: examId,
       metadata: {
@@ -2556,6 +2653,7 @@ export async function syncOfficialSyllabusForMcp(
         newHash,
         contentKind: fetched.contentKind,
         fetchedChars: fetched.fetchedChars,
+        vaultProtected: hasActiveVaultSyllabus,
       },
       source: "server",
       condition: { sql: "EXISTS (SELECT 1 FROM exams WHERE id = ?)", bindings: [examId] },
@@ -2571,7 +2669,9 @@ export async function syncOfficialSyllabusForMcp(
     examId: updatedContext.examId,
     examName: updatedContext.examName,
     changed,
-    applied: true,
+    applied: !hasActiveVaultSyllabus && !hasManualSyllabus,
+    requiresAdminReview: false,
+    syncStatus: changed ? "applied_unlinked" : "unchanged",
     previousHash,
     newHash,
     officialSyllabusUrl: updatedContext.officialSyllabusUrl || targetUrl,

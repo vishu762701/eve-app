@@ -1737,17 +1737,30 @@ test("Official syllabus URL tracking, SHA-256 hash updates, and eve_sync_officia
 
   const sync1 = await syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFetchV1);
   assert.equal(sync1.changed, true);
-  assert.equal(sync1.applied, true);
+  assert.equal(sync1.applied, false);
+  assert.equal(sync1.requiresAdminReview, true);
+  assert.equal(sync1.syncStatus, "review_required");
   assert.equal(sync1.contentKind, "html");
   assert.equal(sync1.previousHash, expectedSeedHash);
   assert.equal(sync1.newHash.length, 64);
-  assert.doesNotMatch(sync1.syllabus, /alert\(1\)/);
-  assert.match(sync1.syllabus, /Official SSC MTS Syllabus/);
+  assert.doesNotMatch(sync1.preview, /alert\(1\)/);
+  assert.match(sync1.preview, /Official SSC MTS Syllabus/);
+  // Manual syllabus text was NOT overwritten silently
+  assert.equal(sqlite.prepare("SELECT syllabus_hash FROM exams WHERE id = ?").get(exam.id).syllabus_hash, expectedSeedHash);
+
+  // Unlinked exam with no manual syllabus applies cleanly, and second sync reports changed=false
+  sqlite.prepare("UPDATE exams SET syllabus = '', syllabus_outline = '', syllabus_hash = '' WHERE id = ?").run(exam.id);
+  const syncApply = await syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFetchV1);
+  assert.equal(syncApply.changed, true);
+  assert.equal(syncApply.applied, true);
+  assert.equal(syncApply.syncStatus, "applied_unlinked");
+  assert.doesNotMatch(syncApply.syllabus, /alert\(1\)/);
+  assert.match(syncApply.syllabus, /Official SSC MTS Syllabus/);
 
   const sync2 = await syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFetchV1);
   assert.equal(sync2.changed, false);
-  assert.equal(sync2.previousHash, sync1.newHash);
-  assert.equal(sync2.newHash, sync1.newHash);
+  assert.equal(sync2.previousHash, syncApply.newHash);
+  assert.equal(sync2.newHash, syncApply.newHash);
 
   // Changed page with applyUpdate=false leaves D1 syllabusHash unchanged
   const htmlV2 = `<html><body><h1>Official SSC MTS Syllabus 2026</h1>
@@ -1763,11 +1776,20 @@ test("Official syllabus URL tracking, SHA-256 hash updates, and eve_sync_officia
   );
   assert.equal(drySync.changed, true);
   assert.equal(drySync.applied, false);
-  assert.notEqual(drySync.newHash, sync1.newHash);
-  assert.equal(sqlite.prepare("SELECT syllabus_hash FROM exams WHERE id = ?").get(exam.id).syllabus_hash, sync1.newHash);
+  assert.notEqual(drySync.newHash, syncApply.newHash);
+  assert.equal(sqlite.prepare("SELECT syllabus_hash FROM exams WHERE id = ?").get(exam.id).syllabus_hash, syncApply.newHash);
 
-  // Failed remote HTTP status rejects cleanly
-  const mockFail = async () => new Response("Not Found", { status: 404 });
+  // Withdrawn official source (404/410) reports honest status and preserves active syllabus
+  const mockNotFound = async () => new Response("Not Found", { status: 404 });
+  const withdrawnSync = await syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockNotFound);
+  assert.equal(withdrawnSync.changed, false);
+  assert.equal(withdrawnSync.applied, false);
+  assert.equal(withdrawnSync.requiresAdminReview, true);
+  assert.equal(withdrawnSync.syncStatus, "source_withdrawn");
+  assert.equal(withdrawnSync.httpStatus, 404);
+
+  // Transient server HTTP error rejects cleanly
+  const mockFail = async () => new Response("Server Error", { status: 500 });
   await assert.rejects(
     () => syncOfficialSyllabusForMcp(d1, { examId: exam.id }, undefined, mockFail),
     (err) => err?.code === "SYLLABUS_FETCH_FAILED"

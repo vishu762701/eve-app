@@ -53,6 +53,7 @@ import {
   PaperRole,
   uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
+import { invalidateBlueprintsForExam } from "../services/examGenerationBlueprint";
 import { runOfficialDocGate } from "../services/officialDocGate";
 import {
   AccessRule,
@@ -2773,6 +2774,33 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "An exam with this name already exists here" }, 409);
   }
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) throw new Error("Exam update confirmation unavailable");
+  if (putSyllabusIsClear) {
+    const linkCols = await getTableColumns(db, "official_document_links").catch(() => new Set<string>());
+    if (linkCols.has("is_latest") && linkCols.has("superseded_at")) {
+      await db
+        .prepare("UPDATE official_document_links SET is_latest = 0, superseded_at = ?, updated_at = ? WHERE exam_id = ? AND is_latest = 1")
+        .bind(putNowMs, putNowMs, id)
+        .run()
+        .catch(() => {});
+    }
+  }
+  const schemeOrScopeChanged =
+    putSyllabusIsClear ||
+    shouldWriteSyllabusUrl ||
+    hasMarkingRulesUpdate ||
+    hasSectionsUpdate ||
+    body.questionCount !== undefined ||
+    body.timeLimitMinutes !== undefined ||
+    body.negativeMarkingText !== undefined ||
+    body.syllabus !== undefined ||
+    body.syllabusOutline !== undefined;
+  if (schemeOrScopeChanged) {
+    await invalidateBlueprintsForExam(
+      db,
+      id,
+      putSyllabusIsClear ? "Exam syllabus cleared." : "Exam syllabus or official scheme updated."
+    ).catch(() => {});
+  }
   const perExamTestsKey = `/api/generated-tests?examId=${encodeURIComponent(id)}`;
   await purgeEdgeCache(
     c,

@@ -276,7 +276,9 @@ export async function fetchAndHashOfficialSyllabus(
       throw new Error("No response received from official syllabus URL");
     }
     if (!res.ok) {
-      throw new Error(`Official syllabus URL returned HTTP ${res.status}`);
+      const err: any = new Error(`Official syllabus URL returned HTTP ${res.status}`);
+      err.httpStatus = res.status;
+      throw err;
     }
 
     const bytes = await readBoundedResponseBytes(res, maxBytes);

@@ -5088,6 +5088,19 @@ export async function recheckExamAttachedSyllabus(
       )
       .bind(nowMs, storageRef);
 
+    const bpCols = await getTableColumns(db, "exam_generation_blueprints").catch(() => new Set<string>());
+    const revokeBlueprintsStmts = bpCols.size > 0
+      ? [
+          db
+            .prepare(
+              `UPDATE exam_generation_blueprints
+               SET status = 'invalidated', status_reason = ?, invalidated_at = ?, updated_at = ?
+               WHERE document_id IN (SELECT id FROM official_documents WHERE storage_ref = ?) AND invalidated_at IS NULL`
+            )
+            .bind(String(gateRes.reason || "Official syllabus revoked.").slice(0, 300), nowMs, nowMs, storageRef),
+        ]
+      : [];
+
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: "SYLLABUS_RECHECK_REVOKED",
       description: `Revoked and cleared attached syllabus for exam '${exam.id}': ${gateRes.reason}`,
@@ -5103,7 +5116,7 @@ export async function recheckExamAttachedSyllabus(
       source: "server",
     });
 
-    await runBatch(db, [examUpdate, revokeDocStmt, revokeLinksStmt, auditStmt]);
+    await runBatch(db, [examUpdate, revokeDocStmt, revokeLinksStmt, ...revokeBlueprintsStmts, auditStmt]);
   } else {
     const approveDocStmt = db
       .prepare(
