@@ -2,6 +2,8 @@ package org.telegram.ui.eve.admin;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -82,5 +84,68 @@ public class EveExamSearchReliabilityTest {
         assertEquals(4, EveExamDiscoveryCoordinator.filterPickerChoices(choices, "").size());
         assertEquals(1, EveExamDiscoveryCoordinator.filterPickerChoices(choices, "geography").size());
         assertEquals(3, EveExamDiscoveryCoordinator.filterPickerChoices(choices, "२").size());
+    }
+
+    @Test
+    public void evaluateSuggestCache_distinguishesFetchReturnCachedAndSkipInFlight() {
+        long now = 20_000L;
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.SKIP_IN_FLIGHT,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper II", "rpsc paper 2", null, false, now, 0L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.RETURN_CACHED,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper 2", null, "rpsc paper 2", true, now, 10_000L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.FETCH,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper 2", null, "rpsc paper 2", false, now, 10_000L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.FETCH,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("RPSC Paper 2", null, "rpsc paper 2", true, now + 35_000L, 10_000L, 30_000L));
+        assertEquals(
+                EveExamDiscoveryCoordinator.SuggestCacheDecision.FETCH,
+                EveExamDiscoveryCoordinator.evaluateSuggestCache("SSC CGL", "rpsc paper 2", "rpsc paper 2", true, now, 10_000L, 30_000L));
+    }
+
+    @Test
+    public void parseFallbackSuggestionsFromErrorBody_acceptsOnly429And503AndPreservesHonestMetadata() {
+        String validBody = "{\"success\":false,\"code\":\"RATE_LIMIT\",\"error\":\"Quota reached\","
+                + "\"aiEnrichmentStatus\":\"rate_limited\",\"retryable\":true,"
+                + "\"fallbackSuggestions\":[{\"officialName\":\"RPSC School Lecturer\","
+                + "\"conductingBoard\":\"RPSC\",\"verificationStatus\":\"unverified\"}]}";
+
+        EveAdminModels.AiExamSuggestResult r429 =
+                EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody(
+                        "rpsc", validBody, 429, 12_500L);
+        assertNotNull(r429);
+        assertTrue(r429.isFallback);
+        assertFalse(r429.grounded);
+        assertEquals(429, r429.httpStatus);
+        assertEquals(12_500L, r429.retryAfterMs);
+        assertEquals("rate_limited", r429.aiEnrichmentStatus);
+        assertTrue(r429.retryable);
+        assertEquals(1, r429.suggestions.size());
+        assertFalse(r429.suggestions.get(0).isVerified);
+
+        EveAdminModels.AiExamSuggestResult r503 =
+                EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody(
+                        "rpsc", validBody.replace("rate_limited", "unavailable"), 503, 0L);
+        assertNotNull(r503);
+        assertTrue(r503.isFallback);
+        assertEquals(503, r503.httpStatus);
+        assertEquals("unavailable", r503.aiEnrichmentStatus);
+
+        // R1: Authentication / permission / unrelated errors MUST NEVER yield fallback suggestions.
+        assertNull(EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody("rpsc", validBody, 401, 0L));
+        assertNull(EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody("rpsc", validBody, 403, 0L));
+        assertNull(EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody("rpsc", validBody, 500, 0L));
+        assertNull(EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody("rpsc", "{bad json", 429, 0L));
+        assertNull(EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody("rpsc", "{\"fallbackSuggestions\":[]}", 429, 0L));
+
+        String banner429 = EveExamDiscoveryCoordinator.honestFallbackBannerStatus(2, 429, "rate_limited", 12_500L);
+        assertTrue(banner429.contains("2 fallback suggestions"));
+        assertTrue(banner429.contains("13s"));
+        assertTrue(banner429.contains("Verify after selection"));
+        String banner503 = EveExamDiscoveryCoordinator.honestFallbackBannerStatus(1, 503, "unavailable", 0L);
+        assertTrue(banner503.contains("AI unavailable"));
     }
 }

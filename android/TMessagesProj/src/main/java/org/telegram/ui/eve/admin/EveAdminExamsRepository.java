@@ -282,13 +282,27 @@ public final class EveAdminExamsRepository {
             payload.put("query", query != null ? query.trim() : "");
         } catch (JSONException ignored) {
         }
-        JSONObject root = core.client.postJsonRootWithTimeout(
-                "/api/admin/ai/exam-suggest",
-                token,
-                payload,
-                20_000);
-        JSONObject data = root != null ? root.optJSONObject("data") : null;
-        return EveAdminModels.AiExamSuggestResult.fromJson(data);
+        try {
+            JSONObject root = core.client.postJsonRootWithTimeout(
+                    "/api/admin/ai/exam-suggest",
+                    token,
+                    payload,
+                    20_000);
+            JSONObject data = root != null ? root.optJSONObject("data") : null;
+            return EveAdminModels.AiExamSuggestResult.fromJson(data);
+        } catch (EveBackendClient.BackendException e) {
+            // R1: Render deterministic fallbackSuggestions ONLY for HTTP 429/503 while preserving
+            //     strict quota/Retry-After/status metadata. Never reinterpret 401/403 auth failures.
+            if (e.httpStatus == 429 || e.httpStatus == 503) {
+                EveAdminModels.AiExamSuggestResult fallback =
+                        EveAdminModels.AiExamSuggestResult.parseFallbackSuggestionsFromErrorBody(
+                                query, e.rawErrorBody, e.httpStatus, e.retryAfterMs);
+                if (fallback != null && !fallback.suggestions.isEmpty()) {
+                    return fallback;
+                }
+            }
+            throw e;
+        }
     }
 
     /**

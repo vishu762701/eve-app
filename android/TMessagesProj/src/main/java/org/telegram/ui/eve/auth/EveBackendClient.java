@@ -1607,6 +1607,7 @@ public final class EveBackendClient {
                 os.flush();
             }
             int code = conn.getResponseCode();
+            long retryAfterMs = parseRetryAfterMs(conn.getHeaderField("Retry-After"));
             InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
             String bodyText = UrlConnectionTransport.readStream(conn, stream);
             if (code >= 200 && code < 300) {
@@ -1621,7 +1622,8 @@ public final class EveBackendClient {
             String errMsg = parsedErr != null ? optCleanString(parsedErr, "error", "") : "";
             if (code == 401) {
                 throw new BackendException(401, path, serverCode.isEmpty() ? "AUTH_REQUIRED" : serverCode,
-                        ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg);
+                        ErrorKind.UNAUTHORIZED, errMsg.isEmpty() ? "Authentication expired." : errMsg,
+                        "", bodyText, retryAfterMs);
             }
             if (code == 503 && isMaintenance503Code(serverCode)) {
                 throw handleMaintenance503(path, serverCode, parsedErr);
@@ -1629,8 +1631,10 @@ public final class EveBackendClient {
             if (errMsg.isEmpty()) {
                 errMsg = "Request failed (" + code + ").";
             }
-            ErrorKind kind = code >= 500 ? ErrorKind.D1_OR_SERVER_ERROR : ErrorKind.CLIENT_BAD_REQUEST;
-            throw new BackendException(code, path, serverCode, kind, errMsg);
+            ErrorKind kind = code == 429
+                    ? ErrorKind.RATE_LIMITED
+                    : (code >= 500 ? ErrorKind.D1_OR_SERVER_ERROR : ErrorKind.CLIENT_BAD_REQUEST);
+            throw new BackendException(code, path, serverCode, kind, errMsg, "", bodyText, retryAfterMs);
         } catch (BackendException be) {
             throw be;
         } catch (java.net.SocketTimeoutException e) {

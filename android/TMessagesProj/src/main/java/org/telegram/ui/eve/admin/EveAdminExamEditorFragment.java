@@ -398,8 +398,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private int lookupSeq = 0;
     private int metaLoadSeq = 0;
     private String inFlightSuggestQuery = "";
+    private int inFlightSuggestOwnerSeq = -1;
+    private int inFlightSuggestSeq = -1;
     private String lastCompletedSuggestQuery = "";
     private long lastCompletedSuggestAtMs = 0L;
+    @Nullable private EveAdminModels.AiExamSuggestResult lastCompletedSuggestResult;
     private boolean negativeMarkUnresolved = false;
     private final Map<String, String> fieldOwners = new LinkedHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong draftMutationSeq = new java.util.concurrent.atomic.AtomicLong(0L);
@@ -1287,6 +1290,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cachedStagedPdfFile = null;
         cancelSaveTimeout();
         cancelPendingSuggest();
+        resetSuggestState();
         dismissAiProgressDialog();
         if (fragmentView instanceof EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) {
             ((EveAnimatedEmojiHelper.EmojiHostSizeNotifierFrameLayout) fragmentView).destroyEmojiFields();
@@ -2798,11 +2802,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 .show();
     }
 
+    private void resetSuggestState() {
+        inFlightSuggestQuery = "";
+        inFlightSuggestOwnerSeq = -1;
+        inFlightSuggestSeq = -1;
+        lastCompletedSuggestQuery = "";
+        lastCompletedSuggestAtMs = 0L;
+        lastCompletedSuggestResult = null;
+    }
+
     private void scheduleExamSuggest(@Nullable String rawText) {
         cancelPendingSuggest();
         String plain = EveAnimatedEmojiHelper.stripMarkupToPlainText(
                 rawText != null ? rawText : "").replaceAll("\\s+", " ").trim();
         if (plain.length() < SUGGEST_MIN_CHARS) {
+            if (plain.isEmpty()) {
+                resetSuggestState();
+            }
             setSuggestLoading(false);
             hideSuggestionsUi();
             return;
@@ -2832,28 +2848,75 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             return;
         }
         final String normQuery = EveExamDiscoveryCoordinator.normalizeQuery(query);
-        final long nowMs = System.currentTimeMillis();
-        if (EveExamDiscoveryCoordinator.shouldSkipDuplicateSuggest(
-                query, inFlightSuggestQuery, lastCompletedSuggestQuery,
-                nowMs, lastCompletedSuggestAtMs, EveExamDiscoveryCoordinator.SUGGEST_CACHE_TTL_MS)) {
+        if (normQuery.isEmpty()) {
             setSuggestLoading(false);
+            return;
+        }
+        final long nowMs = System.currentTimeMillis();
+        EveExamDiscoveryCoordinator.SuggestCacheDecision decision =
+                EveExamDiscoveryCoordinator.evaluateSuggestCache(
+                        query,
+                        inFlightSuggestQuery,
+                        lastCompletedSuggestQuery,
+                        lastCompletedSuggestResult != null,
+                        nowMs,
+                        lastCompletedSuggestAtMs,
+                        EveExamDiscoveryCoordinator.SUGGEST_CACHE_TTL_MS);
+        if (decision == EveExamDiscoveryCoordinator.SuggestCacheDecision.RETURN_CACHED
+                && lastCompletedSuggestResult != null) {
+            setSuggestLoading(false);
+            if (lastCompletedSuggestResult.suggestions.isEmpty()) {
+                if (suggestionsContainer != null) {
+                    suggestionsContainer.removeAllViews();
+                    suggestionsContainer.setVisibility(View.GONE);
+                }
+                showSuggestStatus("No matching official exams \u2014 continue typing details manually.", false);
+            } else {
+                renderExamSuggestions(lastCompletedSuggestResult);
+            }
+            return;
+        }
+        if (decision == EveExamDiscoveryCoordinator.SuggestCacheDecision.SKIP_IN_FLIGHT) {
+            // R2: Hand off active delivery to this latest matching sequence instead of leaving a dead end.
+            inFlightSuggestSeq = seq;
+            setSuggestLoading(true);
             return;
         }
         final EveAdminExamEditorHelper.CallbackSnapshot suggestSnap = captureCallbackSnapshot(seq);
         inFlightSuggestQuery = normQuery;
+        inFlightSuggestOwnerSeq = seq;
+        inFlightSuggestSeq = seq;
         EveAdminRepository.ResultCallback<EveAdminModels.AiExamSuggestResult> cb =
                 new EveAdminRepository.ResultCallback<EveAdminModels.AiExamSuggestResult>() {
                     @Override
                     public void onSuccess(EveAdminModels.AiExamSuggestResult result) {
-                        if (normQuery.equals(inFlightSuggestQuery)) inFlightSuggestQuery = "";
+                        boolean wasActiveQuery = normQuery.equals(inFlightSuggestQuery) && inFlightSuggestOwnerSeq == seq;
+                        int activeSeqForQuery = wasActiveQuery ? inFlightSuggestSeq : seq;
+                        if (wasActiveQuery) {
+                            inFlightSuggestQuery = "";
+                            inFlightSuggestOwnerSeq = -1;
+                            inFlightSuggestSeq = -1;
+                        }
                         long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
-                        if (!suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
+                        boolean matchExact = suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
                                 resolveCurrentOwnerUid(), UserConfig.selectedAccount, curGen,
-                                selectionGeneration, suggestRequestSeq)) {
+                                selectionGeneration, suggestRequestSeq);
+                        boolean matchCoalesced = wasActiveQuery
+                                && activeSeqForQuery == suggestRequestSeq
+                                && suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
+                                resolveCurrentOwnerUid(), UserConfig.selectedAccount, curGen,
+                                selectionGeneration, seq);
+                        if (!matchExact && !matchCoalesced) {
                             return;
                         }
-                        lastCompletedSuggestQuery = normQuery;
-                        lastCompletedSuggestAtMs = System.currentTimeMillis();
+                        // Do not cache transient fallback results for 30s so retries can recover promptly.
+                        if (result == null || !result.isFallback) {
+                            lastCompletedSuggestQuery = normQuery;
+                            lastCompletedSuggestAtMs = System.currentTimeMillis();
+                            lastCompletedSuggestResult = result != null
+                                    ? result
+                                    : new EveAdminModels.AiExamSuggestResult(query, null, false, "", "", false, System.currentTimeMillis());
+                        }
                         setSuggestLoading(false);
                         if (result == null || result.suggestions.isEmpty()) {
                             if (suggestionsContainer != null) {
@@ -2868,11 +2931,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
                     @Override
                     public void onError(String message, int httpStatus) {
-                        if (normQuery.equals(inFlightSuggestQuery)) inFlightSuggestQuery = "";
+                        boolean wasActiveQuery = normQuery.equals(inFlightSuggestQuery) && inFlightSuggestOwnerSeq == seq;
+                        int activeSeqForQuery = wasActiveQuery ? inFlightSuggestSeq : seq;
+                        if (wasActiveQuery) {
+                            inFlightSuggestQuery = "";
+                            inFlightSuggestOwnerSeq = -1;
+                            inFlightSuggestSeq = -1;
+                        }
                         long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
-                        if (!suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
+                        boolean matchExact = suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
                                 resolveCurrentOwnerUid(), UserConfig.selectedAccount, curGen,
-                                selectionGeneration, suggestRequestSeq)) {
+                                selectionGeneration, suggestRequestSeq);
+                        boolean matchCoalesced = wasActiveQuery
+                                && activeSeqForQuery == suggestRequestSeq
+                                && suggestSnap.matches(destroyed, isCurrentAdminSessionAvailable(),
+                                resolveCurrentOwnerUid(), UserConfig.selectedAccount, curGen,
+                                selectionGeneration, seq);
+                        if (!matchExact && !matchCoalesced) {
                             return;
                         }
                         setSuggestLoading(false);
@@ -2972,9 +3047,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, i == count - 1 ? 0 : 6));
         }
 
-        String label = count + (count == 1 ? " official suggestion" : " official suggestions")
-                + (result.cached ? " (cached)" : "")
-                + " \u00b7 Tap to auto-fill";
+        String label = result.isFallback
+                ? EveExamDiscoveryCoordinator.honestFallbackBannerStatus(
+                        count, result.httpStatus, result.aiEnrichmentStatus, result.retryAfterMs)
+                : (count + (count == 1 ? " official suggestion" : " official suggestions")
+                        + (result.cached ? " (cached)" : "")
+                        + " \u00b7 Tap to auto-fill");
         showSuggestStatus(label, false);
         suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
                 dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));

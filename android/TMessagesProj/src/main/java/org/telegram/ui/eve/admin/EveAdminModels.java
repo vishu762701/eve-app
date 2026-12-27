@@ -3326,6 +3326,11 @@ public final class EveAdminModels {
         public final String keySlot;
         public final boolean cached;
         public final long fetchedAt;
+        public final boolean isFallback;
+        public final String aiEnrichmentStatus;
+        public final boolean retryable;
+        public final int httpStatus;
+        public final long retryAfterMs;
 
         public AiExamSuggestResult(
                 String query,
@@ -3335,6 +3340,23 @@ public final class EveAdminModels {
                 String keySlot,
                 boolean cached,
                 long fetchedAt) {
+            this(query, suggestions, grounded, modelUsed, keySlot, cached, fetchedAt,
+                    false, "", false, 200, 0L);
+        }
+
+        public AiExamSuggestResult(
+                String query,
+                @Nullable List<AiExamSuggestionItem> suggestions,
+                boolean grounded,
+                String modelUsed,
+                String keySlot,
+                boolean cached,
+                long fetchedAt,
+                boolean isFallback,
+                @Nullable String aiEnrichmentStatus,
+                boolean retryable,
+                int httpStatus,
+                long retryAfterMs) {
             this.query = query != null ? query.trim() : "";
             this.suggestions = suggestions != null
                     ? Collections.unmodifiableList(new ArrayList<>(suggestions))
@@ -3344,6 +3366,66 @@ public final class EveAdminModels {
             this.keySlot = keySlot != null ? keySlot.trim() : "";
             this.cached = cached;
             this.fetchedAt = fetchedAt;
+            this.isFallback = isFallback;
+            this.aiEnrichmentStatus = aiEnrichmentStatus != null ? aiEnrichmentStatus.trim() : "";
+            this.retryable = retryable;
+            this.httpStatus = httpStatus;
+            this.retryAfterMs = Math.max(0L, retryAfterMs);
+        }
+
+        /**
+         * R1: Safely parse backend-provided fallbackSuggestions strictly for HTTP 429 or 503.
+         * Never reinterprets authentication (401/403) or unrelated errors as successful discovery.
+         */
+        @Nullable
+        public static AiExamSuggestResult parseFallbackSuggestionsFromErrorBody(
+                @Nullable String query,
+                @Nullable String rawErrorBody,
+                int httpStatus,
+                long retryAfterMs) {
+            if (httpStatus != 429 && httpStatus != 503) {
+                return null;
+            }
+            if (rawErrorBody == null || rawErrorBody.trim().isEmpty()) {
+                return null;
+            }
+            try {
+                JSONObject o = new JSONObject(rawErrorBody);
+                JSONArray arr = o.optJSONArray("fallbackSuggestions");
+                if (arr == null || arr.length() == 0) {
+                    return null;
+                }
+                List<AiExamSuggestionItem> list = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject itemObj = arr.optJSONObject(i);
+                    if (itemObj == null) continue;
+                    AiExamSuggestionItem item = AiExamSuggestionItem.fromJson(itemObj);
+                    if (!item.officialName.isEmpty()) {
+                        list.add(item);
+                    }
+                }
+                if (list.isEmpty()) {
+                    return null;
+                }
+                String status = EveAdminSystemModels.clean(o, "aiEnrichmentStatus",
+                        httpStatus == 429 ? "rate_limited" : "unavailable");
+                boolean retryable = o.optBoolean("retryable", httpStatus == 429);
+                return new AiExamSuggestResult(
+                        query,
+                        list,
+                        false,
+                        "",
+                        "",
+                        false,
+                        System.currentTimeMillis(),
+                        true,
+                        status,
+                        retryable,
+                        httpStatus,
+                        retryAfterMs);
+            } catch (JSONException ignored) {
+                return null;
+            }
         }
 
         public static AiExamSuggestResult fromJson(@Nullable JSONObject o) {
@@ -3362,6 +3444,8 @@ public final class EveAdminModels {
                     }
                 }
             }
+            String enrichStatus = EveAdminSystemModels.clean(o, "aiEnrichmentStatus", "");
+            boolean fallback = !enrichStatus.isEmpty() && !"ok".equalsIgnoreCase(enrichStatus);
             return new AiExamSuggestResult(
                     EveAdminSystemModels.clean(o, "query", ""),
                     list,
@@ -3369,7 +3453,12 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "modelUsed", ""),
                     EveAdminSystemModels.clean(o, "keySlot", ""),
                     o.optBoolean("cached", false),
-                    o.optLong("fetchedAt", 0L));
+                    o.optLong("fetchedAt", 0L),
+                    fallback,
+                    enrichStatus,
+                    o.optBoolean("retryable", false),
+                    200,
+                    0L);
         }
     }
 

@@ -20,6 +20,12 @@ public final class EveExamDiscoveryCoordinator {
         WAIT_OR_CONFIRM_WITHOUT_ATTACHMENT
     }
 
+    public enum SuggestCacheDecision {
+        FETCH,
+        RETURN_CACHED,
+        SKIP_IN_FLIGHT
+    }
+
     public interface ChoiceSelectedListener {
         void onSelected(@NonNull String choice);
     }
@@ -49,6 +55,38 @@ public final class EveExamDiscoveryCoordinator {
     }
 
     /**
+     * R2: Evaluate autocomplete cache/in-flight state so a skipped request always
+     * has an accountable delivery path (either re-rendering cached results or awaiting
+     * the active matching in-flight request).
+     */
+    @NonNull
+    public static SuggestCacheDecision evaluateSuggestCache(
+            @Nullable String rawQuery,
+            @Nullable String inFlightNormalizedQuery,
+            @Nullable String lastCompletedNormalizedQuery,
+            boolean hasCachedResult,
+            long nowMs,
+            long lastCompletedAtMs,
+            long ttlMs) {
+        String norm = normalizeQuery(rawQuery);
+        if (norm.isEmpty()) {
+            return SuggestCacheDecision.SKIP_IN_FLIGHT;
+        }
+        if (inFlightNormalizedQuery != null && norm.equals(inFlightNormalizedQuery)) {
+            return SuggestCacheDecision.SKIP_IN_FLIGHT;
+        }
+        if (hasCachedResult
+                && lastCompletedNormalizedQuery != null
+                && norm.equals(lastCompletedNormalizedQuery)
+                && lastCompletedAtMs > 0L
+                && (nowMs - lastCompletedAtMs) >= 0L
+                && (nowMs - lastCompletedAtMs) < Math.max(0L, ttlMs)) {
+            return SuggestCacheDecision.RETURN_CACHED;
+        }
+        return SuggestCacheDecision.FETCH;
+    }
+
+    /**
      * Deduplicate identical normalized searches already in flight or freshly completed.
      */
     public static boolean shouldSkipDuplicateSuggest(
@@ -58,19 +96,38 @@ public final class EveExamDiscoveryCoordinator {
             long nowMs,
             long lastCompletedAtMs,
             long ttlMs) {
-        String norm = normalizeQuery(rawQuery);
-        if (norm.isEmpty()) return true;
-        if (inFlightNormalizedQuery != null && norm.equals(inFlightNormalizedQuery)) {
-            return true;
+        return evaluateSuggestCache(
+                rawQuery,
+                inFlightNormalizedQuery,
+                lastCompletedNormalizedQuery,
+                true,
+                nowMs,
+                lastCompletedAtMs,
+                ttlMs) != SuggestCacheDecision.FETCH;
+    }
+
+    /**
+     * R1: Honest banner status when showing deterministic fallback suggestions
+     * returned alongside HTTP 429/503 or degraded AI enrichment.
+     */
+    @NonNull
+    public static String honestFallbackBannerStatus(
+            int count,
+            int httpStatus,
+            @Nullable String aiEnrichmentStatus,
+            long retryAfterMs) {
+        String baseCount = count + (count == 1 ? " fallback suggestion" : " fallback suggestions");
+        String st = aiEnrichmentStatus != null ? aiEnrichmentStatus.trim().toLowerCase(Locale.US) : "";
+        if (httpStatus == 429 || "rate_limited".equals(st)) {
+            long sec = retryAfterMs > 0L ? Math.max(1L, (retryAfterMs + 999L) / 1000L) : 0L;
+            return sec > 0L
+                    ? baseCount + " (rate limited, retry in " + sec + "s) \u00b7 Verify after selection"
+                    : baseCount + " (rate limited) \u00b7 Verify after selection";
         }
-        if (lastCompletedNormalizedQuery != null
-                && norm.equals(lastCompletedNormalizedQuery)
-                && lastCompletedAtMs > 0L
-                && (nowMs - lastCompletedAtMs) >= 0L
-                && (nowMs - lastCompletedAtMs) < Math.max(0L, ttlMs)) {
-            return true;
+        if ("timeout".equals(st)) {
+            return baseCount + " (AI delayed) \u00b7 Verify after selection";
         }
-        return false;
+        return baseCount + " (AI unavailable) \u00b7 Verify after selection";
     }
 
     /**
