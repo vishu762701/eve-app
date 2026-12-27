@@ -1025,3 +1025,38 @@ test("S2B_PackageB_groundingBoundarySanskritDeptHindiPapersWithdrawnAndCycles", 
     true
   );
 });
+
+test("S2C_PackageA_truthfulStatusAndDirectUrlBudgetAndZeroGroundingFetch", async () => {
+  const { classifyStageDiscoveryStatus } = await import("../src/services/adminSyllabusCopilot.ts");
+
+  // R1: Successful staging alone MUST NEVER imply verified_document!
+  assert.equal(
+    classifyStageDiscoveryStatus({ staged: true, verificationStatus: "admin_uploaded", captureMethod: "admin_upload" }),
+    "unverified_manual_attachment"
+  );
+  assert.equal(
+    classifyStageDiscoveryStatus({ staged: true, verificationStatus: "admin_uploaded", captureMethod: "webview_capture" }),
+    "unverified_manual_attachment"
+  );
+  assert.equal(
+    classifyStageDiscoveryStatus({
+      staged: true,
+      verificationStatus: "verified_official",
+      captureMethod: "worker_fetch",
+      sourceMirrorHost: "doc.sarkariresults.org.in",
+    }),
+    "unverified_manual_attachment"
+  );
+  assert.equal(
+    classifyStageDiscoveryStatus({
+      staged: true,
+      verificationStatus: "verified_official",
+      captureMethod: "worker_fetch",
+    }),
+    "verified_document"
+  );
+  assert.equal(
+    classifyStageDiscoveryStatus({ staged: false, failureReason: "budget_exhausted" }),
+    "retryable_provider_failure"
+  );
+});

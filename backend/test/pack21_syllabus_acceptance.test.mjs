@@ -1957,3 +1957,172 @@ test("S2B_PackageB_officialOnlyHttpNameOnlyDiscoveryBudgetRevokedCacheAndRbac", 
     globalThis.fetch = origFetch;
   }
 });
+
+test("S2C_PackageA_scopedVerificationRejectionDirectBudgetAndMultipartParity", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_786_000_000_000;
+  seedOwner(sqlite, now);
+  const { request } = makeApp(d1, {
+    now: () => now,
+    classifyOfficialPdf: async () => ({
+      modelUsed: "recorded-json",
+      classification: {
+        doc_type: "syllabus",
+        is_original_govt_document: true,
+        has_third_party_branding: false,
+        page1_heading: "RPSC School Lecturer History Paper II",
+        board: "RPSC",
+        department: "Secondary Education",
+        post: "School Lecturer",
+        level: "",
+        subject: "History",
+        paper: "Paper II",
+        advt_no: "",
+        issue_date: "2026-01-01",
+        cycle_year: 2026,
+        syllabus_pages: [1, 5],
+        topic_samples: [
+          { page: 1, text: "Ancient India" },
+          { page: 2, text: "Medieval India" },
+          { page: 3, text: "Modern India" },
+        ],
+      },
+    }),
+  });
+
+  // 1. Seed a genuinely verified Paper I History PDF
+  const p1Sha = "a".repeat(64);
+  await upsertOfficialDocument(d1, {
+    sha256: p1Sha,
+    storageRef: "tg:880:HIST_P1",
+    fileName: "hist_p1.pdf",
+    fileSizeBytes: 250000,
+    boardName: "RPSC",
+    examName: "RPSC School Lecturer History Paper I",
+    department: "Secondary Education",
+    subject: "History",
+    paper: "Paper I",
+    paperRole: "subject_specific",
+    officialYear: 2026,
+    sourceUrl: "https://rpsc.rajasthan.gov.in/hist_p1.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    syllabusPageRange: "Pages 1-4",
+    docType: "syllabus",
+    approvedAt: now,
+    revokedAt: null,
+    nowMs: now,
+  });
+
+  // Test #32: Backend MUST refuse attaching Paper I verified doc to Paper II even with matching URL & hash!
+  const mismatchCreate = await request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "RPSC School Lecturer History Paper II",
+      category: "Teaching",
+      timeLimitMinutes: 180,
+      questionCount: 150,
+      boardName: "RPSC",
+      subject: "History",
+      paper: "Paper II",
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A880%3AHIST_P1&name=hist_p1.pdf",
+      syllabusHash: p1Sha,
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/hist_p1.pdf",
+    }),
+  });
+  assert.equal(mismatchCreate.status, 400);
+  assert.equal((await mismatchCreate.json()).code, "SCOPED_VERIFICATION_MISMATCH");
+
+  // Also refuse attaching History doc to Geography exam via PUT!
+  seedExam(sqlite, "ex_geo_put", "RPSC School Lecturer Geography Paper I");
+  const mismatchPut = await request("/api/exams/ex_geo_put", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      subject: "Geography",
+      paper: "Paper I",
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A880%3AHIST_P1&name=hist_p1.pdf",
+    }),
+  });
+  assert.equal(mismatchPut.status, 400);
+  assert.equal((await mismatchPut.json()).code, "SCOPED_VERIFICATION_MISMATCH");
+
+  // 2. Client-supplied custom page range MUST NOT establish verified_official on link row
+  const customRangeCreate = await request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: "RPSC School Lecturer History Paper I",
+      category: "Teaching",
+      timeLimitMinutes: 180,
+      questionCount: 150,
+      boardName: "RPSC",
+      department: "Secondary Education",
+      subject: "History",
+      paper: "Paper I",
+      officialYear: 2026,
+      syllabusPageRange: "Pages 99-120",
+      syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3A880%3AHIST_P1&name=hist_p1.pdf",
+    }),
+  });
+  assert.equal(customRangeCreate.status, 201);
+  const createdId = (await customRangeCreate.json()).data.id;
+  const linkRow = sqlite.prepare("SELECT verification_status, syllabus_page_range FROM official_document_links WHERE exam_id = ?").get(createdId);
+  assert.equal(linkRow.verification_status, "admin_uploaded", "Client custom page range must not mint verified_official");
+  assert.equal(linkRow.syllabus_page_range, "Pages 99-120");
+
+  // 3. Test #16: Direct URL discovery respects shared DiscoveryBudget (stops at docFetches <= 3)
+  let directFetches = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes("api.telegram.org")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 1400, document: { file_id: "MP_FILE" } } }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    directFetches++;
+    return new Response("<html><body><p>no pdf</p></body></html>", { status: 404 });
+  };
+  try {
+    const manyUrls = Array.from({ length: 8 }, (_, i) => `https://rpsc.rajasthan.gov.in/Static/Syllabus/miss_${i}.pdf`);
+    const budgetRes = await request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "Unknown Exam Budget Test",
+        sourceUrls: manyUrls,
+      }),
+    });
+    const budgetJson = await budgetRes.json();
+    assert.equal(budgetJson.data.staged, false);
+    assert.equal(budgetJson.data.discoveryStatus, "retryable_provider_failure");
+    assert.equal(budgetJson.data.failureReason, "budget_exhausted");
+    assert.ok(directFetches <= 3, `Expected bounded <= 3 doc fetches, got ${directFetches}`);
+
+    // 4. Test #25 & R1: Multipart upload forwards stage/paperRole/sectionLabel AND stays unverified_manual_attachment
+    const mpBytes = makePdfBytes("MULTIPART_S2C_PARITY");
+    const form = new FormData();
+    form.set("file", new File([mpBytes], "hist_p2_mp.pdf", { type: "application/pdf" }));
+    form.set("examName", "RPSC School Lecturer History Paper II");
+    form.set("boardName", "RPSC");
+    form.set("subject", "History");
+    form.set("paper", "Paper II");
+    form.set("stage", "Mains");
+    form.set("paperRole", "subject_specific");
+    form.set("sectionLabel", "Modern India");
+    const mpRes = await request("/api/admin/ai/syllabus-stage", { method: "POST", body: form });
+    assert.equal(mpRes.status, 200);
+    const mpJson = await mpRes.json();
+    assert.equal(mpJson.data.staged, true);
+    assert.equal(mpJson.data.discoveryStatus, "unverified_manual_attachment");
+    assert.equal(mpJson.data.verificationStatus, "admin_uploaded");
+    assert.equal(mpJson.data.stage, "Mains");
+    assert.equal(mpJson.data.paperRole, "subject_specific");
+    assert.equal(mpJson.data.sectionLabel, "Modern India");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

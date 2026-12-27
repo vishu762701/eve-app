@@ -43,6 +43,7 @@ import { isAllowlistedOfficialUrl, MAX_PDF_BYTES, sha256Hex } from "../services/
 import {
   buildExamSyllabusVaultPath,
   buildOfficialAssociationScope,
+  checkScopedDocumentCompatibility,
   deleteCachedVaultSyllabusByHash,
   isApprovedOfficialDocument,
   lookupOfficialDocumentByStorageRef,
@@ -1180,6 +1181,31 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           400
         );
       }
+      if (sVaultDoc) {
+        const sCompat = checkScopedDocumentCompatibility(sVaultDoc, {
+          examName: sName,
+          boardName: String(sObj.boardName ?? body.boardName ?? "").trim(),
+          department: String(sObj.department ?? body.department ?? "").trim(),
+          subject: String(sObj.subject || "").trim(),
+          paper: String(sObj.paper || "").trim(),
+          stage: String(sObj.stage || "").trim(),
+          level: String(sObj.level || "").trim(),
+          paperRole: normalizePaperRole(String(sObj.paperRole ?? sObj.paper_role ?? "")),
+          officialYear: Number.isInteger(Number(sObj.officialYear)) && Number(sObj.officialYear) >= 1990 ? Number(sObj.officialYear) : null,
+          pageRange: String(sObj.syllabusPageRange ?? sObj.syllabus_page_range ?? "").trim().slice(0, 64),
+        });
+        if (!sCompat.compatible) {
+          return c.json(
+            {
+              success: false,
+              code: "SCOPED_VERIFICATION_MISMATCH",
+              mismatchCode: sCompat.mismatchCode,
+              error: `Sub-exam '${sName}': ${sCompat.reason || "Attached PDF verification does not match this paper scope."}`,
+            },
+            400
+          );
+        }
+      }
       const sId = crypto.randomUUID();
       const sUploadedAt = sStagedRef ? Date.now() : (sDirectRef ? Number(sObj.syllabusUploadedAt ?? sObj.syllabus_uploaded_at ?? Date.now()) || Date.now() : 0);
       const sFinalUrl = sStagedRef
@@ -1479,6 +1505,24 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     });
     const effYear = target.officialYear ?? doc.officialYear ?? null;
     const rank = (effYear ?? 0) * 1_000_000;
+    const compat = checkScopedDocumentCompatibility(doc, {
+      examName: target.examName,
+      boardName: target.boardName,
+      department: target.department,
+      subject: target.subject,
+      paper: target.paper,
+      stage: target.stage,
+      level: target.level,
+      paperRole: target.paperRole,
+      officialYear: target.officialYear,
+      pageRange: target.pageRange,
+    });
+    // S2C R2: Client-supplied custom page ranges never establish verified_official.
+    const linkVerStatus =
+      compat.compatible && !compat.hasCustomUnverifiedPageRange && doc.verificationStatus === "verified_official"
+        ? "verified_official"
+        : "admin_uploaded";
+    const linkPageRange = compat.hasCustomUnverifiedPageRange ? (target.pageRange || "") : (doc.syllabusPageRange || target.pageRange || "");
     const linkId = `odlnk_${doc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
     if (linkCols.has("cycle_year_key")) {
       return db
@@ -1499,8 +1543,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         .bind(
           linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
           scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
-          scope.stageKey, scope.paperRole, effYear ?? 0, target.pageRange || doc.syllabusPageRange, target.sectionLabel || "",
-          doc.verifyJson, doc.verificationStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+          scope.stageKey, scope.paperRole, effYear ?? 0, linkPageRange, target.sectionLabel || "",
+          linkVerStatus === "verified_official" ? doc.verifyJson : "", linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
           effYear, rank, nowCreateMs, nowCreateMs
         );
     }
@@ -1547,6 +1591,29 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   };
 
   if (parentVaultDoc) {
+    const pCompat = checkScopedDocumentCompatibility(parentVaultDoc, {
+      examName: name,
+      boardName: String(body.boardName || "").trim(),
+      department: String(body.department || "").trim(),
+      subject: String(body.subject || "").trim(),
+      paper: String(body.paper || "").trim(),
+      stage: String(body.stage || "").trim(),
+      level: String(body.level || "").trim(),
+      paperRole: normalizePaperRole(String(body.paperRole ?? body.paper_role ?? "")),
+      officialYear: Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990 ? Number(body.officialYear) : null,
+      pageRange: String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64),
+    });
+    if (!pCompat.compatible) {
+      return c.json(
+        {
+          success: false,
+          code: "SCOPED_VERIFICATION_MISMATCH",
+          mismatchCode: pCompat.mismatchCode,
+          error: pCompat.reason || "Attached PDF verification does not match this exam paper scope.",
+        },
+        400
+      );
+    }
     const pLink = buildLinkInsertStmt(parentVaultDoc, {
       examId: id,
       examName: name,
@@ -2036,6 +2103,31 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       },
       400
     );
+  }
+  if (putVaultDoc && putSyllabusIsValidVault) {
+    const putCompat = checkScopedDocumentCompatibility(putVaultDoc, {
+      examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
+      boardName: body.boardName !== undefined ? String(body.boardName).trim() : "",
+      department: body.department !== undefined ? String(body.department).trim() : "",
+      subject: body.subject !== undefined ? String(body.subject).trim() : "",
+      paper: body.paper !== undefined ? String(body.paper).trim() : "",
+      stage: body.stage !== undefined ? String(body.stage).trim() : "",
+      level: body.level !== undefined ? String(body.level).trim() : "",
+      paperRole: normalizePaperRole(String(body.paperRole ?? body.paper_role ?? "")),
+      officialYear: Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990 ? Number(body.officialYear) : null,
+      pageRange: String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64),
+    });
+    if (!putCompat.compatible) {
+      return c.json(
+        {
+          success: false,
+          code: "SCOPED_VERIFICATION_MISMATCH",
+          mismatchCode: putCompat.mismatchCode,
+          error: putCompat.reason || "Attached PDF verification does not match this exam paper scope.",
+        },
+        400
+      );
+    }
   }
   const putNowMs = Date.now();
   const syllabusUrl = putSyllabusIsClear

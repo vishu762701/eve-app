@@ -825,6 +825,156 @@ function docMatchesTargetScope(
   return true;
 }
 
+export interface ScopedCompatibilityResult {
+  compatible: boolean;
+  reason?: string;
+  mismatchCode?: string;
+  hasCustomUnverifiedPageRange?: boolean;
+}
+
+/**
+ * S2C R2: Verifies that an already-stored official_documents row is compatible
+ * with a requested target paper/subject/department/stage/level/cycle scope.
+ * Never allows a Paper I verification to authorize Paper II, or a client-supplied
+ * page range to establish official verification.
+ */
+export function checkScopedDocumentCompatibility(
+  doc: OfficialDocumentRecord,
+  target: {
+    examName?: string;
+    boardName?: string;
+    department?: string;
+    subject?: string;
+    paper?: string;
+    stage?: string;
+    level?: string;
+    paperRole?: PaperRole;
+    officialYear?: number | null;
+    pageRange?: string;
+  }
+): ScopedCompatibilityResult {
+  const targetName = String(target.examName || "").trim();
+  const docName = String(doc.examName || "").trim();
+
+  const targetBoard = canonicalBoard(target.boardName || "") || canonicalBoard(targetName);
+  const docBoard = canonicalBoard(doc.boardName || "") || canonicalBoard(docName);
+  if (targetBoard && docBoard && targetBoard !== docBoard) {
+    return {
+      compatible: false,
+      mismatchCode: "BOARD_MISMATCH",
+      reason: `Document belongs to board '${doc.boardName || docBoard}', not '${target.boardName || targetBoard}'.`,
+    };
+  }
+
+  const targetDept = extractDepartmentToken(target.department) || extractDepartmentToken(targetName);
+  const docDept = extractDepartmentToken(doc.department) || extractDepartmentToken(docName);
+  if (targetDept && docDept && targetDept !== docDept) {
+    return {
+      compatible: false,
+      mismatchCode: "DEPARTMENT_MISMATCH",
+      reason: `Document belongs to department '${doc.department || docDept}', not '${target.department || targetDept}'.`,
+    };
+  }
+
+  const targetStage = extractStageToken(target.stage) || extractStageToken(targetName);
+  const docStage = extractStageToken(doc.stageKey) || extractStageToken(docName);
+  if (targetStage && docStage && targetStage !== docStage) {
+    return {
+      compatible: false,
+      mismatchCode: "STAGE_MISMATCH",
+      reason: `Document belongs to stage '${docStage}', not '${targetStage}'.`,
+    };
+  }
+
+  const targetLevel = extractQualificationLevel(target.level) || extractQualificationLevel(targetName);
+  const docLevel = extractQualificationLevel(docName);
+  if (targetLevel && docLevel && targetLevel !== docLevel) {
+    return {
+      compatible: false,
+      mismatchCode: "LEVEL_MISMATCH",
+      reason: `Document belongs to level '${docLevel}', not '${targetLevel}'.`,
+    };
+  }
+
+  const strippedTarget = stripDepartmentMentions(targetName);
+  const strippedDoc = stripDepartmentMentions(docName);
+  const targetPaperNums = extractPaperNumbers(`${target.paper || ""} ${strippedTarget}`);
+  const targetPaper =
+    (targetPaperNums.length === 1 ? targetPaperNums[0] : "") ||
+    extractPaperToken(target.paper) ||
+    (targetPaperNums.length > 1 ? "" : extractPaperToken(strippedTarget));
+  const docPaperNums = extractPaperNumbers(`${doc.paper || ""} ${strippedDoc}`);
+  const docPaper =
+    (docPaperNums.length === 1 ? docPaperNums[0] : "") ||
+    extractPaperToken(doc.paper) ||
+    (docPaperNums.length > 1 ? "" : extractPaperToken(strippedDoc));
+  if (targetPaper && docPaperNums.length > 0 && !docPaperNums.includes(targetPaper)) {
+    return {
+      compatible: false,
+      mismatchCode: "PAPER_MISMATCH",
+      reason: `Document is verified for Paper ${docPaperNums.join("/")}, not Paper ${targetPaper.toUpperCase()}.`,
+    };
+  }
+  if (targetPaper && docPaper && docPaperNums.length === 0 && targetPaper !== docPaper) {
+    return {
+      compatible: false,
+      mismatchCode: "PAPER_MISMATCH",
+      reason: `Document is verified for Paper ${docPaper.toUpperCase()}, not Paper ${targetPaper.toUpperCase()}.`,
+    };
+  }
+
+  const targetSubExplicit = canonicalSubject(stripDepartmentMentions(target.subject || "") || target.subject);
+  const targetSubs = targetSubExplicit ? [targetSubExplicit] : detectKnownSubjects(strippedTarget);
+  const docSubExplicit = canonicalSubject(stripDepartmentMentions(doc.subject || "") || doc.subject);
+  const docSubs = docSubExplicit ? [docSubExplicit] : detectKnownSubjects(strippedDoc);
+  if (targetSubs.length > 0 && docSubs.length > 0) {
+    const overlap = targetSubs.some((ts) => docSubs.some((ds) => ds === ts || ds.includes(ts) || ts.includes(ds)));
+    if (!overlap) {
+      return {
+        compatible: false,
+        mismatchCode: "SUBJECT_MISMATCH",
+        reason: `Document is verified for subject '${doc.subject || docSubs[0]}', not '${target.subject || targetSubs[0]}'.`,
+      };
+    }
+  }
+
+  const targetRole = normalizePaperRole(target.paperRole);
+  const docRole = normalizePaperRole(doc.paperRole);
+  if (targetRole === "subject_specific" && docRole === "common" && docSubs.length === 0) {
+    return {
+      compatible: false,
+      mismatchCode: "PAPER_ROLE_MISMATCH",
+      reason: "Document is verified as a common paper, not a subject-specific paper.",
+    };
+  }
+  if (targetRole === "common" && docRole === "subject_specific" && docSubs.length > 0) {
+    return {
+      compatible: false,
+      mismatchCode: "PAPER_ROLE_MISMATCH",
+      reason: `Document is verified for subject '${doc.subject || docSubs[0]}', not as a common paper.`,
+    };
+  }
+
+  if (
+    target.officialYear &&
+    Number.isInteger(target.officialYear) &&
+    doc.officialYear &&
+    Number.isInteger(doc.officialYear) &&
+    target.officialYear !== doc.officialYear
+  ) {
+    return {
+      compatible: false,
+      mismatchCode: "CYCLE_YEAR_MISMATCH",
+      reason: `Document is verified for cycle ${doc.officialYear}, not requested cycle ${target.officialYear}.`,
+    };
+  }
+
+  const reqRange = sanitizePageRange(target.pageRange || "");
+  const docRange = sanitizePageRange(doc.syllabusPageRange || "");
+  const hasCustomUnverifiedPageRange = Boolean(reqRange && (!docRange || reqRange !== docRange));
+  return { compatible: true, hasCustomUnverifiedPageRange };
+}
+
 export async function lookupOfficialDocumentsForExam(
   db: D1Database | undefined,
   params: {
@@ -2316,55 +2466,6 @@ function fileNameFromUrl(urlStr: string): string {
   return "official-syllabus.pdf";
 }
 
-async function resolveSyllabusUrlWithGrounding(
-  env: Env,
-  nowMs: number,
-  examName: string,
-  fetchImpl: typeof fetch
-): Promise<
-  | { ok: true; url: string; groundingUrls: string[]; modelUsed: string; keySlot: GeminiKeySlot }
-  | { ok: false; groundingUnavailable: boolean; modelUsed: string; keySlot: GeminiKeySlot }
-> {
-  const prompt = `Find the latest OFFICIAL board syllabus PDF URL (.pdf direct link preferred over HTML homepage) or official syllabus webpage URL for the Indian competitive exam below (prefer .gov.in, .nic.in, .ac.in, .edu.in, ibps.in, sbi.bank.in, sbi.co.in, rbi.org.in, nmc.org.in). Return the direct official .pdf URL if available.\n<<<UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>\n${examName}\n<<<END_UNTRUSTED_OFFICIAL_DOCUMENT_DATA>>>`;
-
-  const res = await executeGeminiWithFailover({
-    env,
-    fetchImpl,
-    nowMs,
-    errorLabel: "Gemini syllabus search",
-    isGroundedRequest: true,
-    payload: {
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      tools: [{ google_search: {} }],
-      generationConfig: { temperature: 0.1 },
-    },
-    shouldInterceptError: (status, bodyText) => isGroundingUnavailableResponse(status, bodyText),
-  });
-  if (!res.ok) {
-    return { ok: false, groundingUnavailable: true, modelUsed: res.modelUsed, keySlot: res.keySlot };
-  }
-
-  // Never trust raw model-invented URLs — strictly pick from groundingMetadata!
-  const groundedUrls = extractGroundingUrls(res.data)
-    .map((u) => sanitizeDisplayUrl(u))
-    .filter((u) => u && isAllowlistedOfficialUrl(u));
-
-  if (groundedUrls.length === 0) {
-    return { ok: false, groundingUnavailable: false, modelUsed: res.modelUsed, keySlot: res.keySlot };
-  }
-  // Prioritize direct .pdf URLs ahead of HTML portals
-  const pdfUrls = groundedUrls.filter((u) => u.toLowerCase().includes(".pdf"));
-  const otherUrls = groundedUrls.filter((u) => !u.toLowerCase().includes(".pdf"));
-  const orderedUrls = [...pdfUrls, ...otherUrls];
-  return {
-    ok: true,
-    url: orderedUrls[0],
-    groundingUrls: orderedUrls,
-    modelUsed: res.modelUsed,
-    keySlot: res.keySlot,
-  };
-}
-
 async function extractSyllabusStructureWithGemini(
   env: Env,
   nowMs: number,
@@ -2507,6 +2608,8 @@ export async function runSyllabusFetchPreview(
       officialYear: req.officialYear ?? null,
     };
 
+    // S2C R4: Automated syllabus discovery uses official board adapters and verified vault records only.
+    // Do NOT collect or fetch Google Search Grounding links for syllabus discovery (direct or redirect).
     if (req.mode === "search") {
       const boardRes = await discoverSyllabusFromBoardAdapter({
         env,
@@ -2517,6 +2620,39 @@ export async function runSyllabusFetchPreview(
       });
       matchedAdapterId = boardRes.adapterId;
       recommendedPortalUrl = boardRes.recommendedPortalUrl;
+
+      if (boardRes.needsPaperResult) {
+        auditStatus = "needs_paper";
+        await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, boardRes.needsPaperResult.modelUsed || auditModel, nowMs);
+        return {
+          examId: exam.id,
+          officialSyllabusUrl: boardRes.needsPaperResult.sourceUrl || recommendedPortalUrl || "",
+          fileName: "",
+          fileSizeBytes: 0,
+          contentKind: "pdf",
+          syllabusHash: "",
+          alreadyAttached: false,
+          statusMessage: "Paper selection required",
+          syllabusOutline: "",
+          units: [],
+          officialYear: boardRes.needsPaperResult.cycle_year ?? null,
+          scannedOrGarbled: false,
+          verificationStatus: "unverified",
+          failureReason: "doc_gate_rejected",
+          gateDecision: "NEEDS_PAPER",
+          gateResult: boardRes.needsPaperResult,
+          adapterId: matchedAdapterId,
+          recommendedPortalUrl,
+          availableSubjects: boardRes.availableSubjects,
+          verificationWarning: boardRes.needsPaperResult.reason,
+          sourceUrls: boardRes.attemptedUrls.slice(0, 10),
+          modelUsed: boardRes.needsPaperResult.modelUsed || auditModel,
+          keySlot: auditKeySlot || undefined,
+          promptVersion: SYLLABUS_PROMPT_VERSION,
+          cached: false,
+          fetchedAt: nowMs,
+        };
+      }
 
       if (boardRes.needsSubjectResult) {
         auditStatus = "needs_subject";
@@ -2568,113 +2704,37 @@ export async function runSyllabusFetchPreview(
         extractDoc = { kind: "pdf", pdfBase64: b64, label: boardRes.sourceUrl };
         preVerifiedGateResult = boardRes.gateResult;
       } else {
-        const found = await resolveSyllabusUrlWithGrounding(env, nowMs, exam.exam_name, fetchImpl);
-        auditModel = found.modelUsed;
-        auditKeySlot = found.keySlot;
-        if (!found.ok) {
-          auditStatus = found.groundingUnavailable ? "grounding_unavailable" : "no_official_source";
-          await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, auditModel, nowMs);
-          return {
-            examId: exam.id,
-            officialSyllabusUrl: recommendedPortalUrl || "",
-            fileName: "",
-            fileSizeBytes: 0,
-            contentKind: "pdf",
-            syllabusHash: "",
-            alreadyAttached: false,
-            statusMessage: "No verified official syllabus URL found",
-            syllabusOutline: "",
-            units: [],
-            officialYear: null,
-            scannedOrGarbled: false,
-            verificationStatus: "unverified",
-            failureReason: boardRes.failureReason,
-            adapterId: matchedAdapterId,
-            recommendedPortalUrl,
-            verificationWarning: found.groundingUnavailable
-              ? "Live Google Search grounding is unavailable on this Gemini key. Paste an official .gov.in/board syllabus URL or upload a local PDF."
-              : "Could not locate a verified official (.gov.in / board) syllabus URL. Paste an official URL or upload a local PDF.",
-            sourceUrls: boardRes.attemptedUrls.slice(0, 10),
-            groundingUnavailable: found.groundingUnavailable,
-            message: found.groundingUnavailable
-              ? "Google Search grounding is unavailable on this key."
-              : "No verified official syllabus URL found.",
-            modelUsed: auditModel,
-            keySlot: auditKeySlot || undefined,
-            promptVersion: SYLLABUS_PROMPT_VERSION,
-            cached: false,
-            fetchedAt: nowMs,
-          };
-        }
-        const candidates = Array.from(new Set([found.url, ...found.groundingUrls].filter(Boolean)));
-        let fetched: Awaited<ReturnType<typeof fetchOfficialUrlSafe>> | null = null;
-        let bestFetchFailure: FetchFailureReason | undefined = boardRes.failureReason;
-        let lastHtmlUrl = "";
-        for (const candUrl of candidates) {
-          try {
-            const doc = await fetchOfficialUrlSafe(candUrl, fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
-            if (doc.kind === "pdf" && doc.pdfBase64) {
-              fetched = doc;
-              break;
-            }
-            if (doc.kind === "html") {
-              lastHtmlUrl = lastHtmlUrl || doc.finalUrl;
-              const discovered = await tryDiscoverPdfFromHtml(doc, [exam.exam_name], fetchImpl, OFFICIAL_FETCH_TIMEOUT_MS);
-              if (discovered.pdf && discovered.pdf.kind === "pdf" && discovered.pdf.pdfBase64) {
-                fetched = discovered.pdf;
-                break;
-              }
-              bestFetchFailure = pickMoreSpecificFailureReason(bestFetchFailure, discovered.failureReason);
-            } else {
-              bestFetchFailure = pickMoreSpecificFailureReason(bestFetchFailure, "non_pdf_html");
-            }
-          } catch (err) {
-            bestFetchFailure = pickMoreSpecificFailureReason(bestFetchFailure, classifyFetchFailureReason(err));
-            continue;
-          }
-        }
-        if (!fetched || fetched.kind !== "pdf" || !fetched.pdfBase64 || !isAllowlistedOfficialUrl(fetched.finalUrl)) {
-          const finalFailure = bestFetchFailure || (lastHtmlUrl ? "non_pdf_html" : "network_error");
-          // Pack 18/18.1: ZERO AI-memory or HTML-to-syllabus fallback when no PDF bytes exist!
-          auditStatus = finalFailure === "timeout" ? "timeout" : "fetch_failed";
-          await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, auditModel, nowMs);
-          return {
-            examId: exam.id,
-            officialSyllabusUrl: lastHtmlUrl || found.url,
-            fileName: "",
-            fileSizeBytes: 0,
-            contentKind: lastHtmlUrl ? "html" : "pdf",
-            syllabusHash: "",
-            alreadyAttached: false,
-            statusMessage: lastHtmlUrl
-              ? `Official PDF unavailable (${finalFailure})`
-              : `Official portal fetch failed (${finalFailure})`,
-            syllabusOutline: "",
-            units: [],
-            officialYear: null,
-            scannedOrGarbled: false,
-            verificationStatus: "unverified",
-            failureReason: finalFailure,
-            adapterId: matchedAdapterId,
-            recommendedPortalUrl,
-            verificationWarning: `Could not fetch the official PDF from server (${finalFailure}). Capture it via In-App WebView or upload the PDF manually.`,
-            sourceUrls: Array.from(new Set([...(lastHtmlUrl ? [lastHtmlUrl] : []), ...found.groundingUrls])).slice(0, 10),
-            modelUsed: auditModel,
-            keySlot: auditKeySlot || undefined,
-            promptVersion: SYLLABUS_PROMPT_VERSION,
-            cached: false,
-            fetchedAt: nowMs,
-          };
-        }
-        officialSyllabusUrl = fetched.finalUrl;
-        contentKind = "pdf";
-        syllabusHash = fetched.sha256;
-        fileName = fileNameFromUrl(fetched.finalUrl);
-        fileSizeBytes = Math.floor(((fetched.pdfBase64 || "").length * 3) / 4);
-        verificationStatus = "verified_official";
-        captureMethod = "worker_fetch";
-        sourceUrls = Array.from(new Set([fetched.finalUrl, ...found.groundingUrls])).slice(0, 10);
-        extractDoc = { kind: "pdf", pdfBase64: fetched.pdfBase64, label: fetched.finalUrl };
+        auditStatus = "no_official_source";
+        await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, auditModel, nowMs);
+        return {
+          examId: exam.id,
+          officialSyllabusUrl: recommendedPortalUrl || "",
+          fileName: "",
+          fileSizeBytes: 0,
+          contentKind: "pdf",
+          syllabusHash: "",
+          alreadyAttached: false,
+          statusMessage: "No verified official syllabus URL found",
+          syllabusOutline: "",
+          units: [],
+          officialYear: null,
+          scannedOrGarbled: false,
+          verificationStatus: "unverified",
+          failureReason: boardRes.failureReason || "non_pdf_html",
+          adapterId: matchedAdapterId,
+          recommendedPortalUrl,
+          availableSubjects: boardRes.availableSubjects,
+          verificationWarning:
+            boardRes.lastRejectReason ||
+            "Could not locate a verified official syllabus PDF from the board portal. Paste an official URL or upload the PDF manually.",
+          sourceUrls: boardRes.attemptedUrls.slice(0, 10),
+          message: "No verified official syllabus URL found.",
+          modelUsed: auditModel,
+          keySlot: auditKeySlot || undefined,
+          promptVersion: SYLLABUS_PROMPT_VERSION,
+          cached: false,
+          fetchedAt: nowMs,
+        };
       }
     } else if (req.mode === "url") {
       try {
@@ -2702,7 +2762,7 @@ export async function runSyllabusFetchPreview(
               officialYear: null,
               scannedOrGarbled: false,
               verificationStatus: "unverified",
-              failureReason: finalFailure,
+              failureReason: finalFailure === "budget_exhausted" ? "timeout" : finalFailure,
               verificationWarning: discovered.lastErrorMessage
                 ? `${discovered.lastErrorMessage} (${finalFailure}). Capture the PDF via In-App WebView or upload it manually.`
                 : `Official webpage returned HTML with no downloadable PDF (${finalFailure}). Capture it via In-App WebView or upload the PDF manually.`,
@@ -3752,6 +3812,7 @@ export const stageSyllabusRequestSchema = z.object({
 
 export type DiscoveryStatus =
   | "verified_document"
+  | "unverified_manual_attachment"
   | "paper_selection_required"
   | "subject_selection_required"
   | "multiple_exams_found"
@@ -3765,6 +3826,7 @@ export type DiscoveryStatus =
 export interface StageSyllabusResult {
   staged: boolean;
   discoveryStatus?: DiscoveryStatus;
+  documentId?: string;
   syllabusUrl?: string;
   syllabusFileName?: string;
   officialSyllabusUrl?: string;
@@ -3775,6 +3837,11 @@ export interface StageSyllabusResult {
   verificationStatus?: OfficialDocVerificationStatus;
   captureMethod?: OfficialCaptureMethod;
   syllabusPageRange?: string;
+  sectionLabel?: string;
+  stage?: string;
+  paperRole?: PaperRole;
+  post?: string;
+  level?: string;
   boardName?: string;
   officialYear?: number | null;
   sourceUrl?: string;
@@ -3801,8 +3868,20 @@ export interface StageSyllabusResult {
   topic_samples?: Array<{ page: number; text: string }>;
 }
 
+/**
+ * S2C R1: Successful staging alone NEVER implies verified_document.
+ * Only direct server-executed worker_fetch (or verified official vault reuse)
+ * with zero mirror provenance can receive verified_document.
+ */
 export function classifyStageDiscoveryStatus(res: Partial<StageSyllabusResult>): DiscoveryStatus {
-  if (res.staged) return "verified_document";
+  if (res.staged) {
+    const isVerifiedOfficial =
+      res.verificationStatus === "verified_official" &&
+      res.captureMethod === "worker_fetch" &&
+      !res.sourceMirrorHost &&
+      !res.mirrorSourceUrl;
+    return isVerifiedOfficial ? "verified_document" : "unverified_manual_attachment";
+  }
   const decision = res.gateDecision || res.gateResult?.decision;
   const errCode = String(res.gateResult?.errorCode || "").toUpperCase();
   const failure = String(res.failureReason || "").toLowerCase();
@@ -3817,6 +3896,7 @@ export function classifyStageDiscoveryStatus(res: Partial<StageSyllabusResult>):
     return "latest_edition_unestablished";
   }
   if (
+    failure === "budget_exhausted" ||
     errCode === "AI_TIMEOUT" ||
     errCode === "AI_RATE_LIMIT" ||
     errCode === "AI_NETWORK_ERROR" ||
@@ -3857,29 +3937,46 @@ async function tryDiscoverPdfFromHtml(
   htmlDoc: { kind: "pdf" | "html"; finalUrl: string; rawHtml?: string },
   hintKeywords: string[],
   fetchImpl: typeof fetch,
-  timeoutMs: number
+  timeoutMs: number,
+  budget?: DiscoveryBudget
 ): Promise<{
   pdf: Awaited<ReturnType<typeof fetchOfficialUrlSafe>> | null;
-  failureReason: FetchFailureReason;
+  failureReason: FetchFailureReason | "budget_exhausted";
   lastErrorMessage?: string;
 }> {
   if (htmlDoc.kind !== "html" || !htmlDoc.rawHtml) {
     return { pdf: null, failureReason: "non_pdf_html" };
   }
-  let bestFailure: FetchFailureReason | undefined;
+  let bestFailure: FetchFailureReason | "budget_exhausted" | undefined;
   let bestErrorMessage = "";
-  const recordFailure = (reason: FetchFailureReason, message?: string) => {
-    const prev = bestFailure;
+  const recordFailure = (reason: FetchFailureReason | "budget_exhausted", message?: string) => {
+    if (reason === "budget_exhausted") {
+      if (!bestFailure) bestFailure = "budget_exhausted";
+      if (!bestErrorMessage && message) bestErrorMessage = message;
+      return;
+    }
+    const prev = bestFailure && bestFailure !== "budget_exhausted" ? bestFailure : undefined;
     const winner = pickMoreSpecificFailureReason(prev, reason);
     if (!prev || winner !== prev || (reason === prev && !bestErrorMessage && message)) {
       bestFailure = winner;
       if (message) bestErrorMessage = message;
     }
   };
+  const perReqTimeout = () =>
+    budget ? Math.max(250, Math.min(timeoutMs, budget.remainingMs() || 0)) : timeoutMs;
+
   const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 5);
   for (const pdfUrl of pdfLinks) {
+    if (budget) {
+      if (!budget.canFetchDoc()) {
+        recordFailure("budget_exhausted", "Official discovery request budget exhausted. Retry to continue.");
+        return { pdf: null, failureReason: "budget_exhausted", lastErrorMessage: bestErrorMessage };
+      }
+      if (!budget.markVisited(pdfUrl)) continue;
+      budget.docFetches++;
+    }
     try {
-      const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, timeoutMs);
+      const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, perReqTimeout());
       if (candidate.kind !== "pdf" || !candidate.pdfBase64) {
         recordFailure("non_pdf_html");
         continue;
@@ -3900,8 +3997,16 @@ async function tryDiscoverPdfFromHtml(
   }
   const subPages = extractCandidateSubPageUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 2);
   for (const subUrl of subPages) {
+    if (budget) {
+      if (!budget.canFetchListing() || !budget.canFetchDoc()) {
+        recordFailure("budget_exhausted", "Official discovery request budget exhausted. Retry to continue.");
+        return { pdf: null, failureReason: "budget_exhausted", lastErrorMessage: bestErrorMessage };
+      }
+      if (!budget.markVisited(subUrl)) continue;
+      budget.listingFetches++;
+    }
     try {
-      const subDoc = await fetchOfficialUrlSafe(subUrl, fetchImpl, timeoutMs);
+      const subDoc = await fetchOfficialUrlSafe(subUrl, fetchImpl, perReqTimeout());
       if (subDoc.kind === "pdf" && subDoc.pdfBase64) {
         const validated = await validatePdfBase64(subDoc.pdfBase64);
         if (validated.bytes.byteLength <= MAX_PDF_BYTES) {
@@ -3913,8 +4018,16 @@ async function tryDiscoverPdfFromHtml(
       if (subDoc.kind === "html" && subDoc.rawHtml) {
         const nestedPdfs = extractCandidatePdfUrlsFromHtml(subDoc.rawHtml, subDoc.finalUrl, hintKeywords).slice(0, 3);
         for (const pdfUrl of nestedPdfs) {
+          if (budget) {
+            if (!budget.canFetchDoc()) {
+              recordFailure("budget_exhausted", "Official discovery request budget exhausted. Retry to continue.");
+              return { pdf: null, failureReason: "budget_exhausted", lastErrorMessage: bestErrorMessage };
+            }
+            if (!budget.markVisited(pdfUrl)) continue;
+            budget.docFetches++;
+          }
           try {
-            const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, timeoutMs);
+            const candidate = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, perReqTimeout());
             if (candidate.kind !== "pdf" || !candidate.pdfBase64) {
               recordFailure("non_pdf_html");
               continue;
@@ -4393,6 +4506,7 @@ export async function stageOfficialSyllabusPdf(
     }
   };
 
+  let budgetExhausted = false;
   const tryDirectOfficialCandidate = async (candidateUrl: string): Promise<StageSyllabusResult | null> => {
     const preDeny = checkPreAiDenyList({ url: candidateUrl });
     if (preDeny.denied) {
@@ -4403,9 +4517,27 @@ export async function stageOfficialSyllabusPdf(
       return null;
     }
 
+    const isPdfGuess = /\.pdf(\?|$|#)/i.test(candidateUrl);
+    if (isPdfGuess ? !discoveryBudget.canFetchDoc() : !discoveryBudget.canFetchListing()) {
+      budgetExhausted = true;
+      return finalizeDiscoveryResult({
+        staged: false,
+        recommendedPortalUrl: defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "budget_exhausted",
+        reason: "Official discovery request budget exhausted. Retry to continue.",
+      });
+    }
+    if (!discoveryBudget.markVisited(candidateUrl)) {
+      return null;
+    }
+    if (isPdfGuess) discoveryBudget.docFetches++;
+    else discoveryBudget.listingFetches++;
+
+    const remainingTimeout = Math.max(250, Math.min(8_000, discoveryBudget.remainingMs() || 0));
     let fetched;
     try {
-      fetched = await fetchOfficialUrlSafe(candidateUrl, fetchImpl, 8_000);
+      fetched = await fetchOfficialUrlSafe(candidateUrl, fetchImpl, remainingTimeout);
     } catch (err: any) {
       const reasonCode = classifyFetchFailureReason(err);
       recordStageFailure(
@@ -4420,10 +4552,20 @@ export async function stageOfficialSyllabusPdf(
         fetched,
         [parsed.data.examName, parsed.data.fileName, parsed.data.subject, candidateUrl],
         fetchImpl,
-        8_000
+        Math.max(250, Math.min(8_000, discoveryBudget.remainingMs() || 0)),
+        discoveryBudget
       );
       if (discovered.pdf && discovered.pdf.kind === "pdf" && discovered.pdf.pdfBase64) {
         fetched = discovered.pdf;
+      } else if (discovered.failureReason === "budget_exhausted") {
+        budgetExhausted = true;
+        return finalizeDiscoveryResult({
+          staged: false,
+          recommendedPortalUrl: defaultPortalUrl || undefined,
+          budgetStats: discoveryBudget.stats(),
+          failureReason: "budget_exhausted",
+          reason: discovered.lastErrorMessage || "Official discovery request budget exhausted. Retry to continue.",
+        });
       } else {
         recordStageFailure(
           discovered.failureReason,
@@ -4465,6 +4607,18 @@ export async function stageOfficialSyllabusPdf(
       return null;
     }
 
+    if (!discoveryBudget.canCallAi()) {
+      budgetExhausted = true;
+      return finalizeDiscoveryResult({
+        staged: false,
+        recommendedPortalUrl: defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "budget_exhausted",
+        reason: "Official document verification budget exhausted. Retry to continue.",
+      });
+    }
+    discoveryBudget.aiCalls++;
+
     try {
       const stagedRes = await finalizeStagedPdf(pdfBytes, validatedPdf.sha256, fetched.finalUrl, {
         captureMethod: "worker_fetch",
@@ -4489,12 +4643,25 @@ export async function stageOfficialSyllabusPdf(
       );
       return null;
     } catch {
-      return { staged: false, reason: "Failed to store staged PDF in Media Vault." };
+      return finalizeDiscoveryResult({
+        staged: false,
+        budgetStats: discoveryBudget.stats(),
+        reason: "Failed to store staged PDF in Media Vault.",
+      });
     }
   };
 
   // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages)
   for (const candidateUrl of specificCandidates) {
+    if (budgetExhausted || discoveryBudget.isExhausted()) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        recommendedPortalUrl: defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "budget_exhausted",
+        reason: "Official discovery request budget exhausted. Retry to continue.",
+      });
+    }
     const res = await tryDirectOfficialCandidate(candidateUrl);
     if (res) return res;
   }
@@ -4597,6 +4764,15 @@ export async function stageOfficialSyllabusPdf(
   // Tier 2C: Bare homepage URLs passed in request (only if not already tried by board adapter)
   for (const bareUrl of bareHomepageCandidates) {
     if (boardAttempted.has(bareUrl)) continue;
+    if (budgetExhausted || discoveryBudget.isExhausted()) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        recommendedPortalUrl: boardRecommendedUrl || defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "budget_exhausted",
+        reason: "Official discovery request budget exhausted. Retry to continue.",
+      });
+    }
     const res = await tryDirectOfficialCandidate(bareUrl);
     if (res) return res;
   }
@@ -4640,6 +4816,9 @@ export async function stageBinaryOfficialSyllabusPdf(
     level?: string;
     post?: string;
     department?: string;
+    stage?: string;
+    paperRole?: PaperRole;
+    sectionLabel?: string;
     officialYear?: number | null;
     syllabusPageRange?: string;
     examId?: string;
@@ -4758,6 +4937,9 @@ export async function stageBinaryOfficialSyllabusPdf(
       department: params.department || gateRes.department || "",
       subject: params.subject || gateRes.subject || "",
       paper: params.paper || gateRes.paper || "",
+      paperRole: (params.paperRole || "") as PaperRole,
+      stage: params.stage || "",
+      sectionLabel: params.sectionLabel || "",
       level: params.level || extractQualificationLevel(params.examName || ""),
       post: params.post || detectPosts(params.examName || "")[0] || "",
     });
@@ -4765,8 +4947,10 @@ export async function stageBinaryOfficialSyllabusPdf(
     const finalName = doc?.fileName || originalName;
     const stagedUrl =
       `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
+    // S2C R1: Client-uploaded bytes / device captures NEVER receive verified_official automatically.
     return finalizeDiscoveryResult({
       staged: true,
+      documentId: doc?.id || undefined,
       syllabusUrl: stagedUrl,
       syllabusFileName: finalName,
       officialSyllabusUrl: doc?.sourceUrl || safeOfficialUrl,
@@ -4774,10 +4958,13 @@ export async function stageBinaryOfficialSyllabusPdf(
       sizeBytes: validated.bytes.byteLength,
       sha256: validated.sha256,
       deduplicated: vaultRes.deduplicated,
-      reusedFromVault: vaultRes.deduplicated,
-      verificationStatus: doc?.verificationStatus || verificationStatus,
-      captureMethod: doc?.captureMethod || captureMethod,
+      reusedFromVault: false,
+      verificationStatus: "admin_uploaded",
+      captureMethod,
       syllabusPageRange: doc?.syllabusPageRange || sanitizePageRange(derivedPageRange),
+      sectionLabel: params.sectionLabel || doc?.sectionLabel || "",
+      stage: params.stage || doc?.stageKey || "",
+      paperRole: (params.paperRole || doc?.paperRole || "") as PaperRole,
       boardName: doc?.boardName || String(params.boardName || gateRes.board || "").trim(),
       officialYear: doc?.officialYear ?? params.officialYear ?? gateRes.cycle_year ?? null,
       gateDecision: gateRes.decision,

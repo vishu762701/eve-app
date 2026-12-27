@@ -214,6 +214,8 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         const parsedMp = await readBoundedMultipartPdf(c, rawContentType);
         if (!parsedMp.ok) return parsedMp.response;
         const { formData, pdfFile, bytes } = parsedMp;
+        const rawRole = String(formData.get("paperRole") || "").trim().toLowerCase();
+        const paperRole = (rawRole === "common" || rawRole === "subject_specific" || rawRole === "standalone" ? rawRole : "") as any;
         const result = await stageBinaryOfficialSyllabusPdf(
           c.env,
           c.get("user"),
@@ -229,6 +231,9 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
             level: String(formData.get("level") || ""),
             post: String(formData.get("post") || ""),
             department: String(formData.get("department") || ""),
+            stage: String(formData.get("stage") || ""),
+            paperRole,
+            sectionLabel: String(formData.get("sectionLabel") || ""),
             officialYear: parseOptionalYear(formData.get("officialYear")),
             syllabusPageRange: String(formData.get("syllabusPageRange") || ""),
             examId: String(formData.get("examId") || ""),
@@ -241,6 +246,8 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       if (contentType.includes("application/pdf") || contentType.includes("application/octet-stream")) {
         const raw = await readBoundedRawBodyBytes(c, MAX_PDF_BYTES);
         if (!raw.ok) return raw.response;
+        const rawRole = String(c.req.header("x-paper-role") || "").trim().toLowerCase();
+        const paperRole = (rawRole === "common" || rawRole === "subject_specific" || rawRole === "standalone" ? rawRole : "") as any;
         const result = await stageBinaryOfficialSyllabusPdf(
           c.env,
           c.get("user"),
@@ -256,6 +263,9 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
             level: String(c.req.header("x-level") || ""),
             post: String(c.req.header("x-post") || ""),
             department: String(c.req.header("x-department") || ""),
+            stage: String(c.req.header("x-stage") || ""),
+            paperRole,
+            sectionLabel: String(c.req.header("x-section-label") || ""),
             officialYear: parseOptionalYear(c.req.header("x-official-year")),
             syllabusPageRange: String(c.req.header("x-syllabus-page-range") || ""),
             examId: String(c.req.header("x-exam-id") || ""),
