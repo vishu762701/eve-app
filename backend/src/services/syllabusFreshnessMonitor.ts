@@ -449,24 +449,28 @@ export async function runDailySyllabusFreshnessCheck(
     }
 
     const liveUrlSet = new Set(listing.links.map((l) => l.url));
-    // R5: Detect withdrawn URLs (previously seen URL missing from a successful board listing)
-    // WITHOUT silently deleting approved exam attachments.
-    for (const prevUrl of prevLinks) {
-      if (!liveUrlSet.has(prevUrl)) {
-        await recordUrlSnapshot(db, {
-          sourceUrl: prevUrl,
-          boardId: adapter.id,
-          sha256: "",
-          outcome: "missing_from_listing",
-          changeKind: "withdrawn",
-          nowMs,
-        });
+    // R14: Distinguish confirmed withdrawals from empty/partial listings.
+    // Only mark previously seen URLs withdrawn when the listing actually returned non-empty links
+    // (or had no fetch error).
+    if (listing.links.length > 0) {
+      for (const prevUrl of prevLinks) {
+        if (!liveUrlSet.has(prevUrl)) {
+          await recordUrlSnapshot(db, {
+            sourceUrl: prevUrl,
+            boardId: adapter.id,
+            sha256: "",
+            outcome: "missing_from_listing",
+            changeKind: "withdrawn",
+            nowMs,
+          });
+        }
       }
     }
 
     const unseenLinks = listing.links.filter((l) => !prevSet.has(l.url));
-    // R5: Also include previously seen URLs whose bounded recheck interval is due so
-    // changed bytes at a stable URL are detected instead of skipped forever.
+    // R14: Include BOTH legacy seen URLs lacking a snapshot row AND seen URLs whose bounded recheck
+    // interval is due — preventing starvation when an earlier run stopped after hitting the PDF budget!
+    const missingSnapshotLinks: typeof listing.links = [];
     const dueRecheckLinks: typeof listing.links = [];
     for (const link of listing.links) {
       if (!prevSet.has(link.url)) continue;
@@ -475,11 +479,14 @@ export async function runDailySyllabusFreshnessCheck(
         .bind(link.url)
         .first<{ next_check_after_ms?: number }>()
         .catch(() => null);
-      if (snap && Number(snap.next_check_after_ms || 0) <= nowMs) {
+      if (!snap) {
+        missingSnapshotLinks.push(link);
+      } else if (Number(snap.next_check_after_ms || 0) <= nowMs) {
         dueRecheckLinks.push(link);
       }
     }
-    const candidateLinks = [...unseenLinks, ...dueRecheckLinks];
+    const candidateLinks = [...unseenLinks, ...missingSnapshotLinks, ...dueRecheckLinks];
+    const processedUrls = new Set<string>();
     let queuedForBoard = 0;
 
     for (const link of candidateLinks) {
@@ -490,7 +497,13 @@ export async function runDailySyllabusFreshnessCheck(
         fileName: link.fileName,
         linkText: link.title,
       });
-      if (preDeny.denied) continue;
+      if (preDeny.denied) {
+        processedUrls.add(link.url);
+        continue;
+      }
+
+      // Mark processed ONLY once we actually attempt/inspect this URL (never starve skipped links!).
+      processedUrls.add(link.url);
 
       // R5: Inspect prior URL/Vault state instead of blindly skipping existing URLs.
       const existingVaultByUrl = await db
@@ -780,7 +793,9 @@ export async function runDailySyllabusFreshnessCheck(
       }
     }
 
-    const updatedLinks = Array.from(new Set([...listing.links.map((l) => l.url), ...prevLinks])).slice(
+    // R14: Persist ONLY previously seen URLs + URLs actually processed in this run so
+    // unattempted links beyond the per-run budget are ALWAYS selected fairly on the next run!
+    const updatedLinks = Array.from(new Set([...Array.from(processedUrls), ...prevLinks])).slice(
       0,
       MAX_STORED_SEEN_LINKS
     );

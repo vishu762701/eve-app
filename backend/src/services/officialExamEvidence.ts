@@ -594,18 +594,94 @@ function mergeVisionResultIntoEvidence(
   };
 }
 
-async function computeDailyVisionSpendUsd(db: D1Database, nowMs: number): Promise<number> {
-  const dayStart = Math.floor(nowMs / 86_400_000) * 86_400_000;
+function dayBucketUtc(nowMs: number): string {
+  const d = new Date(nowMs);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+/**
+ * R13: Fail-closed durable spend reservation.
+ * Any D1/accounting error returns ok=false so paid vision NEVER proceeds on unknown spend.
+ */
+async function reserveEvidenceSpendSlot(params: {
+  db: D1Database;
+  nowMs: number;
+  pdfSha256: string;
+  scopeKey: string;
+  maxTokens: number;
+  dailySpendCapUsd: number;
+}): Promise<{ ok: true; ledgerId: string; reservedUsd: number } | { ok: false; reason: string }> {
+  const day = dayBucketUtc(params.nowMs);
+  const estimatedUsd = (params.maxTokens / 1000) * ESTIMATED_USD_PER_1K_TOKENS;
+  const ledgerId = `evsp_${params.nowMs.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const row = await db
+    const spentRow = await params.db
       .prepare(
-        "SELECT COALESCE(SUM(estimated_tokens), 0) AS tokens FROM official_exam_evidence_cache WHERE created_at >= ? AND provider_call_count > 0"
+        `SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN actual_usd ELSE reserved_usd END), 0) AS total_usd
+         FROM official_evidence_spend_ledger
+         WHERE day_bucket = ? AND status IN ('reserved', 'settled')`
       )
-      .bind(dayStart)
-      .first<{ tokens: number }>();
-    return (Number(row?.tokens || 0) / 1000) * ESTIMATED_USD_PER_1K_TOKENS;
+      .bind(day)
+      .first<{ total_usd: number }>();
+    const currentUsd = Number(spentRow?.total_usd);
+    if (!Number.isFinite(currentUsd)) {
+      return { ok: false, reason: "Spend ledger returned non-numeric total; failing closed." };
+    }
+    if (currentUsd + estimatedUsd > params.dailySpendCapUsd) {
+      return { ok: false, reason: "Daily vision extraction spend limit reached; attachment preserved for manual review." };
+    }
+    await params.db
+      .prepare(
+        `INSERT INTO official_evidence_spend_ledger (
+           id, day_bucket, pdf_sha256, scope_key, reserved_tokens, reserved_usd,
+           actual_tokens, actual_usd, status, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'reserved', ?, ?)`
+      )
+      .bind(ledgerId, day, params.pdfSha256, params.scopeKey, params.maxTokens, estimatedUsd, params.nowMs, params.nowMs)
+      .run();
+    // Re-check post-insert sum to detect concurrent cold reservations exceeding cap.
+    const postRow = await params.db
+      .prepare(
+        `SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN actual_usd ELSE reserved_usd END), 0) AS total_usd
+         FROM official_evidence_spend_ledger
+         WHERE day_bucket = ? AND status IN ('reserved', 'settled')`
+      )
+      .bind(day)
+      .first<{ total_usd: number }>();
+    const postUsd = Number(postRow?.total_usd);
+    if (!Number.isFinite(postUsd) || postUsd > params.dailySpendCapUsd) {
+      await params.db
+        .prepare("UPDATE official_evidence_spend_ledger SET status = 'released', updated_at = ? WHERE id = ?")
+        .bind(params.nowMs, ledgerId)
+        .run();
+      return { ok: false, reason: "Concurrent daily vision spend limit reached; failing closed to manual review." };
+    }
+    return { ok: true, ledgerId, reservedUsd: estimatedUsd };
   } catch {
-    return 0;
+    // R13: Accounting error NEVER means zero spend — fail closed!
+    return { ok: false, reason: "Spend accounting unavailable; failing closed to free extraction and manual review." };
+  }
+}
+
+async function settleEvidenceSpendSlot(params: {
+  db: D1Database;
+  ledgerId: string;
+  status: "settled" | "released" | "failed";
+  actualTokens: number;
+  nowMs: number;
+}): Promise<void> {
+  const actualUsd = (Math.max(0, params.actualTokens) / 1000) * ESTIMATED_USD_PER_1K_TOKENS;
+  try {
+    await params.db
+      .prepare(
+        `UPDATE official_evidence_spend_ledger
+         SET status = ?, actual_tokens = ?, actual_usd = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(params.status, Math.max(0, Math.floor(params.actualTokens)), actualUsd, params.nowMs, params.ledgerId)
+      .run();
+  } catch {
+    // Leave row 'reserved' on settle failure so accounting stays conservative (never under-counts).
   }
 }
 
@@ -625,12 +701,52 @@ export async function extractOrReuseOfficialExamEvidence(params: {
   const scopeKey = String(params.scopeKey || "").trim().toLowerCase();
   const pageRange = String(params.pageRange || "").trim();
   const authenticityStatus: DocumentAuthenticityStatus = params.authenticityStatus || "admin_uploaded_unverified";
+  const budget = resolveEvidenceBudgetConfig(params.env);
 
-  // 1) Warm cache lookup: ZERO extra PDF parsing or provider calls!
+  // R12: Reject malformed page ranges immediately — NEVER silently expand to all pages!
+  const requestedPages = pageRange ? parsePageRangeSpec(pageRange) : [];
+  if (pageRange && requestedPages.length === 0) {
+    return {
+      pdfSha256: sha,
+      scopeKey,
+      pageRange,
+      verifierVersion: OFFICIAL_EXAM_EVIDENCE_VERIFIER_VERSION,
+      documentKind: "unreadable",
+      extractionMethod: "manual_review",
+      authenticityStatus,
+      accuracyStatus: "review_required",
+      reviewRequired: true,
+      cacheHit: false,
+      providerCallCount: 0,
+      estimatedTokens: 0,
+      providerFileUri: "",
+      providerFileName: "",
+      providerFileExpiresAt: 0,
+      totalPages: 0,
+      readablePageCount: 0,
+      warnings: [`Invalid page range "${sanitizeUntrustedPdfText(pageRange, 64)}"; refusing to expand to all pages.`],
+      conflicts: [],
+      fields: {
+        questionCount: emptyField("questionCount", null, "manual_review", "Invalid page range.", nowMs),
+        writtenMarks: emptyField("writtenMarks", null, "manual_review", "Invalid page range.", nowMs),
+        timeLimitMinutes: emptyField("timeLimitMinutes", null, "manual_review", "Invalid page range.", nowMs),
+        negativeMarking: emptyField("negativeMarking", null, "manual_review", "Invalid page range.", nowMs),
+        sections: emptyField("sections", [], "manual_review", "Invalid page range.", nowMs),
+        syllabusUnits: emptyField("syllabusUnits", [], "manual_review", "Invalid page range.", nowMs),
+        instructions: emptyField("instructions", "", "manual_review", "Invalid page range.", nowMs),
+      },
+      extractedAt: nowMs,
+    };
+  }
+
+  // 1) Warm cache lookup:
+  // - Completed warm hits ALWAYS return with 0 extra provider calls.
+  // - Incomplete/unreadable entries with 0 prior provider calls MAY retry when an eligible vision provider is now enabled!
   try {
     const cached = await params.db
       .prepare(
-        `SELECT evidence_json, provider_file_uri, provider_file_name, provider_file_expires_at
+        `SELECT evidence_json, provider_file_uri, provider_file_name, provider_file_expires_at,
+                accuracy_status, provider_call_count, document_kind
          FROM official_exam_evidence_cache
          WHERE pdf_sha256 = ? AND scope_key = ? AND page_range = ? AND verifier_version = ?
          LIMIT 1`
@@ -641,18 +757,29 @@ export async function extractOrReuseOfficialExamEvidence(params: {
         provider_file_uri: string;
         provider_file_name: string;
         provider_file_expires_at: number;
+        accuracy_status: string;
+        provider_call_count: number;
+        document_kind: string;
       }>();
     if (cached?.evidence_json) {
-      const parsed = JSON.parse(cached.evidence_json) as OfficialExamEvidenceBundle;
-      return {
-        ...parsed,
-        authenticityStatus,
-        cacheHit: true,
-        providerCallCount: 0,
-        providerFileUri: cached.provider_file_uri || parsed.providerFileUri || "",
-        providerFileName: cached.provider_file_name || parsed.providerFileName || "",
-        providerFileExpiresAt: Number(cached.provider_file_expires_at || parsed.providerFileExpiresAt || 0),
-      };
+      const canRetryIncompleteWithVision =
+        Boolean(params.visionProvider) &&
+        budget.paidCallsEnabled &&
+        Number(cached.provider_call_count || 0) === 0 &&
+        (cached.accuracy_status === "unreadable" || cached.accuracy_status === "review_required") &&
+        (cached.document_kind === "scanned" || cached.document_kind === "legacy_hindi" || cached.document_kind === "mixed");
+      if (!canRetryIncompleteWithVision) {
+        const parsed = JSON.parse(cached.evidence_json) as OfficialExamEvidenceBundle;
+        return {
+          ...parsed,
+          authenticityStatus,
+          cacheHit: true,
+          providerCallCount: 0,
+          providerFileUri: cached.provider_file_uri || parsed.providerFileUri || "",
+          providerFileName: cached.provider_file_name || parsed.providerFileName || "",
+          providerFileExpiresAt: Number(cached.provider_file_expires_at || parsed.providerFileExpiresAt || 0),
+        };
+      }
     }
   } catch {
     // Cache table absent on unmigrated legacy fixture -> fall through gracefully.
@@ -665,7 +792,6 @@ export async function extractOrReuseOfficialExamEvidence(params: {
     readablePageCount: 0,
     qualityStatus: "unreadable",
   }));
-  const requestedPages = pageRange ? parsePageRangeSpec(pageRange) : [];
   const filteredPages =
     requestedPages.length > 0
       ? pageResult.pages.filter((p) => requestedPages.includes(p.pageNumber))
@@ -693,24 +819,29 @@ export async function extractOrReuseOfficialExamEvidence(params: {
     nowMs,
   });
 
-  // 3) Optional bounded vision extraction ONLY when local text is insufficient AND explicitly enabled
+  // 3) Optional bounded vision extraction ONLY when local text is insufficient, explicitly enabled,
+  //    AND durable concurrency-safe spend accounting succeeds (fail closed on accounting outage!).
   const needsVision = documentKind === "scanned" || documentKind === "legacy_hindi" || documentKind === "mixed";
-  const budget = resolveEvidenceBudgetConfig(params.env);
   if (needsVision && params.visionProvider) {
     if (!budget.paidCallsEnabled) {
       bundle.warnings = Array.from(
         new Set([...bundle.warnings, "Paid vision extraction is disabled; attachment preserved for manual page review."])
       );
+    } else if (activeVisionCalls >= budget.maxConcurrency) {
+      bundle.warnings = Array.from(
+        new Set([...bundle.warnings, "Vision extraction busy; retry shortly or review pages manually."])
+      );
     } else {
-      const spentToday = await computeDailyVisionSpendUsd(params.db, nowMs);
-      if (spentToday >= budget.dailySpendCapUsd) {
-        bundle.warnings = Array.from(
-          new Set([...bundle.warnings, "Daily vision extraction spend limit reached; attachment preserved for manual review."])
-        );
-      } else if (activeVisionCalls >= budget.maxConcurrency) {
-        bundle.warnings = Array.from(
-          new Set([...bundle.warnings, "Vision extraction busy; retry shortly or review pages manually."])
-        );
+      const reservation = await reserveEvidenceSpendSlot({
+        db: params.db,
+        nowMs,
+        pdfSha256: sha,
+        scopeKey,
+        maxTokens: budget.maxTokens,
+        dailySpendCapUsd: budget.dailySpendCapUsd,
+      });
+      if (!reservation.ok) {
+        bundle.warnings = Array.from(new Set([...bundle.warnings, reservation.reason]));
       } else {
         // Reuse any non-expired Gemini Files URI from same SHA across scopes.
         let reuseFileUri = "";
@@ -731,6 +862,7 @@ export async function extractOrReuseOfficialExamEvidence(params: {
         }
         const pagesForVision = (requestedPages.length > 0 ? requestedPages : [1]).slice(0, budget.maxPages);
         activeVisionCalls += 1;
+        let settled = false;
         try {
           let lastErr = "";
           for (let attempt = 0; attempt <= budget.maxRetries; attempt++) {
@@ -751,11 +883,27 @@ export async function extractOrReuseOfficialExamEvidence(params: {
                 bundle.warnings = Array.from(
                   new Set([...bundle.warnings, `Vision quota exhausted (${lastErr}); attachment preserved for manual review.`])
                 );
+                await settleEvidenceSpendSlot({
+                  db: params.db,
+                  ledgerId: reservation.ledgerId,
+                  status: "released",
+                  actualTokens: 0,
+                  nowMs,
+                });
+                settled = true;
                 break;
               }
               continue;
             }
             bundle = mergeVisionResultIntoEvidence(bundle, vRes, nowMs);
+            await settleEvidenceSpendSlot({
+              db: params.db,
+              ledgerId: reservation.ledgerId,
+              status: "settled",
+              actualTokens: Math.max(0, Number(vRes.estimatedTokens || 0)),
+              nowMs,
+            });
+            settled = true;
             lastErr = "";
             break;
           }
@@ -763,6 +911,15 @@ export async function extractOrReuseOfficialExamEvidence(params: {
             bundle.warnings = Array.from(new Set([...bundle.warnings, `Vision extraction unavailable: ${lastErr}`]));
           }
         } finally {
+          if (!settled) {
+            await settleEvidenceSpendSlot({
+              db: params.db,
+              ledgerId: reservation.ledgerId,
+              status: "failed",
+              actualTokens: budget.maxTokens,
+              nowMs,
+            });
+          }
           activeVisionCalls = Math.max(0, activeVisionCalls - 1);
         }
       }
@@ -846,6 +1003,8 @@ export async function recordAdminFieldCorrection(params: {
   priorExtractedValue?: unknown;
   sourceDocumentId?: string;
   sourceSha256?: string;
+  scopeKey?: string;
+  pageRange?: string;
   sourcePage?: number | null;
   reason?: string;
   correctedBy: string;
@@ -853,6 +1012,9 @@ export async function recordAdminFieldCorrection(params: {
 }): Promise<AdminFieldCorrectionRecord> {
   const nowMs = params.nowMs ?? Date.now();
   const id = `evcor_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const sourceSha = String(params.sourceSha256 || "").trim().toLowerCase();
+  const scopeKey = String(params.scopeKey || "").trim().toLowerCase();
+  const pageRange = String(params.pageRange || "").trim();
   await params.db
     .prepare(
       `INSERT INTO official_exam_field_corrections (
@@ -868,7 +1030,7 @@ export async function recordAdminFieldCorrection(params: {
       JSON.stringify(params.correctedValue ?? null),
       JSON.stringify(params.priorExtractedValue ?? null),
       String(params.sourceDocumentId || "").trim(),
-      String(params.sourceSha256 || "").trim().toLowerCase(),
+      sourceSha,
       params.sourcePage ?? null,
       sanitizeUntrustedPdfText(params.reason || "", 400),
       params.correctedBy.trim(),
@@ -876,6 +1038,31 @@ export async function recordAdminFieldCorrection(params: {
       nowMs
     )
     .run();
+  // R11: Persist full scope binding so corrections NEVER bleed to another SHA or sibling paper scope.
+  try {
+    await params.db
+      .prepare(
+        `INSERT INTO official_exam_correction_scopes (
+           correction_id, exam_id, source_sha256, scope_key, page_range, source_page, field_key, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(correction_id) DO UPDATE SET
+           scope_key = excluded.scope_key,
+           page_range = excluded.page_range`
+      )
+      .bind(
+        id,
+        params.examId.trim(),
+        sourceSha,
+        scopeKey,
+        pageRange,
+        params.sourcePage ?? null,
+        params.fieldKey.trim(),
+        nowMs
+      )
+      .run();
+  } catch {
+    // Non-fatal if migration 0079 isn't applied yet; applyAdminCorrectionsToEvidence still checks source_sha256.
+  }
   return {
     id,
     examId: params.examId.trim(),
@@ -883,7 +1070,7 @@ export async function recordAdminFieldCorrection(params: {
     correctedValue: params.correctedValue ?? null,
     priorExtractedValue: params.priorExtractedValue ?? null,
     sourceDocumentId: String(params.sourceDocumentId || "").trim(),
-    sourceSha256: String(params.sourceSha256 || "").trim().toLowerCase(),
+    sourceSha256: sourceSha,
     sourcePage: params.sourcePage ?? null,
     sourceKind: "admin_correction",
     reason: sanitizeUntrustedPdfText(params.reason || "", 400),
@@ -894,35 +1081,62 @@ export async function recordAdminFieldCorrection(params: {
 }
 
 /**
- * Overlay latest admin corrections onto an evidence bundle so an OLDER extraction result
- * can NEVER replace a corrected field, while keeping source='admin_correction' explicit.
+ * R11: Overlay latest admin corrections ONLY when bound to the SAME exam, SAME source SHA-256,
+ * AND compatible scope_key / page_range. Never carry a correction from source A onto source B
+ * or onto an unrelated sibling paper sharing the same SHA.
  */
 export async function applyAdminCorrectionsToEvidence(
   db: D1Database,
   examId: string,
   bundle: OfficialExamEvidenceBundle
 ): Promise<OfficialExamEvidenceBundle> {
+  const bundleSha = String(bundle.pdfSha256 || "").trim().toLowerCase();
+  const bundleScope = String(bundle.scopeKey || "").trim().toLowerCase();
+  const bundleRange = String(bundle.pageRange || "").trim();
+  if (!bundleSha) return bundle;
+
   let rows: Array<{
+    id: string;
     field_key: string;
     corrected_value_json: string;
+    source_sha256: string;
     source_page: number | null;
     reason: string;
     corrected_at: number;
     supersedes_before_ms: number;
+    scope_key?: string | null;
+    page_range?: string | null;
   }> = [];
   try {
     const res = await db
       .prepare(
-        `SELECT field_key, corrected_value_json, source_page, reason, corrected_at, supersedes_before_ms
-         FROM official_exam_field_corrections
-         WHERE exam_id = ?
-         ORDER BY corrected_at DESC`
+        `SELECT c.id, c.field_key, c.corrected_value_json, c.source_sha256, c.source_page,
+                c.reason, c.corrected_at, c.supersedes_before_ms,
+                s.scope_key, s.page_range
+         FROM official_exam_field_corrections c
+         LEFT JOIN official_exam_correction_scopes s ON s.correction_id = c.id
+         WHERE c.exam_id = ? AND LOWER(TRIM(c.source_sha256)) = ?
+         ORDER BY c.corrected_at DESC`
       )
-      .bind(examId.trim())
+      .bind(examId.trim(), bundleSha)
       .all();
     rows = (res.results || []) as typeof rows;
   } catch {
-    return bundle;
+    try {
+      const fallback = await db
+        .prepare(
+          `SELECT id, field_key, corrected_value_json, source_sha256, source_page,
+                  reason, corrected_at, supersedes_before_ms
+           FROM official_exam_field_corrections
+           WHERE exam_id = ? AND LOWER(TRIM(source_sha256)) = ?
+           ORDER BY corrected_at DESC`
+        )
+        .bind(examId.trim(), bundleSha)
+        .all();
+      rows = (fallback.results || []) as typeof rows;
+    } catch {
+      return bundle;
+    }
   }
   if (rows.length === 0) return bundle;
 
@@ -931,6 +1145,13 @@ export async function applyAdminCorrectionsToEvidence(
   let anyCorrected = false;
   for (const row of rows) {
     if (applied.has(row.field_key) || !(row.field_key in fields)) continue;
+    // R11: Strictly isolate scope_key & page_range so sibling papers sharing the same SHA never bleed corrections.
+    const rowScope = String(row.scope_key || "").trim().toLowerCase();
+    const rowRange = String(row.page_range || "").trim();
+    if (rowScope && bundleScope && rowScope !== bundleScope) continue;
+    if (rowScope && !bundleScope) continue;
+    if (rowRange && bundleRange && rowRange !== bundleRange) continue;
+    if (rowRange && !bundleRange) continue;
     // Prevent older extraction results from overriding a corrected field.
     if (bundle.extractedAt <= row.supersedes_before_ms || bundle.extractedAt <= row.corrected_at) {
       let val: unknown = null;
@@ -954,7 +1175,9 @@ export async function applyAdminCorrectionsToEvidence(
     }
   }
   if (!anyCorrected) return bundle;
-  const remainingReview = Object.values(fields).some((f) => f.needsReview && f.source !== "admin_correction" && (f.fieldKey === "questionCount" || f.fieldKey === "writtenMarks"));
+  const remainingReview = Object.values(fields).some(
+    (f) => f.needsReview && f.source !== "admin_correction" && (f.fieldKey === "questionCount" || f.fieldKey === "writtenMarks")
+  );
   return {
     ...bundle,
     accuracyStatus: remainingReview ? "review_required" : "admin_corrected",

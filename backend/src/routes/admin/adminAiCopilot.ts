@@ -48,6 +48,11 @@ import {
   revokePreviousPaperRecord,
   upsertPreviousPaperQuestionEvidence,
 } from "../../services/previousPaperEvidence";
+import {
+  buildSafeDiscoveryTrace,
+  classifyDistinctDiscoveryFailure,
+  searchOfficialExamCatalogLocal,
+} from "../../services/officialExamCatalog";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -598,30 +603,102 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     }
   });
 
-  // Part 2 R1/R2: POST /api/admin/ai/evidence/extract (Local-first + cache-reused per-field evidence)
+  // Part 3 R2/R3: GET /api/admin/ai/catalog-search (Zero-AI, zero-write local nationwide catalog search)
+  router.get("/catalog-search", requirePermission("manage_exams"), async (c) => {
+    try {
+      const q = String(c.req.query("q") || "").trim();
+      const limitRaw = Number(c.req.query("limit") || 12);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(25, Math.floor(limitRaw))) : 12;
+      const result = await searchOfficialExamCatalogLocal(c.env.DB, q, limit);
+      const trace = buildSafeDiscoveryTrace({
+        stage: "local_catalog_search",
+        elapsedMs: result.elapsedMs,
+        candidateCount: result.matches.length,
+        rejectedCount: 0,
+        sourceCategory: "local_index",
+        outcome: result.matches.length > 0 ? "matched" : "empty",
+        workerVersion: c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "",
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({
+        success: true,
+        data: {
+          matches: result.matches,
+          authorities: result.authorities,
+          trace,
+        },
+      });
+    } catch (err: any) {
+      const failureCategory = classifyDistinctDiscoveryFailure({ message: err?.message });
+      return adminError(c, 500, "CATALOG_SEARCH_ERROR", "Local catalog search failed.", { failureCategory });
+    }
+  });
+
+  // Part 2 R1/R2 + Part 3 R12: POST /api/admin/ai/evidence/extract
+  // Supports Vault reference (documentId or pdfSha256) OR inline Base64 (<=15 MB) so large PDFs avoid Base64 bloat.
   router.post("/evidence/extract", requirePermission("manage_syllabus"), async (c) => {
     const parsed = await readBoundedJsonBody(c);
     if (!parsed.ok) return parsed.response;
     try {
       const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
       const pdfBase64 = typeof body.pdfBase64 === "string" ? body.pdfBase64.trim() : "";
-      if (!pdfBase64) {
-        return adminError(c, 400, "INVALID_REQUEST", "pdfBase64 is required for evidence extraction.");
-      }
-      const binary = Uint8Array.from(atob(pdfBase64), (ch) => ch.charCodeAt(0));
-      if (binary.byteLength > MAX_PDF_BYTES) {
-        return payloadTooLargeResponse(c);
-      }
+      const documentId = typeof body.documentId === "string" ? body.documentId.trim() : "";
+      const pdfSha256 = typeof body.pdfSha256 === "string" ? body.pdfSha256.trim().toLowerCase() : "";
       const examId = typeof body.examId === "string" ? body.examId.trim() : "";
       const scopeKey = typeof body.scopeKey === "string" ? body.scopeKey.trim() : "";
       const pageRange = typeof body.pageRange === "string" ? body.pageRange.trim() : "";
+      let binary: Uint8Array | null = null;
+      let resolvedSha = pdfSha256;
+      let authStatus: "worker_verified_official" | "mirror_needs_confirm" | "admin_uploaded_unverified" | "revoked" =
+        "admin_uploaded_unverified";
+
+      if (pdfBase64) {
+        binary = Uint8Array.from(atob(pdfBase64), (ch) => ch.charCodeAt(0));
+        if (binary.byteLength > MAX_PDF_BYTES) {
+          return payloadTooLargeResponse(c);
+        }
+      } else if (documentId || pdfSha256) {
+        const doc = documentId
+          ? await c.env.DB.prepare(
+              "SELECT sha256, storage_ref, verification_status, capture_method, revoked_at FROM official_documents WHERE id = ? LIMIT 1"
+            )
+              .bind(documentId)
+              .first<{ sha256?: string; storage_ref?: string; verification_status?: string; capture_method?: string; revoked_at?: number | null }>()
+          : await lookupOfficialDocumentByHash(c.env.DB, pdfSha256);
+        if (!doc) {
+          return adminError(c, 404, "NOT_FOUND", "Referenced official document not found.");
+        }
+        const revoked = "revoked_at" in doc ? Boolean(doc.revoked_at) : Boolean((doc as any).revokedAt);
+        const verStatus = "verification_status" in doc ? String(doc.verification_status || "") : String((doc as any).verificationStatus || "");
+        const capMethod = "capture_method" in doc ? String(doc.capture_method || "") : String((doc as any).captureMethod || "");
+        const storageRef = "storage_ref" in doc ? String(doc.storage_ref || "") : String((doc as any).storageRef || "");
+        resolvedSha = String(doc.sha256 || resolvedSha).toLowerCase();
+        authStatus = revoked
+          ? "revoked"
+          : verStatus === "verified_official" && capMethod === "worker_fetch"
+            ? "worker_verified_official"
+            : "admin_uploaded_unverified";
+        if (c.env.EMOJI_BUCKET && storageRef) {
+          const obj = await c.env.EMOJI_BUCKET.get(storageRef).catch(() => null);
+          if (obj) {
+            binary = new Uint8Array(await obj.arrayBuffer());
+          }
+        }
+        if (!binary) {
+          return adminError(c, 503, "STORAGE_UNAVAILABLE", "Could not load referenced Vault PDF bytes.");
+        }
+      } else {
+        return adminError(c, 400, "INVALID_REQUEST", "Provide pdfBase64, documentId, or pdfSha256.");
+      }
+
       let bundle = await extractOrReuseOfficialExamEvidence({
         db: c.env.DB,
         env: c.env,
         pdfBytes: binary,
+        pdfSha256: resolvedSha || undefined,
         scopeKey,
         pageRange,
-        authenticityStatus: "admin_uploaded_unverified",
+        authenticityStatus: authStatus,
         nowMs: deps?.now ? deps.now() : Date.now(),
       });
       if (examId) {
@@ -634,7 +711,8 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     }
   });
 
-  // Part 2 R2: POST /api/admin/ai/evidence/correct (Audited admin correction; never labeled official extraction)
+  // Part 2 R2 + Part 3 R11: POST /api/admin/ai/evidence/correct
+  // Strictly scoped to (examId, sourceSha256, scopeKey, pageRange, fieldKey); NEVER swallows invalidation failures!
   router.post("/evidence/correct", requirePermission("manage_exams"), async (c) => {
     const parsed = await readBoundedJsonBody(c);
     if (!parsed.ok) return parsed.response;
@@ -642,6 +720,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
       const examId = typeof body.examId === "string" ? body.examId.trim() : "";
       const fieldKey = typeof body.fieldKey === "string" ? body.fieldKey.trim() : "";
+      const sourceSha256 = typeof body.sourceSha256 === "string" ? body.sourceSha256.trim().toLowerCase() : "";
       const allowedFields = new Set([
         "questionCount",
         "writtenMarks",
@@ -651,8 +730,13 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         "syllabusUnits",
         "instructions",
       ]);
-      if (!examId || !allowedFields.has(fieldKey)) {
-        return adminError(c, 400, "INVALID_REQUEST", "Valid examId and supported fieldKey are required.");
+      if (!examId || !allowedFields.has(fieldKey) || !/^[a-f0-9]{64}$/.test(sourceSha256)) {
+        return adminError(
+          c,
+          400,
+          "INVALID_REQUEST",
+          "Valid examId, supported fieldKey, and 64-hex sourceSha256 are required."
+        );
       }
       const user = c.get("user");
       const record = await recordAdminFieldCorrection({
@@ -662,13 +746,15 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         correctedValue: body.correctedValue,
         priorExtractedValue: body.priorExtractedValue,
         sourceDocumentId: typeof body.sourceDocumentId === "string" ? body.sourceDocumentId : "",
-        sourceSha256: typeof body.sourceSha256 === "string" ? body.sourceSha256 : "",
+        sourceSha256,
+        scopeKey: typeof body.scopeKey === "string" ? body.scopeKey : "",
+        pageRange: typeof body.pageRange === "string" ? body.pageRange : "",
         sourcePage: typeof body.sourcePage === "number" ? body.sourcePage : null,
         reason: typeof body.reason === "string" ? body.reason : "",
         correctedBy: user?.email || user?.uid || "admin",
         nowMs: deps?.now ? deps.now() : Date.now(),
       });
-      await invalidateBlueprintsForExam(c.env.DB, examId, "admin_evidence_corrected").catch(() => {});
+      await invalidateBlueprintsForExam(c.env.DB, examId, "admin_evidence_corrected");
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: record });
     } catch (err: any) {
@@ -767,7 +853,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       if (!updated) {
         return adminError(c, 404, "NOT_FOUND", "PYQ record not found or revoked.");
       }
-      await invalidateBlueprintsForExam(c.env.DB, updated.examId, "pyq_review_changed").catch(() => {});
+      await invalidateBlueprintsForExam(c.env.DB, updated.examId, "pyq_review_changed");
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: updated });
     } catch (err: any) {
@@ -797,7 +883,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         return adminError(c, 404, "NOT_FOUND", "PYQ record not found.");
       }
       if (existing?.exam_id) {
-        await invalidateBlueprintsForExam(c.env.DB, existing.exam_id, "pyq_revoked").catch(() => {});
+        await invalidateBlueprintsForExam(c.env.DB, existing.exam_id, "pyq_revoked");
       }
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: { revoked: true, paperId } });

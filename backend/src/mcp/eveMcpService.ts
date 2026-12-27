@@ -60,8 +60,10 @@ import {
   getOrBuildExamGenerationBlueprint,
   HistoricalPatternEvidence,
   loadHistoricalPatternEvidence,
+  loadVerifiedBlueprintPyqContext,
   resolveActiveLinkedSyllabusForExam,
 } from "../services/examGenerationBlueprint";
+import { PreviousPaperPatternSummary } from "../services/previousPaperEvidence";
 
 export const VALID_AI_LANGUAGES = new Set(["english", "hindi", "bilingual"]);
 export const VALID_AI_DIFFICULTIES = VALID_EXAM_DIFFICULTIES;
@@ -525,6 +527,7 @@ export interface McpExamGenerationContext {
     evidenceLimitations: string[];
   };
   historicalPatternEvidence: HistoricalPatternEvidence;
+  verifiedPyqContext?: PreviousPaperPatternSummary;
   evidenceLimitations: string[];
   weakTopics: Array<{ topic: string; accuracyPct: number; attempts: number; windowDays: number }>;
   hardestQuestions: Array<{ questionId: string; questionText: string; topic: string; attempts: number; accuracyPct: number; windowDays: number }>;
@@ -568,10 +571,11 @@ export async function getExamGenerationContextForMcp(
   const topicLimit = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100));
 
   const blueprintEnv = options?.env || ({ DB: db } as Env);
-  const [blueprint, effectivePublishStatus, historicalPatternEvidence] = await Promise.all([
+  const [blueprint, effectivePublishStatus, historicalPatternEvidence, verifiedPyqContext] = await Promise.all([
     getOrBuildExamGenerationBlueprint(db, blueprintEnv, exam, options?.blueprintDeps),
     resolvePublishStatus(db, exam),
     loadHistoricalPatternEvidence(db, exam),
+    loadVerifiedBlueprintPyqContext(db, exam),
   ]);
 
   const promptFingerprint = await computePromptFingerprint(exam, blueprint);
@@ -778,6 +782,7 @@ export async function getExamGenerationContextForMcp(
       evidenceLimitations: bpLimitations,
     },
     historicalPatternEvidence,
+    verifiedPyqContext,
     evidenceLimitations,
     weakTopics,
     hardestQuestions,
@@ -1295,10 +1300,15 @@ export async function uploadGeneratedTestForMcp(
 
     // 4. Resolve scope-bound verified blueprint & effective generation instruction (R7)
     const uploadBlueprintEnv = input.env || ({ DB: db } as Env);
-    const [blueprint, historicalPatternEvidence] = await Promise.all([
+    const [blueprint, historicalPatternEvidence, verifiedPyqContext] = await Promise.all([
       getOrBuildExamGenerationBlueprint(db, uploadBlueprintEnv, exam, input.blueprintDeps),
       loadHistoricalPatternEvidence(db, exam),
+      loadVerifiedBlueprintPyqContext(db, exam),
     ]);
+    const effectivePyqStatus: "available" | "unavailable" =
+      verifiedPyqContext.officialOriginalCount > 0 || verifiedPyqContext.adminLabelledPyqCount > 0
+        ? "available"
+        : historicalPatternEvidence.status;
     const savedPrompt = resolveSavedExamPrompt(exam);
     const eligibleBlueprint = isEligibleVerifiedBlueprint(blueprint);
     // R10: A saved custom prompt MUST NOT reactivate revoked/superseded official source evidence.
@@ -1447,7 +1457,7 @@ export async function uploadGeneratedTestForMcp(
         allowedTopics: allowedTopics.length > 0 ? allowedTopics : undefined,
         forbiddenWrongPaperTopics: input.forbiddenWrongPaperTopics,
         requiredUnitTitles: eligibleBlueprint ? blueprint.units.map((u) => u.title).slice(0, 20) : undefined,
-        historicalPatternStatus: historicalPatternEvidence.status,
+        historicalPatternStatus: effectivePyqStatus,
         unsupportedOfficialMetadata: unsupportedOfficialMetadata.length > 0 ? unsupportedOfficialMetadata : undefined,
       });
     } catch (err: any) {
@@ -1469,7 +1479,7 @@ export async function uploadGeneratedTestForMcp(
         verifiedPageRange: blueprint.officialFacts.verifiedPageRange || "",
         officialVerified: Boolean(blueprint.provenance?.officialVerified),
         instructionSource,
-        historicalPatternStatus: historicalPatternEvidence.status,
+        historicalPatternStatus: effectivePyqStatus,
         isAuthenticPyq: false,
       },
     };
