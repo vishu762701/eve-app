@@ -1378,6 +1378,10 @@ public final class EveAdminRepository {
         core.runDownloadTask(task);
     }
 
+    public void runDownloadTask(Runnable task, @Nullable Runnable onOverload) {
+        core.runDownloadTask(task, onOverload);
+    }
+
     public <T> void postSuccess(ResultCallback<T> callback, T value) {
         core.postSuccess(callback, value);
     }
