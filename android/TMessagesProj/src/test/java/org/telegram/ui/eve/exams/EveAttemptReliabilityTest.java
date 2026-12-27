@@ -3578,4 +3578,390 @@ public class EveAttemptReliabilityTest {
                     EveTestPlayerFragment.filterPaletteIndices(st500, f).size());
         }
     }
+
+    // ========================================================================
+    // W2.5B — Smart Timer Visibility, Threshold Warnings, Elimination & A11y
+    // ========================================================================
+
+    @Test
+    public void w25b_timerVisibilityAutoRevealAndDeadlinePreservation() {
+        EveTestPlayerFragment.SessionTimerState session = new EveTestPlayerFragment.SessionTimerState();
+        EveTestPlayerFragment.TimerUxState ux = new EveTestPlayerFragment.TimerUxState();
+
+        // 01. New timed attempt starts visible and hideable above 5 minutes
+        session.start(900, 900, 10_000L);
+        ux.configure(900, 900);
+        assertFalse(ux.isHidden());
+        assertFalse(ux.isEffectivelyHidden(900));
+        assertTrue(ux.canHideTimer(900));
+        long expectedDeadline = session.getDeadlineElapsedMs();
+
+        // 02. Hide and reveal never alter the authoritative monotonic deadline
+        assertTrue(ux.toggleHidden(850));
+        assertTrue(ux.isEffectivelyHidden(850));
+        assertEquals(expectedDeadline, session.getDeadlineElapsedMs());
+        assertFalse(ux.toggleHidden(820));
+        assertFalse(ux.isEffectivelyHidden(820));
+        assertEquals(expectedDeadline, session.getDeadlineElapsedMs());
+
+        // 03. Hidden countdown auto-reveals at 300s and blocks re-hiding in final 5 minutes
+        assertTrue(ux.toggleHidden(600));
+        assertTrue(ux.isEffectivelyHidden(301));
+        assertFalse(ux.applyAutoRevealIfNeeded(301));
+        assertTrue(ux.applyAutoRevealIfNeeded(300));
+        assertFalse(ux.isHidden());
+        assertFalse(ux.isEffectivelyHidden(300));
+        assertFalse(ux.canHideTimer(300));
+        assertFalse(ux.toggleHidden(240));
+        assertFalse(ux.isHidden());
+        assertEquals(expectedDeadline, session.getDeadlineElapsedMs());
+
+        // 10. Hidden countdown still expires normally at exact deadline and suppresses warnings
+        EveTestPlayerFragment.SessionTimerState expSession = new EveTestPlayerFragment.SessionTimerState();
+        EveTestPlayerFragment.TimerUxState expUx = new EveTestPlayerFragment.TimerUxState();
+        expSession.start(600, 600, 5_000L);
+        expUx.configure(600, 600);
+        assertTrue(expUx.toggleHidden(600));
+        assertTrue(expSession.isExpired(605_000L));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, expUx.evaluateTick(0, true));
+        assertFalse(expUx.isHidden());
+        assertTrue(expUx.isFiveMinWarningShown());
+        assertTrue(expUx.isOneMinWarningShown());
+
+        // 09. Untimed examination has no countdown controls or warnings
+        EveTestPlayerFragment.TimerUxState untimed = new EveTestPlayerFragment.TimerUxState();
+        untimed.configure(0, 0);
+        assertFalse(untimed.canHideTimer(0));
+        assertFalse(untimed.isEffectivelyHidden(0));
+        assertFalse(untimed.toggleHidden(0));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, untimed.evaluateTick(0, false));
+
+        // 11. Existing 120-second low-time visual warning semantics preserved
+        assertFalse(EveTestPlayerFragment.isLowTimeWarning(121, 900));
+        assertTrue(EveTestPlayerFragment.isLowTimeWarning(120, 900));
+        assertTrue(EveTestPlayerFragment.isLowTimeWarning(1, 900));
+        assertFalse(EveTestPlayerFragment.isLowTimeWarning(0, 0));
+    }
+
+    @Test
+    public void w25b_timerWarningsDelayedTicksMultipleCrossingsAndShortExams() {
+        // 04 & 05. Delayed tick crossing 300s fires 5-min once; crossing 60s fires 1-min once
+        EveTestPlayerFragment.TimerUxState ux = new EveTestPlayerFragment.TimerUxState();
+        ux.configure(1200, 1200);
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(305, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.FIVE_MINUTES, ux.evaluateTick(294, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(290, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(120, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(61, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.ONE_MINUTE, ux.evaluateTick(54, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(53, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(1, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, ux.evaluateTick(0, true));
+
+        // 06. Multiple missed thresholds while backgrounded emit ONLY the most urgent warning (1 min)
+        EveTestPlayerFragment.TimerUxState bgUx = new EveTestPlayerFragment.TimerUxState();
+        bgUx.configure(1200, 1200);
+        assertTrue(bgUx.toggleHidden(400));
+        assertTrue(bgUx.applyAutoRevealIfNeeded(45));
+        assertEquals(EveTestPlayerFragment.TimerWarning.ONE_MINUTE, bgUx.evaluateTick(45, false));
+        assertTrue(bgUx.isFiveMinWarningShown());
+        assertTrue(bgUx.isOneMinWarningShown());
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, bgUx.evaluateTick(44, false));
+        assertFalse(bgUx.isHidden());
+
+        // 07. Draft restoration / pause-resume never duplicates warnings or preserves hidden <= 300s
+        EveTestPlayerFragment.TimerUxState restored = new EveTestPlayerFragment.TimerUxState();
+        restored.configure(1200, 400);
+        restored.restoreFromDraft(true, true, false, 400);
+        assertTrue(restored.isEffectivelyHidden(400));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, restored.evaluateTick(280, false));
+        assertFalse(restored.isHidden());
+        assertEquals(EveTestPlayerFragment.TimerWarning.ONE_MINUTE, restored.evaluateTick(60, false));
+
+        EveTestPlayerFragment.TimerUxState restoredLate = new EveTestPlayerFragment.TimerUxState();
+        restoredLate.configure(1200, 290);
+        restoredLate.restoreFromDraft(true, false, false, 290);
+        assertFalse(restoredLate.isHidden());
+        assertFalse(restoredLate.canHideTimer(290));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, restoredLate.evaluateTick(290, false));
+
+        // 08. Short timed examinations stay visibly timed and suppress obsolete start alerts
+        EveTestPlayerFragment.TimerUxState short5 = new EveTestPlayerFragment.TimerUxState();
+        short5.configure(240, 240);
+        assertFalse(short5.canHideTimer(240));
+        assertTrue(short5.isFiveMinWarningShown());
+        assertFalse(short5.isOneMinWarningShown());
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, short5.evaluateTick(240, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.ONE_MINUTE, short5.evaluateTick(60, false));
+
+        EveTestPlayerFragment.TimerUxState short1 = new EveTestPlayerFragment.TimerUxState();
+        short1.configure(60, 60);
+        assertFalse(short1.canHideTimer(60));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, short1.evaluateTick(60, false));
+        assertEquals(EveTestPlayerFragment.TimerWarning.NONE, short1.evaluateTick(30, false));
+    }
+
+    @Test
+    public void w25b_eliminationStateIntegrityLegacyReconciliationAndReviewParity() {
+        List<EveExamModels.TestQuestion> qs = makeQuestions(3);
+        java.util.Set<String> validIds = new java.util.HashSet<>(java.util.Arrays.asList("wq_0", "wq_1", "wq_2"));
+        java.util.Map<String, String> selected = new java.util.HashMap<>();
+        java.util.Map<String, String> firstPicks = new java.util.HashMap<>();
+        java.util.Map<String, java.util.Set<String>> eliminated = new java.util.HashMap<>();
+
+        // 13. Reversible A-D elimination and restoration prunes empty sets
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.ELIMINATED,
+                EveTestPlayerFragment.applyEliminationToggle("wq_0", "b", selected, eliminated, validIds));
+        assertTrue(eliminated.get("wq_0").contains("B"));
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.RESTORED,
+                EveTestPlayerFragment.applyEliminationToggle("wq_0", "B", selected, eliminated, validIds));
+        assertNull(eliminated.get("wq_0"));
+
+        // 16 & 21. Option E, unsupported letters, and stale question IDs rejected
+        assertFalse(EveTestPlayerFragment.isEliminableOptionLetter("E"));
+        assertFalse(EveTestPlayerFragment.isEliminableOptionLetter("F"));
+        assertFalse(EveTestPlayerFragment.isEliminableOptionLetter(""));
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.IGNORED_OPTION_E,
+                EveTestPlayerFragment.applyEliminationToggle("wq_0", "E", selected, eliminated, validIds));
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.IGNORED_INVALID,
+                EveTestPlayerFragment.applyEliminationToggle("wq_0", "Z", selected, eliminated, validIds));
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.IGNORED_STALE_QUESTION,
+                EveTestPlayerFragment.applyEliminationToggle("foreign_q", "A", selected, eliminated, validIds));
+
+        // 14 & 17. Selected option cannot retain hidden elimination; firstPicks & selection preserved
+        selected.put("wq_0", "A");
+        firstPicks.put("wq_0", "A");
+        eliminated.put("wq_0", new java.util.HashSet<>(java.util.Arrays.asList("A", "C", "E", "X")));
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.BLOCKED_SELECTED,
+                EveTestPlayerFragment.applyEliminationToggle("wq_0", "A", selected, eliminated, validIds));
+        assertEquals("A", selected.get("wq_0"));
+        assertEquals("A", firstPicks.get("wq_0"));
+        assertFalse(eliminated.get("wq_0").contains("A"));
+
+        // Defensive legacy reconciliation cleans contradictory, invalid, and foreign entries without losing answers
+        eliminated.put("wq_1", new java.util.HashSet<>(java.util.Arrays.asList("D", "E")));
+        selected.put("wq_1", "D");
+        eliminated.put("foreign_q", new java.util.HashSet<>(Collections.singletonList("B")));
+        EveTestPlayerFragment.reconcileEliminatedOptions(selected, eliminated, validIds);
+        assertEquals("A", selected.get("wq_0"));
+        assertEquals("D", selected.get("wq_1"));
+        assertEquals(Collections.singleton("C"), eliminated.get("wq_0"));
+        assertNull(eliminated.get("wq_1"));
+        assertNull(eliminated.get("foreign_q"));
+
+        // 17 & 18. Elimination does not affect submit review counts or unanswered counts
+        EveTestPlayerFragment.SubmitReviewSummary before = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs, selected, Collections.emptySet(), validIds, Collections.emptySet(), true, 10.0, "0", "0");
+        assertEquals(EveTestPlayerFragment.EliminationOutcome.ELIMINATED,
+                EveTestPlayerFragment.applyEliminationToggle("wq_2", "A", selected, eliminated, validIds));
+        EveTestPlayerFragment.SubmitReviewSummary after = EveTestPlayerFragment.buildSubmitReviewSummary(
+                qs, selected, Collections.emptySet(), validIds, Collections.emptySet(), true, 10.0, "0", "0");
+        assertEquals(before.answeredADCount, after.answeredADCount);
+        assertEquals(before.completelyBlankCount, after.completelyBlankCount);
+        assertEquals(before.explicitECount, after.explicitECount);
+        assertEquals(before.markedForReviewCount, after.markedForReviewCount);
+        assertTrue(firstPicks.size() == 1 && "A".equals(firstPicks.get("wq_0")));
+    }
+
+    @Test
+    public void w25b_draftPersistenceA11yLabelsAndWidgetRecycling() throws Exception {
+        // 19. Draft persistence preserves timerHidden, warning flags, and valid elimination
+        SharedPreferences prefs = appContext.getSharedPreferences("eve_test_drafts", Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+        java.util.Map<String, List<String>> elimMap = new java.util.HashMap<>();
+        elimMap.put("wq_0", Collections.singletonList("B"));
+        EveTestPlayerFragment.DraftSnapshot snap = new EveTestPlayerFragment.DraftSnapshot(
+                1L, "k_w25b", "uid_w25b", 0, 1L, "cid_w25b", 0, 0, 1200, 700,
+                1000L, 2000L, 3000L, false, false, "IN_PROGRESS", false,
+                Collections.singletonMap("wq_0", "A"),
+                Collections.emptyList(), Collections.emptyList(), Collections.singletonList("wq_0"),
+                Collections.emptyMap(), Collections.singletonMap("wq_0", "A"),
+                elimMap, true, true, false);
+        EveTestPlayerFragment.DraftWriteResult wr = EveTestPlayerFragment.commitDraftSnapshotToStorage(
+                appContext, snap, true, () -> false,
+                new java.util.concurrent.atomic.AtomicLong(0L), (s, o, g) -> true, 1);
+        assertTrue(wr.ok);
+        JSONObject saved = new JSONObject(prefs.getString("k_w25b", "{}"));
+        assertTrue(saved.getBoolean("timerHidden"));
+        assertTrue(saved.getBoolean("timerWarn5"));
+        assertFalse(saved.getBoolean("timerWarn1"));
+        assertEquals("B", saved.getJSONObject("eliminated").getJSONArray("wq_0").getString(0));
+
+        // Bilingual accessibility descriptions & action labels (never expose answers/keys)
+        assertEquals("Eliminate option B",
+                EveTestPlayerFragment.buildOptionActionLabel("B", false, false, false, false));
+        assertEquals("Restore option B",
+                EveTestPlayerFragment.buildOptionActionLabel("B", false, true, false, false));
+        assertEquals("", EveTestPlayerFragment.buildOptionActionLabel("A", true, false, false, false));
+        assertEquals("", EveTestPlayerFragment.buildOptionActionLabel("E", false, false, true, false));
+        assertTrue(EveTestPlayerFragment.buildOptionAccessibilityDescription(
+                "E", "Not attempted", false, false, true, false).contains("Available, not selected"));
+        assertTrue(EveTestPlayerFragment.buildOptionAccessibilityDescription(
+                "B", "Choice B", false, true, false, false).toLowerCase(java.util.Locale.US).contains("restore"));
+        assertTrue(EveTestPlayerFragment.buildOptionStateDescription(false, true, false, true).contains("\u0939\u091f\u093e\u092f\u093e"));
+        assertTrue(EveTestPlayerFragment.buildTimerAccessibilityDescription(400, true, true, false).toLowerCase(java.util.Locale.US).contains("hidden"));
+        assertTrue(EveTestPlayerFragment.buildTimerAccessibilityDescription(400, false, true, false).contains("06:40"));
+        assertTrue(EveTestPlayerFragment.buildTimerAccessibilityDescription(240, false, false, false).contains("5 minutes"));
+
+        // 12, 15, 20, 21, 22. Real widget/View accessibility binding, recycling reset, expiry & active dialog timers
+        EveTestPlayerFragment frag = new EveTestPlayerFragment(null, null, false);
+        java.lang.reflect.Field allQField = EveTestPlayerFragment.class.getDeclaredField("allQuestions");
+        allQField.setAccessible(true);
+        List<EveExamModels.TestQuestion> qs = makeQuestions(2);
+        allQField.set(frag, qs);
+        java.lang.reflect.Field filtField = EveTestPlayerFragment.class.getDeclaredField("filteredIndices");
+        filtField.setAccessible(true);
+        filtField.set(frag, java.util.Arrays.asList(0, 1));
+        java.lang.reflect.Field omrField = EveTestPlayerFragment.class.getDeclaredField("omrFifthOptionEnabled");
+        omrField.setAccessible(true);
+        omrField.setBoolean(frag, true);
+        java.lang.reflect.Field slotField = EveTestPlayerFragment.class.getDeclaredField("capturedAccountSlot");
+        slotField.setAccessible(true);
+        slotField.setInt(frag, 0);
+        java.lang.reflect.Field ownerField = EveTestPlayerFragment.class.getDeclaredField("capturedOwnerUid");
+        ownerField.setAccessible(true);
+        ownerField.set(frag, "uid_w25b");
+        java.lang.reflect.Field selField = EveTestPlayerFragment.class.getDeclaredField("selectedAnswers");
+        selField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, String> selMap = (java.util.Map<String, String>) selField.get(frag);
+        selMap.put("wq_0", "A");
+        java.lang.reflect.Field elimField = EveTestPlayerFragment.class.getDeclaredField("eliminatedOptions");
+        elimField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, java.util.Set<String>> elimSetMap = (java.util.Map<String, java.util.Set<String>>) elimField.get(frag);
+        elimSetMap.put("wq_0", new java.util.HashSet<>(Collections.singletonList("B")));
+
+        // Verify hidden header pill keeps palette & submit review timers visible and updated
+        java.lang.reflect.Field tlField = EveTestPlayerFragment.class.getDeclaredField("timeLimitSeconds");
+        tlField.setAccessible(true);
+        tlField.setInt(frag, 900);
+        java.lang.reflect.Field uxField = EveTestPlayerFragment.class.getDeclaredField("timerUxState");
+        uxField.setAccessible(true);
+        EveTestPlayerFragment.TimerUxState ux = (EveTestPlayerFragment.TimerUxState) uxField.get(frag);
+        ux.configure(900, 900);
+        ux.toggleHidden(600);
+        android.widget.LinearLayout timerContainer = new android.widget.LinearLayout(appContext);
+        android.widget.TextView readout = new android.widget.TextView(appContext);
+        android.widget.TextView palTimer = new android.widget.TextView(appContext);
+        android.widget.TextView subTimer = new android.widget.TextView(appContext);
+        java.lang.reflect.Field ctvField = EveTestPlayerFragment.class.getDeclaredField("circularTimerView");
+        ctvField.setAccessible(true);
+        Class<?> ctvClass = ctvField.getType();
+        java.lang.reflect.Constructor<?> ctvCtor = ctvClass.getDeclaredConstructor(Context.class, org.telegram.ui.ActionBar.Theme.ResourcesProvider.class);
+        ctvCtor.setAccessible(true);
+        Object ctv = ctvCtor.newInstance(appContext, null);
+        java.lang.reflect.Field tcField = EveTestPlayerFragment.class.getDeclaredField("timerContainer");
+        tcField.setAccessible(true);
+        tcField.set(frag, timerContainer);
+        java.lang.reflect.Field trField = EveTestPlayerFragment.class.getDeclaredField("timerReadoutView");
+        trField.setAccessible(true);
+        trField.set(frag, readout);
+        ctvField.set(frag, ctv);
+        java.lang.reflect.Field aptField = EveTestPlayerFragment.class.getDeclaredField("activePaletteTimerView");
+        aptField.setAccessible(true);
+        aptField.set(frag, palTimer);
+        java.lang.reflect.Field astField = EveTestPlayerFragment.class.getDeclaredField("activeSubmitTimerView");
+        astField.setAccessible(true);
+        astField.set(frag, subTimer);
+        java.lang.reflect.Method updTimer = EveTestPlayerFragment.class.getDeclaredMethod("updateTimerPill", int.class);
+        updTimer.setAccessible(true);
+        updTimer.invoke(frag, 600);
+        assertEquals(android.view.View.GONE, ((android.view.View) ctv).getVisibility());
+        assertTrue(palTimer.getText().toString().contains("10:00"));
+        assertTrue(subTimer.getText().toString().contains("10:00"));
+
+        // Verify actual QuestionPagerAdapter.PageHolder accessibility actions & recycling reset
+        Class<?> adapterClass = Class.forName("org.telegram.ui.eve.exams.EveTestPlayerFragment$QuestionPagerAdapter");
+        java.lang.reflect.Constructor<?> adapterCtor = adapterClass.getDeclaredConstructor(EveTestPlayerFragment.class);
+        adapterCtor.setAccessible(true);
+        Object adapter = adapterCtor.newInstance(frag);
+        android.widget.FrameLayout parent = new android.widget.FrameLayout(appContext);
+        java.lang.reflect.Method createVh = adapterClass.getDeclaredMethod("onCreateViewHolder", android.view.ViewGroup.class, int.class);
+        createVh.setAccessible(true);
+        Object holder = createVh.invoke(adapter, parent, 0);
+        Class<?> holderClass = holder.getClass();
+        java.lang.reflect.Method bind = holderClass.getDeclaredMethod("bind", int.class, boolean.class);
+        bind.setAccessible(true);
+        bind.invoke(holder, 0, true);
+
+        java.lang.reflect.Field tilesField = holderClass.getDeclaredField("optionTiles");
+        tilesField.setAccessible(true);
+        android.widget.LinearLayout[] tiles = (android.widget.LinearLayout[]) tilesField.get(holder);
+
+        // Option A (selected): checked=true, NO eliminate action
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat infoA =
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+        androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(tiles[0], infoA);
+        assertTrue(infoA.isChecked());
+        assertEquals("Selected", infoA.getStateDescription());
+        assertFalse(hasActionWithLabel(infoA, "Eliminate option A"));
+
+        // Option B (eliminated): checked=false, state=Eliminated, Restore action present
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat infoB =
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+        androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(tiles[1], infoB);
+        assertFalse(infoB.isChecked());
+        assertEquals("Eliminated", infoB.getStateDescription());
+        assertTrue(hasActionWithLabel(infoB, "Restore option B"));
+
+        // Option E: Available, NO eliminate/restore action
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat infoE =
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+        androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(tiles[4], infoE);
+        assertTrue(String.valueOf(infoE.getStateDescription()).contains("Available"));
+        assertFalse(hasActionWithLabel(infoE, "Eliminate option E"));
+
+        // Stale/destroyed guard rejects performAccessibilityAction cleanly
+        java.lang.reflect.Field a11yIdField = EveTestPlayerFragment.class.getDeclaredField("A11Y_ACTION_TOGGLE_ELIMINATE");
+        a11yIdField.setAccessible(true);
+        int elimActionId = a11yIdField.getInt(null);
+        assertFalse(androidx.core.view.ViewCompat.performAccessibilityAction(tiles[1], elimActionId, null));
+
+        // 20. Recycled holder clears obsolete accessibility descriptions & state
+        java.lang.reflect.Method recycle = adapterClass.getDeclaredMethod("onViewRecycled", holderClass);
+        recycle.setAccessible(true);
+        recycle.invoke(adapter, holder);
+        assertNull(tiles[0].getContentDescription());
+        assertNull(androidx.core.view.ViewCompat.getStateDescription(tiles[1]));
+        assertEquals(1.0f, tiles[1].getAlpha(), 0.001f);
+
+        // 15. Rebinding Q2 (unselected, no eliminations) carries zero leftover state from Q1
+        bind.invoke(holder, 1, true);
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat infoA2 =
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+        androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(tiles[0], infoA2);
+        assertFalse(infoA2.isChecked());
+        assertEquals("Not selected", infoA2.getStateDescription());
+        assertTrue(hasActionWithLabel(infoA2, "Eliminate option A"));
+
+        // 22. Expiry freezes timer and blocks subsequent elimination (no leaked background writes)
+        slotField.setInt(frag, -1);
+        ownerField.set(frag, "");
+        java.lang.reflect.Field stField = EveTestPlayerFragment.class.getDeclaredField("sessionTimer");
+        stField.setAccessible(true);
+        EveTestPlayerFragment.SessionTimerState st = (EveTestPlayerFragment.SessionTimerState) stField.get(frag);
+        st.start(60, 0, android.os.SystemClock.elapsedRealtime());
+        java.lang.reflect.Method toggleElim = EveTestPlayerFragment.class.getDeclaredMethod(
+                "toggleEliminateOption", String.class, String.class, android.view.View.class);
+        toggleElim.setAccessible(true);
+        toggleElim.invoke(frag, "wq_1", "C", tiles[2]);
+        assertNull(elimSetMap.get("wq_1"));
+        java.lang.reflect.Field fcField = EveTestPlayerFragment.class.getDeclaredField("finalizationCoordinator");
+        fcField.setAccessible(true);
+        EveTestPlayerFragment.FinalizationCoordinator fc =
+                (EveTestPlayerFragment.FinalizationCoordinator) fcField.get(frag);
+        assertTrue(fc.isFinalized());
+    }
+
+    private static boolean hasActionWithLabel(
+            androidx.core.view.accessibility.AccessibilityNodeInfoCompat info, String expectedLabel) {
+        for (androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat a : info.getActionList()) {
+            CharSequence l = a.getLabel();
+            if (l != null && expectedLabel.equals(l.toString())) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

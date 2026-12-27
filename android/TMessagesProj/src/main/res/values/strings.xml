@@ -5854,6 +5854,25 @@
     <string name="EvePaletteFilterInvalid">Invalid</string>
     <string name="EvePaletteEmptyFilter">No questions match this filter.</string>
     <string name="EvePaletteLegendHint">Tap a question to jump. Ring = current, • = marked, ★ = bookmarked, E = Option E, ! = invalid.</string>
+    <string name="EveTimerShow">Timer</string>
+    <string name="EveTimerHideHint">Timer hidden. Double tap to show remaining time.</string>
+    <string name="EveTimerShowHint">Time remaining, %1$s. Double tap to hide timer.</string>
+    <string name="EveTimerLockedHint">Time remaining, %1$s. Timer stays visible in the final 5 minutes.</string>
+    <string name="EveTimerActionHide">Hide timer</string>
+    <string name="EveTimerActionShow">Show timer</string>
+    <string name="EveTimerWarningFiveMin">5 minutes remaining. Timer is now visible.</string>
+    <string name="EveTimerWarningOneMin">1 minute remaining. Review your answers before time ends.</string>
+    <string name="EveTimerHiddenBlocked">Timer stays visible during the final 5 minutes.</string>
+    <string name="EveEliminateHint">Tip: Long-press any A–D option to eliminate it. Long-press again to restore. Tap to dismiss.</string>
+    <string name="EveEliminateBlockedSelected">Clear your selected answer before eliminating Option %1$s.</string>
+    <string name="EveOptionEliminated">Option %1$s eliminated</string>
+    <string name="EveOptionRestored">Option %1$s restored</string>
+    <string name="EveOptionActionEliminate">Eliminate option %1$s</string>
+    <string name="EveOptionActionRestore">Restore option %1$s</string>
+    <string name="EveOptionStateSelected">Selected</string>
+    <string name="EveOptionStateNotSelected">Not selected</string>
+    <string name="EveOptionStateEliminated">Eliminated</string>
+    <string name="EveOptionStateAvailable">Available, not selected</string>
     <string name="EveScore">Score</string>
     <string name="EveAccuracy">Accuracy</string>
     <string name="EveCorrect">Correct</string>

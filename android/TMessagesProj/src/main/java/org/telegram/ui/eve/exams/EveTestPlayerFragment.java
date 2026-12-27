@@ -31,6 +31,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -42,8 +43,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
+import androidx.core.view.AccessibilityDelegateCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.PagerSnapHelper;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -67,6 +70,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.PhotoViewer;
 import org.telegram.ui.Cells.BaseCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
+import org.telegram.ui.Components.Bulletin;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ButtonBounce;
 import org.telegram.ui.Components.CubicBezierInterpolator;
@@ -105,10 +109,318 @@ import java.util.Set;
 public class EveTestPlayerFragment extends BaseFragment {
 
     private static final String PREFS_DRAFTS = "eve_test_drafts";
+    private static final String PREF_ELIM_HINT_PREFIX = "elim_hint_seen_";
     private static final String PAYLOAD_REFRESH = "refresh";
     private static final int ID_TOGGLE_LANG = 1;
+    private static final int A11Y_ACTION_TOGGLE_ELIMINATE = View.generateViewId();
     private static final String[] OPTION_LETTERS = new String[] { "A", "B", "C", "D" };
     private static final String[] OPTION_LETTERS_OMR = new String[] { "A", "B", "C", "D", "E" };
+
+    public static final int TIMER_AUTO_REVEAL_THRESHOLD_SECONDS = 300;
+    public static final int TIMER_WARNING_FIVE_MIN_SECONDS = 300;
+    public static final int TIMER_WARNING_ONE_MIN_SECONDS = 60;
+    public static final int TIMER_LOW_TIME_THRESHOLD_SECONDS = 120;
+
+    public enum TimerWarning {
+        NONE,
+        FIVE_MINUTES,
+        ONE_MINUTE
+    }
+
+    public enum EliminationOutcome {
+        IGNORED_INVALID,
+        IGNORED_OPTION_E,
+        IGNORED_STALE_QUESTION,
+        BLOCKED_SELECTED,
+        ELIMINATED,
+        RESTORED
+    }
+
+    /**
+     * Per-attempt countdown visibility and one-shot threshold warning state.
+     * Never modifies the authoritative SessionTimerState deadline.
+     */
+    public static final class TimerUxState {
+        private int timeLimitSeconds = 0;
+        private boolean initialized = false;
+        private boolean timerHidden = false;
+        private boolean fiveMinWarningShown = false;
+        private boolean oneMinWarningShown = false;
+
+        public synchronized void configure(int timeLimitSeconds, int initialRemainingSeconds) {
+            this.timeLimitSeconds = Math.max(0, timeLimitSeconds);
+            int safeInitial = Math.max(0, initialRemainingSeconds);
+            this.initialized = true;
+            this.timerHidden = false;
+            if (this.timeLimitSeconds <= 0) {
+                this.fiveMinWarningShown = true;
+                this.oneMinWarningShown = true;
+            } else {
+                // Short exams or restored sessions starting at/below a threshold must not emit obsolete alerts.
+                this.fiveMinWarningShown = safeInitial <= TIMER_WARNING_FIVE_MIN_SECONDS;
+                this.oneMinWarningShown = safeInitial <= TIMER_WARNING_ONE_MIN_SECONDS;
+            }
+        }
+
+        public synchronized void restoreFromDraft(
+                boolean savedHidden,
+                boolean savedWarn5,
+                boolean savedWarn1,
+                int currentRemainingSeconds) {
+            if (!initialized || timeLimitSeconds <= 0) {
+                return;
+            }
+            this.fiveMinWarningShown |= savedWarn5;
+            this.oneMinWarningShown |= savedWarn1;
+            if (currentRemainingSeconds <= TIMER_WARNING_FIVE_MIN_SECONDS) {
+                this.fiveMinWarningShown = true;
+                this.timerHidden = false;
+            } else {
+                this.timerHidden = savedHidden;
+            }
+            if (currentRemainingSeconds <= TIMER_WARNING_ONE_MIN_SECONDS) {
+                this.oneMinWarningShown = true;
+            }
+        }
+
+        public synchronized boolean canHideTimer(int secondsLeft) {
+            return initialized && timeLimitSeconds > 0 && secondsLeft > TIMER_AUTO_REVEAL_THRESHOLD_SECONDS;
+        }
+
+        public synchronized boolean isHidden() {
+            return timerHidden;
+        }
+
+        public synchronized boolean isEffectivelyHidden(int secondsLeft) {
+            return initialized && timeLimitSeconds > 0 && timerHidden && secondsLeft > TIMER_AUTO_REVEAL_THRESHOLD_SECONDS;
+        }
+
+        public synchronized boolean isFiveMinWarningShown() {
+            return fiveMinWarningShown;
+        }
+
+        public synchronized boolean isOneMinWarningShown() {
+            return oneMinWarningShown;
+        }
+
+        public synchronized boolean toggleHidden(int secondsLeft) {
+            if (!canHideTimer(secondsLeft)) {
+                timerHidden = false;
+                return false;
+            }
+            timerHidden = !timerHidden;
+            return timerHidden;
+        }
+
+        public synchronized boolean applyAutoRevealIfNeeded(int secondsLeft) {
+            if (timerHidden && timeLimitSeconds > 0 && secondsLeft <= TIMER_AUTO_REVEAL_THRESHOLD_SECONDS) {
+                timerHidden = false;
+                return true;
+            }
+            return false;
+        }
+
+        @NonNull
+        public synchronized TimerWarning evaluateTick(int secondsLeft, boolean isExpired) {
+            if (!initialized || timeLimitSeconds <= 0 || isExpired || secondsLeft <= 0) {
+                timerHidden = false;
+                fiveMinWarningShown = true;
+                oneMinWarningShown = true;
+                return TimerWarning.NONE;
+            }
+            // Check 1-minute first so crossing multiple thresholds while inactive emits only the most urgent alert.
+            if (!oneMinWarningShown && secondsLeft <= TIMER_WARNING_ONE_MIN_SECONDS) {
+                oneMinWarningShown = true;
+                fiveMinWarningShown = true;
+                return TimerWarning.ONE_MINUTE;
+            }
+            if (!fiveMinWarningShown && secondsLeft <= TIMER_WARNING_FIVE_MIN_SECONDS) {
+                fiveMinWarningShown = true;
+                return TimerWarning.FIVE_MINUTES;
+            }
+            return TimerWarning.NONE;
+        }
+    }
+
+    public static boolean isEliminableOptionLetter(@Nullable String letter) {
+        if (letter == null) return false;
+        String upper = letter.trim().toUpperCase(Locale.US);
+        return "A".equals(upper) || "B".equals(upper) || "C".equals(upper) || "D".equals(upper);
+    }
+
+    /**
+     * Defensively removes unsupported letters, stale question bindings, and contradictory
+     * elimination entries for already-selected answers without ever discarding valid selections.
+     */
+    public static void reconcileEliminatedOptions(
+            @Nullable Map<String, String> selectedAnswers,
+            @Nullable Map<String, Set<String>> eliminatedOptions,
+            @Nullable Set<String> validQuestionIds) {
+        if (eliminatedOptions == null || eliminatedOptions.isEmpty()) {
+            return;
+        }
+        java.util.Iterator<Map.Entry<String, Set<String>>> it = eliminatedOptions.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Set<String>> entry = it.next();
+            String qId = entry.getKey();
+            Set<String> set = entry.getValue();
+            if (qId == null || qId.trim().isEmpty() || set == null || set.isEmpty()
+                    || (validQuestionIds != null && !validQuestionIds.contains(qId))) {
+                it.remove();
+                continue;
+            }
+            String pickedRaw = selectedAnswers != null ? selectedAnswers.get(qId) : null;
+            String pickedUpper = pickedRaw != null ? pickedRaw.trim().toUpperCase(Locale.US) : "";
+            Set<String> cleaned = new HashSet<>();
+            for (String raw : set) {
+                if (raw == null) continue;
+                String upper = raw.trim().toUpperCase(Locale.US);
+                if (isEliminableOptionLetter(upper) && !upper.equals(pickedUpper)) {
+                    cleaned.add(upper);
+                }
+            }
+            if (cleaned.isEmpty()) {
+                it.remove();
+            } else {
+                entry.setValue(cleaned);
+            }
+        }
+    }
+
+    @NonNull
+    public static EliminationOutcome applyEliminationToggle(
+            @Nullable String questionId,
+            @Nullable String letter,
+            @Nullable Map<String, String> selectedAnswers,
+            @NonNull Map<String, Set<String>> eliminatedOptions,
+            @Nullable Set<String> validQuestionIds) {
+        if (questionId == null || questionId.trim().isEmpty()
+                || (validQuestionIds != null && !validQuestionIds.contains(questionId))) {
+            return EliminationOutcome.IGNORED_STALE_QUESTION;
+        }
+        if (letter == null || letter.trim().isEmpty()) {
+            return EliminationOutcome.IGNORED_INVALID;
+        }
+        String upper = letter.trim().toUpperCase(Locale.US);
+        if ("E".equals(upper)) {
+            return EliminationOutcome.IGNORED_OPTION_E;
+        }
+        if (!isEliminableOptionLetter(upper)) {
+            return EliminationOutcome.IGNORED_INVALID;
+        }
+        String pickedRaw = selectedAnswers != null ? selectedAnswers.get(questionId) : null;
+        String pickedUpper = pickedRaw != null ? pickedRaw.trim().toUpperCase(Locale.US) : "";
+        if (upper.equals(pickedUpper)) {
+            // Preserve the student's selected answer and scrub any contradictory legacy elimination mark.
+            Set<String> existing = eliminatedOptions.get(questionId);
+            if (existing != null) {
+                existing.remove(upper);
+                if (existing.isEmpty()) {
+                    eliminatedOptions.remove(questionId);
+                }
+            }
+            return EliminationOutcome.BLOCKED_SELECTED;
+        }
+        Set<String> elim = eliminatedOptions.get(questionId);
+        if (elim != null && elim.contains(upper)) {
+            elim.remove(upper);
+            if (elim.isEmpty()) {
+                eliminatedOptions.remove(questionId);
+            }
+            return EliminationOutcome.RESTORED;
+        }
+        if (elim == null) {
+            elim = new HashSet<>();
+            eliminatedOptions.put(questionId, elim);
+        }
+        elim.add(upper);
+        return EliminationOutcome.ELIMINATED;
+    }
+
+    @NonNull
+    public static String buildOptionStateDescription(
+            boolean isPicked, boolean isEliminated, boolean isOptionE, boolean preferHindi) {
+        if (isPicked) {
+            return preferHindi ? "\u091a\u092f\u0928\u093f\u0924" : "Selected";
+        }
+        if (!isOptionE && isEliminated) {
+            return preferHindi ? "\u0939\u091f\u093e\u092f\u093e \u0917\u092f\u093e" : "Eliminated";
+        }
+        if (isOptionE) {
+            return preferHindi ? "\u0909\u092a\u0932\u092c\u094d\u0927, \u091a\u092f\u0928\u093f\u0924 \u0928\u0939\u0940\u0902" : "Available, not selected";
+        }
+        return preferHindi ? "\u091a\u092f\u0928\u093f\u0924 \u0928\u0939\u0940\u0902" : "Not selected";
+    }
+
+    @NonNull
+    public static String buildOptionActionLabel(
+            @Nullable String letter, boolean isPicked, boolean isEliminated, boolean isOptionE, boolean preferHindi) {
+        if (isOptionE || isPicked || !isEliminableOptionLetter(letter)) {
+            return "";
+        }
+        String upper = letter.trim().toUpperCase(Locale.US);
+        if (isEliminated) {
+            return preferHindi
+                    ? ("\u0935\u093f\u0915\u0932\u094d\u092a " + upper + " \u0935\u093e\u092a\u0938 \u0932\u093e\u090f\u0902")
+                    : ("Restore option " + upper);
+        }
+        return preferHindi
+                ? ("\u0935\u093f\u0915\u0932\u094d\u092a " + upper + " \u0939\u091f\u093e\u090f\u0902")
+                : ("Eliminate option " + upper);
+    }
+
+    @NonNull
+    public static String buildOptionAccessibilityDescription(
+            @Nullable String letter,
+            @Nullable CharSequence optionText,
+            boolean isPicked,
+            boolean isEliminated,
+            boolean isOptionE,
+            boolean preferHindi) {
+        String upper = letter != null ? letter.trim().toUpperCase(Locale.US) : "";
+        String cleanText = optionText != null ? optionText.toString().trim() : "";
+        String state = buildOptionStateDescription(isPicked, isEliminated, isOptionE, preferHindi);
+        if (isOptionE) {
+            return (preferHindi ? "\u0935\u093f\u0915\u0932\u094d\u092a E. " : "Option E. ")
+                    + cleanText + ", " + state;
+        }
+        String prefix = preferHindi ? ("\u0935\u093f\u0915\u0932\u094d\u092a " + upper + ". ") : ("Option " + upper + ". ");
+        String actionHint = "";
+        if (!isPicked && isEliminated) {
+            actionHint = preferHindi
+                    ? ". \u0935\u093e\u092a\u0938 \u0932\u093e\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u090f\u0915\u094d\u0936\u0928 \u0916\u094b\u0932\u0947\u0902 \u092f\u093e \u0932\u0902\u092c\u0947 \u0938\u092e\u092f \u0924\u0915 \u0926\u092c\u093e\u090f\u0902"
+                    : ". Use actions or long-press to restore";
+        }
+        return prefix + cleanText + ", " + state + actionHint;
+    }
+
+    @NonNull
+    public static String buildTimerAccessibilityDescription(
+            int secondsLeft, boolean hidden, boolean canHide, boolean preferHindi) {
+        if (hidden) {
+            return preferHindi
+                    ? "\u091f\u093e\u0907\u092e\u0930 \u091b\u093f\u092a\u093e \u0939\u0948\u0964 \u0936\u0947\u0937 \u0938\u092e\u092f \u0926\u0947\u0916\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u0921\u092c\u0932 \u091f\u0948\u092a \u0915\u0930\u0947\u0902\u0964"
+                    : LocaleController.getString(R.string.EveTimerHideHint);
+        }
+        String formatted = formatCountdownTime(secondsLeft);
+        if (canHide) {
+            return preferHindi
+                    ? ("\u0936\u0947\u0937 \u0938\u092e\u092f, " + formatted + "\u0964 \u091f\u093e\u0907\u092e\u0930 \u091b\u093f\u092a\u093e\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u0921\u092c\u0932 \u091f\u0948\u092a \u0915\u0930\u0947\u0902\u0964")
+                    : LocaleController.formatString(R.string.EveTimerShowHint, formatted);
+        }
+        return preferHindi
+                ? ("\u0936\u0947\u0937 \u0938\u092e\u092f, " + formatted + "\u0964 \u0905\u0902\u0924\u093f\u092e 5 \u092e\u093f\u0928\u091f \u092e\u0947\u0902 \u091f\u093e\u0907\u092e\u0930 \u0926\u093f\u0916\u093e\u0908 \u0926\u0947\u0924\u093e \u0930\u0939\u0947\u0917\u093e\u0964")
+                : LocaleController.formatString(R.string.EveTimerLockedHint, formatted);
+    }
+
+    private static String resolveLocalizedUiText(boolean preferHindi, int enResId, @NonNull String hiText) {
+        return preferHindi ? hiText : LocaleController.getString(enResId);
+    }
+
+    private static String buildElimHintPrefsKey(@Nullable String ownerUid) {
+        String safe = ownerUid != null ? ownerUid.trim() : "";
+        return safe.isEmpty() ? "" : (PREF_ELIM_HINT_PREFIX + safe);
+    }
 
     public enum PaletteState {
         UNVISITED,
@@ -522,6 +834,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private final Set<String> visitedIds = new HashSet<>();
     private final Map<String, Integer> perQuestionSeconds = new HashMap<>();
     private final Map<String, Set<String>> eliminatedOptions = new HashMap<>();
+    private final Set<String> paperQuestionIds = new HashSet<>();
     private final Map<String, String> firstSelectedAnswers = new HashMap<>();
     private final Map<String, EveExamModels.TutorCheckResult> tutorResults = new HashMap<>();
     private final Set<String> tutorInFlight = new HashSet<>();
@@ -1619,7 +1932,14 @@ public class EveTestPlayerFragment extends BaseFragment {
     }
 
     private final SessionTimerState sessionTimer = new SessionTimerState();
+    private final TimerUxState timerUxState = new TimerUxState();
     private final FinalizationCoordinator finalizationCoordinator = new FinalizationCoordinator();
+    private boolean eliminationHintDismissed = false;
+    private int lastRenderedSecondsLeft = Integer.MIN_VALUE;
+    private Boolean lastRenderedTimerHidden = null;
+    private Boolean lastRenderedCanHide = null;
+    private Boolean lastRenderedTimerLow = null;
+    @Nullable private Bulletin activeTimerBulletin;
     private boolean submitting = false;
     private boolean attemptFinalized = false;
     private boolean pendingSavedDurably = false;
@@ -1676,6 +1996,7 @@ public class EveTestPlayerFragment extends BaseFragment {
     private LinearLayout timerContainer;
     private CircularTimerView circularTimerView;
     private TextView timerReadoutView;
+    private ImageView timerVisibilityIcon;
     private ActionBarMenuItem langMenuItem;
 
     private final Runnable timerRunnable = new Runnable() {
@@ -1686,13 +2007,23 @@ public class EveTestPlayerFragment extends BaseFragment {
             }
             if (!submitting) {
                 if (sessionTimer.getTimeLimitSeconds() > 0) {
+                    boolean expired = isExamExpiredNow();
                     int left = computeSecondsLeft();
-                    updateTimerPill(left);
-                    if (isExamExpiredNow()) {
+                    if (expired || left <= 0) {
+                        timerUxState.evaluateTick(0, true);
+                        updateTimerPill(0);
                         dismissActivePaletteDialog();
                         dismissActiveSubmitDialog();
                         performSubmit(true);
                         return;
+                    }
+                    boolean autoRevealed = timerUxState.applyAutoRevealIfNeeded(left);
+                    TimerWarning warning = timerUxState.evaluateTick(left, false);
+                    updateTimerPill(left);
+                    if (warning != TimerWarning.NONE) {
+                        presentTimeWarning(warning, autoRevealed);
+                    } else if (autoRevealed) {
+                        announceTimerAutoRevealed(left);
                     }
                 }
                 updateVisiblePageTimer();
@@ -2104,11 +2435,35 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerContainer = new LinearLayout(context);
         timerContainer.setOrientation(LinearLayout.HORIZONTAL);
         timerContainer.setGravity(Gravity.CENTER_VERTICAL);
-        timerContainer.setPadding(dp(8), dp(4), dp(10), dp(4));
+        timerContainer.setMinimumWidth(dp(48));
+        timerContainer.setPadding(dp(10), dp(4), dp(10), dp(4));
         timerContainer.setVisibility(View.GONE);
+        timerContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        timerContainer.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        timerContainer.setOnClickListener(v -> toggleTimerVisibility());
+        ViewCompat.setAccessibilityDelegate(timerContainer, new AccessibilityDelegateCompat() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(@NonNull View host, @NonNull AccessibilityNodeInfoCompat info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                int left = computeSecondsLeft();
+                boolean canHide = timerUxState.canHideTimer(left);
+                boolean hidden = timerUxState.isEffectivelyHidden(left);
+                if (canHide) {
+                    String actionLabel = hidden
+                            ? resolveLocalizedUiText(preferHindi, R.string.EveTimerActionShow, "\u091f\u093e\u0907\u092e\u0930 \u0926\u093f\u0916\u093e\u090f\u0902")
+                            : resolveLocalizedUiText(preferHindi, R.string.EveTimerActionHide, "\u091f\u093e\u0907\u092e\u0930 \u091b\u093f\u092a\u093e\u090f\u0902");
+                    info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            AccessibilityNodeInfoCompat.ACTION_CLICK, actionLabel));
+                } else {
+                    info.setClickable(false);
+                    info.removeAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK);
+                }
+            }
+        });
 
         circularTimerView = new CircularTimerView(context, rp);
         circularTimerView.setShowCenterText(false);
+        circularTimerView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         timerContainer.addView(circularTimerView, LayoutHelper.createLinear(20, 20, Gravity.CENTER_VERTICAL, 0, 0, 6, 0));
 
         timerReadoutView = new TextView(context);
@@ -2116,9 +2471,15 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerReadoutView.setTypeface(AndroidUtilities.bold());
         timerReadoutView.setSingleLine(true);
         timerReadoutView.setText("00:00");
+        timerReadoutView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         timerContainer.addView(timerReadoutView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
 
-        menu.addView(timerContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 32, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+        timerVisibilityIcon = new ImageView(context);
+        timerVisibilityIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        timerVisibilityIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        timerContainer.addView(timerVisibilityIcon, LayoutHelper.createLinear(15, 15, Gravity.CENTER_VERTICAL, 5, 0, 0, 0));
+
+        menu.addView(timerContainer, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 36, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
 
         langMenuItem = menu.addItem(ID_TOGGLE_LANG, preferHindi ? "HI" : "EN");
         if (langMenuItem.getTextView() != null) {
@@ -2191,6 +2552,10 @@ public class EveTestPlayerFragment extends BaseFragment {
             questionPagerAdapter.notifyItemRangeChanged(0, filteredIndices.size(), PAYLOAD_REFRESH);
         }
         updateFooterButtons();
+        lastRenderedTimerHidden = null;
+        lastRenderedCanHide = null;
+        lastRenderedTimerLow = null;
+        lastRenderedSecondsLeft = Integer.MIN_VALUE;
         updateTimerPill(computeSecondsLeft());
     }
 
@@ -2443,6 +2808,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             final org.telegram.ui.eve.storage.EveStorage.PendingReadResult pendingRead =
                     initStorage.listPendingSubmitRecordsForOwnerAndAttemptChecked(initOwner, attemptKey);
             final LoadedDraftInfo loadedDraft = loadDraftInfoOffMain(initOwner);
+            final boolean loadedElimHintDismissed = loadEliminationHintDismissedOffMain(initOwner);
             EveExamModels.StartAttemptResult offlinePaperPreloaded = null;
             boolean hasOfflinePaper = false;
             try {
@@ -2466,6 +2832,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     showErrorCard("Account Changed", "Please reopen the test for the current account.", false);
                     return;
                 }
+                eliminationHintDismissed = loadedElimHintDismissed;
                 if (!pendingRead.ok) {
                     showErrorCard(
                             "Could Not Read Saved Submissions",
@@ -2727,11 +3094,13 @@ public class EveTestPlayerFragment extends BaseFragment {
                 clientAttemptId = serverCid;
                 startedAtWallMs = res.startedAtMs > 0L ? res.startedAtMs : System.currentTimeMillis();
                 allQuestions = cleanQuestions;
+                rebuildPaperQuestionIds();
                 activePlayerInstance = this;
                 timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
                 remainingSeconds = resolveInitialRemainingSeconds(
                         timeLimitSeconds, res.remainingSeconds, res.hasRemainingSeconds);
                 sessionTimer.start(timeLimitSeconds, remainingSeconds, SystemClock.elapsedRealtime());
+                timerUxState.configure(timeLimitSeconds, remainingSeconds);
 
                 applyLoadedDraft(loadedDraft, nowBootCount);
                 revealStartedPaper(false);
@@ -2960,11 +3329,13 @@ public class EveTestPlayerFragment extends BaseFragment {
                 : java.util.UUID.randomUUID().toString();
         startedAtWallMs = res.startedAtMs > 0L ? res.startedAtMs : System.currentTimeMillis();
         allQuestions = new ArrayList<>(res.questions);
+        rebuildPaperQuestionIds();
         activePlayerInstance = this;
         timeLimitSeconds = Math.max(0, res.timeLimitSeconds);
         remainingSeconds = resolveInitialRemainingSeconds(
                 timeLimitSeconds, res.remainingSeconds, res.hasRemainingSeconds);
         sessionTimer.start(timeLimitSeconds, remainingSeconds, SystemClock.elapsedRealtime());
+        timerUxState.configure(timeLimitSeconds, remainingSeconds);
         applyLoadedDraft(preloadedDraft, nowBootCount);
         if (fromOffline) {
             // Persist stable offline attempt ID, timer, and boot count off-main and confirm
@@ -3545,6 +3916,8 @@ public class EveTestPlayerFragment extends BaseFragment {
         if (langMenuItem != null) {
             langMenuItem.setText(preferHindi ? "HI" : "EN");
         }
+        lastRenderedSecondsLeft = Integer.MIN_VALUE;
+        updateTimerPill(computeSecondsLeft());
         if (questionPagerAdapter != null && !filteredIndices.isEmpty()) {
             questionPagerAdapter.notifyItemRangeChanged(0, filteredIndices.size(), PAYLOAD_REFRESH);
         }
@@ -3570,6 +3943,9 @@ public class EveTestPlayerFragment extends BaseFragment {
         Set<String> elim = eliminatedOptions.get(questionId);
         if (elim != null) {
             elim.remove(upper);
+            if (elim.isEmpty()) {
+                eliminatedOptions.remove(questionId);
+            }
         }
         selectedAnswers.put(questionId, upper);
         visitedIds.add(questionId);
@@ -3583,24 +3959,221 @@ public class EveTestPlayerFragment extends BaseFragment {
 
     private void toggleEliminateOption(String questionId, String letter, @Nullable View view) {
         if (!guardAttemptEditable()) return;
+        if (!isSameActiveAccountAndOwner(capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration)) return;
         if (TextUtils.isEmpty(questionId) || TextUtils.isEmpty(letter)) return;
         String upper = letter.trim().toUpperCase(Locale.US);
-        if ("E".equals(upper)) return;
-        Set<String> elim = eliminatedOptions.get(questionId);
-        if (elim == null) {
-            elim = new HashSet<>();
-            eliminatedOptions.put(questionId, elim);
+        boolean hadLegacyEntry = false;
+        Set<String> prevElim = eliminatedOptions.get(questionId);
+        if (prevElim != null && prevElim.contains(upper)) {
+            hadLegacyEntry = true;
         }
-        if (elim.contains(upper)) {
-            elim.remove(upper);
-        } else {
-            elim.add(upper);
+        EliminationOutcome outcome = applyEliminationToggle(
+                questionId, upper, selectedAnswers, eliminatedOptions,
+                paperQuestionIds.isEmpty() ? null : paperQuestionIds);
+        if (outcome == EliminationOutcome.BLOCKED_SELECTED) {
+            if (hadLegacyEntry) {
+                saveDraftAnswers();
+                refreshVisiblePageInPlace(questionId, false);
+            }
+            String blockedMsg = preferHindi
+                    ? ("\u0935\u093f\u0915\u0932\u094d\u092a " + upper + " \u0939\u091f\u093e\u0928\u0947 \u0938\u0947 \u092a\u0939\u0932\u0947 \u0905\u092a\u0928\u093e \u091a\u092f\u0928\u093f\u0924 \u0909\u0924\u094d\u0924\u0930 \u0938\u093e\u092b \u0915\u0930\u0947\u0902\u0964")
+                    : LocaleController.formatString(R.string.EveEliminateBlockedSelected, upper);
+            showPlayerBulletin(R.raw.info, blockedMsg, Bulletin.DURATION_LONG, view);
+            return;
         }
-        if (view != null) {
+        if (outcome != EliminationOutcome.ELIMINATED && outcome != EliminationOutcome.RESTORED) {
+            return;
+        }
+        if (outcome == EliminationOutcome.ELIMINATED && !eliminationHintDismissed) {
+            dismissEliminationHint();
+        }
+        if (view != null && !isTouchExplorationEnabledSafe()) {
             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         }
         saveDraftAnswers();
         refreshVisiblePageInPlace(questionId, false);
+        if (view != null) {
+            String announcement = outcome == EliminationOutcome.ELIMINATED
+                    ? (preferHindi ? ("\u0935\u093f\u0915\u0932\u094d\u092a " + upper + " \u0939\u091f\u093e\u092f\u093e \u0917\u092f\u093e") : LocaleController.formatString(R.string.EveOptionEliminated, upper))
+                    : (preferHindi ? ("\u0935\u093f\u0915\u0932\u094d\u092a " + upper + " \u0935\u093e\u092a\u0938 \u0932\u093e\u092f\u093e \u0917\u092f\u093e") : LocaleController.formatString(R.string.EveOptionRestored, upper));
+            view.announceForAccessibility(announcement);
+        }
+    }
+
+    private void rebuildPaperQuestionIds() {
+        paperQuestionIds.clear();
+        if (allQuestions == null) return;
+        for (EveExamModels.TestQuestion q : allQuestions) {
+            if (q != null && !TextUtils.isEmpty(q.id)) {
+                paperQuestionIds.add(q.id);
+            }
+        }
+    }
+
+    private boolean isTouchExplorationEnabledSafe() {
+        try {
+            Context ctx = getParentActivity() != null ? getParentActivity() : ApplicationLoader.applicationContext;
+            if (ctx == null) return false;
+            AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            return am != null && am.isEnabled() && am.isTouchExplorationEnabled();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void dismissActiveTimerBulletin() {
+        if (activeTimerBulletin != null) {
+            try {
+                if (activeTimerBulletin.isShowing()) {
+                    activeTimerBulletin.hide();
+                }
+            } catch (Throwable ignored) {
+            }
+            activeTimerBulletin = null;
+        }
+    }
+
+    @Nullable
+    private View resolveBulletinAnnounceTarget(@Nullable View fallback) {
+        if (activePaletteDialog != null && activePaletteDialog.isShowing() && activePaletteDialog.container != null) {
+            return activePaletteDialog.container;
+        }
+        if (activeSubmitDialog instanceof BottomSheet
+                && activeSubmitDialog.isShowing()
+                && ((BottomSheet) activeSubmitDialog).container != null) {
+            return ((BottomSheet) activeSubmitDialog).container;
+        }
+        return fallback != null ? fallback : (timerContainer != null ? timerContainer : rootFrame);
+    }
+
+    private void showPlayerBulletin(int iconRawId, @NonNull String text, int duration, @Nullable View announceFallback) {
+        if (destroyed || getParentActivity() == null) return;
+        try {
+            BulletinFactory factory = null;
+            if (activePaletteDialog != null && activePaletteDialog.isShowing() && activePaletteDialog.container != null) {
+                factory = BulletinFactory.of(activePaletteDialog.container, getResourceProvider());
+            } else if (activeSubmitDialog instanceof BottomSheet
+                    && activeSubmitDialog.isShowing()
+                    && ((BottomSheet) activeSubmitDialog).container != null) {
+                factory = BulletinFactory.of(((BottomSheet) activeSubmitDialog).container, getResourceProvider());
+            } else if (BulletinFactory.canShowBulletin(this)) {
+                factory = BulletinFactory.of(this);
+            }
+            if (factory != null) {
+                dismissActiveTimerBulletin();
+                Bulletin bulletin = factory.createSimpleBulletin(iconRawId, text, 2, duration);
+                activeTimerBulletin = bulletin;
+                bulletin.show();
+            }
+        } catch (Throwable ignored) {
+        }
+        View target = resolveBulletinAnnounceTarget(announceFallback);
+        if (target != null) {
+            target.announceForAccessibility(text);
+        }
+    }
+
+    private void toggleTimerVisibility() {
+        if (!guardAttemptEditable()) return;
+        if (!isSameActiveAccountAndOwner(capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration)) return;
+        if (sessionTimer.getTimeLimitSeconds() <= 0) return;
+        int left = computeSecondsLeft();
+        if (!timerUxState.canHideTimer(left)) {
+            String msg = resolveLocalizedUiText(
+                    preferHindi,
+                    R.string.EveTimerHiddenBlocked,
+                    "\u0905\u0902\u0924\u093f\u092e 5 \u092e\u093f\u0928\u091f \u092e\u0947\u0902 \u091f\u093e\u0907\u092e\u0930 \u0926\u093f\u0916\u093e\u0908 \u0926\u0947\u0924\u093e \u0930\u0939\u0947\u0917\u093e\u0964");
+            showPlayerBulletin(R.raw.info, msg, Bulletin.DURATION_LONG, timerContainer);
+            return;
+        }
+        boolean hidden = timerUxState.toggleHidden(left);
+        lastRenderedTimerHidden = null;
+        lastRenderedCanHide = null;
+        updateTimerPill(left);
+        saveDraftAnswers();
+        if (timerContainer != null) {
+            timerContainer.announceForAccessibility(
+                    buildTimerAccessibilityDescription(left, hidden, true, preferHindi));
+        }
+    }
+
+    private void presentTimeWarning(@NonNull TimerWarning warning, boolean autoRevealed) {
+        if (destroyed || finishedAttempt || attemptFinalized || finalizationCoordinator.isFinalized() || isExamExpiredNow()) {
+            return;
+        }
+        String msg;
+        int duration;
+        if (warning == TimerWarning.ONE_MINUTE) {
+            msg = resolveLocalizedUiText(
+                    preferHindi,
+                    R.string.EveTimerWarningOneMin,
+                    "1 \u092e\u093f\u0928\u091f \u0936\u0947\u0937 \u0939\u0948\u0964 \u0938\u092e\u092f \u0938\u092e\u093e\u092a\u094d\u0924 \u0939\u094b\u0928\u0947 \u0938\u0947 \u092a\u0939\u0932\u0947 \u0905\u092a\u0928\u0947 \u0909\u0924\u094d\u0924\u0930 \u0926\u0947\u0916 \u0932\u0947\u0902\u0964");
+            duration = Bulletin.DURATION_PROLONG;
+        } else {
+            msg = resolveLocalizedUiText(
+                    preferHindi,
+                    R.string.EveTimerWarningFiveMin,
+                    "5 \u092e\u093f\u0928\u091f \u0936\u0947\u0937 \u0939\u0948\u0902\u0964 \u091f\u093e\u0907\u092e\u0930 \u0905\u092c \u0926\u093f\u0916\u093e\u0908 \u0926\u0947 \u0930\u0939\u093e \u0939\u0948\u0964");
+            duration = Bulletin.DURATION_LONG;
+        }
+        if (timerContainer != null && !isTouchExplorationEnabledSafe()) {
+            timerContainer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
+        if (autoRevealed) {
+            lastRenderedTimerHidden = null;
+            lastRenderedCanHide = null;
+        }
+        showPlayerBulletin(R.raw.timer_toast, msg, duration, timerContainer);
+    }
+
+    private void announceTimerAutoRevealed(int secondsLeft) {
+        if (timerContainer != null && !destroyed) {
+            timerContainer.announceForAccessibility(
+                    buildTimerAccessibilityDescription(secondsLeft, false, false, preferHindi));
+        }
+    }
+
+    private boolean loadEliminationHintDismissedOffMain(@NonNull String ownerUid) {
+        try {
+            if (ApplicationLoader.applicationContext == null) return false;
+            String key = buildElimHintPrefsKey(ownerUid);
+            if (key.isEmpty()) return false;
+            return ApplicationLoader.applicationContext
+                    .getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                    .getBoolean(key, false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void dismissEliminationHint() {
+        if (eliminationHintDismissed) return;
+        if (!isSameActiveAccountAndOwner(capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration)) return;
+        eliminationHintDismissed = true;
+        final String key = buildElimHintPrefsKey(capturedOwnerUid);
+        final int slot = capturedAccountSlot;
+        final String owner = capturedOwnerUid;
+        final long gen = capturedAccountGeneration;
+        if (!key.isEmpty() && ApplicationLoader.applicationContext != null) {
+            org.telegram.ui.eve.storage.EveStorage qStorage = capturedStorage != null
+                    ? capturedStorage
+                    : org.telegram.ui.eve.storage.EveStorage.getInstance(Math.max(0, slot));
+            qStorage.runOnStorageQueue(() -> {
+                if (ApplicationLoader.applicationContext == null) return;
+                if (!EveExamRepository.getInstance().resolveOwnerUidForAccount(slot).equals(owner)
+                        || EveExamRepository.getInstance().resolveAccountGeneration(slot) != gen) {
+                    return;
+                }
+                ApplicationLoader.applicationContext
+                        .getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean(key, true)
+                        .apply();
+            });
+        }
+        if (questionPagerAdapter != null && !filteredIndices.isEmpty()) {
+            questionPagerAdapter.notifyItemChanged(0, PAYLOAD_REFRESH);
+        }
     }
 
     private void triggerTutorCheck(@NonNull String questionId, @NonNull String selectedLetter) {
@@ -3748,22 +4321,63 @@ public class EveTestPlayerFragment extends BaseFragment {
         }
         Theme.ResourcesProvider rp = getResourceProvider();
         timerContainer.setVisibility(View.VISIBLE);
-        circularTimerView.setTime(secondsLeft, timeLimitSeconds);
-        timerReadoutView.setText(formatCountdownTime(secondsLeft));
+        boolean hidden = timerUxState.isEffectivelyHidden(secondsLeft);
+        boolean canHide = timerUxState.canHideTimer(secondsLeft);
         boolean low = isLowTimeWarning(secondsLeft, timeLimitSeconds);
-        int color = low
+        boolean styleChanged = lastRenderedTimerHidden == null
+                || lastRenderedCanHide == null
+                || lastRenderedTimerLow == null
+                || lastRenderedTimerHidden != hidden
+                || lastRenderedCanHide != canHide
+                || lastRenderedTimerLow != low;
+        int accentOrRed = low
                 ? Theme.getColor(Theme.key_text_RedRegular, rp)
                 : Theme.getColor(Theme.key_featuredStickers_addButton, rp);
-        timerReadoutView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
-        timerContainer.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(color, 0.12f)));
-        if (activeSubmitTimerView != null) {
-            activeSubmitTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(secondsLeft));
-            activeSubmitTimerView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+        int textBlack = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int grayText = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp);
+        String formatted = formatCountdownTime(secondsLeft);
+
+        if (styleChanged) {
+            timerContainer.setBackground(Theme.createRoundRectDrawable(dp(14), Theme.multAlpha(accentOrRed, 0.12f)));
+            timerContainer.setClickable(canHide);
+            timerContainer.setFocusable(true);
+            circularTimerView.setVisibility(hidden ? View.GONE : View.VISIBLE);
+            timerReadoutView.setTextColor(hidden ? accentOrRed : (low ? accentOrRed : textBlack));
+            if (timerVisibilityIcon != null) {
+                if (canHide) {
+                    timerVisibilityIcon.setVisibility(View.VISIBLE);
+                    timerVisibilityIcon.setImageResource(hidden ? R.drawable.msg_views : R.drawable.msg_archive_hide);
+                    timerVisibilityIcon.setColorFilter(new PorterDuffColorFilter(hidden ? accentOrRed : grayText, PorterDuff.Mode.MULTIPLY));
+                } else {
+                    timerVisibilityIcon.setVisibility(View.GONE);
+                }
+            }
+            lastRenderedTimerHidden = hidden;
+            lastRenderedCanHide = canHide;
+            lastRenderedTimerLow = low;
         }
-        if (activePaletteTimerView != null) {
-            activePaletteTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatCountdownTime(secondsLeft));
-            activePaletteTimerView.setTextColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
+
+        if (hidden) {
+            if (styleChanged || lastRenderedSecondsLeft == Integer.MIN_VALUE) {
+                timerReadoutView.setText(resolveLocalizedUiText(
+                        preferHindi, R.string.EveTimerShow, "\u091f\u093e\u0907\u092e\u0930"));
+                timerContainer.setContentDescription(buildTimerAccessibilityDescription(secondsLeft, true, canHide, preferHindi));
+            }
+        } else if (styleChanged || secondsLeft != lastRenderedSecondsLeft) {
+            circularTimerView.setTime(secondsLeft, timeLimitSeconds);
+            timerReadoutView.setText(formatted);
+            timerContainer.setContentDescription(buildTimerAccessibilityDescription(secondsLeft, false, canHide, preferHindi));
         }
+
+        if (activeSubmitTimerView != null && (styleChanged || secondsLeft != lastRenderedSecondsLeft)) {
+            activeSubmitTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatted);
+            activeSubmitTimerView.setTextColor(low ? accentOrRed : grayText);
+        }
+        if (activePaletteTimerView != null && (styleChanged || secondsLeft != lastRenderedSecondsLeft)) {
+            activePaletteTimerView.setText(LocaleController.getString(R.string.EveSubmitReviewTimeLeft) + ": " + formatted);
+            activePaletteTimerView.setTextColor(low ? accentOrRed : grayText);
+        }
+        lastRenderedSecondsLeft = secondsLeft;
     }
 
     private void showReportQuestionDialog(@Nullable EveExamModels.TestQuestion q) {
@@ -4790,6 +5404,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         timerHandler.removeCallbacks(timerRunnable);
         dismissActivePaletteDialog();
         dismissActiveSubmitDialog();
+        dismissActiveTimerBulletin();
         FinalizationSnapshot frozen = finalizationCoordinator.getSnapshot();
         final boolean alreadyFrozen = frozen != null;
         if (frozen == null) {
@@ -5241,6 +5856,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         startRequestSeq.incrementAndGet();
         dismissActivePaletteDialog();
         dismissActiveSubmitDialog();
+        dismissActiveTimerBulletin();
         if (activePlayerInstance == this) {
             activePlayerInstance = null;
         }
@@ -5373,6 +5989,9 @@ public class EveTestPlayerFragment extends BaseFragment {
         final Map<String, Integer> times;
         final Map<String, String> firstPicks;
         final Map<String, List<String>> eliminated;
+        final boolean timerHidden;
+        final boolean timerWarn5;
+        final boolean timerWarn1;
 
         public DraftSnapshot(
                 long writeSeq,
@@ -5399,6 +6018,41 @@ public class EveTestPlayerFragment extends BaseFragment {
                 Map<String, Integer> times,
                 Map<String, String> firstPicks,
                 Map<String, List<String>> eliminated) {
+            this(writeSeq, key, ownerUid, accountSlot, accountGeneration, clientAttemptId,
+                    currentQuestionIdx, furthestRevealedGlobalIdx, timeLimitSeconds, remainingSeconds,
+                    startedAtWallMs, savedAtElapsedMs, savedAtWallMs, attemptFinalized,
+                    pendingSavedDurably, submitStateName, offlineAttemptMode, picks, review,
+                    bookmarks, visited, times, firstPicks, eliminated, false, false, false);
+        }
+
+        public DraftSnapshot(
+                long writeSeq,
+                String key,
+                String ownerUid,
+                int accountSlot,
+                long accountGeneration,
+                String clientAttemptId,
+                int currentQuestionIdx,
+                int furthestRevealedGlobalIdx,
+                int timeLimitSeconds,
+                int remainingSeconds,
+                long startedAtWallMs,
+                long savedAtElapsedMs,
+                long savedAtWallMs,
+                boolean attemptFinalized,
+                boolean pendingSavedDurably,
+                String submitStateName,
+                boolean offlineAttemptMode,
+                Map<String, String> picks,
+                List<String> review,
+                List<String> bookmarks,
+                List<String> visited,
+                Map<String, Integer> times,
+                Map<String, String> firstPicks,
+                Map<String, List<String>> eliminated,
+                boolean timerHidden,
+                boolean timerWarn5,
+                boolean timerWarn1) {
             this.writeSeq = writeSeq;
             this.key = key;
             this.ownerUid = ownerUid;
@@ -5423,6 +6077,9 @@ public class EveTestPlayerFragment extends BaseFragment {
             this.times = times;
             this.firstPicks = firstPicks;
             this.eliminated = eliminated;
+            this.timerHidden = timerHidden;
+            this.timerWarn5 = timerWarn5;
+            this.timerWarn1 = timerWarn1;
         }
     }
 
@@ -5471,7 +6128,14 @@ public class EveTestPlayerFragment extends BaseFragment {
                 new ArrayList<>(visitedIds),
                 new HashMap<>(perQuestionSeconds),
                 new HashMap<>(firstSelectedAnswers),
-                elimCopy);
+                elimCopy,
+                timerUxState.isEffectivelyHidden(timeLimitSeconds > 0
+                        ? Math.max(0, attemptFinalized
+                                ? remainingSeconds
+                                : sessionTimer.getConservativeRemainingSecondsForPersistence(nowElapsed))
+                        : 0),
+                timerUxState.isFiveMinWarningShown(),
+                timerUxState.isOneMinWarningShown());
     }
 
     @Nullable
@@ -5511,7 +6175,10 @@ public class EveTestPlayerFragment extends BaseFragment {
                 new ArrayList<>(visitedIds),
                 new HashMap<>(frozen.perQuestionSeconds),
                 new HashMap<>(frozen.firstSelectedAnswers),
-                elimCopy);
+                elimCopy,
+                false,
+                timerUxState.isFiveMinWarningShown(),
+                timerUxState.isOneMinWarningShown());
     }
 
     /**
@@ -5589,6 +6256,9 @@ public class EveTestPlayerFragment extends BaseFragment {
                 elimJson.put(entry.getKey(), ea);
             }
             root.put("eliminated", elimJson);
+            root.put("timerHidden", snap.timerHidden);
+            root.put("timerWarn5", snap.timerWarn5);
+            root.put("timerWarn1", snap.timerWarn1);
 
             // Final pre-commit recheck prevents resurrecting cleared drafts or mutating switched accounts.
             if (isDraftCleared.getAsBoolean()
@@ -5832,12 +6502,24 @@ public class EveTestPlayerFragment extends BaseFragment {
                         Set<String> set = new HashSet<>();
                         for (int j = 0; j < arr.length(); j++) {
                             String l = arr.optString(j, "").trim().toUpperCase(Locale.US);
-                            if (!l.isEmpty() && !"E".equals(l)) set.add(l);
+                            if (isEliminableOptionLetter(l)) set.add(l);
                         }
                         if (!set.isEmpty()) eliminatedOptions.put(k, set);
                     }
                 }
             }
+            reconcileEliminatedOptions(
+                    selectedAnswers,
+                    eliminatedOptions,
+                    paperQuestionIds.isEmpty() ? null : paperQuestionIds);
+            int curRem = timeLimitSeconds > 0
+                    ? sessionTimer.getConservativeRemainingSecondsForPersistence(SystemClock.elapsedRealtime())
+                    : 0;
+            timerUxState.restoreFromDraft(
+                    root.optBoolean("timerHidden", false),
+                    root.optBoolean("timerWarn5", false),
+                    root.optBoolean("timerWarn1", false),
+                    curRem);
             int idx = root.optInt("currentQuestionIdx", 0);
             if (idx >= 0 && idx < allQuestions.size()) {
                 currentQuestionIdx = idx;
@@ -5984,6 +6666,12 @@ public class EveTestPlayerFragment extends BaseFragment {
                 pageContent.addView(tile, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
             }
 
+            TextInfoPrivacyCell elimHintCell = new TextInfoPrivacyCell(context, 12, getResourceProvider());
+            elimHintCell.setVisibility(View.GONE);
+            elimHintCell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            elimHintCell.setOnClickListener(v -> dismissEliminationHint());
+            pageContent.addView(elimHintCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -4, 0, 4));
+
             LinearLayout tutorBox = new LinearLayout(context);
             tutorBox.setOrientation(LinearLayout.VERTICAL);
             tutorBox.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -6008,7 +6696,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             PageHolder holder = new PageHolder(
                     scrollView, timerIcon, perQuestionTimerView, topicView,
                     bookmarkBtn, reportBtn, questionHeadingView, questionImageView,
-                    optionTiles, optionRadios, optionTexts,
+                    optionTiles, optionRadios, optionTexts, elimHintCell,
                     tutorBox, tutorStatusTv, tutorBodyTv, tutorImageView);
 
             bookmarkBtn.setOnClickListener(v -> {
@@ -6024,6 +6712,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                 }
             });
             for (int i = 0; i < 5; i++) {
+                final int optIdx = i;
                 final String letter = OPTION_LETTERS_OMR[i];
                 optionTiles[i].setOnClickListener(v -> {
                     EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
@@ -6041,8 +6730,51 @@ public class EveTestPlayerFragment extends BaseFragment {
                         return false;
                     });
                 }
+                ViewCompat.setAccessibilityDelegate(optionTiles[i], new AccessibilityDelegateCompat() {
+                    @Override
+                    public void onInitializeAccessibilityNodeInfo(@NonNull View host, @NonNull AccessibilityNodeInfoCompat info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        boolean isOptionE = optIdx == 4;
+                        boolean picked = holder.boundOptionPicked[optIdx];
+                        boolean eliminated = !isOptionE && !picked && holder.boundOptionEliminated[optIdx];
+                        info.setCheckable(true);
+                        info.setChecked(picked);
+                        info.setStateDescription(buildOptionStateDescription(picked, eliminated, isOptionE, preferHindi));
+                        info.removeAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(A11Y_ACTION_TOGGLE_ELIMINATE, null));
+                        info.removeAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK);
+                        if (!isOptionE && !picked) {
+                            String actionLabel = buildOptionActionLabel(letter, false, eliminated, false, preferHindi);
+                            if (!actionLabel.isEmpty()) {
+                                info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                                        A11Y_ACTION_TOGGLE_ELIMINATE, actionLabel));
+                                info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                                        AccessibilityNodeInfoCompat.ACTION_LONG_CLICK, actionLabel));
+                            }
+                        }
+                    }
+
+                    @Override
+                    public boolean performAccessibilityAction(@NonNull View host, int action, @Nullable Bundle args) {
+                        if (action == A11Y_ACTION_TOGGLE_ELIMINATE) {
+                            if (optIdx >= 4) return false;
+                            EveExamModels.TestQuestion bound = holder.resolveActiveBoundQuestion();
+                            if (bound == null || !isReviewCallbackValid(capturedAccountSlot, capturedOwnerUid, capturedAccountGeneration)) {
+                                return false;
+                            }
+                            toggleEliminateOption(bound.id, letter, host);
+                            return true;
+                        }
+                        return super.performAccessibilityAction(host, action, args);
+                    }
+                });
             }
             return holder;
+        }
+
+        @Override
+        public void onViewRecycled(@NonNull PageHolder holder) {
+            super.onViewRecycled(holder);
+            holder.resetAccessibilityAndBinding();
         }
 
         @Override
@@ -6076,10 +6808,13 @@ public class EveTestPlayerFragment extends BaseFragment {
             final LinearLayout[] optionTiles;
             final RadioButton[] optionRadios;
             final TextView[] optionTexts;
+            final TextInfoPrivacyCell elimHintCell;
             final LinearLayout tutorBox;
             final TextView tutorStatusTv;
             final TextView tutorBodyTv;
             final ImageView tutorImageView;
+            final boolean[] boundOptionPicked = new boolean[5];
+            final boolean[] boundOptionEliminated = new boolean[5];
 
             String boundQuestionId = "";
             int boundGlobalIdx = -1;
@@ -6096,6 +6831,7 @@ public class EveTestPlayerFragment extends BaseFragment {
                     LinearLayout[] optionTiles,
                     RadioButton[] optionRadios,
                     TextView[] optionTexts,
+                    TextInfoPrivacyCell elimHintCell,
                     LinearLayout tutorBox,
                     TextView tutorStatusTv,
                     TextView tutorBodyTv,
@@ -6112,10 +6848,27 @@ public class EveTestPlayerFragment extends BaseFragment {
                 this.optionTiles = optionTiles;
                 this.optionRadios = optionRadios;
                 this.optionTexts = optionTexts;
+                this.elimHintCell = elimHintCell;
                 this.tutorBox = tutorBox;
                 this.tutorStatusTv = tutorStatusTv;
                 this.tutorBodyTv = tutorBodyTv;
                 this.tutorImageView = tutorImageView;
+            }
+
+            void resetAccessibilityAndBinding() {
+                boundQuestionId = "";
+                boundGlobalIdx = -1;
+                for (int i = 0; i < optionTiles.length; i++) {
+                    boundOptionPicked[i] = false;
+                    boundOptionEliminated[i] = false;
+                    optionTiles[i].setAlpha(1.0f);
+                    optionTiles[i].setContentDescription(null);
+                    ViewCompat.setStateDescription(optionTiles[i], null);
+                    optionRadios[i].setAlpha(1.0f);
+                    optionRadios[i].setChecked(false, false);
+                    optionTexts[i].setPaintFlags(optionTexts[i].getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+                }
+                elimHintCell.setVisibility(View.GONE);
             }
 
             @Nullable
@@ -6221,11 +6974,31 @@ public class EveTestPlayerFragment extends BaseFragment {
                 EveExamModels.TutorCheckResult tutorRes = tutorMode ? tutorResults.get(q.id) : null;
                 int redCol = Theme.getColor(Theme.key_color_red, rp);
                 int limit = omrFifthOptionEnabled && optionTiles.length > 4 ? 5 : 4;
+                boolean showElimHint = !eliminationHintDismissed
+                        && boundGlobalIdx == 0
+                        && !attemptFinalized
+                        && !isExamExpiredNow();
+                if (showElimHint) {
+                    String hintMsg = resolveLocalizedUiText(
+                            preferHindi,
+                            R.string.EveEliminateHint,
+                            "\u0938\u0941\u091d\u093e\u0935: \u0915\u093f\u0938\u0940 \u092d\u0940 A\u2013D \u0935\u093f\u0915\u0932\u094d\u092a \u0915\u094b \u0939\u091f\u093e\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u0932\u0902\u092c\u0947 \u0938\u092e\u092f \u0924\u0915 \u0926\u092c\u093e\u090f\u0902\u0964 \u0935\u093e\u092a\u0938 \u0932\u093e\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u092b\u093f\u0930 \u0938\u0947 \u0926\u092c\u093e\u090f\u0902\u0964 \u0939\u091f\u093e\u0928\u0947 \u0915\u0947 \u0932\u093f\u090f \u091f\u0948\u092a \u0915\u0930\u0947\u0902\u0964");
+                    elimHintCell.setText(hintMsg);
+                    elimHintCell.setTextColor(grayText);
+                    elimHintCell.setContentDescription(hintMsg);
+                    elimHintCell.setVisibility(View.VISIBLE);
+                } else {
+                    elimHintCell.setVisibility(View.GONE);
+                }
+
                 for (int i = 0; i < limit; i++) {
                     String letter = OPTION_LETTERS_OMR[i];
+                    boolean isOptionE = i == 4;
                     boolean isPicked = letter.equalsIgnoreCase(picked);
-                    boolean isEliminated = i < 4 && !isPicked && elimSet != null && elimSet.contains(letter);
-                    int activeCol = (i == 4) ? accent : selectionGreen;
+                    boolean isEliminated = !isOptionE && !isPicked && elimSet != null && elimSet.contains(letter);
+                    boundOptionPicked[i] = isPicked;
+                    boundOptionEliminated[i] = isEliminated;
+                    int activeCol = isOptionE ? accent : selectionGreen;
                     boolean highlightCorrect = tutorRes != null && letter.equalsIgnoreCase(tutorRes.correctAnswer);
                     boolean highlightWrong = tutorRes != null && isPicked && !tutorRes.isCorrect;
                     if (highlightCorrect) {
@@ -6242,15 +7015,30 @@ public class EveTestPlayerFragment extends BaseFragment {
 
                     optionRadios[i].setColor(grayText, activeCol);
                     optionRadios[i].setChecked(isPicked, animateRadio);
-                    optionTexts[i].setTextColor(highlightWrong ? redCol : (highlightCorrect ? selectionGreen : ((i == 4 && !isPicked) ? grayText : black)));
+                    optionTexts[i].setTextColor(highlightWrong ? redCol : (highlightCorrect ? selectionGreen : ((isOptionE && !isPicked) ? grayText : black)));
                     int flags = optionTexts[i].getPaintFlags();
                     if (isEliminated) {
                         optionTexts[i].setPaintFlags(flags | Paint.STRIKE_THRU_TEXT_FLAG);
-                        optionTiles[i].setAlpha(0.45f);
+                        optionTiles[i].setAlpha(0.72f);
+                        optionRadios[i].setAlpha(0.55f);
                     } else {
                         optionTexts[i].setPaintFlags(flags & ~Paint.STRIKE_THRU_TEXT_FLAG);
                         optionTiles[i].setAlpha(1.0f);
+                        optionRadios[i].setAlpha(1.0f);
                     }
+                    String plainOpt = isOptionE
+                            ? formatOptionELabel(preferHindi, explicitEPenaltyText)
+                            : EveAnimatedEmojiHelper.stripMarkupToPlainText(q.getOptionText(letter, preferHindi));
+                    optionTiles[i].setContentDescription(buildOptionAccessibilityDescription(
+                            letter, plainOpt, isPicked, isEliminated, isOptionE, preferHindi));
+                    ViewCompat.setStateDescription(optionTiles[i], buildOptionStateDescription(
+                            isPicked, isEliminated, isOptionE, preferHindi));
+                }
+                for (int i = limit; i < optionTiles.length; i++) {
+                    boundOptionPicked[i] = false;
+                    boundOptionEliminated[i] = false;
+                    optionTiles[i].setContentDescription(null);
+                    ViewCompat.setStateDescription(optionTiles[i], null);
                 }
                 if (tutorMode && tutorInFlight.contains(q.id)) {
                     tutorBox.setVisibility(View.VISIBLE);
@@ -6391,6 +7179,7 @@ public class EveTestPlayerFragment extends BaseFragment {
         private int totalSeconds = 1;
         private String formattedTime = "00:00";
         private boolean showCenterText = true;
+        private Boolean lastLowState = null;
 
         CircularTimerView(Context context, Theme.ResourcesProvider rp) {
             super(context);
@@ -6419,6 +7208,7 @@ public class EveTestPlayerFragment extends BaseFragment {
             progressPaint.setColor(color);
             trackPaint.setColor(Theme.multAlpha(color, 0.22f));
             textPaint.setColor(low ? color : Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+            lastLowState = low;
             invalidate();
         }
 
@@ -6426,7 +7216,12 @@ public class EveTestPlayerFragment extends BaseFragment {
             this.secondsLeft = Math.max(0, leftSec);
             this.totalSeconds = Math.max(1, totalSec);
             this.formattedTime = formatCountdownTime(this.secondsLeft);
-            updateColors();
+            boolean low = isLowTimeWarning(this.secondsLeft, this.totalSeconds);
+            if (lastLowState == null || lastLowState != low) {
+                updateColors();
+            } else {
+                invalidate();
+            }
         }
 
         @Override
