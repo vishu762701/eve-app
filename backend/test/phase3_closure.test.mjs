@@ -20,7 +20,13 @@ import {
   extractWrittenExamCredentialsFromPages,
   hasLegacyDevanagariMojibake,
 } from "../src/util/pdfText.ts";
-import { lookupOfficialDocumentByExam, stageOfficialSyllabusPdf } from "../src/services/adminSyllabusCopilot.ts";
+import {
+  lookupOfficialDocumentByExam,
+  stageBinaryOfficialSyllabusPdf,
+  stageOfficialSyllabusPdf,
+} from "../src/services/adminSyllabusCopilot.ts";
+import { examRoutes } from "../src/routes/exams.ts";
+import { Hono } from "hono";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 const ADMIN_USER = {
@@ -795,4 +801,372 @@ test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Bran
   assert.equal(reused.sectionLabel, "Written");
   assert.equal(reused.extractedCredentials?.questionCount, 150);
   assert.equal(reused.extractedCredentials?.negativeMarkFraction, "1/4");
+});
+
+test("R2/R3: counterexamples A & B, wrapped Hindi sentences, standalone Devanagari table rows, marks-first order, and strict confidence", () => {
+  const mkPage = (pageNumber, text) => ({
+    pageNumber,
+    chars: text.length,
+    quality: "readable",
+    detectedPaperMarkers: [],
+    detectedSubjects: [],
+    combinedPaperWarning: false,
+    text,
+  });
+
+  // Counterexample A: "Written exam 75 questions 150 marks 90 minutes" must NOT bind 75 as writtenMarks
+  const resA = extractWrittenExamCredentialsFromPages([
+    mkPage(1, "Written exam 75 questions 150 marks 90 minutes\nNegative marking 1/4"),
+  ]);
+  assert.equal(resA.questionCount, 75);
+  assert.equal(resA.writtenMarks, 150);
+  assert.equal(resA.timeLimitMinutes, 90);
+  assert.equal(resA.negativeMarkFraction, "1/4");
+  assert.equal(resA.confidence, "high");
+  assert.equal(resA.reviewRequired, false);
+
+  // Counterexample B: Eligibility 80 marks before Written exam must NEVER leak into writtenMarks
+  const resB = extractWrittenExamCredentialsFromPages([
+    mkPage(1, "Eligibility 80 marks\nWritten exam\n75 questions\n90 minutes\nNegative marking 1/4"),
+  ]);
+  assert.equal(resB.questionCount, 75);
+  assert.equal(resB.writtenMarks, null);
+  assert.equal(resB.timeLimitMinutes, 90);
+  assert.equal(resB.negativeMarkFraction, "1/4");
+  assert.equal(resB.confidence, "partial", "Missing writtenMarks must NOT report high confidence");
+  assert.ok(resB.excludedStageTotals.some((t) => t.marks === 80));
+
+  // Synthetic Hindi wrapped sentence + standalone table cells without repeated question/marks labels (NOT real PDF bytes)
+  const hindi = extractWrittenExamCredentialsFromPages([
+    mkPage(
+      7,
+      [
+        "लिखित परीक्षा",
+        "प्रश्न पत्र कुल 150 प्रश्नों का होगा और कुल अंक 150 होंगे।",
+        "समयावधि 120 मिनट रहेगी।",
+        "गलत उत्तर के लिए",
+        "1/4 अंक काटा जाएगा।",
+        "भाग विषय प्रश्न अंक",
+        "अ विवेचना एवं तार्किक योग्यता 60 60",
+        "ब सामान्य ज्ञान एवं सामान्य विज्ञान 45 45",
+        "स राज्य का इतिहास एवं संस्कृति 45 45",
+        "कुल 150 150",
+        "शारीरिक दक्षता परीक्षा 30 अंक",
+        "महायोग 180 अंक",
+        "संपूर्ण योग 170 अंक",
+      ].join("\n")
+    ),
+  ]);
+  assert.equal(hindi.questionCount, 150);
+  assert.equal(hindi.writtenMarks, 150);
+  assert.equal(hindi.timeLimitMinutes, 120);
+  assert.equal(hindi.negativeMarkFraction, "1/4");
+  assert.deepEqual(
+    hindi.sections.map((s) => [s.questionCount, s.marks]),
+    [
+      [60, 60],
+      [45, 45],
+      [45, 45],
+    ]
+  );
+  assert.ok(hindi.excludedStageTotals.some((t) => t.marks === 30));
+  assert.ok(hindi.excludedStageTotals.some((t) => t.marks === 180));
+  assert.ok(hindi.excludedStageTotals.some((t) => t.marks === 170));
+  assert.deepEqual(hindi.sourcePages, [7]);
+  assert.equal(hindi.confidence, "high");
+
+  // Marks-first column ordering
+  const marksFirst = extractWrittenExamCredentialsFromPages([
+    mkPage(
+      2,
+      "Written Exam\nSubject Marks Questions\nA General Awareness 100 50\nB Quantitative Aptitude 100 50\nTotal 200 100\nDuration 60 minutes\nNegative marking 1/2"
+    ),
+  ]);
+  assert.equal(marksFirst.questionCount, 100);
+  assert.equal(marksFirst.writtenMarks, 200);
+  assert.deepEqual(
+    marksFirst.sections.map((s) => [s.questionCount, s.marks]),
+    [
+      [50, 100],
+      [50, 100],
+    ]
+  );
+  assert.equal(marksFirst.confidence, "high");
+});
+
+test("R5/R6/R7: Branch 1 existing exam SHA reuse and manual binary upload matching verified Vault SHA stay isolated", async () => {
+  const { d1: db } = isolatedD1();
+  const memStore = new Map();
+  const mockR2 = {
+    async put(key, val) {
+      memStore.set(key, val instanceof Uint8Array ? val : new Uint8Array(val));
+    },
+    async get(key) {
+      const data = memStore.get(key);
+      if (!data) return null;
+      return {
+        body: data,
+        size: data.byteLength,
+        async arrayBuffer() {
+          return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        },
+      };
+    },
+    async head(key) {
+      const data = memStore.get(key);
+      return data ? { size: data.byteLength } : null;
+    },
+  };
+  const pdfBytes = makeMinimalPdfBytes(
+    "Written Examination 75 questions 150 marks 90 minutes Negative marking 1/4"
+  );
+  const env = { DB: db, EMOJI_BUCKET: mockR2, GEMINI_API_KEY: "test-key-synthetic" };
+  const classifier = async () => ({
+    modelUsed: "synthetic-gate",
+    classification: {
+      doc_type: "syllabus",
+      exam_name: "SSC Combined Clerk",
+      board: "Staff Selection Commission",
+      year: 2025,
+      page1_heading: "SSC Combined Clerk Written Syllabus 2025",
+      syllabus_pages: [1, 1],
+      topic_samples: [
+        { page: 1, text: "Hindi Language & Comprehension" },
+        { page: 1, text: "English Grammar & Usage" },
+        { page: 1, text: "Arithmetic & Quantitative Reasoning" },
+      ],
+      is_hindi_garbled: false,
+    },
+  });
+
+  // 1. Fresh worker_fetch staging (Branch 2) -> verified_official
+  const fresh = await stageOfficialSyllabusPdf(
+    env,
+    ADMIN_USER,
+    {
+      examName: "SSC Combined Clerk",
+      boardName: "Staff Selection Commission",
+      post: "Clerk Grade II",
+      level: "12th",
+      stage: "Written Exam",
+      paper: "Paper I",
+      paperRole: "standalone",
+      sectionLabel: "Written",
+      officialYear: 2025,
+      officialSyllabusUrl: "https://ssc.gov.in/uploads/clerk_2025.pdf",
+      allowMirrorFallback: false,
+    },
+    {
+      fetchImpl: async () => new Response(pdfBytes, { status: 200, headers: { "content-type": "application/pdf" } }),
+      classifyOfficialPdf: classifier,
+      now: () => 1_750_000_100_000,
+    }
+  );
+  assert.equal(fresh.staged, true, JSON.stringify(fresh));
+  assert.equal(fresh.verificationStatus, "verified_official");
+  assert.equal(fresh.captureMethod, "worker_fetch");
+  assert.equal(fresh.extractedCredentials?.writtenMarks, 150);
+
+  // Seed exams row referencing the same SHA & storageRef to explicitly exercise Branch 1!
+  const kParam = new URL(fresh.syllabusUrl, "https://eve.local").searchParams.get("k");
+  await db
+    .prepare(
+      `INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, syllabus_url, syllabus_hash, syllabus_file_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind("exam-b1", "SSC Combined Clerk", "SSC", 90, 75, `/api/exams/exam-b1/syllabus?k=${encodeURIComponent(kParam)}`, fresh.sha256, "existing-clerk.pdf")
+    .run();
+
+  // 2. Branch 1: existing exam SHA match with independent scope + custom page range (must NOT mint verified_official)
+  const branch1 = await stageOfficialSyllabusPdf(
+    env,
+    ADMIN_USER,
+    {
+      examId: "exam-b1",
+      examName: "SSC Combined Clerk",
+      boardName: "Staff Selection Commission",
+      post: "Clerk Grade II",
+      level: "12th",
+      stage: "Mains",
+      paper: "Paper II",
+      paperRole: "common",
+      sectionLabel: "Paper II",
+      officialYear: 2025,
+      syllabusPageRange: "1-2",
+      forceRefresh: true,
+      officialSyllabusUrl: "https://ssc.gov.in/uploads/clerk_2025.pdf",
+      allowMirrorFallback: false,
+    },
+    {
+      fetchImpl: async () => new Response(pdfBytes, { status: 200, headers: { "content-type": "application/pdf" } }),
+      classifyOfficialPdf: classifier,
+      now: () => 1_750_000_105_000,
+    }
+  );
+  assert.equal(branch1.staged, true, JSON.stringify(branch1));
+  assert.equal(branch1.deduplicated, true);
+  assert.equal(branch1.post, "Clerk Grade II");
+  assert.equal(branch1.level, "12th");
+  assert.equal(branch1.stage, "Mains");
+  assert.equal(branch1.paper, "Paper II");
+  assert.equal(branch1.syllabusPageRange, "1-2");
+  assert.equal(branch1.verificationStatus, "admin_uploaded", "Custom page range must NOT mint verified_official");
+
+  // 3. Binary manual upload matching already-verified Vault SHA MUST stay admin_uploaded and emit full fields
+  const manualBin = await stageBinaryOfficialSyllabusPdf(
+    env,
+    ADMIN_USER,
+    {
+      bytes: pdfBytes,
+      fileName: "manual-clerk.pdf",
+      boardName: "Staff Selection Commission",
+      examName: "SSC Combined Clerk",
+      post: "Junior Assistant",
+      level: "Graduate",
+      stage: "Tier 1",
+      paper: "Paper I",
+      paperRole: "standalone",
+      sectionLabel: "Manual",
+      officialYear: 2025,
+      captureMethod: "admin_upload",
+    },
+    { classifyOfficialPdf: classifier, now: () => 1_750_000_110_000 }
+  );
+  assert.equal(manualBin.staged, true, JSON.stringify(manualBin));
+  assert.equal(manualBin.deduplicated, true);
+  assert.equal(manualBin.reusedFromVault, false);
+  assert.equal(manualBin.verificationStatus, "admin_uploaded", "Manual upload matching verified SHA must NEVER inherit verified_official");
+  assert.equal(manualBin.captureMethod, "admin_upload");
+  assert.equal(manualBin.post, "Junior Assistant");
+  assert.equal(manualBin.level, "Graduate");
+  assert.equal(manualBin.extractedCredentials?.questionCount, 75);
+  assert.equal(manualBin.extractedCredentials?.writtenMarks, 150);
+  assert.equal(manualBin.extractedCredentials?.negativeMarkFraction, "1/4");
+});
+
+test("R8/R10: exams routes reject explicit post mismatch and untimed (0 min) duration", async () => {
+  const { d1: db, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(ADMIN_USER.email, 1_750_000_000_000);
+  const docSha = "c".repeat(64);
+  await db
+    .prepare(
+      `INSERT INTO official_documents (
+        id, sha256, board_name, exam_key, exam_name, official_year, source_url, file_name,
+        file_size_bytes, storage_ref, capture_method, verification_status, doc_type,
+        syllabus_page_range, verify_json, approved_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      "doc-si-only",
+      docSha,
+      "Rajasthan Police",
+      "rajasthan police",
+      "Rajasthan Police Sub Inspector",
+      2025,
+      "https://police.rajasthan.gov.in/uploads/si_2025.pdf",
+      "si_2025.pdf",
+      4096,
+      "syllabi/si_2025.pdf",
+      "worker_fetch",
+      "verified_official",
+      "syllabus",
+      "Page 1",
+      JSON.stringify({ post: "Sub Inspector", level: "Graduate" }),
+      1_750_000_000_000,
+      1_750_000_000_000,
+      1_750_000_000_000
+    )
+    .run();
+
+  const testEnv = { DB: db, OWNER_EMAILS: ADMIN_USER.email };
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("user", { ...ADMIN_USER, isOwner: true, rights: ["manage_exams", "manage_syllabus"] });
+    await next();
+  });
+  app.route("/api/exams", examRoutes);
+
+  // R10: POST /api/exams rejects timeLimitMinutes: 0 explicitly
+  const untimedPost = await app.request(
+    "/api/exams",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ examName: "Untimed Test", timeLimitMinutes: 0, questionCount: 50 }),
+    },
+    testEnv
+  );
+  assert.equal(untimedPost.status, 400);
+  const untimedPostBody = await untimedPost.json();
+  assert.equal(untimedPostBody.code, "UNTIMED_NOT_SUPPORTED");
+
+  // R8: POST /api/exams rejects explicit post mismatch ("Constable" vs doc "Sub Inspector")
+  const postMismatch = await app.request(
+    "/api/exams",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        examName: "Rajasthan Police Exam",
+        boardName: "Rajasthan Police",
+        post: "Constable",
+        timeLimitMinutes: 120,
+        questionCount: 150,
+        syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=syllabi%2Fsi_2025.pdf&name=si_2025.pdf",
+      }),
+    },
+    testEnv
+  );
+  assert.equal(postMismatch.status, 400);
+  const mismatchBody = await postMismatch.json();
+  assert.equal(mismatchBody.code, "SCOPED_VERIFICATION_MISMATCH");
+  assert.equal(mismatchBody.mismatchCode, "POST_MISMATCH");
+
+  // Create valid exam, then verify PUT /api/exams/:id rejects untimed (0 min) and post mismatch
+  const validCreate = await app.request(
+    "/api/exams",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        examName: "Rajasthan Police Sub Inspector",
+        boardName: "Rajasthan Police",
+        post: "Sub Inspector",
+        timeLimitMinutes: 120,
+        questionCount: 100,
+      }),
+    },
+    testEnv
+  );
+  assert.equal(validCreate.status, 201);
+  const createdId = (await validCreate.json()).data.id;
+
+  const untimedPut = await app.request(
+    `/api/exams/${createdId}`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ timeLimitMinutes: 0 }),
+    },
+    testEnv
+  );
+  assert.equal(untimedPut.status, 400);
+  assert.equal((await untimedPut.json()).code, "UNTIMED_NOT_SUPPORTED");
+
+  const putMismatch = await app.request(
+    `/api/exams/${createdId}`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        post: "Constable",
+        syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=syllabi%2Fsi_2025.pdf&name=si_2025.pdf",
+      }),
+    },
+    testEnv
+  );
+  assert.equal(putMismatch.status, 400);
+  const putMismatchBody = await putMismatch.json();
+  assert.equal(putMismatchBody.code, "SCOPED_VERIFICATION_MISMATCH");
+  assert.equal(putMismatchBody.mismatchCode, "POST_MISMATCH");
 });

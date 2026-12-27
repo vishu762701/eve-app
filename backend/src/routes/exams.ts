@@ -1121,6 +1121,18 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const name = String(body.examName || "").trim();
   const minutes = body.timeLimitMinutes !== undefined ? Number(body.timeLimitMinutes) : 30;
+  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 600) {
+    return c.json(
+      {
+        success: false,
+        code: minutes === 0 ? "UNTIMED_NOT_SUPPORTED" : "INVALID_DURATION",
+        error: minutes === 0
+          ? "Untimed exams are not supported by server-authoritative timing. Enter a duration between 1 and 600 minutes."
+          : "Enter minutes between 1 and 600",
+      },
+      400
+    );
+  }
   const category = String(body.category || "Other").trim();
   const testNumber = String(body.testNumber || "Test 1").trim();
   const parsedQuestionCount = parseExplicitQuestionCount(body.questionCount, 20);
@@ -1383,6 +1395,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     pageRange: string;
     sectionLabel: string;
     boardName: string;
+    post: string;
     department: string;
     subject: string;
     paper: string;
@@ -1442,7 +1455,16 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       const sCat = String(sObj.category || category).trim() || category;
       const sMins = sObj.timeLimitMinutes !== undefined ? Number(sObj.timeLimitMinutes) : minutes;
       if (!Number.isInteger(sMins) || sMins < 1 || sMins > 600) {
-        return c.json({ success: false, error: `Sub-exam '${sName}' minutes must be 1..600` }, 400);
+        return c.json(
+          {
+            success: false,
+            code: sMins === 0 ? "UNTIMED_NOT_SUPPORTED" : "INVALID_DURATION",
+            error: sMins === 0
+              ? `Sub-exam '${sName}': untimed exams are not supported. Enter a duration between 1 and 600 minutes.`
+              : `Sub-exam '${sName}' minutes must be 1..600`,
+          },
+          400
+        );
       }
       const sQs = parseExplicitQuestionCount(sObj.questionCount, questionCount);
       if (sQs === null) {
@@ -1528,6 +1550,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         sCompat = checkScopedDocumentCompatibility(sVaultDoc, {
           examName: sName,
           boardName: String(sObj.boardName ?? body.boardName ?? "").trim(),
+          post: String(sObj.post ?? body.post ?? "").trim(),
           department: String(sObj.department ?? body.department ?? "").trim(),
           subject: String(sObj.subject || "").trim(),
           paper: String(sObj.paper || "").trim(),
@@ -1583,6 +1606,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         pageRange: String(sObj.syllabusPageRange ?? sObj.syllabus_page_range ?? "").trim().slice(0, 64),
         sectionLabel: String(sObj.sectionLabel ?? sObj.section_label ?? "").trim().slice(0, 160),
         boardName: String(sObj.boardName ?? body.boardName ?? "").trim().slice(0, 180),
+        post: String(sObj.post ?? body.post ?? "").trim().slice(0, 160),
         department: String(sObj.department ?? "").trim().slice(0, 160),
         subject: String(sObj.subject ?? "").trim().slice(0, 160),
         paper: String(sObj.paper ?? "").trim().slice(0, 100),
@@ -1655,6 +1679,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const parentPageRangeInput = String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64);
   const parentSectionLabelInput = String(body.sectionLabel ?? body.section_label ?? "").trim().slice(0, 160);
   const parentBoardInput = String(body.boardName || "").trim();
+  const parentPostInput = String(body.post || "").trim();
   const parentDeptInput = String(body.department || "").trim();
   const parentSubjectInput = String(body.subject || "").trim();
   const parentPaperInput = String(body.paper || "").trim();
@@ -1666,6 +1691,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     parentCompat = checkScopedDocumentCompatibility(parentVaultDoc, {
       examName: name,
       boardName: parentBoardInput,
+      post: parentPostInput,
       department: parentDeptInput,
       subject: parentSubjectInput,
       paper: parentPaperInput,
@@ -1886,6 +1912,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       examId: string;
       examName: string;
       boardName?: string;
+      post?: string;
       department?: string;
       subject?: string;
       paper?: string;
@@ -1904,6 +1931,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       examId: target.examId,
       examName: target.examName,
       boardName: target.boardName || doc.boardName,
+      post: target.post,
       department: target.department || doc.department,
       subject: target.subject || doc.subject,
       paper: target.paper || doc.paper,
@@ -1916,6 +1944,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     const compat = checkScopedDocumentCompatibility(doc, {
       examName: target.examName,
       boardName: target.boardName,
+      post: target.post,
       department: target.department,
       subject: target.subject,
       paper: target.paper,
@@ -1978,8 +2007,8 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         .bind(
           linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
           scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
-          scope.stageKey, scope.paperRole, target.pageRange || doc.syllabusPageRange, target.sectionLabel || "",
-          doc.verifyJson, doc.verificationStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+          scope.stageKey, scope.paperRole, linkPageRange, target.sectionLabel || "",
+          linkVerStatus === "verified_official" ? doc.verifyJson : "", linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
           effYear, rank, nowCreateMs, nowCreateMs
         );
     }
@@ -2006,6 +2035,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       examId: id,
       examName: name,
       boardName: parentBoardInput,
+      post: parentPostInput,
       department: parentDeptInput,
       subject: parentSubjectInput,
       paper: parentPaperInput,
@@ -2026,6 +2056,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         examId: sub.id,
         examName: sub.name,
         boardName: sub.boardName,
+        post: sub.post,
         department: sub.department,
         subject: sub.subject,
         paper: sub.paper,
@@ -2221,7 +2252,16 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   if (body.timeLimitMinutes !== undefined && body.timeLimitMinutes !== null) {
     const parsed = Number(body.timeLimitMinutes);
     if (isNaN(parsed) || parsed < 1 || parsed > 600) {
-      return c.json({ success: false, error: "Enter minutes between 1 and 600" }, 400);
+      return c.json(
+        {
+          success: false,
+          code: parsed === 0 ? "UNTIMED_NOT_SUPPORTED" : "INVALID_DURATION",
+          error: parsed === 0
+            ? "Untimed exams are not supported by server-authoritative timing. Enter a duration between 1 and 600 minutes."
+            : "Enter minutes between 1 and 600",
+        },
+        400
+      );
     }
     minutes = parsed;
   }
@@ -2505,6 +2545,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const putPageRangeInput = String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64);
   const putSectionLabelInput = String(body.sectionLabel ?? body.section_label ?? "").trim().slice(0, 160);
   const putBoardInput = body.boardName !== undefined ? String(body.boardName).trim() : "";
+  const putPostInput = body.post !== undefined ? String(body.post).trim() : "";
   const putDeptInput = body.department !== undefined ? String(body.department).trim() : "";
   const putSubjectInput = body.subject !== undefined ? String(body.subject).trim() : "";
   const putPaperInput = body.paper !== undefined ? String(body.paper).trim() : "";
@@ -2516,6 +2557,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     putCompat = checkScopedDocumentCompatibility(putVaultDoc, {
       examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
       boardName: putBoardInput,
+      post: putPostInput,
       department: putDeptInput,
       subject: putSubjectInput,
       paper: putPaperInput,
@@ -2549,6 +2591,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       ? checkScopedDocumentCompatibility(effectivePutVaultDoc, {
           examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
           boardName: putBoardInput || effectivePutVaultDoc.boardName,
+          post: putPostInput,
           department: putDeptInput || effectivePutVaultDoc.department,
           subject: putSubjectInput || effectivePutVaultDoc.subject,
           paper: putPaperInput || effectivePutVaultDoc.paper,
@@ -3384,9 +3427,13 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
       examName: String(child.exam_name || ""),
       boardName: approvedDoc.boardName,
     });
-    // Never overwrite or share a subject-specific parent syllabus into a conflicting subject child!
-    if (parentDocScope.subjectKey && childScope.subjectKey && parentDocScope.subjectKey !== childScope.subjectKey) {
-      skippedChildren.push({ id: child.id, reason: "subject_mismatch" });
+    // Never overwrite or share a conflicting subject/post/level/stage parent syllabus into an incompatible child!
+    const childCompat = checkScopedDocumentCompatibility(approvedDoc, {
+      examName: String(child.exam_name || ""),
+      boardName: approvedDoc.boardName,
+    });
+    if (!childCompat.compatible) {
+      skippedChildren.push({ id: child.id, reason: (childCompat.mismatchCode || "scope_mismatch").toLowerCase() });
       continue;
     }
     const childUrl = ref
@@ -3917,9 +3964,9 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       syllabusHash: nextSyllabusHash,
       extractedChars: ingestResult.extractedChars,
       ingestMethod: ingestResult.method,
-      verificationStatus: vaultRes.officialDoc?.verificationStatus || verificationStatus,
-      captureMethod: vaultRes.officialDoc?.captureMethod || captureMethod,
-      syllabusPageRange: vaultRes.officialDoc?.syllabusPageRange || resolvedPageRange,
+      verificationStatus,
+      captureMethod,
+      syllabusPageRange: resolvedPageRange,
       sha256: pdfSha256,
     },
   });
