@@ -1170,3 +1170,46 @@ test("R8/R10: exams routes reject explicit post mismatch and untimed (0 min) dur
   assert.equal(putMismatchBody.code, "SCOPED_VERIFICATION_MISMATCH");
   assert.equal(putMismatchBody.mismatchCode, "POST_MISMATCH");
 });
+
+test("R3: newer requested cycle MUST NOT inherit older or undated Vault edition", async () => {
+  const { d1: db } = isolatedD1();
+  const ins = db.prepare(
+    `INSERT INTO official_documents (
+      id, sha256, board_name, exam_key, exam_name, official_year, source_url, file_name,
+      file_size_bytes, storage_ref, capture_method, verification_status, doc_type,
+      syllabus_page_range, verify_json, approved_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  await ins
+    .bind(
+      "doc-undated", "d".repeat(64), "Rajasthan Police", "rajasthan police constable",
+      "Rajasthan Police Constable", null, "https://police.rajasthan.gov.in/uploads/old_undated.pdf",
+      "old_undated.pdf", 2048, "syllabi/old_undated.pdf", "worker_fetch", "verified_official",
+      "syllabus", "Page 7", JSON.stringify({ post: "Constable" }), 1_700_000_000_000, 1_700_000_000_000, 1_700_000_000_000
+    )
+    .run();
+  await ins
+    .bind(
+      "doc-2024", "e".repeat(64), "Rajasthan Police", "rajasthan police constable",
+      "Rajasthan Police Constable", 2024, "https://police.rajasthan.gov.in/uploads/constable_2024.pdf",
+      "constable_2024.pdf", 2048, "syllabi/constable_2024.pdf", "worker_fetch", "verified_official",
+      "syllabus", "Page 7", JSON.stringify({ post: "Constable" }), 1_710_000_000_000, 1_710_000_000_000, 1_710_000_000_000
+    )
+    .run();
+
+  const req2026 = await lookupOfficialDocumentByExam(db, {
+    examName: "Rajasthan Police Constable",
+    boardName: "Rajasthan Police",
+    post: "Constable",
+    officialYear: 2026,
+  });
+  assert.equal(req2026, null, "Requested 2026 cycle must NEVER inherit 2024 or undated Vault docs");
+
+  const req2024 = await lookupOfficialDocumentByExam(db, {
+    examName: "Rajasthan Police Constable",
+    boardName: "Rajasthan Police",
+    post: "Constable",
+    officialYear: 2024,
+  });
+  assert.equal(req2024?.id, "doc-2024");
+});

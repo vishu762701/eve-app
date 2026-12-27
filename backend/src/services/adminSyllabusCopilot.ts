@@ -1127,7 +1127,8 @@ export async function lookupOfficialDocumentsForExam(
       where.push("l.is_latest = 1", "l.superseded_at IS NULL");
     }
     if (officialYear !== null) {
-      where.push("(COALESCE(l.official_year, d.official_year) = ? OR COALESCE(l.official_year, d.official_year) IS NULL)");
+      // R3: An explicitly requested cycle MUST match the document's exact verified cycle (never inherit older/undated editions).
+      where.push("COALESCE(l.official_year, d.official_year) = ?");
       linkBinds.push(officialYear);
     }
     if (params.requireVerifiedOfficial) {
@@ -1291,7 +1292,8 @@ export async function lookupOfficialDocumentsForExam(
     }
     const binds: (string | number)[] = [examKey];
     if (officialYear !== null) {
-      where.push("(official_year = ? OR official_year IS NULL)");
+      // R3: An explicitly requested cycle MUST match the document's exact verified cycle (never inherit older/undated editions).
+      where.push("official_year = ?");
       binds.push(officialYear);
     }
     if (params.requireVerifiedOfficial) {
