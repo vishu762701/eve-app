@@ -2886,6 +2886,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 false);
     }
 
+    private String currentTargetExamName() {
+        if (!linkedOfficialName.isEmpty()) return linkedOfficialName;
+        return (nameInput != null && nameInput.getText() != null)
+                ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                : "";
+    }
+
     private void showDiscoveryPaperPicker() {
         Activity act = getParentActivity();
         if (act == null || availableDiscoveryPapers.isEmpty()) return;
@@ -2907,7 +2914,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         selectedPaperRole = "";
                     }
                     discardStagedSyllabusPdf(false);
-                    String effName = !linkedOfficialName.isEmpty() ? linkedOfficialName : textOr(nameInput, "");
+                    String effName = currentTargetExamName();
                     startStageOfficialSyllabusPdf(
                             stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
                 })
@@ -2950,7 +2957,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         if (syllabusOutlineInput != null) syllabusOutlineInput.setText("");
                         selectedSubject = subj;
                         selectedPaperRole = "subject_specific";
-                        String effName = !linkedOfficialName.isEmpty() ? linkedOfficialName : textOr(nameInput, "");
+                        String effName = currentTargetExamName();
                         startStageOfficialSyllabusPdf(
                                 "", "", effName, Collections.emptyList(), effName, null);
                     }
@@ -3438,7 +3445,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     stagedPdfViewBtn.setVisibility(View.VISIBLE);
                     stagedPdfViewBtn.setText(LocaleController.getString(R.string.EveSyllabusRetry));
                     stagedPdfViewBtn.setOnClickListener(v -> {
-                        String effName = !linkedOfficialName.isEmpty() ? linkedOfficialName : textOr(nameInput, "");
+                        String effName = currentTargetExamName();
                         startStageOfficialSyllabusPdf(stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
                     });
                 } else {
