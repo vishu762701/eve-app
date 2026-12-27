@@ -5884,8 +5884,3 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         return val.isEmpty() ? fallback : val;
     }
 }
-eturn val.isEmpty() ? fallback : val;
-    }
-}
- }
-}
