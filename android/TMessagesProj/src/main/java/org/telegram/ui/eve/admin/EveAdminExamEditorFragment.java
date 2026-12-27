@@ -384,18 +384,30 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private final List<String> availableDiscoveryPapers = new ArrayList<>();
     private final List<String> availableDiscoverySubjects = new ArrayList<>();
     private final int boundAccount = UserConfig.selectedAccount;
+    private final long boundAccountGeneration = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(boundAccount);
+    private final String boundOwnerUid = resolveCurrentOwnerUid();
+    private int selectionGeneration = 0;
+    private int lookupSeq = 0;
+    private boolean negativeMarkUnresolved = false;
+    private final Map<String, String> fieldOwners = new LinkedHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong draftMutationSeq = new java.util.concurrent.atomic.AtomicLong(0L);
     private boolean recheckSyllabusBusy = false;
     private final List<String> stagedSourceUrls = new ArrayList<>();
     @Nullable private String pendingDeviceFallbackOfficialUrl;
     @Nullable private byte[] pendingDeviceFallbackPdfBytes;
     @Nullable private java.io.File cachedStagedPdfFile;
     @Nullable private LinearLayout stagedPdfBar;
+    @Nullable private LinearLayout stagedPdfActionRow;
     @Nullable private RadialProgressView stagedPdfSpinner;
     @Nullable private TextView stagedPdfStatusView;
     @Nullable private TextView stagedPdfViewBtn;
     @Nullable private TextView stagedPdfRemoveBtn;
+    @Nullable private TextView stagedPdfChangePaperBtn;
+    @Nullable private TextView stagedPdfChangeSubjectBtn;
     private boolean viewingStagedPdf = false;
     private String lastAutoFilledName = "";
+    private String lastAutoFilledPrompt = "";
+    private String lastAutoFilledOutline = "";
 
     private String avatarUrl = "";
     private String avatarEmoji = "";
@@ -1293,15 +1305,25 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(mr.totalMarks));
             }
             String negTxt = !TextUtils.isEmpty(mr.wrongPenaltyText) ? mr.wrongPenaltyText : preset.negativeMarkingText;
-            if (isPresetValue(NEG_PRESETS, negTxt)) {
+            if (EveAdminExamEditorHelper.isUnresolvedPenalty(negTxt)) {
+                negativeMarkUnresolved = true;
+                customNegVisible = false;
+                selectedNeg = "";
+                if (customNegInput != null) customNegInput.setText("");
+                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+            } else if (isPresetValue(NEG_PRESETS, negTxt)) {
+                negativeMarkUnresolved = false;
                 customNegVisible = false;
                 selectedNeg = negTxt;
+                if (customNegInput != null) customNegInput.setText("");
                 if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
             } else {
+                negativeMarkUnresolved = false;
                 customNegVisible = true;
                 if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
                 if (customNegInput != null) customNegInput.setText(negTxt);
             }
+            markFieldOwner("neg", "auto");
 
             omrFifthOptionEnabled = mr.omrFifthOptionEnabled;
             omrExtraMinutesValue = Math.max(0, Math.min(60, mr.extraMinutesForE));
@@ -1744,19 +1766,28 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String currentDisplay = (nameInput != null && nameInput.getText() != null)
                 ? nameInput.getText().toString().trim()
                 : "";
+        boolean isDifferentExamIdentity = linkedExamActive
+                && !linkedOfficialName.isEmpty()
+                && !result.officialName.isEmpty()
+                && !linkedOfficialName.equalsIgnoreCase(result.officialName.trim());
+        if (isDifferentExamIdentity) {
+            selectionGeneration++;
+            stagedPdfSeq++;
+        }
         boolean shouldSetShortName = !result.officialName.isEmpty()
+                && !isFieldManual("name")
                 && (currentDisplay.isEmpty()
                     || currentDisplay.equals(prevAutoName)
                     || currentDisplay.equals(result.officialName)
-                    || !linkedExamActive);
+                    || !linkedExamActive
+                    || isDifferentExamIdentity);
 
-        EveAdminExamEditorHelper.ResolvedBundleTotals bundleTotals =
-                EveAdminExamEditorHelper.resolveBundleTotalsForEditor(
-                        result.isBundle,
-                        result.questionCount,
-                        result.totalMarks,
-                        result.timeLimitMinutes,
-                        result.subExams);
+        // S2C R1: Never auto-aggregate multi-paper bundle totals for single-paper AI lookup creation.
+        int appliedQuestionCount = result.questionCount > 0 ? result.questionCount : 0;
+        double appliedTotalMarks = result.totalMarks > 0.0 ? result.totalMarks : 0.0;
+        int appliedBaseMinutes = result.baseTimeLimitMinutes > 0
+                ? result.baseTimeLimitMinutes
+                : (result.timeLimitMinutes > 0 ? result.timeLimitMinutes : 0);
 
         suppressDraftSave = true;
         suppressSuggestSearch = true;
@@ -1766,26 +1797,41 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 linkedExamActive = true;
                 linkedOfficialName = result.officialName;
                 linkedConductingBoard = result.conductingBoard;
-                linkedVerificationStatus = EveAdminModels.normalizeOfficialVerificationStatus(result.verificationStatus);
+                // Lookup metadata alone never grants authoritative verified_official badge (requires verified Vault doc).
+                linkedVerificationStatus = "unverified";
                 linkedCaptureMethod = result.captureMethod;
-                linkedOfficialVerified = isVerifiedOfficialLookup(result);
+                linkedOfficialVerified = false;
             }
             if (nameInput != null && shouldSetShortName) {
                 String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(result.officialName);
                 lastAutoFilledName = shortName;
                 nameInput.setText(shortName);
+                markFieldOwner("name", "auto");
                 EditTextBoldCursor et = nameInput.getEditText();
                 if (et != null) et.setSelection(et.length());
             }
-            if (categoryInput != null) {
-                categoryInput.setText(result.category);
-            } else {
-                initialCategory = result.category;
+            if (!isFieldManual("category") && !result.category.isEmpty()) {
+                if (categoryInput != null) {
+                    categoryInput.setText(result.category);
+                } else {
+                    initialCategory = result.category;
+                }
+                markFieldOwner("category", "auto");
             }
 
             // Pack 10A: Separate base duration from Option E extra time (OFF state excludes extra minutes)
-            baseTimeLimitMinutes = Math.max(1, Math.min(600,
-                    result.baseTimeLimitMinutes > 0 ? result.baseTimeLimitMinutes : bundleTotals.timeLimitMinutes));
+            if (!isFieldManual("minutes")) {
+                if (appliedBaseMinutes > 0) {
+                    baseTimeLimitMinutes = Math.max(1, Math.min(600, appliedBaseMinutes));
+                    if (minutesInput != null) {
+                        minutesInput.setText(String.valueOf(baseTimeLimitMinutes));
+                    }
+                    markFieldOwner("minutes", "auto");
+                } else if (isDifferentExamIdentity && minutesInput != null) {
+                    minutesInput.setText("");
+                    markFieldOwner("minutes", "none");
+                }
+            }
             if (result.omrFifthOptionExtraMinutes > 0) {
                 omrExtraMinutesValue = Math.min(60, result.omrFifthOptionExtraMinutes);
             } else if (result.advisoryFifthOptionSuggested && omrExtraMinutesValue <= 0) {
@@ -1797,41 +1843,70 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             omrFifthOptionEnabled = false;
             if (omrToggleCell != null) omrToggleCell.setChecked(false);
             if (omrContainer != null) omrContainer.setVisibility(View.GONE);
-            if (minutesInput != null) {
-                minutesInput.setText(String.valueOf(baseTimeLimitMinutes));
-            }
 
-            // Pack 10A: Never leave stale 25/25 defaults on bundle/unknown lookups
-            if (countInput != null) {
-                if (bundleTotals.questionCount > 0) {
-                    countInput.setText(String.valueOf(bundleTotals.questionCount));
+            // Pack 10A / S2C R2: Never leave stale 25/25 defaults on unknown lookups; preserve manual edits.
+            if (!isFieldManual("count") && countInput != null) {
+                if (appliedQuestionCount > 0) {
+                    countInput.setText(String.valueOf(appliedQuestionCount));
+                    markFieldOwner("count", "auto");
                 } else {
                     countInput.setText("");
+                    markFieldOwner("count", "none");
                 }
             }
-            if (totalMarksInput != null) {
-                if (bundleTotals.totalMarks > 0.0) {
-                    totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(bundleTotals.totalMarks));
+            if (!isFieldManual("totalMarks") && totalMarksInput != null) {
+                if (appliedTotalMarks > 0.0) {
+                    totalMarksInput.setText(EveAdminModels.MarkingRules.formatCompactNumber(appliedTotalMarks));
+                    markFieldOwner("totalMarks", "auto");
                 } else {
                     totalMarksInput.setText("");
+                    markFieldOwner("totalMarks", "none");
                 }
             }
 
-            String negTxt = !TextUtils.isEmpty(result.negativeMarkFraction) ? result.negativeMarkFraction : "0";
-            if (isPresetValue(NEG_PRESETS, negTxt)) {
-                customNegVisible = false;
-                selectedNeg = negTxt;
-                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
-            } else {
-                customNegVisible = true;
-                if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
-                if (customNegInput != null) customNegInput.setText(negTxt);
+            // S2C R9 #1 & #4: Unknown negativeMarkFraction stays unresolved; switching scheme clears hidden customNegInput.
+            if (!isFieldManual("neg")) {
+                if (EveAdminExamEditorHelper.isUnresolvedPenalty(result.negativeMarkFraction)) {
+                    negativeMarkUnresolved = true;
+                    customNegVisible = false;
+                    selectedNeg = "";
+                    if (customNegInput != null) customNegInput.setText("");
+                    if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+                    markFieldOwner("neg", "none");
+                } else {
+                    String negTxt = result.negativeMarkFraction.trim();
+                    negativeMarkUnresolved = false;
+                    if (isPresetValue(NEG_PRESETS, negTxt)) {
+                        customNegVisible = false;
+                        selectedNeg = negTxt;
+                        if (customNegInput != null) customNegInput.setText("");
+                        if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+                    } else {
+                        customNegVisible = true;
+                        selectedNeg = negTxt;
+                        if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
+                        if (customNegInput != null) customNegInput.setText(negTxt);
+                    }
+                    markFieldOwner("neg", "auto");
+                }
             }
 
             String targetUrl = !result.officialSyllabusUrl.isEmpty() ? result.officialSyllabusUrl : result.officialWebsiteUrl;
-            if (!targetUrl.isEmpty() && syllabusUrlInput != null) {
-                syllabusUrlInput.setText(targetUrl);
-                expandSyllabus = true;
+            if (!isFieldManual("syllabusUrl") && syllabusUrlInput != null) {
+                if (!targetUrl.isEmpty()) {
+                    syllabusUrlInput.setText(targetUrl);
+                    markFieldOwner("syllabusUrl", "auto");
+                    expandSyllabus = true;
+                } else if (isDifferentExamIdentity) {
+                    syllabusUrlInput.setText("");
+                    markFieldOwner("syllabusUrl", "none");
+                }
+            }
+
+            if (isDifferentExamIdentity && !isFieldManual("prompt") && promptInput != null) {
+                promptInput.setText("");
+                lastAutoFilledPrompt = "";
+                markFieldOwner("prompt", "none");
             }
 
             sections.clear();
@@ -1841,19 +1916,21 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 expandSections = true;
             }
 
+            // S2C R1: Selecting one paper creates EXACTLY ONE examination. Never auto-populate bundle subExams from AI lookup.
             activeBundleSubExams.clear();
-            if (mode == MODE_CREATE_EXAM && result.isBundle && !result.subExams.isEmpty()) {
-                List<EveAdminModels.PresetSubExamBlueprint> blueprints = result.toPresetSubExamBlueprints();
-                int cap = Math.min(EveAdminExamEditorHelper.MAX_BUNDLE_SUB_EXAMS, blueprints.size());
-                for (int i = 0; i < cap; i++) {
-                    activeBundleSubExams.add(blueprints.get(i));
-                }
-            }
 
             String resolvedOutline = result.syllabusOutline != null ? result.syllabusOutline.trim() : "";
-            if (!resolvedOutline.isEmpty() && syllabusOutlineInput != null) {
-                syllabusOutlineInput.setText(resolvedOutline);
-                expandSyllabus = true;
+            if (!isFieldManual("syllabusOutline") && syllabusOutlineInput != null) {
+                if (!resolvedOutline.isEmpty()) {
+                    syllabusOutlineInput.setText(resolvedOutline);
+                    lastAutoFilledOutline = resolvedOutline;
+                    markFieldOwner("syllabusOutline", "auto");
+                    expandSyllabus = true;
+                } else if (isDifferentExamIdentity) {
+                    syllabusOutlineInput.setText("");
+                    lastAutoFilledOutline = "";
+                    markFieldOwner("syllabusOutline", "none");
+                }
             }
 
             // Zero cutoffs by design
@@ -1900,6 +1977,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             String prevKey = stagedInFlightKey;
             String nextKey = buildCurrentIdentityRequest().buildRequestKey(effectiveTargetName, sylCandidate.isEmpty() ? webCandidate : sylCandidate);
             if (!prevKey.isEmpty() && !prevKey.equals(nextKey)) {
+                selectionGeneration++;
                 selectedDepartment = "";
                 selectedSubject = "";
                 selectedPaper = "";
@@ -1910,6 +1988,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 availableDiscoveryPapers.clear();
                 availableDiscoverySubjects.clear();
                 discardStagedSyllabusPdf(false);
+                if (!isFieldManual("prompt") && promptInput != null) {
+                    suppressDraftSave = true;
+                    try {
+                        promptInput.setText("");
+                        lastAutoFilledPrompt = "";
+                        markFieldOwner("prompt", "none");
+                    } finally {
+                        suppressDraftSave = false;
+                    }
+                }
             }
             if (!effectiveTargetName.isEmpty() || !srcList.isEmpty() || pendingDeviceFallbackPdfBytes != null) {
                 String primaryCand = !sylCandidate.isEmpty() ? sylCandidate : webCandidate;
@@ -1926,9 +2014,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         if (BulletinFactory.canShowBulletin(this)) {
             String msg = "Applied " + result.officialName + " (not saved yet \u2014 review & tap Save)";
-            if (!activeBundleSubExams.isEmpty()) {
-                msg = "Applied " + result.officialName + " (" + activeBundleSubExams.size() + " papers) \u2014 review & tap Save";
-            }
             BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
         }
     }
@@ -2016,6 +2101,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable s) {
+                    if (!suppressDraftSave) {
+                        markFieldOwner("name", "manual");
+                    }
                     setFieldError(nameOutline, nameErrorView, "");
                     syncDoneButtonState();
                     refreshAvatarPreview();
@@ -2591,16 +2679,27 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         ? EveAdminModels.MarkingRules.formatCompactNumber(item.totalMarks)
                         : "");
             }
-            if (!item.negativeMarkFraction.isEmpty()) {
+            if (!EveAdminExamEditorHelper.isUnresolvedPenalty(item.negativeMarkFraction)) {
+                negativeMarkUnresolved = false;
                 if (isPresetValue(NEG_PRESETS, item.negativeMarkFraction)) {
                     customNegVisible = false;
                     selectedNeg = item.negativeMarkFraction;
+                    if (customNegInput != null) customNegInput.setText("");
                     if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
                 } else {
                     customNegVisible = true;
+                    selectedNeg = item.negativeMarkFraction;
                     if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
                     if (customNegInput != null) customNegInput.setText(item.negativeMarkFraction);
                 }
+                markFieldOwner("neg", "auto");
+            } else {
+                negativeMarkUnresolved = true;
+                customNegVisible = false;
+                selectedNeg = "";
+                if (customNegInput != null) customNegInput.setText("");
+                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+                markFieldOwner("neg", "none");
             }
 
             // Strictly enforce Option B: omrFifthOptionEnabled ALWAYS starts false (advisory only)
@@ -2652,12 +2751,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
 
         // Show immediate dismissible banner while fetching complete official pattern / bundle details
-        showAiFillBanner(item.conductingBoard, linkedOfficialVerified, null, item.advisoryFifthOptionSuggested);
+        showAiFillBanner(item.conductingBoard, false, null, item.advisoryFifthOptionSuggested);
         runAiExamLookupDirect(item);
     }
 
     private void runAiExamLookupDirect(@NonNull EveAdminModels.AiExamSuggestionItem suggestion) {
-        if (aiLookupInFlight || destroyed || suggestion.officialName.isEmpty()) return;
+        if (destroyed || suggestion.officialName.isEmpty()) return;
         String lookupQuery = (suggestion.officialName + " " + suggestion.conductingBoard).trim();
         JSONObject payload = new JSONObject();
         try {
@@ -2666,6 +2765,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         } catch (Exception ignored) {
             return;
         }
+        final int seq = ++lookupSeq;
+        final EveAdminExamEditorHelper.CallbackSnapshot snap = captureCallbackSnapshot(seq);
         aiLookupInFlight = true;
         setSuggestLoading(true);
         showSuggestStatus("Fetching official exam details...", false);
@@ -2673,14 +2774,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 new EveAdminRepository.ResultCallback<EveAdminModels.AiExamLookupResult>() {
                     @Override
                     public void onSuccess(EveAdminModels.AiExamLookupResult result) {
+                        if (isLookupSnapshotStale(snap)) return;
                         aiLookupInFlight = false;
-                        if (destroyed) return;
                         setSuggestLoading(false);
                         hideSuggestionsUi();
                         if (result == null || result.groundingUnavailable || result.officialName.isEmpty()) {
                             showAiFillBanner(
                                     suggestion.conductingBoard,
-                                    linkedOfficialVerified || suggestion.isVerified,
+                                    linkedOfficialVerified,
                                     null,
                                     suggestion.advisoryFifthOptionSuggested);
                             return;
@@ -2694,20 +2795,20 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         String dupName = result.existingMatch != null ? result.existingMatch.name : null;
                         showAiFillBanner(
                                 !result.conductingBoard.isEmpty() ? result.conductingBoard : suggestion.conductingBoard,
-                                linkedOfficialVerified || isVerifiedOfficialLookup(result),
+                                linkedOfficialVerified,
                                 dupName,
                                 result.advisoryFifthOptionSuggested);
                     }
 
                     @Override
                     public void onError(String message, int httpStatus) {
+                        if (isLookupSnapshotStale(snap)) return;
                         aiLookupInFlight = false;
-                        if (destroyed) return;
                         setSuggestLoading(false);
                         hideSuggestionsUi();
                         showAiFillBanner(
                                 suggestion.conductingBoard,
-                                linkedOfficialVerified || suggestion.isVerified,
+                                linkedOfficialVerified,
                                 null,
                                 suggestion.advisoryFifthOptionSuggested);
                     }
@@ -2718,9 +2819,73 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         });
     }
 
-    // ---------- Pack 10A Helpers: Locked Credentials, Option E Time Math & PDF Auto-Stage ----------
+    // ---------- Pack 10A / S2C Helpers: Locked Credentials, Field Ownership, Callbacks & Option E ----------
+
+    private static String resolveCurrentOwnerUid() {
+        try {
+            org.telegram.ui.eve.auth.EveUserProfile p = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
+            return p != null && p.uid != null ? p.uid : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isCurrentAdminSessionAvailable() {
+        try {
+            org.telegram.ui.eve.auth.EveUserProfile p = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
+            return p == null || p.isAdmin;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private EveAdminExamEditorHelper.CallbackSnapshot captureCallbackSnapshot(int opSeq) {
+        return new EveAdminExamEditorHelper.CallbackSnapshot(
+                boundOwnerUid, boundAccount, boundAccountGeneration, selectionGeneration, opSeq);
+    }
+
+    private boolean isLookupSnapshotStale(@NonNull EveAdminExamEditorHelper.CallbackSnapshot snap) {
+        long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
+        return !snap.matches(
+                destroyed,
+                isCurrentAdminSessionAvailable(),
+                resolveCurrentOwnerUid(),
+                UserConfig.selectedAccount,
+                curGen,
+                selectionGeneration,
+                lookupSeq);
+    }
+
+    private void markFieldOwner(@NonNull String fieldKey, @NonNull String owner) {
+        fieldOwners.put(fieldKey, owner);
+    }
+
+    private boolean isFieldManual(@NonNull String fieldKey) {
+        return "manual".equals(fieldOwners.get(fieldKey));
+    }
+
+    private void clearAutoOwnedFieldsOnScopeChange() {
+        suppressDraftSave = true;
+        try {
+            if (!isFieldManual("prompt") && promptInput != null) {
+                promptInput.setText("");
+                lastAutoFilledPrompt = "";
+                markFieldOwner("prompt", "none");
+            }
+            if (!isFieldManual("syllabusOutline") && syllabusOutlineInput != null) {
+                syllabusOutlineInput.setText("");
+                lastAutoFilledOutline = "";
+                markFieldOwner("syllabusOutline", "none");
+            }
+        } finally {
+            suppressDraftSave = false;
+        }
+    }
 
     private void clearLinkedOfficialExam(boolean focusSearch) {
+        selectionGeneration++;
+        lookupSeq++;
+        aiLookupInFlight = false;
         linkedExamActive = false;
         linkedOfficialName = "";
         linkedConductingBoard = "";
@@ -2731,6 +2896,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         aiFillBannerDuplicateName = null;
         aiFillBannerOptionEAdvisory = false;
         lastAutoFilledName = "";
+        activeBundleSubExams.clear();
+        clearAutoOwnedFieldsOnScopeChange();
         discardStagedSyllabusPdf(true);
         hideAiFillBanner();
         updateLinkedCredentialBar();
@@ -2861,10 +3028,25 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private boolean isSyllabusCallbackStale(int seq, int accountSnapshot) {
-        return destroyed
-                || seq != stagedPdfSeq
-                || accountSnapshot != boundAccount
-                || accountSnapshot != UserConfig.selectedAccount;
+        return isSyllabusCallbackStale(seq, accountSnapshot, boundAccountGeneration, selectionGeneration);
+    }
+
+    private boolean isSyllabusCallbackStale(
+            int seq,
+            int accountSnapshot,
+            long accountGenSnapshot,
+            int selectionGenSnapshot) {
+        long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
+        EveAdminExamEditorHelper.CallbackSnapshot snap = new EveAdminExamEditorHelper.CallbackSnapshot(
+                boundOwnerUid, accountSnapshot, accountGenSnapshot, selectionGenSnapshot, seq);
+        return !snap.matches(
+                destroyed,
+                isCurrentAdminSessionAvailable(),
+                resolveCurrentOwnerUid(),
+                UserConfig.selectedAccount,
+                curGen,
+                selectionGeneration,
+                stagedPdfSeq);
     }
 
     private EveAdminModels.SyllabusIdentityRequest buildCurrentIdentityRequest() {
@@ -2897,29 +3079,84 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         Activity act = getParentActivity();
         if (act == null || availableDiscoveryPapers.isEmpty()) return;
         Theme.ResourcesProvider rp = getResourceProvider();
-        final List<String> papers = new ArrayList<>(availableDiscoveryPapers);
-        CharSequence[] labels = papers.toArray(new CharSequence[0]);
-        new AlertDialog.Builder(act, rp)
-                .setTitle(LocaleController.getString(R.string.EveSyllabusSelectPaperTitle))
-                .setItems(labels, (dialog, which) -> {
-                    if (destroyed || which < 0 || which >= papers.size()) return;
-                    String chosen = papers.get(which);
-                    if (chosen == null || chosen.trim().isEmpty()) return;
-                    selectedPaper = chosen.trim();
-                    String lower = selectedPaper.toLowerCase(Locale.US);
-                    if (lower.contains("common") || lower.contains("general")) {
-                        selectedPaperRole = "common";
-                        selectedSubject = "";
-                    } else {
-                        selectedPaperRole = "";
+        final List<String> allPapers = new ArrayList<>(availableDiscoveryPapers);
+        final List<String> filtered = new ArrayList<>(allPapers);
+
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16), dp(8), dp(16), dp(8));
+        final LinearLayout listContainer = new LinearLayout(act);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+
+        final AlertDialog[] holder = new AlertDialog[1];
+        final Runnable renderItems = () -> {
+            listContainer.removeAllViews();
+            int textColor = Theme.getColor(Theme.key_dialogTextBlack, rp);
+            int accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp);
+            for (final String chosen : filtered) {
+                if (chosen == null || chosen.trim().isEmpty()) continue;
+                TextView row = new TextView(act);
+                row.setText(chosen.trim());
+                row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f);
+                row.setTextColor(chosen.trim().equalsIgnoreCase(selectedPaper) ? accent : textColor);
+                row.setPadding(dp(8), dp(12), dp(8), dp(12));
+                row.setBackground(Theme.getSelectorDrawable(false));
+                row.setOnClickListener(v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    if (destroyed) return;
+                    String nextPaper = chosen.trim();
+                    if (!nextPaper.equalsIgnoreCase(selectedPaper)) {
+                        // S2C R3/R4/R9: Bump selectionGeneration, clear auto-owned prompt/outline, never guess role from substrings.
+                        selectionGeneration++;
+                        selectedPaper = nextPaper;
+                        selectedPaperRole = EveAdminExamEditorHelper.resolveExplicitPaperRole(selectedPaperRole);
+                        clearAutoOwnedFieldsOnScopeChange();
+                        discardStagedSyllabusPdf(false);
+                        String effName = currentTargetExamName();
+                        startStageOfficialSyllabusPdf(
+                                stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
                     }
-                    discardStagedSyllabusPdf(false);
-                    String effName = currentTargetExamName();
-                    startStageOfficialSyllabusPdf(
-                            stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
-                })
+                });
+                listContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            }
+        };
+
+        if (allPapers.size() > 6) {
+            EditTextBoldCursor searchEt = new EditTextBoldCursor(act);
+            searchEt.setHint("Search papers\u2026");
+            searchEt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
+            searchEt.setHintTextColor(Theme.getColor(Theme.key_dialogTextGray3, rp));
+            searchEt.setSingleLine(true);
+            searchEt.setPadding(dp(10), dp(8), dp(10), dp(8));
+            searchEt.setBackground(Theme.createRoundRectDrawable(dp(8), Theme.multAlpha(Theme.getColor(Theme.key_divider, rp), 0.3f)));
+            searchEt.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    String q = s != null ? s.toString().trim().toLowerCase(Locale.US) : "";
+                    filtered.clear();
+                    for (String item : allPapers) {
+                        if (q.isEmpty() || item.toLowerCase(Locale.US).contains(q)) {
+                            filtered.add(item);
+                        }
+                    }
+                    renderItems.run();
+                }
+            });
+            container.addView(searchEt, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+        android.widget.ScrollView sv = new android.widget.ScrollView(act);
+        sv.addView(listContainer);
+        container.addView(sv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, Math.min(dp(320), AndroidUtilities.dp(48 * Math.min(allPapers.size(), 6)))));
+        renderItems.run();
+
+        AlertDialog dialog = new AlertDialog.Builder(act, rp)
+                .setTitle(LocaleController.getString(R.string.EveSyllabusSelectPaperTitle))
+                .setView(container)
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .show();
+                .create();
+        holder[0] = dialog;
+        dialog.show();
     }
 
     private void showDiscoverySubjectPicker() {
@@ -2952,9 +3189,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     if (holder[0] != null) holder[0].dismiss();
                     if (destroyed) return;
                     if (!subj.equalsIgnoreCase(selectedSubject)) {
-                        // Invalidate previous subject-specific attachment immediately (R8/R10).
+                        // Invalidate previous subject-specific attachment & auto-owned prompt/outline immediately (S2C R3/R9).
+                        selectionGeneration++;
                         discardStagedSyllabusPdf(false);
-                        if (syllabusOutlineInput != null) syllabusOutlineInput.setText("");
+                        clearAutoOwnedFieldsOnScopeChange();
                         selectedSubject = subj;
                         selectedPaperRole = "subject_specific";
                         String effName = currentTargetExamName();
@@ -3382,6 +3620,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.VISIBLE);
             if (stagedPdfViewBtn != null) stagedPdfViewBtn.setVisibility(View.GONE);
             if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.GONE);
+            if (stagedPdfActionRow != null) stagedPdfActionRow.setVisibility(View.GONE);
             stagedPdfStatusView.setText(recheckSyllabusBusy
                     ? "Re-checking attached syllabus PDF..."
                     : "Fetching official syllabus PDF...");
@@ -3399,6 +3638,17 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 stagedPdfViewBtn.setOnClickListener(v -> openStagedSyllabusInViewer());
             }
             if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.VISIBLE);
+            boolean showChangePaper = !availableDiscoveryPapers.isEmpty();
+            boolean showChangeSubject = !availableDiscoverySubjects.isEmpty();
+            if (stagedPdfChangePaperBtn != null) {
+                stagedPdfChangePaperBtn.setVisibility(showChangePaper ? View.VISIBLE : View.GONE);
+            }
+            if (stagedPdfChangeSubjectBtn != null) {
+                stagedPdfChangeSubjectBtn.setVisibility(showChangeSubject ? View.VISIBLE : View.GONE);
+            }
+            if (stagedPdfActionRow != null) {
+                stagedPdfActionRow.setVisibility((showChangePaper || showChangeSubject) ? View.VISIBLE : View.GONE);
+            }
             String sizeLabel = stagedSyllabusSizeBytes > 0L
                     ? (" (" + EvePdfHelper.formatPdfFileSize(stagedSyllabusSizeBytes) + ")")
                     : "";
@@ -3425,6 +3675,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
                     dp(10), Theme.multAlpha(Theme.getColor(bgKey, rp), 0.12f)));
             return;
+        }
+        if (stagedPdfActionRow != null) {
+            boolean showRecoveryPaper = !availableDiscoveryPapers.isEmpty();
+            boolean showRecoverySubject = !availableDiscoverySubjects.isEmpty();
+            if (stagedPdfChangePaperBtn != null) {
+                stagedPdfChangePaperBtn.setVisibility(showRecoveryPaper ? View.VISIBLE : View.GONE);
+            }
+            if (stagedPdfChangeSubjectBtn != null) {
+                stagedPdfChangeSubjectBtn.setVisibility(showRecoverySubject ? View.VISIBLE : View.GONE);
+            }
+            stagedPdfActionRow.setVisibility((showRecoveryPaper || showRecoverySubject) && !stagedSyllabusStatusNote.isEmpty()
+                    ? View.VISIBLE : View.GONE);
         }
         if (!stagedSyllabusStatusNote.isEmpty()) {
             stagedPdfBar.setVisibility(View.VISIBLE);
@@ -3602,14 +3864,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             TextView chip = createChipView(context, preset);
             chip.setOnClickListener(v -> {
                 if ("Custom".equals(preset)) {
+                    negativeMarkUnresolved = false;
                     customNegVisible = true;
                     customNegOutline.setVisibility(View.VISIBLE);
                     customNegInput.requestFocus();
                 } else {
+                    negativeMarkUnresolved = false;
                     customNegVisible = false;
+                    if (customNegInput != null) customNegInput.setText("");
                     customNegOutline.setVisibility(View.GONE);
                     selectedNeg = preset;
                 }
+                markFieldOwner("neg", "manual");
                 setFieldError(customNegOutline, negErrorView, "");
                 updateNegChipStyles(rp);
                 refreshLiveSummary();
@@ -3820,7 +4086,38 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             persistDraftSafely();
         });
         stagedPdfBar.addView(stagedPdfRemoveBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 2, 0, 0, 0));
-        syllabusCard.addView(stagedPdfBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        syllabusCard.addView(stagedPdfBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 4));
+
+        stagedPdfActionRow = new LinearLayout(context);
+        stagedPdfActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        stagedPdfActionRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        stagedPdfActionRow.setVisibility(View.GONE);
+        stagedPdfChangePaperBtn = new TextView(context);
+        stagedPdfChangePaperBtn.setText(LocaleController.getString(R.string.EveSyllabusChangePaper));
+        stagedPdfChangePaperBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.2f);
+        stagedPdfChangePaperBtn.setTypeface(AndroidUtilities.bold());
+        stagedPdfChangePaperBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        stagedPdfChangePaperBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        stagedPdfChangePaperBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                dp(8), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.10f),
+                Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.18f)));
+        stagedPdfChangePaperBtn.setVisibility(View.GONE);
+        stagedPdfChangePaperBtn.setOnClickListener(v -> showDiscoveryPaperPicker());
+        stagedPdfActionRow.addView(stagedPdfChangePaperBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 8, 0));
+
+        stagedPdfChangeSubjectBtn = new TextView(context);
+        stagedPdfChangeSubjectBtn.setText(LocaleController.getString(R.string.EveSyllabusChangeSubject));
+        stagedPdfChangeSubjectBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.2f);
+        stagedPdfChangeSubjectBtn.setTypeface(AndroidUtilities.bold());
+        stagedPdfChangeSubjectBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp));
+        stagedPdfChangeSubjectBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        stagedPdfChangeSubjectBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
+                dp(8), Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.10f),
+                Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, rp), 0.18f)));
+        stagedPdfChangeSubjectBtn.setVisibility(View.GONE);
+        stagedPdfChangeSubjectBtn.setOnClickListener(v -> showDiscoverySubjectPicker());
+        stagedPdfActionRow.addView(stagedPdfChangeSubjectBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        syllabusCard.addView(stagedPdfActionRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
         updateStagedPdfBarUi();
 
         syllabusUrlOutline = new OutlineTextContainerView(context, rp);
@@ -4880,40 +5177,67 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (suppressDraftSave || saving || destroyed || nameInput == null) return;
         if (ApplicationLoader.applicationContext == null) return;
         try {
-            String rawJson = EveAdminExamEditorHelper.serializeDraftJson(
-                    EveAnimatedEmojiHelper.encode(nameInput.getText()).trim(),
-                    categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory,
-                    textOr(minutesInput, initialMinutes),
-                    textOr(countInput, initialCount),
-                    textOr(totalMarksInput, initialTotalMarks),
-                    customNegVisible ? textOr(customNegInput, "") : selectedNeg,
-                    omrFifthOptionEnabled,
-                    "0",
-                    customBlankVisible ? textOr(customBlankInput, "") : selectedBlank,
-                    textOr(disqualifyPctInput, initialDisqualifyPct),
-                    textOr(extraMinutesInput, initialExtraMinE),
-                    selectedPublishMode,
-                    selectedLanguage,
-                    textOr(syllabusUrlInput, ""),
-                    textOr(syllabusOutlineInput, ""),
-                    targetExamDate,
-                    accessRule,
-                    textOr(freeLimitInput, initialFreeLimit),
-                    enableFullTests,
-                    enableTopicTests,
-                    enablePyqTests,
-                    enableLeaderboard,
-                    cutoffMode,
-                    textOr(minSampleInput, initialMinSample),
-                    collectStringMap(manualCutoffInputs),
-                    textOr(officialYearInput, ""),
-                    collectStringMap(officialCutoffInputs),
-                    promptInput != null ? textOr(promptInput, "") : "",
-                    sections);
+            final String nameSnap = EveAnimatedEmojiHelper.encode(nameInput.getText()).trim();
+            final String catSnap = categoryInput != null ? textOr(categoryInput, initialCategory) : initialCategory;
+            final String minsSnap = textOr(minutesInput, initialMinutes);
+            final String countSnap = textOr(countInput, initialCount);
+            final String marksSnap = textOr(totalMarksInput, initialTotalMarks);
+            final String negSnap = negativeMarkUnresolved ? "" : (customNegVisible ? textOr(customNegInput, "") : selectedNeg);
+            final boolean omrSnap = omrFifthOptionEnabled;
+            final String blankSnap = customBlankVisible ? textOr(customBlankInput, "") : selectedBlank;
+            final String dqSnap = textOr(disqualifyPctInput, initialDisqualifyPct);
+            final String extraSnap = textOr(extraMinutesInput, initialExtraMinE);
+            final String pubSnap = selectedPublishMode;
+            final String langSnap = selectedLanguage;
+            final String sylUrlSnap = textOr(syllabusUrlInput, "");
+            final String sylOutSnap = textOr(syllabusOutlineInput, "");
+            final String targetDateSnap = targetExamDate;
+            final String accessSnap = accessRule;
+            final String freeLimSnap = textOr(freeLimitInput, initialFreeLimit);
+            final boolean fullSnap = enableFullTests;
+            final boolean topicSnap = enableTopicTests;
+            final boolean pyqSnap = enablePyqTests;
+            final boolean lbSnap = enableLeaderboard;
+            final String cutoffModeSnap = cutoffMode;
+            final String minSampleSnap = textOr(minSampleInput, initialMinSample);
+            final Map<String, String> manCutoffsSnap = new LinkedHashMap<>(collectStringMap(manualCutoffInputs));
+            final String offYearSnap = textOr(officialYearInput, "");
+            final Map<String, String> offCutoffsSnap = new LinkedHashMap<>(collectStringMap(officialCutoffInputs));
+            final String promptSnap = promptInput != null ? textOr(promptInput, "") : "";
+            final List<EveAdminModels.ExamSectionItem> secsSnap = new ArrayList<>(sections);
+            final EveAdminModels.SyllabusIdentityRequest idSnap = buildCurrentIdentityRequest();
+            final Map<String, String> ownersSnap = new LinkedHashMap<>(fieldOwners);
+            final String stagedUrlSnap = stagedSyllabusUrl;
+            final String stagedFileSnap = stagedSyllabusFileName;
+            final String stagedShaSnap = stagedSyllabusSha256;
+            final long stagedSizeSnap = stagedSyllabusSizeBytes;
+            final String stagedDocIdSnap = stagedDocumentId;
+            final String stagedCapSnap = stagedCaptureMethod;
+            final String stagedVerSnap = stagedVerificationStatus;
+            final List<String> papersSnap = new ArrayList<>(availableDiscoveryPapers);
+            final List<String> subjectsSnap = new ArrayList<>(availableDiscoverySubjects);
             final String draftKey = currentDraftKey();
             final int account = UserConfig.selectedAccount;
+            final long writeSeq = draftMutationSeq.incrementAndGet();
             Utilities.globalQueue.postRunnable(() -> {
                 try {
+                    if (writeSeq < draftMutationSeq.get()) return;
+                    String rawJson = EveAdminExamEditorHelper.serializeDraftJson(
+                            nameSnap, catSnap, minsSnap, countSnap, marksSnap, negSnap,
+                            omrSnap, "0", blankSnap, dqSnap, extraSnap,
+                            pubSnap, langSnap, sylUrlSnap, sylOutSnap, targetDateSnap,
+                            accessSnap, freeLimSnap, fullSnap, topicSnap, pyqSnap, lbSnap,
+                            cutoffModeSnap, minSampleSnap, manCutoffsSnap, offYearSnap, offCutoffsSnap,
+                            promptSnap, secsSnap);
+                    JSONObject obj = EveAdminExamEditorHelper.parseDraftJson(rawJson);
+                    if (obj != null) {
+                        EveAdminExamEditorHelper.attachS2CMetadataToDraft(
+                                obj, idSnap, ownersSnap, stagedUrlSnap, stagedFileSnap,
+                                stagedShaSnap, stagedSizeSnap, stagedDocIdSnap, stagedCapSnap,
+                                stagedVerSnap, papersSnap, subjectsSnap);
+                        rawJson = obj.toString();
+                    }
+                    if (writeSeq < draftMutationSeq.get()) return;
                     EveStorage.getInstance(account).saveExamEditorDraft(draftKey, rawJson);
                 } catch (Throwable ignored) {
                     FileLog.e("EveAdminExamEditor: failed to persist draft", ignored);
@@ -4928,6 +5252,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (ApplicationLoader.applicationContext == null) return;
         final String draftKey = currentDraftKey();
         final int account = UserConfig.selectedAccount;
+        // Ordering barrier: any earlier queued persistDraftSafely() with smaller seq is dropped.
+        draftMutationSeq.incrementAndGet();
         Utilities.globalQueue.postRunnable(() -> {
             try {
                 EveStorage.getInstance(account).clearExamEditorDraft(draftKey);
@@ -4940,21 +5266,40 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void maybeOfferDraftRestore() {
         if (draftPromptChecked || getParentActivity() == null || ApplicationLoader.applicationContext == null) return;
         draftPromptChecked = true;
-        try {
-            String raw = EveStorage.getInstance(UserConfig.selectedAccount).loadExamEditorDraft(currentDraftKey());
-            JSONObject draft = EveAdminExamEditorHelper.parseDraftJson(raw);
-            if (draft == null) return;
-            String dName = draft.optString("name", "").trim();
-            if (dName.isEmpty() && mode != MODE_EDIT_EXAM) return;
-            new AlertDialog.Builder(getParentActivity(), getResourceProvider())
-                    .setTitle("Resume Unsaved Draft?")
-                    .setMessage("You have an unsaved local exam draft" + (dName.isEmpty() ? "." : (" for \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(dName) + "\".")))
-                    .setNegativeButton("Discard", (d, w) -> clearSavedDraftSafely())
-                    .setPositiveButton("Resume", (d, w) -> applyDraftJson(draft))
-                    .show();
-        } catch (Throwable ignored) {
-            FileLog.e("EveAdminExamEditor: failed to show draft restore dialog", ignored);
-        }
+        final String draftKey = currentDraftKey();
+        final int account = boundAccount;
+        final long acctGen = boundAccountGeneration;
+        final int selGen = selectionGeneration;
+        final String ownerSnap = boundOwnerUid;
+        final int seqSnap = stagedPdfSeq;
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                String raw = EveStorage.getInstance(account).loadExamEditorDraft(draftKey);
+                final JSONObject draft = EveAdminExamEditorHelper.parseDraftJson(raw);
+                if (draft == null) return;
+                final String dName = draft.optString("name", "").trim();
+                if (dName.isEmpty() && mode != MODE_EDIT_EXAM) return;
+                AndroidUtilities.runOnUIThread(() -> {
+                    long curGen = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getAccountGeneration(UserConfig.selectedAccount);
+                    EveAdminExamEditorHelper.CallbackSnapshot snap = new EveAdminExamEditorHelper.CallbackSnapshot(
+                            ownerSnap, account, acctGen, selGen, seqSnap);
+                    if (!snap.matches(destroyed, isCurrentAdminSessionAvailable(), resolveCurrentOwnerUid(),
+                            UserConfig.selectedAccount, curGen, selectionGeneration, stagedPdfSeq)) {
+                        return;
+                    }
+                    Activity act = getParentActivity();
+                    if (act == null) return;
+                    new AlertDialog.Builder(act, getResourceProvider())
+                            .setTitle("Resume Unsaved Draft?")
+                            .setMessage("You have an unsaved local exam draft" + (dName.isEmpty() ? "." : (" for \"" + EveAnimatedEmojiHelper.stripMarkupToPlainText(dName) + "\".")))
+                            .setNegativeButton("Discard", (d, w) -> clearSavedDraftSafely())
+                            .setPositiveButton("Resume", (d, w) -> applyDraftJson(draft))
+                            .show();
+                });
+            } catch (Throwable ignored) {
+                FileLog.e("EveAdminExamEditor: failed to load draft off main thread", ignored);
+            }
+        });
     }
 
     private void applyDraftJson(@NonNull JSONObject draft) {
@@ -4966,13 +5311,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (countInput != null) countInput.setText(draft.optString("questionCount", initialCount));
             if (totalMarksInput != null) totalMarksInput.setText(draft.optString("totalMarks", initialTotalMarks));
 
-            String wp = draft.optString("wrongPenalty", initialNeg);
-            if (isPresetValue(NEG_PRESETS, wp)) {
+            String wp = draft.has("wrongPenalty") ? draft.optString("wrongPenalty", "") : initialNeg;
+            if (EveAdminExamEditorHelper.isUnresolvedPenalty(wp)) {
+                negativeMarkUnresolved = true;
+                customNegVisible = false;
+                selectedNeg = "";
+                if (customNegInput != null) customNegInput.setText("");
+                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+            } else if (isPresetValue(NEG_PRESETS, wp)) {
+                negativeMarkUnresolved = false;
                 customNegVisible = false;
                 selectedNeg = wp;
+                if (customNegInput != null) customNegInput.setText("");
                 if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
             } else {
+                negativeMarkUnresolved = false;
                 customNegVisible = true;
+                selectedNeg = wp;
                 if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
                 if (customNegInput != null) customNegInput.setText(wp);
             }
@@ -5037,10 +5392,61 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             sections.clear();
             sections.addAll(EveAdminModels.ExamSectionItem.parseList(draft.optJSONArray("sections")));
             if (!sections.isEmpty()) expandSections = true;
+
+            // S2C R7: Restore canonical identity, field owners & non-authoritative attachment metadata.
+            // Never restore authoritative verified_official badge from local draft without server reconfirmation.
+            JSONObject idObj = draft.optJSONObject("canonicalIdentity");
+            if (idObj != null) {
+                EveAdminModels.SyllabusIdentityRequest restoredId = EveAdminModels.SyllabusIdentityRequest.fromJson(idObj);
+                if (!restoredId.boardName.isEmpty()) linkedConductingBoard = restoredId.boardName;
+                selectedDepartment = restoredId.department;
+                selectedStage = restoredId.stage;
+                selectedPaper = restoredId.paper;
+                selectedPaperRole = restoredId.paperRole;
+                selectedSubject = restoredId.subject;
+                selectedSectionLabel = restoredId.sectionLabel;
+                if (restoredId.officialYear >= 1990) selectedOfficialYear = restoredId.officialYear;
+                if (!restoredId.syllabusPageRange.isEmpty()) stagedSyllabusPageRange = restoredId.syllabusPageRange;
+            }
+            Map<String, String> restoredOwners = EveAdminExamEditorHelper.jsonToStringMap(draft.optJSONObject("fieldOwners"));
+            if (!restoredOwners.isEmpty()) {
+                fieldOwners.clear();
+                fieldOwners.putAll(restoredOwners);
+            }
+            String dStagedUrl = draft.optString("stagedSyllabusUrl", "").trim();
+            if (!dStagedUrl.isEmpty()) {
+                stagedSyllabusUrl = dStagedUrl;
+                stagedSyllabusFileName = draft.optString("stagedFileName", "");
+                stagedSyllabusSha256 = draft.optString("stagedSha256", "");
+                stagedSyllabusSizeBytes = Math.max(0L, draft.optLong("stagedSizeBytes", 0L));
+                stagedDocumentId = draft.optString("stagedDocumentId", "");
+                stagedCaptureMethod = draft.optString("stagedCaptureMethod", "");
+                stagedVerificationStatus = "unverified";
+                linkedOfficialVerified = false;
+                linkedVerificationStatus = "unverified";
+            }
+            JSONArray pArr = draft.optJSONArray("availablePapers");
+            if (pArr != null && pArr.length() > 0) {
+                availableDiscoveryPapers.clear();
+                for (int i = 0; i < pArr.length(); i++) {
+                    String p = pArr.optString(i, "").trim();
+                    if (!p.isEmpty()) availableDiscoveryPapers.add(p);
+                }
+            }
+            JSONArray sArr = draft.optJSONArray("availableSubjects");
+            if (sArr != null && sArr.length() > 0) {
+                availableDiscoverySubjects.clear();
+                for (int i = 0; i < sArr.length(); i++) {
+                    String s = sArr.optString(i, "").trim();
+                    if (!s.isEmpty()) availableDiscoverySubjects.add(s);
+                }
+            }
         } finally {
             suppressDraftSave = false;
         }
         Theme.ResourcesProvider rp = getResourceProvider();
+        updateLinkedCredentialBar();
+        updateStagedPdfBarUi();
         updateNegChipStyles(rp);
         updateBlankChipStyles(rp);
         refreshAvatarPreview();
@@ -5083,6 +5489,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 sections, accessRule, freeLimitRaw, targetExamDate,
                 cutoffMode, minSampleRaw, rawManualCutoffs,
                 officialYearRaw, rawOfficialCutoffs, activeBundleSubExams.size());
+        if (negativeMarkUnresolved || EveAdminExamEditorHelper.isUnresolvedPenalty(wrongRaw)) {
+            validation.wrongPenaltyError = "Select negative marking (use 0 explicitly if there is none).";
+        }
 
         setFieldError(nameOutline, nameErrorView, validation.nameError);
         setFieldError(minutesOutline, minutesErrorView, validation.minutesError);
@@ -5139,8 +5548,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String name = EveAnimatedEmojiHelper.encode(nameInput.getText()).trim();
         int minutes = Integer.parseInt(textOr(minutesInput, "60"));
         int qCount = Integer.parseInt(textOr(countInput, "25"));
-        String wrongRaw = customNegVisible ? textOr(customNegInput, "0") : selectedNeg;
+        String wrongRaw = customNegVisible ? textOr(customNegInput, "") : selectedNeg;
         String blankRaw = customBlankVisible ? textOr(customBlankInput, "0") : selectedBlank;
+        if (EveAdminExamEditorHelper.isUnresolvedPenalty(wrongRaw)) {
+            setFieldError(customNegOutline, negErrorView, "Select negative marking (use 0 explicitly if there is none).");
+            return;
+        }
 
         EveAdminModels.MarkingRules rawRules = EveAdminExamEditorHelper.buildMarkingRules(
                 qCount,
@@ -5470,4 +5883,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         String val = et.getText().toString().trim();
         return val.isEmpty() ? fallback : val;
     }
+}
+eturn val.isEmpty() ? fallback : val;
+    }
+}
+ }
 }

@@ -1836,6 +1836,7 @@ public final class EveAdminModels {
         public final String negativeMarkFraction;
         public final int negativeMarkNum;
         public final int negativeMarkDen;
+        public final boolean hasExplicitNegativeMark;
         public final List<AiExamSection> sections;
 
         public AiExamSubPaper(
@@ -1859,22 +1860,25 @@ public final class EveAdminModels {
             this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
             this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
             this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
+            String cleanNeg = negativeMarkFraction != null ? negativeMarkFraction.trim() : "";
+            this.negativeMarkFraction = cleanNeg;
+            this.hasExplicitNegativeMark = !cleanNeg.isEmpty();
             this.negativeMarkNum = Math.max(0, negativeMarkNum);
             this.negativeMarkDen = Math.max(1, negativeMarkDen);
-            this.negativeMarkFraction = negativeMarkFraction != null && !negativeMarkFraction.trim().isEmpty() ? negativeMarkFraction.trim() : "0";
             this.sections = sections != null ? Collections.unmodifiableList(new ArrayList<>(sections)) : Collections.emptyList();
         }
 
         public PresetSubExamBlueprint toBlueprint() {
             // Strictly keep omrFifthOptionEnabled = false (advisory only)
+            String effectiveNeg = hasExplicitNegativeMark ? negativeMarkFraction : "0";
             MarkingRules mr = new MarkingRules(
                     totalMarks,
                     questionCount,
                     marksPerQuestionNum,
                     marksPerQuestionDen,
-                    negativeMarkNum,
-                    negativeMarkDen,
-                    negativeMarkFraction,
+                    hasExplicitNegativeMark ? negativeMarkNum : 0,
+                    hasExplicitNegativeMark ? negativeMarkDen : 1,
+                    effectiveNeg,
                     false,
                     0, 1, "0",
                     0, 1, "0",
@@ -1889,7 +1893,7 @@ public final class EveAdminModels {
                     category,
                     timeLimitMinutes,
                     questionCount,
-                    negativeMarkFraction,
+                    effectiveNeg,
                     mr,
                     convertedSections);
         }
@@ -1909,10 +1913,12 @@ public final class EveAdminModels {
                 int[] mpqFrac = MarkingRules.parseRatio(mpq);
                 int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
                 int mpqDen = o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1]));
-                String neg = EveAdminSystemModels.clean(o, "negativeMarkFraction", "0");
-                int[] negFrac = MarkingRules.parseRatio(neg);
-                int negNum = o.optInt("negativeMarkNum", negFrac[0]);
-                int negDen = o.optInt("negativeMarkDen", Math.max(1, negFrac[1]));
+                String neg = o.isNull("negativeMarkFraction")
+                        ? ""
+                        : EveAdminSystemModels.clean(o, "negativeMarkFraction", "");
+                int[] negFrac = neg.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(neg);
+                int negNum = !neg.isEmpty() ? o.optInt("negativeMarkNum", negFrac[0]) : 0;
+                int negDen = !neg.isEmpty() ? o.optInt("negativeMarkDen", Math.max(1, negFrac[1])) : 1;
                 out.add(new AiExamSubPaper(
                         name,
                         EveAdminSystemModels.clean(o, "category", fallbackCat),
@@ -1943,6 +1949,7 @@ public final class EveAdminModels {
         public final String negativeMarkFraction;
         public final int negativeMarkNum;
         public final int negativeMarkDen;
+        public final boolean hasExplicitNegativeMark;
         public final List<AiExamSection> sections;
         public final String syllabusOutline;
         public final String officialWebsiteUrl;
@@ -2161,7 +2168,9 @@ public final class EveAdminModels {
             this.marksPerQuestion = marksPerQuestion != null && !marksPerQuestion.trim().isEmpty() ? marksPerQuestion.trim() : "1";
             this.marksPerQuestionNum = Math.max(1, marksPerQuestionNum);
             this.marksPerQuestionDen = Math.max(1, marksPerQuestionDen);
-            this.negativeMarkFraction = negativeMarkFraction != null && !negativeMarkFraction.trim().isEmpty() ? negativeMarkFraction.trim() : "0";
+            String cleanNeg = negativeMarkFraction != null ? negativeMarkFraction.trim() : "";
+            this.negativeMarkFraction = cleanNeg;
+            this.hasExplicitNegativeMark = !cleanNeg.isEmpty();
             this.negativeMarkNum = Math.max(0, negativeMarkNum);
             this.negativeMarkDen = Math.max(1, negativeMarkDen);
             this.sections = sections != null ? Collections.unmodifiableList(new ArrayList<>(sections)) : Collections.emptyList();
@@ -2189,6 +2198,13 @@ public final class EveAdminModels {
             this.fetchedAt = fetchedAt;
         }
 
+        public boolean isNegativeMarkExplicitZero() {
+            return hasExplicitNegativeMark
+                    && ("0".equals(negativeMarkFraction)
+                            || "0.0".equals(negativeMarkFraction)
+                            || "none".equalsIgnoreCase(negativeMarkFraction));
+        }
+
         public List<ExamSectionItem> toExamSections() {
             List<ExamSectionItem> out = new ArrayList<>();
             for (int i = 0; i < sections.size(); i++) {
@@ -2209,8 +2225,8 @@ public final class EveAdminModels {
 
         public static AiExamLookupResult fromJson(@Nullable JSONObject o) {
             if (o == null) {
-                return new AiExamLookupResult("", "", "General", false, null, 100, 100, 120,
-                        "1", 1, 1, "0", 0, 1, null, "", "", null,
+                return new AiExamLookupResult("", "", "General", false, null, 0, 0.0, 120,
+                        "1", 1, 1, "", 0, 1, null, "", "", null,
                         false, "", false, 0, false, "", null, false, "", "", "", false, 0L);
             }
             String cat = EveAdminSystemModels.clean(o, "category", "General");
@@ -2223,10 +2239,12 @@ public final class EveAdminModels {
             int[] mpqFrac = MarkingRules.parseRatio(mpq);
             int mpqNum = o.optInt("marksPerQuestionNum", Math.max(1, mpqFrac[0]));
             int mpqDen = o.optInt("marksPerQuestionDen", Math.max(1, mpqFrac[1]));
-            String neg = EveAdminSystemModels.clean(o, "negativeMarkFraction", "0");
-            int[] negFrac = MarkingRules.parseRatio(neg);
-            int negNum = o.optInt("negativeMarkNum", negFrac[0]);
-            int negDen = o.optInt("negativeMarkDen", Math.max(1, negFrac[1]));
+            String neg = o.isNull("negativeMarkFraction")
+                    ? ""
+                    : EveAdminSystemModels.clean(o, "negativeMarkFraction", "");
+            int[] negFrac = neg.isEmpty() ? new int[] { 0, 1 } : MarkingRules.parseRatio(neg);
+            int negNum = !neg.isEmpty() ? o.optInt("negativeMarkNum", negFrac[0]) : 0;
+            int negDen = !neg.isEmpty() ? o.optInt("negativeMarkDen", Math.max(1, negFrac[1])) : 1;
             List<AiExamSubPaper> subs = AiExamSubPaper.parseList(o.optJSONArray("subExams"), cat);
             List<AiExamSection> secs = AiExamSection.parseList(o.optJSONArray("sections"));
             List<String> srcUrls = new ArrayList<>();
@@ -2355,13 +2373,162 @@ public final class EveAdminModels {
             return namePart
                     + "|b=" + boardName.toLowerCase(Locale.US)
                     + "|d=" + department.toLowerCase(Locale.US)
+                    + "|po=" + post.toLowerCase(Locale.US)
+                    + "|lv=" + level.toLowerCase(Locale.US)
                     + "|st=" + stage.toLowerCase(Locale.US)
                     + "|p=" + paper.toLowerCase(Locale.US)
                     + "|r=" + paperRole.toLowerCase(Locale.US)
                     + "|s=" + subject.toLowerCase(Locale.US)
+                    + "|sec=" + sectionLabel.toLowerCase(Locale.US)
                     + "|y=" + officialYear
                     + "|pg=" + syllabusPageRange.toLowerCase(Locale.US)
                     + "|u=" + urlPart;
+        }
+
+        @NonNull
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                if (!boardName.isEmpty()) obj.put("boardName", boardName);
+                if (!department.isEmpty()) obj.put("department", department);
+                if (!post.isEmpty()) obj.put("post", post);
+                if (!level.isEmpty()) obj.put("level", level);
+                if (!stage.isEmpty()) obj.put("stage", stage);
+                if (!paper.isEmpty()) obj.put("paper", paper);
+                if (!paperRole.isEmpty()) obj.put("paperRole", paperRole);
+                if (!subject.isEmpty()) obj.put("subject", subject);
+                if (!sectionLabel.isEmpty()) obj.put("sectionLabel", sectionLabel);
+                if (officialYear >= 1990) obj.put("officialYear", officialYear);
+                if (!syllabusPageRange.isEmpty()) obj.put("syllabusPageRange", syllabusPageRange);
+            } catch (Exception ignored) {
+            }
+            return obj;
+        }
+
+        @NonNull
+        public static SyllabusIdentityRequest fromJson(@Nullable JSONObject obj) {
+            if (obj == null) {
+                return new SyllabusIdentityRequest("", "", "", "", "", "", "", "", "", 0, "", false);
+            }
+            return new SyllabusIdentityRequest(
+                    EveAdminSystemModels.clean(obj, "boardName", ""),
+                    EveAdminSystemModels.clean(obj, "department", ""),
+                    EveAdminSystemModels.clean(obj, "post", ""),
+                    EveAdminSystemModels.clean(obj, "level", ""),
+                    EveAdminSystemModels.clean(obj, "stage", ""),
+                    EveAdminSystemModels.clean(obj, "paper", ""),
+                    EveAdminSystemModels.clean(obj, "paperRole", ""),
+                    EveAdminSystemModels.clean(obj, "subject", ""),
+                    EveAdminSystemModels.clean(obj, "sectionLabel", ""),
+                    obj.optInt("officialYear", 0),
+                    EveAdminSystemModels.clean(obj, "syllabusPageRange", ""),
+                    false);
+        }
+    }
+
+    /** S2C R8: Server-authoritative official syllabus metadata returned by GET/POST/PUT /api/exams. */
+    public static final class OfficialSyllabusMeta {
+        public final String documentId;
+        public final String linkId;
+        public final String sha256;
+        public final String boardName;
+        public final String department;
+        public final String subject;
+        public final String paper;
+        public final String paperRole;
+        public final String stage;
+        public final String level;
+        public final String sectionLabel;
+        public final int officialYear;
+        public final String syllabusPageRange;
+        public final String sourceUrl;
+        public final String fileName;
+        public final String captureMethod;
+        public final String verificationStatus;
+        public final boolean officialVerified;
+        public final boolean revoked;
+        public final long revokedAt;
+        public final String revokeReason;
+        public final boolean isLatest;
+
+        public OfficialSyllabusMeta(
+                String documentId,
+                String linkId,
+                String sha256,
+                String boardName,
+                String department,
+                String subject,
+                String paper,
+                String paperRole,
+                String stage,
+                String level,
+                String sectionLabel,
+                int officialYear,
+                String syllabusPageRange,
+                String sourceUrl,
+                String fileName,
+                String captureMethod,
+                String verificationStatus,
+                boolean officialVerified,
+                boolean revoked,
+                long revokedAt,
+                String revokeReason,
+                boolean isLatest) {
+            this.documentId = documentId != null ? documentId.trim() : "";
+            this.linkId = linkId != null ? linkId.trim() : "";
+            this.sha256 = sha256 != null ? sha256.trim() : "";
+            this.boardName = boardName != null ? boardName.trim() : "";
+            this.department = department != null ? department.trim() : "";
+            this.subject = subject != null ? subject.trim() : "";
+            this.paper = paper != null ? paper.trim() : "";
+            this.paperRole = paperRole != null ? paperRole.trim() : "";
+            this.stage = stage != null ? stage.trim() : "";
+            this.level = level != null ? level.trim() : "";
+            this.sectionLabel = sectionLabel != null ? sectionLabel.trim() : "";
+            this.officialYear = officialYear >= 1990 ? officialYear : 0;
+            this.syllabusPageRange = syllabusPageRange != null ? syllabusPageRange.trim() : "";
+            this.sourceUrl = sourceUrl != null ? sourceUrl.trim() : "";
+            this.fileName = fileName != null ? fileName.trim() : "";
+            this.captureMethod = captureMethod != null ? captureMethod.trim() : "";
+            String normVer = normalizeOfficialVerificationStatus(verificationStatus);
+            this.verificationStatus = revoked ? "unverified" : normVer;
+            this.revoked = revoked;
+            this.revokedAt = Math.max(0L, revokedAt);
+            this.revokeReason = revokeReason != null ? revokeReason.trim() : "";
+            this.isLatest = isLatest;
+            this.officialVerified = !revoked && isLatest && officialVerified
+                    && "verified_official".equals(this.verificationStatus)
+                    && "worker_fetch".equals(this.captureMethod);
+        }
+
+        @Nullable
+        public static OfficialSyllabusMeta fromJson(@Nullable JSONObject o) {
+            if (o == null) return null;
+            String docId = EveAdminSystemModels.clean(o, "documentId", "");
+            if (docId.isEmpty()) return null;
+            return new OfficialSyllabusMeta(
+                    docId,
+                    EveAdminSystemModels.clean(o, "linkId", ""),
+                    EveAdminSystemModels.clean(o, "sha256", ""),
+                    EveAdminSystemModels.clean(o, "boardName", ""),
+                    EveAdminSystemModels.clean(o, "department", ""),
+                    EveAdminSystemModels.clean(o, "subject", ""),
+                    EveAdminSystemModels.clean(o, "paper", ""),
+                    EveAdminSystemModels.clean(o, "paperRole", ""),
+                    EveAdminSystemModels.clean(o, "stage", ""),
+                    EveAdminSystemModels.clean(o, "level", ""),
+                    EveAdminSystemModels.clean(o, "sectionLabel", ""),
+                    o.isNull("officialYear") ? 0 : o.optInt("officialYear", 0),
+                    EveAdminSystemModels.clean(o, "syllabusPageRange", ""),
+                    EveAdminSystemModels.clean(o, "sourceUrl", ""),
+                    EveAdminSystemModels.clean(o, "fileName", ""),
+                    EveAdminSystemModels.clean(o, "captureMethod", ""),
+                    EveAdminSystemModels.clean(o, "verificationStatus", "unverified"),
+                    o.optBoolean("officialVerified", false),
+                    o.optBoolean("revoked", false),
+                    o.isNull("revokedAt") ? 0L : o.optLong("revokedAt", 0L),
+                    EveAdminSystemModels.clean(o, "revokeReason", ""),
+                    o.optBoolean("isLatest", true));
         }
     }
 

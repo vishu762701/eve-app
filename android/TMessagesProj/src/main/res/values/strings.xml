@@ -11862,4 +11862,7 @@
     <string name="EveSyllabusRetryableFailure">Temporary verification failure — retry</string>
     <string name="EveSyllabusRetry">Retry</string>
     <string name="EveSyllabusSelect">Select</string>
+    <string name="EveSyllabusChangePaper">Change Paper</string>
+    <string name="EveSyllabusChangeSubject">Change Subject</string>
+    <string name="EveSyllabusRevokedCleared">Official syllabus was revoked — verification badge cleared</string>
 </resources>

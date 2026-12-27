@@ -441,12 +441,244 @@ export async function canViewExamPrompts(
   }
 }
 
+export interface OfficialSyllabusMeta {
+  documentId: string;
+  linkId: string;
+  sha256: string;
+  boardName: string;
+  department: string;
+  subject: string;
+  paper: string;
+  paperRole: PaperRole;
+  stage: string;
+  level: string;
+  sectionLabel: string;
+  officialYear: number | null;
+  syllabusPageRange: string;
+  sourceUrl: string;
+  fileName: string;
+  captureMethod: string;
+  verificationStatus: string;
+  officialVerified: boolean;
+  revoked: boolean;
+  revokedAt: number | null;
+  revokeReason: string;
+  isLatest: boolean;
+}
+
+export function computeServerOfficialVerified(
+  doc: OfficialDocumentRecord | null | undefined,
+  compat?: { compatible: boolean; hasCustomUnverifiedPageRange?: boolean } | null
+): boolean {
+  if (!doc) return false;
+  if (!isApprovedOfficialDocument(doc)) return false;
+  if (doc.revokedAt !== null && doc.revokedAt !== undefined) return false;
+  if (doc.verificationStatus !== "verified_official") return false;
+  if (doc.captureMethod !== "worker_fetch") return false;
+  if (compat && (!compat.compatible || compat.hasCustomUnverifiedPageRange)) return false;
+  return true;
+}
+
+export function buildOfficialSyllabusMeta(
+  doc: OfficialDocumentRecord,
+  options?: {
+    linkId?: string;
+    boardName?: string;
+    department?: string;
+    subject?: string;
+    paper?: string;
+    paperRole?: PaperRole;
+    stage?: string;
+    level?: string;
+    sectionLabel?: string;
+    officialYear?: number | null;
+    syllabusPageRange?: string;
+    sourceUrl?: string;
+    fileName?: string;
+    captureMethod?: string;
+    verificationStatus?: string;
+    isLatest?: boolean;
+    compat?: { compatible: boolean; hasCustomUnverifiedPageRange?: boolean } | null;
+  }
+): OfficialSyllabusMeta {
+  const revoked = doc.revokedAt !== null && doc.revokedAt !== undefined;
+  const effCap = options?.captureMethod || doc.captureMethod || "admin_upload";
+  const effVer = revoked ? "unverified" : (options?.verificationStatus || doc.verificationStatus || "admin_uploaded");
+  const isLatest = options?.isLatest !== undefined ? options.isLatest : doc.isLatest;
+  const serverVerified =
+    isLatest &&
+    !revoked &&
+    effVer === "verified_official" &&
+    effCap === "worker_fetch" &&
+    computeServerOfficialVerified(doc, options?.compat);
+  return {
+    documentId: doc.id,
+    linkId: options?.linkId || "",
+    sha256: doc.sha256,
+    boardName: options?.boardName || doc.boardName || "",
+    department: options?.department || doc.department || "",
+    subject: options?.subject || doc.subject || "",
+    paper: options?.paper || doc.paper || "",
+    paperRole: normalizePaperRole(options?.paperRole || doc.paperRole || ""),
+    stage: options?.stage || doc.stageKey || "",
+    level: options?.level || "",
+    sectionLabel: options?.sectionLabel || doc.sectionLabel || "",
+    officialYear: options?.officialYear ?? doc.officialYear ?? null,
+    syllabusPageRange: options?.syllabusPageRange || doc.syllabusPageRange || "",
+    sourceUrl: options?.sourceUrl || doc.sourceUrl || "",
+    fileName: options?.fileName || doc.fileName || "",
+    captureMethod: effCap,
+    verificationStatus: effVer,
+    officialVerified: serverVerified,
+    revoked,
+    revokedAt: revoked ? Number(doc.revokedAt) : null,
+    revokeReason: revoked ? String(doc.revokeReason || "") : "",
+    isLatest,
+  };
+}
+
+async function loadExamOfficialSyllabusMetaMap(
+  db: D1Database,
+  rows: ExamRow[]
+): Promise<Map<string, OfficialSyllabusMeta>> {
+  const out = new Map<string, OfficialSyllabusMeta>();
+  if (!rows.length) return out;
+  const examIds = rows.map((r) => r.id).filter(Boolean);
+  if (!examIds.length) return out;
+
+  const linkCols = await getTableColumns(db, "official_document_links").catch(() => new Set<string>());
+  const hasDocTable = linkCols.size > 0;
+  const hasStageCol = linkCols.has("stage_key");
+  const hasRoleCol = linkCols.has("paper_role");
+  const hasRangeCol = linkCols.has("syllabus_page_range");
+  const hasSectionCol = linkCols.has("section_label");
+  const hasCapCol = linkCols.has("capture_method");
+  const hasVerCol = linkCols.has("verification_status");
+  const hasSrcCol = linkCols.has("source_url");
+  const hasFileCol = linkCols.has("file_name");
+
+  if (hasDocTable) {
+    const CHUNK = 80;
+    for (let i = 0; i < examIds.length; i += CHUNK) {
+      const slice = examIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(", ");
+      try {
+        const { results } = await db
+          .prepare(
+            `SELECT l.id AS link_id, l.exam_id, l.board_key, l.department_key, l.subject_key,
+                    l.paper_key, l.level_key, l.official_year AS link_year, l.is_latest AS link_is_latest,
+                    ${hasStageCol ? "l.stage_key," : "'' AS stage_key,"}
+                    ${hasRoleCol ? "l.paper_role," : "'' AS paper_role,"}
+                    ${hasRangeCol ? "l.syllabus_page_range AS link_page_range," : "'' AS link_page_range,"}
+                    ${hasSectionCol ? "l.section_label," : "'' AS section_label,"}
+                    ${hasCapCol ? "l.capture_method AS link_capture_method," : "'' AS link_capture_method,"}
+                    ${hasVerCol ? "l.verification_status AS link_verification_status," : "'' AS link_verification_status,"}
+                    ${hasSrcCol ? "l.source_url AS link_source_url," : "'' AS link_source_url,"}
+                    ${hasFileCol ? "l.file_name AS link_file_name," : "'' AS link_file_name,"}
+                    d.id AS doc_id, d.sha256, d.board_name, d.exam_key, d.exam_name, d.official_year AS doc_year,
+                    d.source_url AS doc_source_url, d.source_host, d.capture_method AS doc_capture_method,
+                    d.verification_status AS doc_verification_status, d.syllabus_page_range AS doc_page_range,
+                    d.file_name AS doc_file_name, d.file_size_bytes, d.vault_file_id, d.vault_message_id,
+                    d.storage_ref, d.doc_type, d.verify_json, d.verifier_version, d.approved_at,
+                    d.revoked_at, d.revoke_reason, d.is_latest AS doc_is_latest, d.superseded_at,
+                    d.superseded_by_doc_id, d.edition_label, d.department, d.subject, d.paper,
+                    d.created_at, d.updated_at
+             FROM official_document_links l
+             JOIN official_documents d ON d.id = l.document_id
+             WHERE l.exam_id IN (${placeholders})
+             ORDER BY l.is_latest DESC, (CASE WHEN d.revoked_at IS NULL THEN 1 ELSE 0 END) DESC, l.edition_rank DESC, l.updated_at DESC`
+          )
+          .bind(...slice)
+          .all<any>();
+        for (const r of results || []) {
+          const eid = String(r.exam_id || "");
+          if (!eid || out.has(eid)) continue;
+          const docRec: OfficialDocumentRecord = {
+            id: String(r.doc_id || ""),
+            sha256: String(r.sha256 || "").toLowerCase(),
+            boardName: String(r.board_name || ""),
+            examKey: String(r.exam_key || ""),
+            examName: String(r.exam_name || ""),
+            officialYear: r.doc_year === null || r.doc_year === undefined ? null : Number(r.doc_year),
+            sourceUrl: String(r.doc_source_url || ""),
+            sourceHost: String(r.source_host || ""),
+            captureMethod: String(r.doc_capture_method || "admin_upload") as any,
+            verificationStatus: String(r.doc_verification_status || "admin_uploaded") as any,
+            syllabusPageRange: String(r.doc_page_range || ""),
+            fileName: String(r.doc_file_name || ""),
+            fileSizeBytes: Number(r.file_size_bytes || 0),
+            vaultFileId: String(r.vault_file_id || ""),
+            vaultMessageId: String(r.vault_message_id || ""),
+            storageRef: String(r.storage_ref || ""),
+            docType: String(r.doc_type || "unchecked"),
+            verifyJson: String(r.verify_json || ""),
+            verifierVersion: String(r.verifier_version || ""),
+            approvedAt: r.approved_at === null || r.approved_at === undefined ? null : Number(r.approved_at),
+            revokedAt: r.revoked_at === null || r.revoked_at === undefined ? null : Number(r.revoked_at),
+            revokeReason: String(r.revoke_reason || ""),
+            isLatest: Number(r.doc_is_latest ?? 1) === 1,
+            supersededAt: r.superseded_at === null || r.superseded_at === undefined ? null : Number(r.superseded_at),
+            supersededByDocId: String(r.superseded_by_doc_id || ""),
+            editionLabel: String(r.edition_label || ""),
+            department: String(r.department || ""),
+            subject: String(r.subject || ""),
+            paper: String(r.paper || ""),
+            createdAt: Number(r.created_at || 0),
+            updatedAt: Number(r.updated_at || 0),
+          };
+          const examRow = rows.find((er) => er.id === eid);
+          const linkYear = r.link_year === null || r.link_year === undefined ? docRec.officialYear : Number(r.link_year);
+          const compat = checkScopedDocumentCompatibility(docRec, {
+            examName: examRow?.exam_name || docRec.examName,
+            boardName: String(r.board_key || docRec.boardName || ""),
+            department: String(r.department_key || docRec.department || ""),
+            subject: String(r.subject_key || docRec.subject || ""),
+            paper: String(r.paper_key || docRec.paper || ""),
+            stage: String(r.stage_key || ""),
+            level: String(r.level_key || ""),
+            paperRole: normalizePaperRole(String(r.paper_role || "")),
+            officialYear: linkYear,
+            pageRange: String(r.link_page_range || docRec.syllabusPageRange || ""),
+          });
+          out.set(
+            eid,
+            buildOfficialSyllabusMeta(docRec, {
+              linkId: String(r.link_id || ""),
+              boardName: String(r.board_key || docRec.boardName || ""),
+              department: String(r.department_key || docRec.department || ""),
+              subject: String(r.subject_key || docRec.subject || ""),
+              paper: String(r.paper_key || docRec.paper || ""),
+              paperRole: normalizePaperRole(String(r.paper_role || "")),
+              stage: String(r.stage_key || ""),
+              level: String(r.level_key || ""),
+              sectionLabel: String(r.section_label || ""),
+              officialYear: linkYear,
+              syllabusPageRange: String(r.link_page_range || docRec.syllabusPageRange || ""),
+              sourceUrl: String(r.link_source_url || docRec.sourceUrl || ""),
+              fileName: String(r.link_file_name || docRec.fileName || ""),
+              captureMethod: String(r.link_capture_method || docRec.captureMethod || "admin_upload"),
+              verificationStatus: String(r.link_verification_status || docRec.verificationStatus || "admin_uploaded"),
+              isLatest: Number(r.link_is_latest ?? 1) === 1 && docRec.isLatest,
+              compat,
+            })
+          );
+        }
+      } catch {
+        // Older DBs without official_documents/official_document_links degrade cleanly
+      }
+    }
+  }
+
+  return out;
+}
+
 export function mapExamRow(
   row: ExamRow,
   emojiPlacement?: EmojiPlacementPublic,
   bankQuestionCountOrCounts?: number | Partial<ExamGroupedCounts>,
   topicCount?: number,
-  includeAdminPrompts: boolean = false
+  includeAdminPrompts: boolean = false,
+  officialSyllabusMeta?: OfficialSyllabusMeta | null
 ) {
   const countsObj: Partial<ExamGroupedCounts> =
     typeof bankQuestionCountOrCounts === "object" && bankQuestionCountOrCounts !== null
@@ -457,11 +689,23 @@ export function mapExamRow(
         };
   const bankQCount = countsObj.questionBankCount;
   const effectiveTopicCount = countsObj.topicCount;
-  const markingRules = resolveCanonicalMarkingRules(parseJsonObjectSafe(row.marking_rules_json), {
+  const baseMarkingRules = resolveCanonicalMarkingRules(parseJsonObjectSafe(row.marking_rules_json), {
     questionCount: row.question_count,
     negativeMarkingText: row.negative_marking_text,
     negativeMarkingValue: row.negative_marking_value,
   });
+  // S2C R8: officialVerified on GET is strictly derived from authoritative official_documents/links state.
+  // Never emit a stale stored true if the document is absent, revoked, superseded, or unverified.
+  const markingRules: CanonicalMarkingRules =
+    officialSyllabusMeta !== undefined
+      ? {
+          ...baseMarkingRules,
+          officialVerified: Boolean(officialSyllabusMeta?.officialVerified),
+        }
+      : {
+          ...baseMarkingRules,
+          ...(baseMarkingRules.officialVerified !== undefined ? { officialVerified: false } : {}),
+        };
   const sections = parseJsonSectionsSafe(row.sections_json);
   const accessRule = normalizeAccessRule(row.access_rule, "free") || "free";
   const cutoffMode = normalizeCutoffMode(row.cutoff_mode, "off") || "off";
@@ -543,6 +787,7 @@ export function mapExamRow(
     syllabusHash: String(row.syllabus_hash || ""),
     syllabusCheckedAt: Number(row.syllabus_checked_at || 0),
     leaderboardTheme: normalizeLeaderboardTheme(row.leaderboard_theme),
+    ...(officialSyllabusMeta ? { officialSyllabusMeta } : {}),
     ...(emojiPlacement ? { emoji: emojiPlacement } : {}),
   };
 }
@@ -572,7 +817,10 @@ examRoutes.get("/", async (c) => {
     categoryPlacements = placements.categoryPlacements;
   } catch {}
 
-  const groupedCounts = await loadExamGroupedCounts(db, activeRows);
+  const [groupedCounts, officialMetaMap] = await Promise.all([
+    loadExamGroupedCounts(db, activeRows),
+    loadExamOfficialSyllabusMetaMap(db, visibleRows),
+  ]);
 
   const list = visibleRows.map((r) =>
     mapExamRow(
@@ -586,7 +834,8 @@ examRoutes.get("/", async (c) => {
         topicCount: 0,
       },
       undefined,
-      includeAdminPrompts
+      includeAdminPrompts,
+      officialMetaMap.get(r.id) ?? null
     )
   );
   if (!isStaff) {
@@ -621,7 +870,10 @@ examRoutes.get("/:id", async (c) => {
     .bind(id, id)
     .all<ExamRow>()
     .catch(() => ({ results: [row] }));
-  const groupedCounts = await loadExamGroupedCounts(db, treeRows || [row]);
+  const [groupedCounts, officialMetaMap] = await Promise.all([
+    loadExamGroupedCounts(db, treeRows || [row]),
+    loadExamOfficialSyllabusMetaMap(db, [row]),
+  ]);
 
   const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
   if (isStaff) {
@@ -629,7 +881,14 @@ examRoutes.get("/:id", async (c) => {
   }
   return c.json({
     success: true,
-    data: mapExamRow(row, emojiPlacement, groupedCounts.get(id), undefined, includeAdminPrompts),
+    data: mapExamRow(
+      row,
+      emojiPlacement,
+      groupedCounts.get(id),
+      undefined,
+      includeAdminPrompts,
+      officialMetaMap.get(id) ?? null
+    ),
   });
 });
 
@@ -993,6 +1252,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (hasExplicitNegText && rawMarkingInput.wrongPenalty === undefined && rawMarkingInput.wrongPenaltyNum === undefined) {
     rawMarkingInput.wrongPenalty = negText;
   }
+  const clientSentOfficialVerified = rawMarkingInput.officialVerified !== undefined || rawMarkingInput.official_verified !== undefined;
+  delete rawMarkingInput.officialVerified;
+  delete rawMarkingInput.official_verified;
   const markingCheck = validateMarkingRulesInput(rawMarkingInput, questionCount);
   if (!markingCheck.valid) {
     return c.json({ success: false, error: markingCheck.error }, 400);
@@ -1002,7 +1264,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     negText = markingRules.wrongPenaltyText;
     negValue = markingRules.wrongPenaltyNum / markingRules.wrongPenaltyDen;
   }
-  const markingRulesJson = JSON.stringify(markingRules);
+  let markingRulesJson = JSON.stringify(markingRules);
 
   const sectionsCheck = validateAndNormalizeSections(body.sections, questionCount);
   if (!sectionsCheck.valid) {
@@ -1125,6 +1387,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       const sRulesInput = sObj.markingRules && typeof sObj.markingRules === "object" && !Array.isArray(sObj.markingRules)
         ? { ...(sObj.markingRules as Record<string, unknown>) }
         : { ...rawMarkingInput };
+      const sClientSentOfficialVerified =
+        (sRulesInput as any).officialVerified !== undefined || (sRulesInput as any).official_verified !== undefined;
+      delete (sRulesInput as any).officialVerified;
+      delete (sRulesInput as any).official_verified;
       if (hasSubNeg && (sRulesInput as any).wrongPenalty === undefined && (sRulesInput as any).wrongPenaltyNum === undefined) {
         (sRulesInput as any).wrongPenalty = sNegText;
       }
@@ -1181,8 +1447,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           400
         );
       }
+      let sCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
       if (sVaultDoc) {
-        const sCompat = checkScopedDocumentCompatibility(sVaultDoc, {
+        sCompat = checkScopedDocumentCompatibility(sVaultDoc, {
           examName: sName,
           boardName: String(sObj.boardName ?? body.boardName ?? "").trim(),
           department: String(sObj.department ?? body.department ?? "").trim(),
@@ -1205,6 +1472,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
             400
           );
         }
+      }
+      const sServerVerified = computeServerOfficialVerified(sVaultDoc, sCompat);
+      if (sVaultDoc || sClientSentOfficialVerified) {
+        sMarkVal.rules.officialVerified = sServerVerified;
       }
       const sId = crypto.randomUUID();
       const sUploadedAt = sStagedRef ? Date.now() : (sDirectRef ? Number(sObj.syllabusUploadedAt ?? sObj.syllabus_uploaded_at ?? Date.now()) || Date.now() : 0);
@@ -1301,6 +1572,50 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       400
     );
   }
+  const parentYearInput =
+    Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990
+      ? Number(body.officialYear)
+      : null;
+  const parentPageRangeInput = String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64);
+  const parentSectionLabelInput = String(body.sectionLabel ?? body.section_label ?? "").trim().slice(0, 160);
+  const parentBoardInput = String(body.boardName || "").trim();
+  const parentDeptInput = String(body.department || "").trim();
+  const parentSubjectInput = String(body.subject || "").trim();
+  const parentPaperInput = String(body.paper || "").trim();
+  const parentStageInput = String(body.stage || "").trim();
+  const parentLevelInput = String(body.level || "").trim();
+  const parentPaperRoleInput = normalizePaperRole(String(body.paperRole ?? body.paper_role ?? ""));
+  let parentCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
+  if (parentVaultDoc) {
+    parentCompat = checkScopedDocumentCompatibility(parentVaultDoc, {
+      examName: name,
+      boardName: parentBoardInput,
+      department: parentDeptInput,
+      subject: parentSubjectInput,
+      paper: parentPaperInput,
+      stage: parentStageInput,
+      level: parentLevelInput,
+      paperRole: parentPaperRoleInput,
+      officialYear: parentYearInput,
+      pageRange: parentPageRangeInput,
+    });
+    if (!parentCompat.compatible) {
+      return c.json(
+        {
+          success: false,
+          code: "SCOPED_VERIFICATION_MISMATCH",
+          mismatchCode: parentCompat.mismatchCode,
+          error: parentCompat.reason || "Attached PDF verification does not match this exam paper scope.",
+        },
+        400
+      );
+    }
+  }
+  const serverParentVerified = computeServerOfficialVerified(parentVaultDoc, parentCompat);
+  if (parentVaultDoc || clientSentOfficialVerified) {
+    markingRules.officialVerified = serverParentVerified;
+    markingRulesJson = JSON.stringify(markingRules);
+  }
   const nowCreateMs = Date.now();
   const syllabusUploadedAt = stagedRef ? nowCreateMs : (directVaultRef ? Number(body.syllabusUploadedAt ?? body.syllabus_uploaded_at ?? nowCreateMs) || nowCreateMs : 0);
   const syllabusUrl = stagedRef
@@ -1312,6 +1627,23 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     : syllabusSizeBytesInput;
   const resolvedParentOfficialUrl = officialSyllabusUrl || (parentVaultDoc?.sourceUrl || "");
   const effectiveSyllabusHash = parentVaultDoc?.sha256 || stagedSyllabusShaInput || initialSyllabusHash;
+  const parentOfficialSyllabusMeta = parentVaultDoc
+    ? buildOfficialSyllabusMeta(parentVaultDoc, {
+        boardName: parentBoardInput || parentVaultDoc.boardName,
+        department: parentDeptInput || parentVaultDoc.department,
+        subject: parentSubjectInput || parentVaultDoc.subject,
+        paper: parentPaperInput || parentVaultDoc.paper,
+        paperRole: parentPaperRoleInput || parentVaultDoc.paperRole,
+        stage: parentStageInput || parentVaultDoc.stageKey,
+        level: parentLevelInput,
+        sectionLabel: parentSectionLabelInput || parentVaultDoc.sectionLabel,
+        officialYear: parentYearInput ?? parentVaultDoc.officialYear,
+        syllabusPageRange: parentPageRangeInput || parentVaultDoc.syllabusPageRange,
+        sourceUrl: resolvedParentOfficialUrl,
+        fileName: resolvedParentFileName,
+        compat: parentCompat,
+      })
+    : null;
   const maxOrder = await db.prepare("SELECT MAX(display_order) as m FROM exams").first<{ m: number | null }>();
   const baseOrder = (maxOrder?.m ?? -1) + 1;
   const insertCols = [
@@ -1519,7 +1851,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     });
     // S2C R2: Client-supplied custom page ranges never establish verified_official.
     const linkVerStatus =
-      compat.compatible && !compat.hasCustomUnverifiedPageRange && doc.verificationStatus === "verified_official"
+      compat.compatible &&
+      !compat.hasCustomUnverifiedPageRange &&
+      doc.verificationStatus === "verified_official" &&
+      doc.captureMethod === "worker_fetch"
         ? "verified_official"
         : "admin_uploaded";
     const linkPageRange = compat.hasCustomUnverifiedPageRange ? (target.pageRange || "") : (doc.syllabusPageRange || target.pageRange || "");
@@ -1591,42 +1926,19 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   };
 
   if (parentVaultDoc) {
-    const pCompat = checkScopedDocumentCompatibility(parentVaultDoc, {
-      examName: name,
-      boardName: String(body.boardName || "").trim(),
-      department: String(body.department || "").trim(),
-      subject: String(body.subject || "").trim(),
-      paper: String(body.paper || "").trim(),
-      stage: String(body.stage || "").trim(),
-      level: String(body.level || "").trim(),
-      paperRole: normalizePaperRole(String(body.paperRole ?? body.paper_role ?? "")),
-      officialYear: Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990 ? Number(body.officialYear) : null,
-      pageRange: String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64),
-    });
-    if (!pCompat.compatible) {
-      return c.json(
-        {
-          success: false,
-          code: "SCOPED_VERIFICATION_MISMATCH",
-          mismatchCode: pCompat.mismatchCode,
-          error: pCompat.reason || "Attached PDF verification does not match this exam paper scope.",
-        },
-        400
-      );
-    }
     const pLink = buildLinkInsertStmt(parentVaultDoc, {
       examId: id,
       examName: name,
-      boardName: String(body.boardName || "").trim(),
-      department: String(body.department || "").trim(),
-      subject: String(body.subject || "").trim(),
-      paper: String(body.paper || "").trim(),
-      paperRole: normalizePaperRole(String(body.paperRole ?? body.paper_role ?? "")),
-      stage: String(body.stage || "").trim(),
-      level: String(body.level || "").trim(),
-      officialYear: Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990 ? Number(body.officialYear) : null,
-      pageRange: String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64),
-      sectionLabel: String(body.sectionLabel ?? body.section_label ?? "").trim().slice(0, 160),
+      boardName: parentBoardInput,
+      department: parentDeptInput,
+      subject: parentSubjectInput,
+      paper: parentPaperInput,
+      paperRole: parentPaperRoleInput,
+      stage: parentStageInput,
+      level: parentLevelInput,
+      officialYear: parentYearInput,
+      pageRange: parentPageRangeInput,
+      sectionLabel: parentSectionLabelInput,
       sourceUrl: resolvedParentOfficialUrl,
       fileName: resolvedParentFileName,
     });
@@ -1767,6 +2079,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         syllabusHash: effectiveSyllabusHash,
         syllabusCheckedAt: 0,
         topicAutoGenScheduled,
+        ...(parentOfficialSyllabusMeta ? { officialSyllabusMeta: parentOfficialSyllabusMeta } : {}),
       },
     },
     201
@@ -1857,6 +2170,8 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     );
   }
   const hasMarkingRulesUpdate = body.markingRules !== undefined;
+  let putClientSentOfficialVerified = false;
+  let putMarkingRulesObj: CanonicalMarkingRules | null = null;
   let markingRulesJson = String(existing.marking_rules_json || "{}");
   if (hasMarkingRulesUpdate || body.negativeMarkingText !== undefined || body.questionCount !== undefined) {
     const existingParsedRules = parseJsonObjectSafe(existing.marking_rules_json);
@@ -1868,15 +2183,17 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     if (!baseRules) {
       return c.json({ success: false, error: "markingRules must be a JSON object" }, 400);
     }
+    putClientSentOfficialVerified =
+      hasMarkingRulesUpdate &&
+      (baseRules.officialVerified !== undefined || baseRules.official_verified !== undefined);
+    delete baseRules.officialVerified;
+    delete baseRules.official_verified;
     if (hasMarkingRulesUpdate && existingParsedRules) {
       if (baseRules.officialName === undefined && existingParsedRules.officialName) {
         baseRules.officialName = existingParsedRules.officialName;
       }
       if (baseRules.conductingBoard === undefined && existingParsedRules.conductingBoard) {
         baseRules.conductingBoard = existingParsedRules.conductingBoard;
-      }
-      if (baseRules.officialVerified === undefined && existingParsedRules.officialVerified !== undefined) {
-        baseRules.officialVerified = existingParsedRules.officialVerified;
       }
     }
     if (body.negativeMarkingText !== undefined && baseRules.wrongPenalty === undefined && baseRules.wrongPenaltyNum === undefined) {
@@ -1886,6 +2203,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     if (!markVal.valid) {
       return c.json({ success: false, error: markVal.error }, 400);
     }
+    putMarkingRulesObj = markVal.rules;
     markingRulesJson = JSON.stringify(markVal.rules);
     if (hasMarkingRulesUpdate && body.negativeMarkingText === undefined) {
       negText = markVal.rules.wrongPenaltyText;
@@ -2104,18 +2422,32 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       400
     );
   }
+  const putYearInput =
+    Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990
+      ? Number(body.officialYear)
+      : null;
+  const putPageRangeInput = String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64);
+  const putSectionLabelInput = String(body.sectionLabel ?? body.section_label ?? "").trim().slice(0, 160);
+  const putBoardInput = body.boardName !== undefined ? String(body.boardName).trim() : "";
+  const putDeptInput = body.department !== undefined ? String(body.department).trim() : "";
+  const putSubjectInput = body.subject !== undefined ? String(body.subject).trim() : "";
+  const putPaperInput = body.paper !== undefined ? String(body.paper).trim() : "";
+  const putStageInput = body.stage !== undefined ? String(body.stage).trim() : "";
+  const putLevelInput = body.level !== undefined ? String(body.level).trim() : "";
+  const putPaperRoleInput = normalizePaperRole(String(body.paperRole ?? body.paper_role ?? ""));
+  let putCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
   if (putVaultDoc && putSyllabusIsValidVault) {
-    const putCompat = checkScopedDocumentCompatibility(putVaultDoc, {
+    putCompat = checkScopedDocumentCompatibility(putVaultDoc, {
       examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
-      boardName: body.boardName !== undefined ? String(body.boardName).trim() : "",
-      department: body.department !== undefined ? String(body.department).trim() : "",
-      subject: body.subject !== undefined ? String(body.subject).trim() : "",
-      paper: body.paper !== undefined ? String(body.paper).trim() : "",
-      stage: body.stage !== undefined ? String(body.stage).trim() : "",
-      level: body.level !== undefined ? String(body.level).trim() : "",
-      paperRole: normalizePaperRole(String(body.paperRole ?? body.paper_role ?? "")),
-      officialYear: Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990 ? Number(body.officialYear) : null,
-      pageRange: String(body.syllabusPageRange ?? body.syllabus_page_range ?? "").trim().slice(0, 64),
+      boardName: putBoardInput,
+      department: putDeptInput,
+      subject: putSubjectInput,
+      paper: putPaperInput,
+      stage: putStageInput,
+      level: putLevelInput,
+      paperRole: putPaperRoleInput,
+      officialYear: putYearInput,
+      pageRange: putPageRangeInput,
     });
     if (!putCompat.compatible) {
       return c.json(
@@ -2129,6 +2461,62 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       );
     }
   }
+  const existingSyllabusRef = !shouldWriteSyllabusUrl ? extractSyllabusStorageRef(String(existing.syllabus_url || "")) : "";
+  const existingVaultDoc =
+    !putVaultDoc && !putSyllabusIsClear && existingSyllabusRef
+      ? await lookupOfficialDocumentByStorageRef(db, existingSyllabusRef)
+      : null;
+  const effectivePutVaultDoc = putSyllabusIsClear ? null : (putVaultDoc || existingVaultDoc);
+  const effectivePutCompat =
+    putCompat ||
+    (effectivePutVaultDoc
+      ? checkScopedDocumentCompatibility(effectivePutVaultDoc, {
+          examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
+          boardName: putBoardInput || effectivePutVaultDoc.boardName,
+          department: putDeptInput || effectivePutVaultDoc.department,
+          subject: putSubjectInput || effectivePutVaultDoc.subject,
+          paper: putPaperInput || effectivePutVaultDoc.paper,
+          stage: putStageInput || effectivePutVaultDoc.stageKey,
+          level: putLevelInput,
+          paperRole: putPaperRoleInput || effectivePutVaultDoc.paperRole,
+          officialYear: putYearInput ?? effectivePutVaultDoc.officialYear,
+          pageRange: putPageRangeInput || effectivePutVaultDoc.syllabusPageRange,
+        })
+      : null);
+  const putServerVerified = computeServerOfficialVerified(effectivePutVaultDoc, effectivePutCompat);
+  const shouldUpdateMarkingRulesForVerification =
+    hasMarkingRulesUpdate ||
+    putSyllabusIsClear ||
+    Boolean(putVaultDoc) ||
+    putClientSentOfficialVerified ||
+    Boolean(effectivePutVaultDoc && putServerVerified !== Boolean(parseJsonObjectSafe(existing.marking_rules_json).officialVerified));
+  if (shouldUpdateMarkingRulesForVerification) {
+    const basePutRules =
+      putMarkingRulesObj ||
+      resolveCanonicalMarkingRules(parseJsonObjectSafe(existing.marking_rules_json), {
+        questionCount,
+        negativeMarkingText: negText,
+        negativeMarkingValue: negValue,
+      });
+    basePutRules.officialVerified = putServerVerified;
+    putMarkingRulesObj = basePutRules;
+    markingRulesJson = JSON.stringify(basePutRules);
+  }
+  const putOfficialSyllabusMeta = effectivePutVaultDoc
+    ? buildOfficialSyllabusMeta(effectivePutVaultDoc, {
+        boardName: putBoardInput || effectivePutVaultDoc.boardName,
+        department: putDeptInput || effectivePutVaultDoc.department,
+        subject: putSubjectInput || effectivePutVaultDoc.subject,
+        paper: putPaperInput || effectivePutVaultDoc.paper,
+        paperRole: putPaperRoleInput || effectivePutVaultDoc.paperRole,
+        stage: putStageInput || effectivePutVaultDoc.stageKey,
+        level: putLevelInput,
+        sectionLabel: putSectionLabelInput || effectivePutVaultDoc.sectionLabel,
+        officialYear: putYearInput ?? effectivePutVaultDoc.officialYear,
+        syllabusPageRange: putPageRangeInput || effectivePutVaultDoc.syllabusPageRange,
+        compat: effectivePutCompat,
+      })
+    : null;
   const putNowMs = Date.now();
   const syllabusUrl = putSyllabusIsClear
     ? ""
@@ -2398,6 +2786,8 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       officialSyllabusUrl,
       syllabusHash,
       syllabusCheckedAt,
+      ...(putMarkingRulesObj ? { markingRules: putMarkingRulesObj } : {}),
+      ...(putOfficialSyllabusMeta ? { officialSyllabusMeta: putOfficialSyllabusMeta } : {}),
     },
   });
 });

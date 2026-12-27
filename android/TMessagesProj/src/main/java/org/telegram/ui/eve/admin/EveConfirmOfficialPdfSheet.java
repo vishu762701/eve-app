@@ -83,6 +83,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
     private TextView confirmButton;
     private RadialProgressView confirmSpinner;
 
+    private final EveAdminExamEditorHelper.CallbackSnapshot callbackSnapshot;
     private String extractedOutline = "";
     @Nullable private EveAdminModels.SyllabusIdentityRequest canonicalIdentity;
     private boolean uploading = false;
@@ -90,6 +91,30 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
 
     public void setCanonicalIdentity(@Nullable EveAdminModels.SyllabusIdentityRequest identity) {
         this.canonicalIdentity = identity;
+    }
+
+    private EveAdminExamEditorHelper.CallbackSnapshot captureSnapshot() {
+        int slot = org.telegram.messenger.UserConfig.selectedAccount;
+        org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        org.telegram.ui.eve.auth.EveUserProfile profile = auth.getCachedProfile();
+        String uid = profile != null && profile.uid != null ? profile.uid : "";
+        return new EveAdminExamEditorHelper.CallbackSnapshot(uid, slot, auth.getAccountGeneration(slot), 0, 0);
+    }
+
+    private boolean isCallbackStale() {
+        int slot = org.telegram.messenger.UserConfig.selectedAccount;
+        org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
+        org.telegram.ui.eve.auth.EveUserProfile profile = auth.getCachedProfile();
+        String uid = profile != null && profile.uid != null ? profile.uid : "";
+        boolean adminOk = profile == null || profile.isAdmin;
+        return !callbackSnapshot.matches(
+                sheetDismissed,
+                adminOk,
+                uid,
+                slot,
+                auth.getAccountGeneration(slot),
+                0,
+                0);
     }
 
     public EveConfirmOfficialPdfSheet(
@@ -112,6 +137,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         this.captureMethod = "webview_capture".equals(captureMethod) ? "webview_capture" : "admin_upload";
         this.examId = examId != null ? examId.trim() : "";
         this.listener = listener;
+        this.callbackSnapshot = captureSnapshot();
 
         Context context = getContext();
         int bg = Theme.getColor(Theme.key_dialogBackground, rp);
@@ -403,7 +429,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                 new EveAdminRepository.ResultCallback<EveAdminModels.PdfMetadataResult>() {
                     @Override
                     public void onSuccess(EveAdminModels.PdfMetadataResult meta) {
-                        if (sheetDismissed || meta == null) return;
+                        if (isCallbackStale() || meta == null) return;
                         metaSpinner.setVisibility(View.GONE);
                         if (!meta.boardName.isEmpty() && TextUtils.isEmpty(readText(boardInput))) {
                             boardInput.setText(meta.boardName);
@@ -437,7 +463,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
 
                     @Override
                     public void onError(String message, int httpStatus) {
-                        if (sheetDismissed) return;
+                        if (isCallbackStale()) return;
                         metaSpinner.setVisibility(View.GONE);
                         metaStatusText.setText("Could not auto-read PDF metadata \u2014 review fields manually & upload.");
                     }
@@ -471,7 +497,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                 new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
                     @Override
                     public void onSuccess(EveAdminModels.StagedSyllabusResult result) {
-                        if (sheetDismissed) return;
+                        if (isCallbackStale()) return;
                         uploading = false;
                         confirmSpinner.setVisibility(View.GONE);
                         confirmButton.setText("Confirm & Upload");
@@ -508,7 +534,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
 
                     @Override
                     public void onError(String message, int httpStatus) {
-                        if (sheetDismissed) return;
+                        if (isCallbackStale()) return;
                         uploading = false;
                         confirmSpinner.setVisibility(View.GONE);
                         confirmButton.setText("Confirm & Upload");

@@ -132,4 +132,44 @@ public class EveOfficialSyllabusDiscoveryTest {
         assertEquals("College Education", resVerified.department);
         assertEquals("Pages 1-4", resVerified.syllabusPageRange);
     }
+
+    @Test
+    public void callbackSnapshot_rejectsABA_accountReuse_adminLock_andDestroy() {
+        EveAdminExamEditorHelper.CallbackSnapshot snap =
+                new EveAdminExamEditorHelper.CallbackSnapshot("owner-1", 0, 5L, 2, 10);
+        assertTrue(snap.matches(false, true, "owner-1", 0, 5L, 2, 10));
+        assertFalse(snap.matches(true, true, "owner-1", 0, 5L, 2, 10));
+        assertFalse(snap.matches(false, false, "owner-1", 0, 5L, 2, 10));
+        assertFalse(snap.matches(false, true, "owner-2", 0, 5L, 2, 10));
+        assertFalse(snap.matches(false, true, "owner-1", 1, 5L, 2, 10));
+        assertFalse(snap.matches(false, true, "owner-1", 0, 6L, 2, 10));
+        assertFalse(snap.matches(false, true, "owner-1", 0, 5L, 3, 10));
+        assertFalse(snap.matches(false, true, "owner-1", 0, 5L, 2, 11));
+    }
+
+    @Test
+    public void s2cHelpers_devanagariExplicitRoleUnresolvedPenaltyAndRevokedMeta() throws Exception {
+        assertEquals("Paper 2", EveAdminExamEditorHelper.normalizeDevanagariDigits("Paper २"));
+        assertEquals("1-4", EveAdminExamEditorHelper.normalizeDevanagariDigits("१-४"));
+        assertEquals("", EveAdminExamEditorHelper.resolveExplicitPaperRole("General Paper"));
+        assertEquals("", EveAdminExamEditorHelper.resolveExplicitPaperRole("Common GK"));
+        assertEquals("common", EveAdminExamEditorHelper.resolveExplicitPaperRole("common"));
+        assertEquals("subject_specific", EveAdminExamEditorHelper.resolveExplicitPaperRole("subject_specific"));
+
+        assertTrue(EveAdminExamEditorHelper.isUnresolvedPenalty(""));
+        assertFalse(EveAdminExamEditorHelper.isExplicitZeroPenalty(""));
+        assertTrue(EveAdminExamEditorHelper.isExplicitZeroPenalty("0"));
+        assertFalse(EveAdminExamEditorHelper.isUnresolvedPenalty("0"));
+
+        JSONObject revokedMeta = new JSONObject();
+        revokedMeta.put("documentId", "odoc_9");
+        revokedMeta.put("verificationStatus", "verified_official");
+        revokedMeta.put("captureMethod", "worker_fetch");
+        revokedMeta.put("officialVerified", true);
+        revokedMeta.put("revoked", true);
+        revokedMeta.put("isLatest", true);
+        EveAdminModels.OfficialSyllabusMeta meta = EveAdminModels.OfficialSyllabusMeta.fromJson(revokedMeta);
+        assertFalse(meta.officialVerified);
+        assertEquals("unverified", meta.verificationStatus);
+    }
 }

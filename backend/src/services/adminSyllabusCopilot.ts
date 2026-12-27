@@ -544,6 +544,10 @@ export function computeEditionRank(params: {
   return year * 1_000_000 + (isRevised ? 500_000 : 0) + mmdd;
 }
 
+function normalizeDevanagariDigits(raw: string | undefined | null): string {
+  return String(raw || "").replace(/[०-९]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
+}
+
 export function buildOfficialAssociationScope(target: OfficialAssociationTarget): {
   examId: string;
   examKey: string;
@@ -558,8 +562,9 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
   paperNumbers: string[];
   isAmbiguousPaper: boolean;
 } {
-  const examName = String(target.examName || "").trim();
+  const examName = normalizeDevanagariDigits(target.examName).trim();
   const boardName = String(target.boardName || "").trim();
+  const paperInput = normalizeDevanagariDigits(target.paper).trim();
   const examKey = normalizeOfficialExamKey(target.examKey || examName || "");
   const boardKey = canonicalBoard(boardName) || canonicalBoard(`${boardName} ${examName}`) || normalizeOfficialBoardName(boardName);
   const posts = detectPosts(`${target.post || ""} ${examName}`);
@@ -572,10 +577,10 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
   const explicitSub = canonicalSubject(explicitSubRaw || target.subject);
   const nameSubs = detectKnownSubjects(deptStrippedName);
   const subjectKey = explicitSub || (nameSubs.length === 1 ? nameSubs[0] : "");
-  const explicitPaperNums = extractPaperNumbers(target.paper);
+  const explicitPaperNums = extractPaperNumbers(paperInput);
   const paperNumbers = explicitPaperNums.length > 0 ? explicitPaperNums : extractPaperNumbers(deptStrippedName);
   const isAmbiguousPaper = paperNumbers.length > 1;
-  const paperKey = paperNumbers.length === 1 ? paperNumbers[0] : (extractPaperToken(target.paper) || (isAmbiguousPaper ? "" : extractPaperToken(deptStrippedName)));
+  const paperKey = paperNumbers.length === 1 ? paperNumbers[0] : (extractPaperToken(paperInput) || (isAmbiguousPaper ? "" : extractPaperToken(deptStrippedName)));
   const levelKey = extractQualificationLevel(target.level) || extractQualificationLevel(examName);
   const stageKey = extractStageToken(target.stage) || extractStageToken(examName);
   const explicitRole = normalizePaperRole(target.paperRole);
@@ -896,17 +901,19 @@ export function checkScopedDocumentCompatibility(
     };
   }
 
-  const strippedTarget = stripDepartmentMentions(targetName);
-  const strippedDoc = stripDepartmentMentions(docName);
-  const targetPaperNums = extractPaperNumbers(`${target.paper || ""} ${strippedTarget}`);
+  const strippedTarget = normalizeDevanagariDigits(stripDepartmentMentions(targetName));
+  const strippedDoc = normalizeDevanagariDigits(stripDepartmentMentions(docName));
+  const targetPaperClean = normalizeDevanagariDigits(target.paper || "");
+  const docPaperClean = normalizeDevanagariDigits(doc.paper || "");
+  const targetPaperNums = extractPaperNumbers(`${targetPaperClean} ${strippedTarget}`);
   const targetPaper =
     (targetPaperNums.length === 1 ? targetPaperNums[0] : "") ||
-    extractPaperToken(target.paper) ||
+    extractPaperToken(targetPaperClean) ||
     (targetPaperNums.length > 1 ? "" : extractPaperToken(strippedTarget));
-  const docPaperNums = extractPaperNumbers(`${doc.paper || ""} ${strippedDoc}`);
+  const docPaperNums = extractPaperNumbers(`${docPaperClean} ${strippedDoc}`);
   const docPaper =
     (docPaperNums.length === 1 ? docPaperNums[0] : "") ||
-    extractPaperToken(doc.paper) ||
+    extractPaperToken(docPaperClean) ||
     (docPaperNums.length > 1 ? "" : extractPaperToken(strippedDoc));
   if (targetPaper && docPaperNums.length > 0 && !docPaperNums.includes(targetPaper)) {
     return {

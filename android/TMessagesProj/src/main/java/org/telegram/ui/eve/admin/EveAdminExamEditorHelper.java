@@ -966,6 +966,141 @@ public final class EveAdminExamEditorHelper {
         return !detail.isEmpty() ? detail : "Could not fetch official PDF \u2014 tap 'Open Official Site' or upload manually";
     }
 
+    /** S2C R6: Immutable async callback snapshot defending against A->B->A, account swap, admin lock, and destroy. */
+    public static final class CallbackSnapshot {
+        public final String ownerUid;
+        public final int accountSlot;
+        public final long accountGeneration;
+        public final int selectionGeneration;
+        public final int operationSequence;
+
+        public CallbackSnapshot(
+                @Nullable String ownerUid,
+                int accountSlot,
+                long accountGeneration,
+                int selectionGeneration,
+                int operationSequence) {
+            this.ownerUid = ownerUid != null ? ownerUid.trim() : "";
+            this.accountSlot = accountSlot;
+            this.accountGeneration = accountGeneration;
+            this.selectionGeneration = selectionGeneration;
+            this.operationSequence = operationSequence;
+        }
+
+        public boolean matches(
+                boolean destroyed,
+                boolean adminSessionAvailable,
+                @Nullable String currentOwnerUid,
+                int currentAccountSlot,
+                long currentAccountGeneration,
+                int currentSelectionGeneration,
+                int currentOperationSequence) {
+            if (destroyed || !adminSessionAvailable) return false;
+            String curOwner = currentOwnerUid != null ? currentOwnerUid.trim() : "";
+            if (!ownerUid.equals(curOwner)) return false;
+            return accountSlot == currentAccountSlot
+                    && accountGeneration == currentAccountGeneration
+                    && selectionGeneration == currentSelectionGeneration
+                    && operationSequence == currentOperationSequence;
+        }
+    }
+
+    /** S2C R2/R9: Distinguish unresolved (blank) negative marking from explicit zero ("0", "0.0", "none"). */
+    public static boolean isUnresolvedPenalty(@Nullable String raw) {
+        return raw == null || raw.trim().isEmpty();
+    }
+
+    /** S2C R2/R9: Returns true ONLY when negative marking is explicitly zero (never for missing/blank). */
+    public static boolean isExplicitZeroPenalty(@Nullable String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        return "0".equals(s) || "0.0".equals(s) || "none".equalsIgnoreCase(s);
+    }
+
+    /** S2C R4: Normalize Devanagari digits (०-९) to ASCII digits (0-9). */
+    @NonNull
+    public static String normalizeDevanagariDigits(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch >= '\u0966' && ch <= '\u096F') {
+                sb.append((char) ('0' + (ch - '\u0966')));
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** S2C R4: Never guess paperRole from generic substrings like "general" or "common". Accept explicit tokens only. */
+    @NonNull
+    public static String resolveExplicitPaperRole(@Nullable String explicitRole) {
+        String s = explicitRole != null ? explicitRole.trim().toLowerCase(Locale.US) : "";
+        if ("common".equals(s) || "common_paper".equals(s) || "compulsory_common".equals(s)) {
+            return "common";
+        }
+        if ("subject_specific".equals(s) || "optional_subject".equals(s) || "subject".equals(s)) {
+            return "subject_specific";
+        }
+        if ("standalone".equals(s) || "single_paper".equals(s) || "single".equals(s)) {
+            return "standalone";
+        }
+        return "";
+    }
+
+    /** S2C R7: Attach canonical identity and field ownership metadata to draft JSON without fabricating verification. */
+    public static void attachS2CMetadataToDraft(
+            @NonNull JSONObject draftObj,
+            @Nullable EveAdminModels.SyllabusIdentityRequest identity,
+            @Nullable Map<String, String> fieldOwners,
+            @Nullable String stagedSyllabusUrl,
+            @Nullable String stagedFileName,
+            @Nullable String stagedSha256,
+            long stagedSizeBytes,
+            @Nullable String stagedDocumentId,
+            @Nullable String stagedCaptureMethod,
+            @Nullable String stagedVerificationStatus,
+            @Nullable List<String> availablePapers,
+            @Nullable List<String> availableSubjects) {
+        try {
+            if (identity != null) {
+                draftObj.put("canonicalIdentity", identity.toJson());
+            }
+            if (fieldOwners != null && !fieldOwners.isEmpty()) {
+                draftObj.put("fieldOwners", stringMapToJson(fieldOwners));
+            }
+            if (stagedSyllabusUrl != null && !stagedSyllabusUrl.trim().isEmpty()) {
+                draftObj.put("stagedSyllabusUrl", stagedSyllabusUrl.trim());
+                draftObj.put("stagedFileName", stagedFileName != null ? stagedFileName.trim() : "");
+                draftObj.put("stagedSha256", stagedSha256 != null ? stagedSha256.trim() : "");
+                draftObj.put("stagedSizeBytes", Math.max(0L, stagedSizeBytes));
+                draftObj.put("stagedDocumentId", stagedDocumentId != null ? stagedDocumentId.trim() : "");
+                draftObj.put("stagedCaptureMethod", stagedCaptureMethod != null ? stagedCaptureMethod.trim() : "");
+                // Never persist authoritative verified_official as trusted on reopen — always requires server reconfirmation.
+                draftObj.put("stagedVerificationStatus",
+                        "verified_official".equalsIgnoreCase(stagedVerificationStatus)
+                                ? "reconfirm_required"
+                                : (stagedVerificationStatus != null ? stagedVerificationStatus.trim() : "unverified"));
+            }
+            if (availablePapers != null && !availablePapers.isEmpty()) {
+                JSONArray pa = new JSONArray();
+                for (String p : availablePapers) {
+                    if (p != null && !p.trim().isEmpty()) pa.put(p.trim());
+                }
+                draftObj.put("availablePapers", pa);
+            }
+            if (availableSubjects != null && !availableSubjects.isEmpty()) {
+                JSONArray sa = new JSONArray();
+                for (String s : availableSubjects) {
+                    if (s != null && !s.trim().isEmpty()) sa.put(s.trim());
+                }
+                draftObj.put("availableSubjects", sa);
+            }
+        } catch (JSONException ignored) {
+        }
+    }
+
     private static int[] reduceLongFraction(long num, long den) {
         if (num <= 0 || den <= 0) {
             return new int[] { 1, 1 };

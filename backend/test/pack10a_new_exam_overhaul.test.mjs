@@ -319,22 +319,11 @@ test("Pack 10A: syllabus-stage rejects non-PDF/non-allowlisted URLs and stages v
   }
 });
 
-test("Pack 10A: resolveCanonicalMarkingRules and POST /exams promote staged PDF & preserve officialName metadata", async () => {
+test("Pack 10A: POST/PUT/GET /exams enforce server-authoritative officialVerified and scoped isolation", async () => {
   const withoutMeta = resolveCanonicalMarkingRules({ totalMarks: 100, questionCount: 100 });
   assert.equal("officialName" in withoutMeta, false);
   assert.equal("conductingBoard" in withoutMeta, false);
   assert.equal("officialVerified" in withoutMeta, false);
-
-  const withMeta = resolveCanonicalMarkingRules({
-    totalMarks: 150,
-    questionCount: 150,
-    officialName: "Rajasthan Police Constable Recruitment Examination",
-    conductingBoard: "Rajasthan Police",
-    officialVerified: true,
-  });
-  assert.equal(withMeta.officialName, "Rajasthan Police Constable Recruitment Examination");
-  assert.equal(withMeta.conductingBoard, "Rajasthan Police");
-  assert.equal(withMeta.officialVerified, true);
 
   const { d1, sqlite } = isolatedD1();
   const now = Date.now();
@@ -347,17 +336,18 @@ test("Pack 10A: resolveCanonicalMarkingRules and POST /exams promote staged PDF 
   app.route("/api/exams", examRoutes);
   const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL };
 
+  // 1. Unregistered staged reference with client-claimed officialVerified:true MUST stay officialVerified:false
   const fakeHash = "a".repeat(64);
-  const createRes = await app.fetch(
+  const unregRes = await app.fetch(
     new Request("https://example.test/api/exams", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        examName: "Rajasthan Police",
+        examName: "Unregistered Police Draft",
         category: "Police & Defence",
         timeLimitMinutes: 120,
         questionCount: 150,
-        syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3ATG_STAGED_PDF_1&name=police.pdf",
+        syllabusUrl: "/api/admin/ai/syllabus-stage/preview?k=tg%3ATG_UNREGISTERED_1&name=police.pdf",
         syllabusFileName: "police.pdf",
         syllabusSizeBytes: 12345,
         syllabusHash: fakeHash,
@@ -374,33 +364,173 @@ test("Pack 10A: resolveCanonicalMarkingRules and POST /exams promote staged PDF 
     env,
     {}
   );
-  assert.equal(createRes.status, 201);
-  const created = (await createRes.json()).data;
-  assert.equal(created.examName, "Rajasthan Police");
-  assert.ok(created.syllabusUrl.includes(`/api/exams/${encodeURIComponent(created.id)}/syllabus?k=tg%3ATG_STAGED_PDF_1`));
-  assert.equal(created.syllabusFileName, "police.pdf");
-  assert.equal(created.markingRules.officialName, "Rajasthan Police Constable Recruitment Examination");
-  assert.equal(created.markingRules.conductingBoard, "Rajasthan Police");
-  assert.equal(created.markingRules.officialVerified, true);
+  assert.equal(unregRes.status, 201);
+  const unreg = (await unregRes.json()).data;
+  assert.equal(unreg.markingRules.officialVerified, false);
 
-  // Updating exam without resending officialName preserves it in D1
-  const putRes = await app.fetch(
-    new Request(`https://example.test/api/exams/${encodeURIComponent(created.id)}`, {
+  // Attempting to spoof officialVerified:true on PUT without a verified Vault doc stays false
+  const spoofPut = await app.fetch(
+    new Request(`https://example.test/api/exams/${encodeURIComponent(unreg.id)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        examName: "Raj Police",
-        markingRules: { totalMarks: 150, questionCount: 150 },
+        examName: "Raj Police Spoof Attempt",
+        markingRules: { totalMarks: 150, questionCount: 150, officialVerified: true },
       }),
     }),
     env,
     {}
   );
-  assert.equal(putRes.status, 200);
-  const updatedRow = sqlite.prepare("SELECT exam_name, marking_rules_json FROM exams WHERE id = ?").get(created.id);
-  assert.equal(updatedRow.exam_name, "Raj Police");
-  const updatedRules = JSON.parse(updatedRow.marking_rules_json);
-  assert.equal(updatedRules.officialName, "Rajasthan Police Constable Recruitment Examination");
-  assert.equal(updatedRules.conductingBoard, "Rajasthan Police");
-  assert.equal(updatedRules.officialVerified, true);
+  assert.equal(spoofPut.status, 200);
+  const spoofBody = (await spoofPut.json()).data;
+  assert.equal(spoofBody.markingRules.officialVerified, false);
+  const spoofRow = JSON.parse(sqlite.prepare("SELECT marking_rules_json FROM exams WHERE id = ?").get(unreg.id).marking_rules_json);
+  assert.equal(spoofRow.officialVerified, false);
+  assert.equal(spoofRow.officialName, "Rajasthan Police Constable Recruitment Examination");
+
+  // 2. Genuine approved compatible Worker-fetched official_documents row gets officialVerified:true
+  const verifiedHash = "b".repeat(64);
+  const docId = "odoc_pack10a_verified_1";
+  const storageRef = "tg:999:VERIFIED_DOC_1";
+  sqlite.prepare(
+    `INSERT INTO official_documents (
+       id, sha256, board_name, exam_key, exam_name, official_year, source_url, source_host,
+       capture_method, verification_status, syllabus_page_range, file_name, file_size_bytes,
+       vault_file_id, vault_message_id, storage_ref, doc_type, verify_json, verifier_version,
+       approved_at, revoked_at, revoke_reason, is_latest, department, subject, paper,
+       created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'worker_fetch', 'verified_official', 'Pages 5-12', 'ap_history_p2.pdf', 22222,
+               'VERIFIED_DOC_1', '999', ?, 'syllabus', '{}', 'pack20a-v1', ?, NULL, '', 1,
+               'College Education', 'History', 'Paper II', ?, ?)`
+  ).run(
+    docId,
+    verifiedHash,
+    "RPSC",
+    "rpsc assistant professor history paper 2",
+    "RPSC Assistant Professor History Paper II",
+    2026,
+    "https://rpsc.rajasthan.gov.in/ap_history_p2.pdf",
+    "rpsc.rajasthan.gov.in",
+    storageRef,
+    now,
+    now,
+    now
+  );
+
+  const okRes = await app.fetch(
+    new Request("https://example.test/api/exams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC Assistant Professor History Paper II",
+        category: "Teaching",
+        boardName: "RPSC",
+        department: "College Education",
+        subject: "History",
+        paper: "Paper II",
+        paperRole: "subject_specific",
+        officialYear: 2026,
+        syllabusPageRange: "Pages 5-12",
+        timeLimitMinutes: 180,
+        questionCount: 120,
+        negativeMarkingText: "1/3",
+        syllabusUrl: `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storageRef)}&name=ap_history_p2.pdf`,
+        markingRules: { totalMarks: 300, questionCount: 120, wrongPenalty: "1/3" },
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(okRes.status, 201);
+  const okExam = (await okRes.json()).data;
+  assert.equal(okExam.markingRules.officialVerified, true);
+  assert.equal(okExam.officialSyllabusMeta.documentId, docId);
+  assert.equal(okExam.officialSyllabusMeta.officialVerified, true);
+
+  // GET confirms live server-authoritative verification
+  const getOk = await app.fetch(new Request(`https://example.test/api/exams/${encodeURIComponent(okExam.id)}`), env, {});
+  assert.equal(getOk.status, 200);
+  assert.equal((await getOk.json()).data.markingRules.officialVerified, true);
+
+  // 3. Paper mismatch rejected with 400 SCOPED_VERIFICATION_MISMATCH
+  const paperMismatch = await app.fetch(
+    new Request("https://example.test/api/exams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC Assistant Professor History Paper I",
+        category: "Teaching",
+        boardName: "RPSC",
+        department: "College Education",
+        subject: "History",
+        paper: "Paper I",
+        timeLimitMinutes: 90,
+        questionCount: 75,
+        syllabusUrl: `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storageRef)}&name=ap_history_p2.pdf`,
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(paperMismatch.status, 400);
+  assert.equal((await paperMismatch.json()).mismatchCode, "PAPER_MISMATCH");
+
+  // 4. Subject mismatch rejected with 400 SCOPED_VERIFICATION_MISMATCH
+  const subjectMismatch = await app.fetch(
+    new Request("https://example.test/api/exams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC Assistant Professor Geography Paper II",
+        category: "Teaching",
+        boardName: "RPSC",
+        department: "College Education",
+        subject: "Geography",
+        paper: "Paper II",
+        timeLimitMinutes: 180,
+        questionCount: 120,
+        syllabusUrl: `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storageRef)}&name=ap_history_p2.pdf`,
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(subjectMismatch.status, 400);
+  assert.equal((await subjectMismatch.json()).mismatchCode, "SUBJECT_MISMATCH");
+
+  // 5. Incompatible custom page range CANNOT inherit officialVerified:true
+  const badRangeRes = await app.fetch(
+    new Request("https://example.test/api/exams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC Assistant Professor History Paper II CustomRange",
+        category: "Teaching",
+        boardName: "RPSC",
+        department: "College Education",
+        subject: "History",
+        paper: "Paper II",
+        paperRole: "subject_specific",
+        officialYear: 2026,
+        syllabusPageRange: "Pages 1-2",
+        timeLimitMinutes: 180,
+        questionCount: 120,
+        syllabusUrl: `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storageRef)}&name=ap_history_p2.pdf`,
+        markingRules: { totalMarks: 300, questionCount: 120, officialVerified: true },
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(badRangeRes.status, 201);
+  assert.equal((await badRangeRes.json()).data.markingRules.officialVerified, false);
+
+  // 6. Revocation immediately clears officialVerified on GET and blocks PUT attachment
+  sqlite.prepare("UPDATE official_documents SET revoked_at = ?, revoke_reason = 'Superseded notice' WHERE id = ?").run(now + 10, docId);
+  const getAfterRevoke = await app.fetch(new Request(`https://example.test/api/exams/${encodeURIComponent(okExam.id)}`), env, {});
+  assert.equal(getAfterRevoke.status, 200);
+  const revokedBody = (await getAfterRevoke.json()).data;
+  assert.equal(revokedBody.markingRules.officialVerified, false);
+  assert.equal(revokedBody.officialSyllabusMeta.revoked, true);
+  assert.equal(revokedBody.officialSyllabusMeta.officialVerified, false);
 });
