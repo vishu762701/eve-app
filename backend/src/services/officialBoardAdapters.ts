@@ -205,8 +205,11 @@ const TRAINING_TRAP_RE =
 const REVISED_EDITION_RE =
   /\b(revis(?:ed|ion)|updated|modified|amended|new[\s_-]*syllabus|latest[\s_-]*syllabus)\b|संशोधित/i;
 
+// R32: Include official recruitment/standing-order/notification-with-syllabus signals across ALL boards
+// (never Rajasthan-only). Pre-AI deny rules (admit card, result, answer key, cutoff, press note,
+// interview, physical/PET/PST, medical, DV, withdrawn/cancelled, training) still strictly block traps.
 const SYLLABUS_CONTEXT_RE =
-  /\b(syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content|vigyapti|advertisement|advt|notification|information[\s_-]*bulletin|brochure|pathyakram)\b|पाठ्यक्रम|विज्ञप्ति/i;
+  /(?:^|[^a-z0-9\u0900-\u097f])(?:syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content|written[\s_-]*exam|standing[\s_-]*order|recruitment|bharti|vigyapti|advertisement|advt|notification|information[\s_-]*bulletin|brochure|pathyakram|पाठ्यक्रम|सिलेबस|परीक्षा[\s_-]*योजना|विज्ञप्ति|अधिसूचना|भर्ती)(?:$|[^a-z0-9\u0900-\u097f])/i;
 
 const SUBPAGE_LINK_RE =
   /\b(syllabus|syllabi|curriculum|scheme|recruitment|notification|advt|advertisement|vigyapti|active[\s_-]*exam|examination|medical[\s_-]*ug|career|current[\s_-]*openings|vacancy|vacancies|download|downloads|circular|cet|reet|constable|cgl|ntpc)\b|पाठ्यक्रम|विज्ञप्ति/i;

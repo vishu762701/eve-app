@@ -17,8 +17,14 @@ import {
   executeGeminiWithFailover,
   runAdminExamSuggest,
 } from "../src/services/adminAiCopilot.ts";
-import { OFFICIAL_BOARD_ADAPTERS } from "../src/services/officialBoardAdapters.ts";
-import { runOfficialDocGate } from "../src/services/officialDocGate.ts";
+import {
+  DiscoveryBudget,
+  discoverSyllabusFromBoardAdapter,
+  extractBoardCandidateLinksFromHtml,
+  getBoardAdapterById,
+  OFFICIAL_BOARD_ADAPTERS,
+} from "../src/services/officialBoardAdapters.ts";
+import { checkPreAiDenyList, runOfficialDocGate } from "../src/services/officialDocGate.ts";
 
 const ownerUser = {
   id: "owner-1",
@@ -248,4 +254,118 @@ test("Phase 3 Deadlines & All 11 Board Adapters (R5/R9): expired deadline fires 
       assert.match(h, /\.(gov\.in|nic\.in|ac\.in|org\.in|in)$/, `Suspicious non-official host ${h} on ${id}`);
     }
   }
+});
+
+test("R32/R38: Official homepage discovers notification-with-syllabus PDFs across boards while rejecting traps", async () => {
+  // 1. Rajasthan Police homepage fixture containing historical 2025 recruitment PDF + traps
+  const rajPoliceAdapter = getBoardAdapterById("raj_police");
+  assert.ok(rajPoliceAdapter);
+  const rajHtml = `
+    <html><body>
+      <a href="/uploads/1360_01c57d32ab.pdf">Constable Recruitment 2025</a>
+      <a href="/uploads/admit_card_2025.pdf">Constable Admit Card 2025</a>
+      <a href="/uploads/result_2025.pdf">Constable Result 2025</a>
+      <a href="/uploads/pet_pst_schedule.pdf">Constable PET/PST Physical Efficiency Test 2025</a>
+      <a href="/uploads/withdrawn_old.pdf">Withdrawn Constable Recruitment 2024</a>
+      <a href="/uploads/basic_training_course.pdf">Police Academy Basic Training Course</a>
+    </body></html>
+  `;
+  const extractedRaj = extractBoardCandidateLinksFromHtml(
+    rajHtml,
+    "https://police.rajasthan.gov.in/",
+    { examName: "Rajasthan Police Constable", boardName: "Rajasthan Police", officialYear: 2025 },
+    rajPoliceAdapter
+  );
+  assert.deepEqual(
+    extractedRaj.pdfCandidates.map((c) => c.url),
+    ["https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf"]
+  );
+
+  // 2. Non-Rajasthan authority (generic reusable behavior — no Rajasthan-only hack)
+  const sscAdapter = getBoardAdapterById("ssc");
+  assert.ok(sscAdapter);
+  const sscHtml = `
+    <html><body>
+      <a href="/uploads/ssc_gd_recruitment_2025.pdf">SSC GD Constable Bharti 2025</a>
+      <a href="/uploads/ssc_gd_physical_test.pdf">SSC GD Physical Standard Test</a>
+      <a href="/uploads/ssc_gd_answer_key.pdf">SSC GD Answer Key</a>
+    </body></html>
+  `;
+  const extractedSsc = extractBoardCandidateLinksFromHtml(
+    sscHtml,
+    "https://ssc.gov.in/",
+    { examName: "SSC GD Constable", boardName: "SSC", officialYear: 2025 },
+    sscAdapter
+  );
+  assert.deepEqual(
+    extractedSsc.pdfCandidates.map((c) => c.url),
+    ["https://ssc.gov.in/uploads/ssc_gd_recruitment_2025.pdf"]
+  );
+
+  // 3. Explicit deny-list verification for PET/PST/medical/DV
+  assert.equal(checkPreAiDenyList({ linkText: "PET/PST Physical Efficiency Test" }).denied, true);
+  assert.equal(checkPreAiDenyList({ linkText: "शारीरिक दक्षता परीक्षा" }).denied, true);
+  assert.equal(checkPreAiDenyList({ linkText: "Constable Recruitment 2025" }).denied, false);
+
+  // 4. End-to-end board adapter discovery returns direct notification PDF (never homepage!)
+  const fakePdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n");
+  const mockFetch = async (input) => {
+    const url = String(input);
+    if (url === "https://police.rajasthan.gov.in/") {
+      return new Response(rajHtml, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (url === "https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf") {
+      return new Response(fakePdfBytes, { status: 200, headers: { "content-type": "application/pdf" } });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+  const discRes = await discoverSyllabusFromBoardAdapter({
+    env: {},
+    targetExam: { examName: "Rajasthan Police Constable", boardName: "Rajasthan Police", officialYear: 2025 },
+    explicitUrls: ["https://police.rajasthan.gov.in/"],
+    fetchImpl: mockFetch,
+    classifier: async () => ({
+      classification: {
+        doc_type: "notification_with_syllabus",
+        is_original_govt_document: true,
+        has_third_party_branding: false,
+        page1_heading: "Rajasthan Police Constable Recruitment 2025",
+        board: "Rajasthan Police",
+        department: "Police Department Rajasthan",
+        post: "Constable",
+        level: "12th",
+        subject: "",
+        paper: "",
+        advt_no: "1360/2025",
+        issue_date: "2025-04-09",
+        cycle_year: 2025,
+        syllabus_pages: [1, 2],
+        topic_samples: [
+          { page: 1, text: "Reasoning and Computer Literacy" },
+          { page: 1, text: "General Knowledge and General Science" },
+          { page: 2, text: "History Culture and Geography of Rajasthan" },
+        ],
+      },
+      modelUsed: "mock-blind-gate",
+    }),
+  });
+  assert.equal(discRes.found, true);
+  assert.equal(discRes.sourceUrl, "https://police.rajasthan.gov.in/uploads/1360_01c57d32ab.pdf");
+  assert.equal(discRes.gateResult?.doc_type, "notification_with_syllabus");
+
+  // 5. Expired DiscoveryBudget performs 0 upstream fetches
+  let calls = 0;
+  const expiredBudget = new DiscoveryBudget({ totalBudgetMs: 500, startedMs: Date.now() - 5_000 });
+  const expiredRes = await discoverSyllabusFromBoardAdapter({
+    env: {},
+    targetExam: { examName: "Rajasthan Police Constable", boardName: "Rajasthan Police" },
+    explicitUrls: ["https://police.rajasthan.gov.in/"],
+    budget: expiredBudget,
+    fetchImpl: async () => {
+      calls++;
+      return new Response("", { status: 200 });
+    },
+  });
+  assert.equal(expiredRes.found, false);
+  assert.equal(calls, 0);
 });

@@ -1104,6 +1104,11 @@ const PRE_AI_DENY_RULES: ReadonlyArray<{ id: string; re: RegExp; reason: string 
     re: /(?:^|[^a-z0-9\u0900-\u097f])(?:withdrawn|cancell?ed|superseded|revoked|replaced[\s_-]*by|निरस्त|रद्द|वापस[\s_-]*लिया|अधिक्रमित)(?:$|[^a-z0-9\u0900-\u097f])/i,
     reason: "This document has been withdrawn, cancelled, or superseded.",
   },
+  {
+    id: "physical_test_only",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:physical[\s_-]*(?:efficiency|standard|measurement|endurance|test)|pet[\s_-]*\/?[\s_-]*pst|doc(?:ument)?[\s_-]*verif(?:ication)?|medical[\s_-]*(?:exam(?:ination)?|test)|शारीरिक[\s_-]*(?:दक्षता|माप|परीक्षण))(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be a physical/medical/DV notice, not a written-exam syllabus.",
+  },
 ];
 
 export interface PreAiDenyResult {
