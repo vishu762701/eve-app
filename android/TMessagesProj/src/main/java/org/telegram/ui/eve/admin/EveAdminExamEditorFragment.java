@@ -359,6 +359,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     // Pack 10A/19: Pre-create official syllabus PDF auto-staging & honest provenance tracking
     private int stagedPdfSeq = 0;
+    private int aiPdfPickSeq = 0;
     private boolean stagingSyllabusBusy = false;
     private String stagedInFlightKey = "";
     private String stagedSyllabusUrl = "";
@@ -1464,8 +1465,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         Activity act = getParentActivity();
         if (act == null) return;
         // R13/R19: Support up to 15 MB binary multipart PDF metadata inspection (zero Base64 bloat for large PDFs)
-        // and verify full owner/account/generation snapshot before updating editor state.
+        // and verify full owner/account/generation snapshot + pick ordering before updating editor state.
         final Context appCtx = act.getApplicationContext();
+        final int pickSeq = ++aiPdfPickSeq;
         final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(lookupSeq);
         repo.runDownloadTask(() -> {
             try {
@@ -1473,7 +1475,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 if (bytes == null || bytes.length == 0) {
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (!isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
+                        if (pickSeq == aiPdfPickSeq && !isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
                             BulletinFactory.of(this).createErrorBulletin("PDF could not be read or exceeds 15 MB.").show();
                         }
                     });
@@ -1481,7 +1483,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
                 if (!EvePdfHelper.hasPdfMagicBytes(bytes)) {
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (!isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
+                        if (pickSeq == aiPdfPickSeq && !isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
                             BulletinFactory.of(this).createErrorBulletin("Selected file is not a valid PDF (%PDF- header missing).").show();
                         }
                     });
@@ -1489,20 +1491,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
                 final String safeName = TextUtils.isEmpty(name) ? "notification.pdf" : name;
                 if (bytes.length > MAX_AI_PDF_BYTES) {
-                    // Route >5 MB through 15 MB binary multipart staging (no Base64 double-buffer).
+                    // R0b: Hash up to 15 MB OFF the UI thread so the main thread never stalls and
+                    // distinct equal-size files never collide on requestKey.
                     final byte[] rawPdf = bytes;
+                    final String precomputedSha = EvePdfHelper.sha256Hex(rawPdf);
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (isCallbackSnapshotStale(pickSnap, lookupSeq)) return;
+                        if (pickSeq != aiPdfPickSeq || isCallbackSnapshotStale(pickSnap, lookupSeq)) return;
                         String nameText = (nameInput != null && nameInput.getText() != null)
                                 ? nameInput.getText().toString().trim()
                                 : "";
                         String targetName = !linkedOfficialName.isEmpty()
                                 ? linkedOfficialName
                                 : (!nameText.isEmpty() ? nameText : safeName);
-                        // R5: Manual picked PDFs MUST carry captureMethod="admin_upload" (never "webview_capture"),
-                        // and MUST NOT report "uploaded" before staging succeeds.
-                        startStageOfficialSyllabusPdf("", "", safeName, Collections.emptyList(), targetName, rawPdf, "admin_upload");
-                        if (BulletinFactory.canShowBulletin(this)) {
+                        // R5/R0b: Manual picked PDFs MUST carry captureMethod="admin_upload" (never "webview_capture"),
+                        // and show the staging bulletin ONLY after staging actually starts.
+                        boolean started = startStageOfficialSyllabusPdf(
+                                "", "", safeName, Collections.emptyList(), targetName, rawPdf, "admin_upload", precomputedSha);
+                        if (started && BulletinFactory.canShowBulletin(this)) {
                             BulletinFactory.of(this).createSimpleBulletin(
                                     R.raw.info,
                                     "Staging " + safeName + " (up to 15 MB) for deterministic PDF verification & credential extraction...").show();
@@ -1516,13 +1521,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 payload.put("pdfBase64", base64);
                 payload.put("fileName", safeName);
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (!isCallbackSnapshotStale(pickSnap, lookupSeq)) {
+                    if (pickSeq == aiPdfPickSeq && !isCallbackSnapshotStale(pickSnap, lookupSeq)) {
                         runAiExamLookup(payload, "Extracting exam pattern from " + safeName + "...");
                     }
                 });
             } catch (Throwable t) {
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (!isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
+                    if (pickSeq == aiPdfPickSeq && !isCallbackSnapshotStale(pickSnap, lookupSeq) && BulletinFactory.canShowBulletin(this)) {
                         BulletinFactory.of(this).createErrorBulletin("Failed to read PDF: " + t.getMessage()).show();
                     }
                 });
@@ -3303,54 +3308,63 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 linkedVerificationStatus = "unverified";
                 linkedOfficialVerified = false;
             }
-            if (nameInput != null && !item.officialName.isEmpty()) {
+            if (nameInput != null && !isFieldProtectedFromAi("name") && !item.officialName.isEmpty()) {
                 String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(item.officialName);
                 lastAutoFilledName = shortName;
                 nameInput.setText(shortName);
+                markFieldOwner("name", "auto");
                 EditTextBoldCursor et = nameInput.getEditText();
                 if (et != null) et.setSelection(et.length());
             }
-            if (categoryInput != null && !item.category.isEmpty()) {
-                categoryInput.setText(item.category);
-            } else if (!item.category.isEmpty()) {
-                initialCategory = item.category;
+            if (!isFieldProtectedFromAi("category") && !item.category.isEmpty()) {
+                if (categoryInput != null) {
+                    categoryInput.setText(item.category);
+                } else {
+                    initialCategory = item.category;
+                }
+                markFieldOwner("category", "auto");
             }
-            if (item.timeLimitMinutes > 0) {
+            if (!isFieldProtectedFromAi("minutes") && item.timeLimitMinutes > 0) {
                 baseTimeLimitMinutes = item.timeLimitMinutes;
                 if (minutesInput != null) {
                     minutesInput.setText(String.valueOf(baseTimeLimitMinutes));
                 }
+                markFieldOwner("minutes", "auto");
             }
             // Pack 10A: Never leave stale 25/25 defaults when suggestion lacks totals (e.g. multi-paper bundles)
-            if (countInput != null) {
+            if (!isFieldProtectedFromAi("count") && countInput != null) {
                 countInput.setText(item.questionCount > 0 ? String.valueOf(item.questionCount) : "");
+                markFieldOwner("count", item.questionCount > 0 ? "auto" : "none");
             }
-            if (totalMarksInput != null) {
+            if (!isFieldProtectedFromAi("totalMarks") && totalMarksInput != null) {
                 totalMarksInput.setText(item.totalMarks > 0.0
                         ? EveAdminModels.MarkingRules.formatCompactNumber(item.totalMarks)
                         : "");
+                markFieldOwner("totalMarks", item.totalMarks > 0.0 ? "auto" : "none");
             }
-            if (!EveAdminExamEditorHelper.isUnresolvedPenalty(item.negativeMarkFraction)) {
-                negativeMarkUnresolved = false;
-                if (isPresetValue(NEG_PRESETS, item.negativeMarkFraction)) {
+            if (!isFieldProtectedFromAi("neg")) {
+                if (!EveAdminExamEditorHelper.isUnresolvedPenalty(item.negativeMarkFraction)) {
+                    negativeMarkUnresolved = false;
+                    if (isPresetValue(NEG_PRESETS, item.negativeMarkFraction)) {
+                        customNegVisible = false;
+                        selectedNeg = item.negativeMarkFraction;
+                        if (customNegInput != null) customNegInput.setText("");
+                        if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
+                    } else {
+                        customNegVisible = true;
+                        selectedNeg = item.negativeMarkFraction;
+                        if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
+                        if (customNegInput != null) customNegInput.setText(item.negativeMarkFraction);
+                    }
+                    markFieldOwner("neg", "auto");
+                } else {
+                    negativeMarkUnresolved = true;
                     customNegVisible = false;
-                    selectedNeg = item.negativeMarkFraction;
+                    selectedNeg = "";
                     if (customNegInput != null) customNegInput.setText("");
                     if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
-                } else {
-                    customNegVisible = true;
-                    selectedNeg = item.negativeMarkFraction;
-                    if (customNegOutline != null) customNegOutline.setVisibility(View.VISIBLE);
-                    if (customNegInput != null) customNegInput.setText(item.negativeMarkFraction);
+                    markFieldOwner("neg", "none");
                 }
-                markFieldOwner("neg", "auto");
-            } else {
-                negativeMarkUnresolved = true;
-                customNegVisible = false;
-                selectedNeg = "";
-                if (customNegInput != null) customNegInput.setText("");
-                if (customNegOutline != null) customNegOutline.setVisibility(View.GONE);
-                markFieldOwner("neg", "none");
             }
 
             // Strictly enforce Option B: omrFifthOptionEnabled ALWAYS starts false (advisory only)
@@ -3374,8 +3388,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             cutoffMode = "off";
             expandCutoffs = false;
             expandOfficialCutoffs = false;
-            initialOfficialYear = "";
-            if (officialYearInput != null) officialYearInput.setText("");
+            if (!isFieldProtectedFromAi("officialYear")) {
+                initialOfficialYear = "";
+                if (officialYearInput != null) officialYearInput.setText("");
+                markFieldOwner("officialYear", "none");
+            }
             applyCutoffsToInputs(Collections.emptyMap(), manualCutoffInputs, true);
             applyCutoffsToInputs(Collections.emptyMap(), officialCutoffInputs, true);
         } finally {
@@ -3865,6 +3882,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedSyllabusStatusNote = "";
         stagedExtractedCredentials = null;
         stagedCredentialConflicts.clear();
+        // R0a: Invalidate stale PDF-derived ownership while preserving manual edits/clears.
+        EveAdminExamEditorHelper.clearPdfFieldOwners(fieldOwners);
         updateStagedPdfBarUi();
     }
 
@@ -3937,6 +3956,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     sections.add(creds.sections.get(i).toExamSectionItem(i));
                 }
                 expandSections = true;
+                // R0a: Assign PDF ownership to sections so late AI lookup cannot wipe them.
+                markFieldOwner("sections", isAuthoritativePdf ? "pdf_verified" : "pdf_extracted");
             }
         } finally {
             suppressTimeSync = false;
@@ -4201,7 +4222,21 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @Nullable String examName,
             @Nullable byte[] preFetchedPdfBytes,
             @Nullable String explicitCaptureMethod) {
-        if (destroyed || mode != MODE_CREATE_EXAM) return;
+        startStageOfficialSyllabusPdf(
+                officialSyllabusUrl, officialWebsiteUrl, preferredLabel, sourceUrls, examName,
+                preFetchedPdfBytes, explicitCaptureMethod, null);
+    }
+
+    private boolean startStageOfficialSyllabusPdf(
+            @NonNull String officialSyllabusUrl,
+            @NonNull String officialWebsiteUrl,
+            @NonNull String preferredLabel,
+            @Nullable List<String> sourceUrls,
+            @Nullable String examName,
+            @Nullable byte[] preFetchedPdfBytes,
+            @Nullable String explicitCaptureMethod,
+            @Nullable String precomputedSha256Hex) {
+        if (destroyed || mode != MODE_CREATE_EXAM) return false;
         final String effectiveCaptureMethod =
                 "admin_upload".equals(explicitCaptureMethod) ? "admin_upload" : "webview_capture";
         final String sylUrl = EveExamDiscoveryCoordinator.selectDirectSyllabusUrl(officialSyllabusUrl, officialWebsiteUrl);
@@ -4218,7 +4253,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!webUrl.isEmpty() && !candidateUrls.contains(webUrl)) candidateUrls.add(webUrl);
         final String effectiveExamName = !TextUtils.isEmpty(examName) ? examName.trim() : preferredLabel.trim();
         // S2C R6: Allow name-only official discovery with zero candidate URLs.
-        if (effectiveExamName.isEmpty() && candidateUrls.isEmpty() && preFetchedPdfBytes == null) return;
+        if (effectiveExamName.isEmpty() && candidateUrls.isEmpty() && preFetchedPdfBytes == null) return false;
 
         final String primaryTargetUrl = !sylUrl.isEmpty() && EveExamDiscoveryCoordinator.isDirectDocumentUrl(sylUrl)
                 ? sylUrl
@@ -4226,15 +4261,20 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         ? candidateUrls.get(0) : "");
         final EveAdminModels.SyllabusIdentityRequest identitySnapshot = buildCurrentIdentityRequest();
         final String baseRequestKey = identitySnapshot.buildRequestKey(effectiveExamName, primaryTargetUrl);
-        // R5: Include SHA-256 of pre-fetched bytes so consecutive different manual files with empty URL never collide.
-        final String requestKey = preFetchedPdfBytes != null
-                ? EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey(baseRequestKey, preFetchedPdfBytes)
-                : baseRequestKey;
+        // R5/R0b: Prefer SHA-256 computed off the UI thread so large PDFs never stall main thread.
+        final String requestKey;
+        if (preFetchedPdfBytes != null) {
+            requestKey = !TextUtils.isEmpty(precomputedSha256Hex)
+                    ? EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey(baseRequestKey, precomputedSha256Hex)
+                    : EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey(baseRequestKey, preFetchedPdfBytes);
+        } else {
+            requestKey = baseRequestKey;
+        }
         if (stagingSyllabusBusy && !requestKey.isEmpty() && requestKey.equals(stagedInFlightKey)) {
-            return;
+            return false;
         }
         if (!stagedSyllabusUrl.isEmpty() && !requestKey.isEmpty() && requestKey.equals(stagedInFlightKey)) {
-            return;
+            return false;
         }
 
         final int seq = ++stagedPdfSeq;
@@ -4393,6 +4433,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 repo.postSuccess(cb, res);
             });
         }
+        return true;
     }
 
     private static boolean hasAnyAllowlistedUrl(@NonNull List<String> urls) {
@@ -4649,15 +4690,26 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             String headingSuffix = !stagedPage1Heading.isEmpty()
                     ? ("\n" + stagedPage1Heading)
                     : "";
-            stagedPdfStatusView.setText(badgeLabel + ": " + stagedSyllabusFileName + sizeLabel + pageRangeSuffix + docTypeSuffix + headingSuffix);
+            // R0a: Always render status notes & credential conflicts even when a PDF is attached or restored from draft.
+            String reviewSuffix = "";
+            if (!stagedSyllabusStatusNote.isEmpty()) {
+                reviewSuffix = "\n\u26A0 " + stagedSyllabusStatusNote;
+            } else if (!stagedCredentialConflicts.isEmpty()) {
+                reviewSuffix = "\n\u26A0 Review PDF credentials: " + stagedCredentialConflicts.get(0)
+                        + (stagedCredentialConflicts.size() > 1 ? " (+" + (stagedCredentialConflicts.size() - 1) + " more)" : "");
+            }
+            stagedPdfStatusView.setText(badgeLabel + ": " + stagedSyllabusFileName + sizeLabel + pageRangeSuffix + docTypeSuffix + headingSuffix + reviewSuffix);
             stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
             boolean authVerified = EveAdminModels.StagedSyllabusResult.isAuthoritativelyVerified(
                     true, stagedVerificationStatus, stagedCaptureMethod, stagedMirrorSourceUrl, "");
-            int bgKey = authVerified
-                    ? Theme.key_windowBackgroundWhiteGreenText
-                    : ("admin_uploaded".equals(stagedVerificationStatus)
-                            ? Theme.key_windowBackgroundWhiteBlueText
-                            : Theme.key_color_orange);
+            boolean hasConflicts = !stagedCredentialConflicts.isEmpty() || !stagedSyllabusStatusNote.isEmpty();
+            int bgKey = hasConflicts
+                    ? Theme.key_color_orange
+                    : (authVerified
+                            ? Theme.key_windowBackgroundWhiteGreenText
+                            : ("admin_uploaded".equals(stagedVerificationStatus)
+                                    ? Theme.key_windowBackgroundWhiteBlueText
+                                    : Theme.key_color_orange));
             stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
                     dp(10), Theme.multAlpha(Theme.getColor(bgKey, rp), 0.12f)));
             return;
@@ -5226,7 +5278,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             officialYearOutline.setText("Official Previous-Year Cutoff Year (Optional, e.g. 2024)");
             officialYearInput = createOutlinedEditText(
                     context, officialYearOutline, preservedYear, "2024", InputType.TYPE_CLASS_NUMBER, rp);
-            officialYearInput.addTextChangedListener(clearErrorWatcher(this::persistDraftSafely));
+            officialYearInput.addTextChangedListener(clearErrorWatcher(() -> {
+                if (!suppressDraftSave) {
+                    markFieldOwner("officialYear", "manual");
+                }
+                persistDraftSafely();
+            }));
             container.addView(officialYearOutline, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
         }
 

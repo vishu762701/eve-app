@@ -788,4 +788,86 @@ public class EvePhase3ClosureTest {
         assertFalse(EveAdminExamEditorHelper.isDraftAttachmentCompatible(
                 "user-A", "user-A", "k1", "k1", true));
     }
+
+    @Test
+    public void p3_2_r0a_clearPdfFieldOwnersPreservesManualAndAuto() {
+        java.util.Map<String, String> owners = new java.util.HashMap<>();
+        owners.put("count", "pdf_verified");
+        owners.put("sections", "pdf_extracted");
+        owners.put("minutes", "manual");
+        owners.put("category", "auto");
+        EveAdminExamEditorHelper.clearPdfFieldOwners(owners);
+        assertFalse("pdf_verified owner must be cleared on discard/scope change", owners.containsKey("count"));
+        assertFalse("pdf_extracted owner must be cleared on discard/scope change", owners.containsKey("sections"));
+        assertEquals("manual", owners.get("minutes"));
+        assertEquals("auto", owners.get("category"));
+        assertTrue(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "minutes"));
+        assertFalse(EveAdminExamEditorHelper.isProtectedFromAiOverride(owners, "sections"));
+    }
+
+    @Test
+    public void p3_2_r0b_precomputedShaRequestKeySeparatesEqualSizePdfs() {
+        byte[] a = "%PDF-1.4 payload-AAA".getBytes();
+        byte[] b = "%PDF-1.4 payload-BBB".getBytes();
+        assertEquals(a.length, b.length);
+        String shaA = EvePdfHelper.sha256Hex(a);
+        String shaB = EvePdfHelper.sha256Hex(b);
+        assertEquals(64, shaA.length());
+        assertFalse(shaA.equals(shaB));
+        String keyA = EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey("exam|u=", shaA);
+        String keyB = EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey("exam|u=", shaB);
+        String keyA2 = EveAdminExamEditorHelper.buildPreFetchedPdfRequestKey("exam|u=", a);
+        assertFalse(keyA.equals(keyB));
+        assertEquals(keyA, keyA2);
+    }
+
+    @Test(timeout = 5_000L)
+    public void p3_2_r0d_streamReadHandleCancelsBlockedReadPromptlyBeforeDeadline() throws Exception {
+        final java.io.PipedOutputStream out = new java.io.PipedOutputStream();
+        final java.io.PipedInputStream in = new java.io.PipedInputStream(out);
+        final EvePdfHelper.StreamReadHandle handle = new EvePdfHelper.StreamReadHandle();
+        final CountDownLatch readStarted = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<byte[]> resultRef =
+                new java.util.concurrent.atomic.AtomicReference<>(new byte[] { 1 });
+        final java.util.concurrent.atomic.AtomicReference<Throwable> errRef =
+                new java.util.concurrent.atomic.AtomicReference<>(null);
+        final java.util.concurrent.atomic.AtomicLong elapsedMs = new java.util.concurrent.atomic.AtomicLong(0L);
+
+        Thread reader = new Thread(() -> {
+            long start = System.nanoTime();
+            try {
+                readStarted.countDown();
+                byte[] res = EvePdfHelper.readStreamBoundedWithDeadline(
+                        in,
+                        start + TimeUnit.MILLISECONDS.toNanos(2_500L),
+                        1024,
+                        null,
+                        null,
+                        handle);
+                resultRef.set(res);
+            } catch (Throwable t) {
+                errRef.set(t);
+            } finally {
+                elapsedMs.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+            }
+        }, "p3-2-r0d-reader");
+        reader.start();
+
+        assertTrue("Reader thread should enter read promptly", readStarted.await(1, TimeUnit.SECONDS));
+        Thread.sleep(60L);
+        long cancelAt = System.nanoTime();
+        handle.cancel();
+        reader.join(2_000L);
+        long cancelLatencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelAt);
+
+        assertFalse("Reader thread must exit promptly after cancel()", reader.isAlive());
+        assertNull("Unexpected exception on cancel()", errRef.get());
+        assertNull("Cancelled read must return null", resultRef.get());
+        assertTrue("Cancellation must return well before the 2500ms deadline (actual elapsed=" + elapsedMs.get()
+                + "ms, cancelLatency=" + cancelLatencyMs + "ms)", elapsedMs.get() < 1_500L);
+        try {
+            out.close();
+        } catch (Throwable ignored) {
+        }
+    }
 }

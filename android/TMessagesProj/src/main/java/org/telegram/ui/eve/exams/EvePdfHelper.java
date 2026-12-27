@@ -780,6 +780,114 @@ public final class EvePdfHelper {
     }
 
     /**
+     * R0b: Compute lowercase SHA-256 hex digest off the UI thread (used for deduping large PDFs without
+     * blocking the main thread or colliding on equal-size files).
+     */
+    @NonNull
+    public static String sha256Hex(@Nullable byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return "";
+        }
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(bytes);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * R0d: Prompt cancellation handle for {@link #readStreamBoundedWithDeadline}.
+     * Calling {@link #cancel()} flips the cancellation flag, immediately interrupts the active reader
+     * thread (unblocking interruptible streams well before the deadline), and offloads blocking
+     * {@code close()}/{@code disconnect()} onto the bounded cleanup executor.
+     */
+    public static final class StreamReadHandle {
+        private final Object lock = new Object();
+        private final java.util.concurrent.atomic.AtomicBoolean cancelled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        @Nullable private Thread readerThread;
+        @Nullable private InputStream activeStream;
+        @Nullable private HttpURLConnection activeConn;
+        private boolean readerInterruptedByHandle = false;
+        private boolean cleanupSubmitted = false;
+
+        public boolean isCancelled() {
+            return cancelled.get();
+        }
+
+        public void cancel() {
+            final Thread toInterrupt;
+            final InputStream streamToClose;
+            final HttpURLConnection connToClose;
+            final boolean submitCleanup;
+            synchronized (lock) {
+                cancelled.set(true);
+                toInterrupt = readerThread;
+                if (toInterrupt != null) {
+                    readerInterruptedByHandle = true;
+                }
+                streamToClose = activeStream;
+                connToClose = activeConn;
+                submitCleanup = !cleanupSubmitted && (streamToClose != null || connToClose != null);
+                if (submitCleanup) {
+                    cleanupSubmitted = true;
+                }
+            }
+            if (toInterrupt != null) {
+                toInterrupt.interrupt();
+            }
+            if (submitCleanup) {
+                try {
+                    PDF_CLEANUP_EXECUTOR.execute(() -> {
+                        if (streamToClose != null) {
+                            try {
+                                streamToClose.close();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (connToClose != null) {
+                            try {
+                                connToClose.disconnect();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        boolean attach(@NonNull Thread thread, @NonNull InputStream is, @Nullable HttpURLConnection conn) {
+            synchronized (lock) {
+                if (cancelled.get()) {
+                    return false;
+                }
+                readerThread = thread;
+                activeStream = is;
+                activeConn = conn;
+                return true;
+            }
+        }
+
+        boolean detachAndConsumeInterrupt() {
+            synchronized (lock) {
+                readerThread = null;
+                activeStream = null;
+                activeConn = null;
+                boolean was = readerInterruptedByHandle;
+                readerInterruptedByHandle = false;
+                return was;
+            }
+        }
+    }
+
+    /**
      * R6/R14: Read an InputStream up to {@code maxBytes} while enforcing a monotonic {@code deadlineNanos}
      * across blocking reads, delayed first byte, delayed EOF, slow chunks, and mid-read cancellation.
      * - Rejects late EOF, partial bytes, and mid-read cancellation (always returns null).
@@ -791,7 +899,7 @@ public final class EvePdfHelper {
             @NonNull InputStream is,
             long deadlineNanos,
             int maxBytes) throws Exception {
-        return readStreamBoundedWithDeadline(is, deadlineNanos, maxBytes, null, null);
+        return readStreamBoundedWithDeadline(is, deadlineNanos, maxBytes, null, null, null);
     }
 
     @Nullable
@@ -801,12 +909,28 @@ public final class EvePdfHelper {
             int maxBytes,
             @Nullable HttpURLConnection conn,
             @Nullable java.util.concurrent.atomic.AtomicBoolean cancelled) throws Exception {
+        return readStreamBoundedWithDeadline(is, deadlineNanos, maxBytes, conn, cancelled, null);
+    }
+
+    @Nullable
+    public static byte[] readStreamBoundedWithDeadline(
+            @NonNull InputStream is,
+            long deadlineNanos,
+            int maxBytes,
+            @Nullable HttpURLConnection conn,
+            @Nullable java.util.concurrent.atomic.AtomicBoolean cancelled,
+            @Nullable StreamReadHandle handle) throws Exception {
         long remainingNanos = deadlineNanos - System.nanoTime();
-        if (maxBytes <= 0 || remainingNanos <= 0L || (cancelled != null && cancelled.get())) {
+        if (maxBytes <= 0 || remainingNanos <= 0L
+                || (cancelled != null && cancelled.get())
+                || (handle != null && handle.isCancelled())) {
             return null;
         }
         final Thread readerThread = Thread.currentThread();
         final boolean wasAlreadyInterrupted = readerThread.isInterrupted();
+        if (handle != null && !handle.attach(readerThread, is, conn)) {
+            return null;
+        }
         final Object stateLock = new Object();
         final java.util.concurrent.atomic.AtomicBoolean readerDone = new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -842,20 +966,29 @@ public final class EvePdfHelper {
             byte[] buf = new byte[8192];
             int total = 0;
             while (true) {
-                if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                if (timedOut.get()
+                        || (cancelled != null && cancelled.get())
+                        || (handle != null && handle.isCancelled())
+                        || System.nanoTime() >= deadlineNanos) {
                     return null;
                 }
                 int n;
                 try {
                     n = is.read(buf);
                 } catch (java.io.IOException ioEx) {
-                    if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                    if (timedOut.get()
+                            || (cancelled != null && cancelled.get())
+                            || (handle != null && handle.isCancelled())
+                            || System.nanoTime() >= deadlineNanos) {
                         return null;
                     }
                     throw ioEx;
                 }
                 // R6: Check deadline/timeout/cancellation IMMEDIATELY after read() even when n == -1 (delayed EOF)!
-                if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+                if (timedOut.get()
+                        || (cancelled != null && cancelled.get())
+                        || (handle != null && handle.isCancelled())
+                        || System.nanoTime() >= deadlineNanos) {
                     return null;
                 }
                 if (n == -1) {
@@ -868,16 +1001,20 @@ public final class EvePdfHelper {
                 baos.write(buf, 0, n);
             }
             // Final monotonic guard before returning accumulated bytes.
-            if (timedOut.get() || (cancelled != null && cancelled.get()) || System.nanoTime() >= deadlineNanos) {
+            if (timedOut.get()
+                    || (cancelled != null && cancelled.get())
+                    || (handle != null && handle.isCancelled())
+                    || System.nanoTime() >= deadlineNanos) {
                 return null;
             }
             byte[] bytes = baos.toByteArray();
             return bytes.length > 0 ? bytes : null;
         } finally {
+            boolean handleInterrupted = handle != null && handle.detachAndConsumeInterrupt();
             synchronized (stateLock) {
                 readerDone.set(true);
-                if (watcherInterrupted.get()) {
-                    // Clear our watcher's interrupt before restoring any pre-existing caller interrupt.
+                if (watcherInterrupted.get() || handleInterrupted) {
+                    // Clear our watcher/handle interrupt before restoring any pre-existing caller interrupt.
                     Thread.interrupted();
                 }
                 if (wasAlreadyInterrupted) {

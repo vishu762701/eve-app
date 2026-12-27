@@ -2864,41 +2864,57 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 }
                 final String safeName = TextUtils.isEmpty(name) ? "official-syllabus.pdf" : name;
                 if (bytes.length > MAX_AI_SYLLABUS_PDF_BYTES) {
+                    // R0c: Route >5 MB (up to 15 MB) through the SAME EveConfirmOfficialPdfSheet evidence/review
+                    // contract with full canonical identity instead of staging with blank board/year/range.
                     final byte[] rawPdf = bytes;
+                    final String targetBoard = (exam != null && exam.markingRules != null)
+                            ? exam.markingRules.conductingBoard : "";
+                    final int targetYear = exam != null ? exam.officialCutoffYear : 0;
+                    final String targetSourceUrl = exam != null ? exam.officialSyllabusUrl : "";
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (destroyed) return;
-                        EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult> stageCb =
-                                new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
-                                    @Override
-                                    public void onSuccess(EveAdminModels.StagedSyllabusResult result) {
-                                        if (destroyed) return;
-                                        if (result != null && result.staged) {
-                                            if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
-                                                BulletinFactory.of(EveAdminExamDetailFragment.this).createSimpleBulletin(
-                                                        R.raw.contact_check,
-                                                        "Staged " + safeName + " (up to 15 MB) — deterministic PDF check complete.").show();
-                                            }
-                                            reloadCatalog();
-                                        } else if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
-                                            String msg = result != null && !result.reason.isEmpty()
-                                                    ? result.reason : "Could not stage large PDF.";
-                                            BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(msg).show();
-                                        }
+                        if (destroyed || getContext() == null) return;
+                        EveConfirmOfficialPdfSheet sheet = new EveConfirmOfficialPdfSheet(
+                                EveAdminExamDetailFragment.this,
+                                repo,
+                                rawPdf,
+                                safeName,
+                                targetSourceUrl,
+                                "admin_upload",
+                                targetBoard,
+                                targetExamName,
+                                targetYear,
+                                targetExamId,
+                                (staged, confirmedBytes, confirmedFileName, confirmedSourceUrl,
+                                 confirmedCaptureMethod, confirmedBoard, confirmedExamName,
+                                 confirmedYear, confirmedPageRange, confirmedOutline) -> {
+                                    if (destroyed) return;
+                                    String badge = EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                                            staged.verificationStatus, staged.captureMethod, staged.mirrorSourceUrl);
+                                    boolean needsReview = staged.extractedCredentials != null
+                                            && staged.extractedCredentials.reviewRequired;
+                                    String note = badge + ": " + confirmedFileName
+                                            + (needsReview ? " — review extracted credentials before publishing." : " staged.");
+                                    if (BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
+                                        BulletinFactory.of(EveAdminExamDetailFragment.this).createSimpleBulletin(
+                                                needsReview ? R.raw.info : R.raw.contact_check,
+                                                note).show();
                                     }
-
-                                    @Override
-                                    public void onError(String message, int httpStatus) {
-                                        if (!destroyed && BulletinFactory.canShowBulletin(EveAdminExamDetailFragment.this)) {
-                                            BulletinFactory.of(EveAdminExamDetailFragment.this).createErrorBulletin(
-                                                    !TextUtils.isEmpty(message) ? message : "Could not upload PDF.").show();
-                                        }
-                                    }
-                                };
-                        repo.runWithAdminToken(stageCb, token -> {
-                            EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
-                                    token, rawPdf, safeName, "", "admin_upload", "", targetExamName, 0, "", targetExamId);
-                            repo.postSuccess(stageCb, res);
-                        });
+                                    reloadCatalog();
+                                });
+                        sheet.setCanonicalIdentity(new EveAdminModels.SyllabusIdentityRequest(
+                                targetBoard,
+                                "",
+                                "",
+                                "",
+                                "",
+                                "",
+                                "",
+                                "",
+                                "",
+                                targetYear,
+                                "",
+                                false));
+                        sheet.show();
                     });
                     return;
                 }

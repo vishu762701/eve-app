@@ -1443,7 +1443,38 @@ public final class EveAdminExamEditorHelper {
     }
 
     /**
+     * R0a: Remove only PDF-derived ownership entries ("pdf_verified", "pdf_extracted") when a staged
+     * attachment is removed, replaced, revoked, or invalidated by scope change. Manual edits and
+     * intentional manual clears ("manual") are always preserved.
+     */
+    public static void clearPdfFieldOwners(@Nullable Map<String, String> fieldOwners) {
+        if (fieldOwners == null || fieldOwners.isEmpty()) {
+            return;
+        }
+        java.util.Iterator<Map.Entry<String, String>> it = fieldOwners.entrySet().iterator();
+        while (it.hasNext()) {
+            String val = it.next().getValue();
+            if ("pdf_verified".equals(val) || "pdf_extracted".equals(val)) {
+                it.remove();
+            }
+        }
+    }
+
+    /**
+     * R0b: Build a request dedup key using a precomputed SHA-256 hex digest (computed off the UI thread).
+     */
+    @NonNull
+    public static String buildPreFetchedPdfRequestKey(@NonNull String baseKey, @Nullable String precomputedSha256Hex) {
+        String hex = precomputedSha256Hex != null ? precomputedSha256Hex.trim().toLowerCase(Locale.US) : "";
+        if (hex.isEmpty()) {
+            return baseKey + "|unhashed=" + java.util.UUID.randomUUID();
+        }
+        return baseKey + "|sha=" + hex;
+    }
+
+    /**
      * R5: Disambiguate consecutive different selected files when the exam identity and URL are identical/empty.
+     * Never falls back to file length alone (equal-size distinct PDFs must never collide).
      */
     @NonNull
     public static String buildPreFetchedPdfRequestKey(@NonNull String baseKey, @Nullable byte[] pdfBytes) {
@@ -1459,7 +1490,7 @@ public final class EveAdminExamEditorHelper {
             }
             return baseKey + "|sha=" + sb;
         } catch (Throwable ignored) {
-            return baseKey + "|len=" + pdfBytes.length;
+            return baseKey + "|unhashed=" + java.util.UUID.randomUUID();
         }
     }
 

@@ -48,7 +48,7 @@ final class EveAdminExamDetailSyllabusTabHelper {
                     IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
                     R.drawable.msg_search,
                     "Fetch Official Syllabus (AI)",
-                    "Find via official search, paste URL, or pick local PDF (<=5 MB)",
+                    "Find via official search, paste URL, or pick local PDF (<=15 MB)",
                     "AI"));
             syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
                     EveAdminExamDetailFragment.ID_OFFICIAL_SYLLABUS_URL,

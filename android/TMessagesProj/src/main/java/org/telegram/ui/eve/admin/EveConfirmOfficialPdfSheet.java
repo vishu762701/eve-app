@@ -106,7 +106,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
         org.telegram.ui.eve.auth.EveUserProfile profile = auth.getCachedProfile();
         String uid = profile != null && profile.uid != null ? profile.uid : "";
-        boolean adminOk = profile == null || profile.isAdmin;
+        boolean adminOk = profile != null && profile.isAdmin;
         return !callbackSnapshot.matches(
                 sheetDismissed,
                 adminOk,
@@ -574,13 +574,18 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         boolean hasDocType = !result.docType.isEmpty();
         boolean hasHeading = !result.page1Heading.isEmpty();
         boolean hasMirror = !result.mirrorSourceUrl.isEmpty();
-        if (!hasDocType && !hasHeading && !hasMirror) {
+        boolean hasCredReview = result.extractedCredentials != null
+                && (result.extractedCredentials.reviewRequired || !result.extractedCredentials.warnings.isEmpty());
+        if (!hasDocType && !hasHeading && !hasMirror && !hasCredReview) {
             gateInfoContainer.setVisibility(View.GONE);
             return;
         }
         if (gateDocTypeView != null) {
             if (hasDocType) {
                 gateDocTypeView.setText("Detected Document: " + EveAdminExamEditorHelper.formatDocTypeLabel(result.docType));
+                gateDocTypeView.setVisibility(View.VISIBLE);
+            } else if (hasCredReview) {
+                gateDocTypeView.setText("Evidence Review Required");
                 gateDocTypeView.setVisibility(View.VISIBLE);
             } else {
                 gateDocTypeView.setVisibility(View.GONE);
@@ -595,9 +600,20 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
             }
         }
         if (mirrorProvenanceView != null) {
+            StringBuilder prov = new StringBuilder();
             if (hasMirror) {
                 String hostLabel = !result.sourceMirrorHost.isEmpty() ? result.sourceMirrorHost : "trusted mirror";
-                mirrorProvenanceView.setText("Source: Official PDF via " + hostLabel + " \u2022 Review & Confirm");
+                prov.append("Source: Official PDF via ").append(hostLabel).append(" \u2022 Review & Confirm");
+            }
+            if (hasCredReview && result.extractedCredentials != null) {
+                if (prov.length() > 0) prov.append("\n");
+                String firstWarn = !result.extractedCredentials.warnings.isEmpty()
+                        ? result.extractedCredentials.warnings.get(0)
+                        : "Extracted credentials need manual review.";
+                prov.append("\u26A0 ").append(firstWarn);
+            }
+            if (prov.length() > 0) {
+                mirrorProvenanceView.setText(prov.toString());
                 mirrorProvenanceView.setVisibility(View.VISIBLE);
             } else {
                 mirrorProvenanceView.setVisibility(View.GONE);
