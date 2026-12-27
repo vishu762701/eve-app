@@ -448,6 +448,7 @@ export interface OfficialSyllabusMeta {
   sha256: string;
   boardName: string;
   department: string;
+  post: string;
   subject: string;
   paper: string;
   paperRole: PaperRole;
@@ -465,6 +466,9 @@ export interface OfficialSyllabusMeta {
   revokedAt: number | null;
   revokeReason: string;
   isLatest: boolean;
+  sourceMirrorHost?: string;
+  blueprintStatus?: string;
+  historicalPatternStatus?: string;
 }
 
 export function computeServerOfficialVerified(
@@ -486,6 +490,7 @@ export function buildOfficialSyllabusMeta(
     linkId?: string;
     boardName?: string;
     department?: string;
+    post?: string;
     subject?: string;
     paper?: string;
     paperRole?: PaperRole;
@@ -499,16 +504,34 @@ export function buildOfficialSyllabusMeta(
     captureMethod?: string;
     verificationStatus?: string;
     isLatest?: boolean;
+    sourceMirrorHost?: string;
+    blueprintStatus?: string;
+    historicalPatternStatus?: string;
     compat?: { compatible: boolean; hasCustomUnverifiedPageRange?: boolean } | null;
   }
 ): OfficialSyllabusMeta {
   const revoked = doc.revokedAt !== null && doc.revokedAt !== undefined;
-  const effCap = options?.captureMethod || doc.captureMethod || "admin_upload";
-  const effVer = revoked ? "unverified" : (options?.verificationStatus || doc.verificationStatus || "admin_uploaded");
+  let mirrorHost = String(options?.sourceMirrorHost || "").trim().toLowerCase();
+  if (!mirrorHost && doc.verifyJson) {
+    try {
+      const parsed = JSON.parse(doc.verifyJson);
+      mirrorHost = String(parsed?.sourceMirrorHost || "").trim().toLowerCase();
+      if (!mirrorHost && (parsed?.sourceIsMirror || parsed?.mirrorSourceUrl)) {
+        mirrorHost = "mirror";
+      }
+    } catch {
+      // ignore malformed verify_json
+    }
+  }
+  const effCap = options?.captureMethod !== undefined ? options.captureMethod : (doc.captureMethod || "admin_upload");
+  const effVer = revoked
+    ? "unverified"
+    : (options?.verificationStatus !== undefined ? options.verificationStatus : (doc.verificationStatus || "admin_uploaded"));
   const isLatest = options?.isLatest !== undefined ? options.isLatest : doc.isLatest;
   const serverVerified =
     isLatest &&
     !revoked &&
+    !mirrorHost &&
     effVer === "verified_official" &&
     effCap === "worker_fetch" &&
     computeServerOfficialVerified(doc, options?.compat);
@@ -518,6 +541,7 @@ export function buildOfficialSyllabusMeta(
     sha256: doc.sha256,
     boardName: options?.boardName || doc.boardName || "",
     department: options?.department || doc.department || "",
+    post: options?.post || "",
     subject: options?.subject || doc.subject || "",
     paper: options?.paper || doc.paper || "",
     paperRole: normalizePaperRole(options?.paperRole || doc.paperRole || ""),
@@ -535,6 +559,9 @@ export function buildOfficialSyllabusMeta(
     revokedAt: revoked ? Number(doc.revokedAt) : null,
     revokeReason: revoked ? String(doc.revokeReason || "") : "",
     isLatest,
+    ...(mirrorHost ? { sourceMirrorHost: mirrorHost } : {}),
+    ...(options?.blueprintStatus ? { blueprintStatus: options.blueprintStatus } : {}),
+    historicalPatternStatus: options?.historicalPatternStatus || "unavailable",
   };
 }
 
@@ -559,14 +586,39 @@ async function loadExamOfficialSyllabusMetaMap(
   const hasFileCol = linkCols.has("file_name");
 
   if (hasDocTable) {
+    const bpStatusByExam = new Map<string, string>();
+    const bpCols = await getTableColumns(db, "exam_generation_blueprints").catch(() => new Set<string>());
     const CHUNK = 80;
     for (let i = 0; i < examIds.length; i += CHUNK) {
       const slice = examIds.slice(i, i + CHUNK);
       const placeholders = slice.map(() => "?").join(", ");
+      if (bpCols.size > 0) {
+        try {
+          const bpRes = await db
+            .prepare(
+              `SELECT exam_id, status, document_id, link_id, invalidated_at
+               FROM exam_generation_blueprints
+               WHERE exam_id IN (${placeholders})
+               ORDER BY updated_at DESC`
+            )
+            .bind(...slice)
+            .all<any>();
+          for (const br of bpRes.results || []) {
+            const beid = String(br.exam_id || "");
+            if (!beid || bpStatusByExam.has(beid)) continue;
+            const st = br.invalidated_at !== null && br.invalidated_at !== undefined
+              ? "invalidated"
+              : String(br.status || "").trim().toLowerCase();
+            bpStatusByExam.set(beid, `${String(br.document_id || "")}|${String(br.link_id || "")}|${st}`);
+          }
+        } catch {
+          // ignore missing blueprint table
+        }
+      }
       try {
         const { results } = await db
           .prepare(
-            `SELECT l.id AS link_id, l.exam_id, l.board_key, l.department_key, l.subject_key,
+            `SELECT l.id AS link_id, l.exam_id, l.board_key, l.post_key, l.department_key, l.subject_key,
                     l.paper_key, l.level_key, l.official_year AS link_year, l.is_latest AS link_is_latest,
                     ${hasStageCol ? "l.stage_key," : "'' AS stage_key,"}
                     ${hasRoleCol ? "l.paper_role," : "'' AS paper_role,"}
@@ -587,7 +639,12 @@ async function loadExamOfficialSyllabusMetaMap(
              FROM official_document_links l
              JOIN official_documents d ON d.id = l.document_id
              WHERE l.exam_id IN (${placeholders})
-             ORDER BY l.is_latest DESC, (CASE WHEN d.revoked_at IS NULL THEN 1 ELSE 0 END) DESC, l.edition_rank DESC, l.updated_at DESC`
+               AND LOWER(COALESCE(d.doc_type, '')) IN ('syllabus', 'notification_with_syllabus')
+             ORDER BY l.is_latest DESC,
+                      (CASE WHEN l.superseded_at IS NULL THEN 1 ELSE 0 END) DESC,
+                      (CASE WHEN d.revoked_at IS NULL THEN 1 ELSE 0 END) DESC,
+                      l.edition_rank DESC,
+                      l.updated_at DESC`
           )
           .bind(...slice)
           .all<any>();
@@ -629,10 +686,18 @@ async function loadExamOfficialSyllabusMetaMap(
           };
           const examRow = rows.find((er) => er.id === eid);
           const linkYear = r.link_year === null || r.link_year === undefined ? docRec.officialYear : Number(r.link_year);
+          const linkPost = String(r.post_key || "").trim();
+          const linkVer = hasVerCol
+            ? String(r.link_verification_status || "unverified").trim().toLowerCase()
+            : docRec.verificationStatus;
+          const linkCap = hasCapCol
+            ? String(r.link_capture_method || "").trim().toLowerCase()
+            : docRec.captureMethod;
           const compat = checkScopedDocumentCompatibility(docRec, {
             examName: examRow?.exam_name || docRec.examName,
             boardName: String(r.board_key || docRec.boardName || ""),
             department: String(r.department_key || docRec.department || ""),
+            post: linkPost,
             subject: String(r.subject_key || docRec.subject || ""),
             paper: String(r.paper_key || docRec.paper || ""),
             stage: String(r.stage_key || ""),
@@ -641,12 +706,21 @@ async function loadExamOfficialSyllabusMetaMap(
             officialYear: linkYear,
             pageRange: String(r.link_page_range || docRec.syllabusPageRange || ""),
           });
+          const rawBp = bpStatusByExam.get(eid) || "";
+          let matchedBpStatus = "";
+          if (rawBp) {
+            const [bpDocId, bpLinkId, bpSt] = rawBp.split("|");
+            if (bpDocId === docRec.id && (!bpLinkId || bpLinkId === String(r.link_id || ""))) {
+              matchedBpStatus = bpSt;
+            }
+          }
           out.set(
             eid,
             buildOfficialSyllabusMeta(docRec, {
               linkId: String(r.link_id || ""),
               boardName: String(r.board_key || docRec.boardName || ""),
               department: String(r.department_key || docRec.department || ""),
+              post: linkPost,
               subject: String(r.subject_key || docRec.subject || ""),
               paper: String(r.paper_key || docRec.paper || ""),
               paperRole: normalizePaperRole(String(r.paper_role || "")),
@@ -657,9 +731,10 @@ async function loadExamOfficialSyllabusMetaMap(
               syllabusPageRange: String(r.link_page_range || docRec.syllabusPageRange || ""),
               sourceUrl: String(r.link_source_url || docRec.sourceUrl || ""),
               fileName: String(r.link_file_name || docRec.fileName || ""),
-              captureMethod: String(r.link_capture_method || docRec.captureMethod || "admin_upload"),
-              verificationStatus: String(r.link_verification_status || docRec.verificationStatus || "admin_uploaded"),
+              captureMethod: linkCap,
+              verificationStatus: linkVer,
               isLatest: Number(r.link_is_latest ?? 1) === 1 && docRec.isLatest,
+              blueprintStatus: matchedBpStatus,
               compat,
             })
           );

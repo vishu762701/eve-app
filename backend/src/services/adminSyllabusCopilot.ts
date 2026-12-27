@@ -849,6 +849,7 @@ export function checkScopedDocumentCompatibility(
     examName?: string;
     boardName?: string;
     department?: string;
+    post?: string;
     subject?: string;
     paper?: string;
     stage?: string;
@@ -898,6 +899,23 @@ export function checkScopedDocumentCompatibility(
       compatible: false,
       mismatchCode: "LEVEL_MISMATCH",
       reason: `Document belongs to level '${docLevel}', not '${targetLevel}'.`,
+    };
+  }
+
+  const targetPosts = detectPosts(`${target.post || ""} ${targetName}`);
+  let docPostMeta = "";
+  try {
+    const parsedMeta = doc.verifyJson ? JSON.parse(doc.verifyJson) : null;
+    docPostMeta = String(parsedMeta?.post || "").trim();
+  } catch {
+    docPostMeta = "";
+  }
+  const docPosts = detectPosts(`${docPostMeta} ${doc.examName || ""}`);
+  if (targetPosts.length > 0 && docPosts.length > 0 && !targetPosts.some((p) => docPosts.includes(p))) {
+    return {
+      compatible: false,
+      mismatchCode: "POST_MISMATCH",
+      reason: `Document belongs to post '${docPosts[0]}', not '${targetPosts[0]}'.`,
     };
   }
 
@@ -990,6 +1008,7 @@ export async function lookupOfficialDocumentsForExam(
     examName?: string;
     boardName?: string;
     department?: string;
+    post?: string;
     subject?: string;
     paper?: string;
     paperRole?: PaperRole;
@@ -1007,7 +1026,7 @@ export async function lookupOfficialDocumentsForExam(
   if (!examKey && !examId) return [];
 
   const deptStrippedName = stripDepartmentMentions(params.examName || "");
-  const targetPosts = detectPosts(params.examName || "");
+  const targetPosts = detectPosts(`${params.post || ""} ${params.examName || ""}`);
   const targetPost = targetPosts[0] || "";
   const targetDept = extractDepartmentToken(params.department) || extractDepartmentToken(params.examName);
   const explicitSub = canonicalSubject(stripDepartmentMentions(params.subject) || params.subject);

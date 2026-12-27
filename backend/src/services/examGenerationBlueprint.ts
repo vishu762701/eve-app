@@ -175,6 +175,15 @@ export async function computeBlueprintScopeKey(parts: {
   documentId: string;
   linkId: string;
   pdfSha256: string;
+  docType?: string;
+  linkVerificationStatus?: string;
+  linkCaptureMethod?: string;
+  docVerificationStatus?: string;
+  docCaptureMethod?: string;
+  verifierVersion?: string;
+  docApprovedAt?: number | null;
+  sourceMirrorHost?: string;
+  isSharedDocument?: boolean;
   boardKey: string;
   postKey: string;
   departmentKey: string;
@@ -195,6 +204,15 @@ export async function computeBlueprintScopeKey(parts: {
     documentId: parts.documentId.trim(),
     linkId: parts.linkId.trim(),
     pdfSha256: parts.pdfSha256.trim().toLowerCase(),
+    docType: String(parts.docType || "").trim().toLowerCase(),
+    linkVerificationStatus: String(parts.linkVerificationStatus || "").trim().toLowerCase(),
+    linkCaptureMethod: String(parts.linkCaptureMethod || "").trim().toLowerCase(),
+    docVerificationStatus: String(parts.docVerificationStatus || "").trim().toLowerCase(),
+    docCaptureMethod: String(parts.docCaptureMethod || "").trim().toLowerCase(),
+    verifierVersion: String(parts.verifierVersion || "").trim().toLowerCase(),
+    docApprovedAt: parts.docApprovedAt ?? 0,
+    sourceMirrorHost: String(parts.sourceMirrorHost || "").trim().toLowerCase(),
+    isSharedDocument: Boolean(parts.isSharedDocument),
     boardKey: parts.boardKey.trim().toLowerCase(),
     postKey: parts.postKey.trim().toLowerCase(),
     departmentKey: parts.departmentKey.trim().toLowerCase(),
@@ -211,6 +229,24 @@ export async function computeBlueprintScopeKey(parts: {
     verificationVersion: parts.verificationVersion || BLUEPRINT_VERIFICATION_VERSION,
   });
   return sha256Hex(canonical);
+}
+
+function isSyllabusDocTypeEligible(docType: string | undefined | null): boolean {
+  const norm = String(docType || "").trim().toLowerCase();
+  return norm === "syllabus" || norm === "notification_with_syllabus";
+}
+
+function extractMirrorHostFromVerifyJson(verifyJson: string | undefined | null): string {
+  if (!verifyJson) return "";
+  try {
+    const parsed = JSON.parse(verifyJson);
+    const host = String(parsed?.sourceMirrorHost || "").trim().toLowerCase();
+    if (host) return host;
+    if (parsed?.sourceIsMirror || parsed?.mirrorSourceUrl) return "mirror";
+  } catch {
+    // ignore malformed verify_json
+  }
+  return "";
 }
 
 async function bytesSha256Hex(bytes: Uint8Array): Promise<string> {
@@ -263,7 +299,12 @@ export async function resolveActiveLinkedSyllabusForExam(
          FROM official_document_links l
          JOIN official_documents d ON d.id = l.document_id
          WHERE l.exam_id = ?
-         ORDER BY l.is_latest DESC, (CASE WHEN d.revoked_at IS NULL THEN 1 ELSE 0 END) DESC, l.edition_rank DESC, l.updated_at DESC
+           AND LOWER(COALESCE(d.doc_type, '')) IN ('syllabus', 'notification_with_syllabus')
+         ORDER BY l.is_latest DESC,
+                  (CASE WHEN l.superseded_at IS NULL THEN 1 ELSE 0 END) DESC,
+                  (CASE WHEN d.revoked_at IS NULL THEN 1 ELSE 0 END) DESC,
+                  l.edition_rank DESC,
+                  l.updated_at DESC
          LIMIT 1`
       )
       .bind(exam.id)
@@ -307,6 +348,17 @@ export async function resolveActiveLinkedSyllabusForExam(
         createdAt: Number(row.created_at || 0),
         updatedAt: Number(row.updated_at || 0),
       };
+      const isSharedDoc = Number(shareCountRow?.cnt || 1) > 1;
+      const rawLinkPageRange = String(row.link_page_range || "").trim();
+      // R7: Never blindly inherit a global doc's page range onto an unscoped shared multi-paper link.
+      const effectivePageRange = rawLinkPageRange || (isSharedDoc ? "" : doc.syllabusPageRange);
+      // R7: Never use globally verified document metadata to upgrade an unverified/empty link row.
+      const effectiveLinkVer = hasVer
+        ? String(row.link_verification_status || "unverified").trim().toLowerCase()
+        : doc.verificationStatus;
+      const effectiveLinkCap = hasCap
+        ? String(row.link_capture_method || "").trim().toLowerCase()
+        : doc.captureMethod;
       const linkYear = row.link_year === null || row.link_year === undefined ? doc.officialYear : Number(row.link_year);
       return {
         doc,
@@ -320,12 +372,12 @@ export async function resolveActiveLinkedSyllabusForExam(
         paperRole: normalizePaperRole(String(row.paper_role || "")),
         subjectKey: String(row.subject_key || doc.subject || ""),
         cycleYear: linkYear,
-        verifiedPageRange: String(row.link_page_range || doc.syllabusPageRange || ""),
+        verifiedPageRange: effectivePageRange,
         sectionBoundaryLabel: String(row.section_label || ""),
         linkIsLatest: Number(row.link_is_latest ?? 1) === 1,
-        linkVerificationStatus: String(row.link_verification_status || doc.verificationStatus || ""),
-        linkCaptureMethod: String(row.link_capture_method || doc.captureMethod || ""),
-        isSharedDocument: Number(shareCountRow?.cnt || 1) > 1,
+        linkVerificationStatus: effectiveLinkVer,
+        linkCaptureMethod: effectiveLinkCap,
+        isSharedDocument: isSharedDoc,
       };
     }
   } catch {
@@ -337,7 +389,13 @@ export async function resolveActiveLinkedSyllabusForExam(
   if (!storageRef) return null;
   try {
     const docRow = await db
-      .prepare("SELECT * FROM official_documents WHERE storage_ref = ? ORDER BY updated_at DESC LIMIT 1")
+      .prepare(
+        `SELECT * FROM official_documents
+         WHERE storage_ref = ?
+           AND LOWER(COALESCE(doc_type, '')) IN ('syllabus', 'notification_with_syllabus')
+         ORDER BY (CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END) DESC, updated_at DESC
+         LIMIT 1`
+      )
       .bind(storageRef)
       .first<any>();
     if (!docRow || !docRow.id) return null;
@@ -576,13 +634,33 @@ export async function getOrBuildExamGenerationBlueprint(
       nowMs,
     });
   }
-  if (!isApprovedOfficialDocument(linked.doc)) {
+  if (!isSyllabusDocTypeEligible(linked.doc.docType)) {
     return mapNonReadyBlueprint({
       exam,
       linked,
       scopeKey: "",
       status: "review_required",
-      statusReason: "Linked syllabus document has not passed official verification approval.",
+      statusReason: `Linked document role '${linked.doc.docType || "unknown"}' is not an eligible syllabus document.`,
+      nowMs,
+    });
+  }
+  const mirrorHost = extractMirrorHostFromVerifyJson(linked.doc.verifyJson);
+  if (
+    mirrorHost ||
+    linked.linkVerificationStatus !== "verified_official" ||
+    linked.linkCaptureMethod !== "worker_fetch" ||
+    linked.doc.verificationStatus !== "verified_official" ||
+    linked.doc.captureMethod !== "worker_fetch" ||
+    !isApprovedOfficialDocument(linked.doc)
+  ) {
+    return mapNonReadyBlueprint({
+      exam,
+      linked,
+      scopeKey: "",
+      status: "review_required",
+      statusReason: mirrorHost
+        ? "Linked syllabus originates from a mirror host and is not eligible for verified blueprint reuse."
+        : "Linked syllabus association has not passed authoritative verified_official worker_fetch approval.",
       nowMs,
     });
   }
@@ -591,6 +669,7 @@ export async function getOrBuildExamGenerationBlueprint(
     examName: exam.exam_name,
     boardName: linked.boardKey || linked.doc.boardName,
     department: linked.departmentKey || linked.doc.department,
+    post: linked.postKey,
     subject: linked.subjectKey || linked.doc.subject,
     paper: linked.paperKey || linked.doc.paper,
     stage: linked.stageKey,
@@ -616,6 +695,15 @@ export async function getOrBuildExamGenerationBlueprint(
     documentId: linked.doc.id,
     linkId: linked.linkId,
     pdfSha256: linked.doc.sha256,
+    docType: linked.doc.docType,
+    linkVerificationStatus: linked.linkVerificationStatus,
+    linkCaptureMethod: linked.linkCaptureMethod,
+    docVerificationStatus: linked.doc.verificationStatus,
+    docCaptureMethod: linked.doc.captureMethod,
+    verifierVersion: linked.doc.verifierVersion,
+    docApprovedAt: linked.doc.approvedAt,
+    sourceMirrorHost: mirrorHost,
+    isSharedDocument: linked.isSharedDocument,
     boardKey: linked.boardKey,
     postKey: linked.postKey,
     departmentKey: linked.departmentKey,
@@ -987,7 +1075,7 @@ export async function loadHistoricalPatternEvidence(
   _activeLinked?: ActiveLinkedSyllabus | null
 ): Promise<HistoricalPatternEvidence> {
   const examId = String(exam.id || "").trim();
-  const [bankStatsRes, adminPyqTopicRes, genStatsRes, officialPyqDocRes] = await Promise.all([
+  const [bankStatsRes, adminPyqTopicRes, genStatsRes] = await Promise.all([
     db
       .prepare(
         `SELECT COALESCE(is_pyq, 0) AS is_pyq, COUNT(*) AS cnt
@@ -1020,20 +1108,6 @@ export async function loadHistoricalPatternEvidence(
       .bind(examId)
       .all<{ test_kind: string; cnt: number }>()
       .catch(() => ({ results: [] as Array<{ test_kind: string; cnt: number }> })),
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM official_document_links l
-         INNER JOIN official_documents d ON d.id = l.document_id
-         WHERE l.exam_id = ?
-           AND l.is_latest = 1
-           AND d.revoked_at IS NULL
-           AND d.approved_at IS NOT NULL
-           AND LOWER(COALESCE(d.doc_type, '')) IN ('previous_paper', 'pyq_paper', 'official_pyq')`
-      )
-      .bind(examId)
-      .first<{ cnt: number }>()
-      .catch(() => ({ cnt: 0 })),
   ]);
 
   let adminLabelledPyqCount = 0;
@@ -1053,11 +1127,10 @@ export async function loadHistoricalPatternEvidence(
     }
   }
 
-  const hasOfficialPyqLink = Number(officialPyqDocRes?.cnt || 0) > 0;
-  // Without an approved, non-revoked official previous-paper document link,
-  // questions.is_pyq is strictly administrator-labelled — NOT officially evidenced.
-  const officiallyEvidencedPyqCount = hasOfficialPyqLink ? adminLabelledPyqCount : 0;
-
+  // R6: Current schema (`questions` migrations 0001-0077) has NO per-row or verified aggregate
+  // provenance linking `questions.is_pyq = 1` to an approved historical `official_documents` source,
+  // paper, subject, cycle year, and page evidence. NEVER infer exam-wide authenticity from the mere
+  // existence of any official previous-paper document.
   const yearSet = new Set<number>();
   const topicAgg = new Map<string, number>();
   for (const r of adminPyqTopicRes.results || []) {
@@ -1075,26 +1148,6 @@ export async function loadHistoricalPatternEvidence(
   const schemePrecedenceNote =
     "Latest applicable official examination scheme and syllabus strictly take precedence over historical paper trends.";
 
-  if (officiallyEvidencedPyqCount > 0) {
-    return {
-      status: "available",
-      authenticEvidenceAvailable: true,
-      adminLabelledOnly: false,
-      officiallyEvidencedPyqCount,
-      adminLabelledPyqCount: 0,
-      ordinaryBankCount,
-      generatedPyqStyleMockCount,
-      generatedMockCount,
-      excludedGeneratedMocksFromEvidence: true,
-      schemePrecedenceNote,
-      evidenceDisclosure:
-        `Derived from ${officiallyEvidencedPyqCount} officially evidenced PYQ item(s). Generated mocks and PYQ-style mocks are excluded from historical evidence.`,
-      adminLabelledSummary: null,
-      officialYears: sortedYears,
-      officialTopicDistribution: sortedTopics,
-    };
-  }
-
   return {
     status: "unavailable",
     authenticEvidenceAvailable: false,
@@ -1108,13 +1161,13 @@ export async function loadHistoricalPatternEvidence(
     schemePrecedenceNote,
     evidenceDisclosure:
       adminLabelledPyqCount > 0
-        ? `No officially evidenced previous-year paper is linked; ${adminLabelledPyqCount} admin-labelled is_pyq item(s) exist but are NOT treated as verified historical proof. Historical pattern alignment is unverified (syllabus-only fallback).`
-        : "No authentic previous-year paper evidence is available for this exam. Historical pattern alignment is unverified (syllabus-only fallback).",
+        ? `Per-question source provenance is not established in the current schema; ${adminLabelledPyqCount} administrator-labelled is_pyq item(s) are NOT promoted to verified historical proof (syllabus-only fallback).`
+        : "No authentic previous-year paper evidence with per-item source provenance is available for this exam. Historical pattern alignment is unverified (syllabus-only fallback).",
     adminLabelledSummary:
       adminLabelledPyqCount > 0
         ? {
             isOfficiallyVerified: false,
-            note: "Administrator-labelled PYQs without linked official paper source proof. Informational only; do not cite as officially verified PYQ statistics.",
+            note: "Administrator-labelled PYQs without linked official paper source, year, subject, and page provenance. Informational only; do not cite as officially verified PYQ statistics.",
             years: sortedYears,
             topicCounts: sortedTopics,
           }

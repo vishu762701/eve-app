@@ -9,7 +9,7 @@ import { computeStoredSyllabusHash } from "./syllabusSync";
 
 export interface PdfExtractionResult {
   text: string;
-  method: "pdf_text_streams" | "pdf_deflate_streams" | "sparse";
+  method: "pdf_page_tree" | "pdf_text_streams" | "pdf_deflate_streams" | "sparse";
   extractedChars: number;
 }
 
@@ -70,11 +70,75 @@ function unescapePdfLiteral(raw: string): string {
   return out;
 }
 
+function decodeHexPdfString(hexRaw: string): string {
+  const clean = hexRaw.replace(/\s+/g, "");
+  if (!clean) return "";
+  const padded = clean.length % 2 === 1 ? clean + "0" : clean;
+  const outBytes: number[] = [];
+  for (let i = 0; i < padded.length; i += 2) {
+    const val = parseInt(padded.slice(i, i + 2), 16);
+    if (!Number.isFinite(val)) return "";
+    outBytes.push(val);
+  }
+  if (outBytes.length >= 2 && outBytes[0] === 0xfe && outBytes[1] === 0xff) {
+    let decoded = "";
+    for (let i = 2; i + 1 < outBytes.length; i += 2) {
+      const cp = (outBytes[i] << 8) | outBytes[i + 1];
+      if (cp >= 32 || cp === 9 || cp === 10) decoded += String.fromCharCode(cp);
+    }
+    return decoded;
+  }
+  if (outBytes.length >= 3 && outBytes[0] === 0xef && outBytes[1] === 0xbb && outBytes[2] === 0xbf) {
+    try {
+      return new TextDecoder("utf-8").decode(new Uint8Array(outBytes.slice(3)));
+    } catch {
+      return "";
+    }
+  }
+  let out = "";
+  for (const b of outBytes) {
+    if (b >= 32 || b === 9 || b === 10) out += String.fromCharCode(b);
+  }
+  return out;
+}
+
 function extractPdfOperatorsText(content: string): string[] {
   const chunks: string[] = [];
   let i = 0;
+  let lineBuf = "";
+  let inArray = false;
+  let arrayParts: string[] = [];
+  const flushLine = () => {
+    const trimmed = lineBuf.trim();
+    if (trimmed) chunks.push(trimmed);
+    lineBuf = "";
+  };
   while (i < content.length) {
     const ch = content[i];
+    if (ch === "%") {
+      while (i < content.length && content[i] !== "\n" && content[i] !== "\r") i++;
+      continue;
+    }
+    if (ch === "[") {
+      inArray = true;
+      arrayParts = [];
+      i++;
+      continue;
+    }
+    if (ch === "]" && inArray) {
+      const tail = content.slice(i + 1, i + 16);
+      if (/^\s*TJ\b/.test(tail)) {
+        const joined = arrayParts.join("");
+        if (joined.trim()) {
+          lineBuf += joined;
+          flushLine();
+        }
+      }
+      inArray = false;
+      arrayParts = [];
+      i++;
+      continue;
+    }
     if (ch === "(") {
       let depth = 1;
       let j = i + 1;
@@ -88,16 +152,37 @@ function extractPdfOperatorsText(content: string): string[] {
         j++;
       }
       const literal = content.slice(i + 1, Math.max(i + 1, j - 1));
-      const tail = content.slice(j, j + 16);
-      if (/^\s*(?:Tj|'|"|\s*\])/.test(tail) || /^\s*-?\d/.test(tail)) {
-        const cleaned = unescapePdfLiteral(literal).trim();
-        if (cleaned) chunks.push(cleaned);
+      const cleaned = unescapePdfLiteral(literal);
+      if (inArray) {
+        if (cleaned) arrayParts.push(cleaned);
+      } else {
+        const tail = content.slice(j, j + 16);
+        if (/^\s*(?:Tj|'|"|\s*\])/.test(tail) || /^\s*-?\d/.test(tail)) {
+          if (cleaned.trim()) chunks.push(cleaned.trim());
+        }
       }
       i = j;
-    } else {
-      i++;
+      continue;
     }
+    if (ch === "<" && content[i + 1] !== "<") {
+      const closeIdx = content.indexOf(">", i + 1);
+      if (closeIdx !== -1) {
+        const decoded = decodeHexPdfString(content.slice(i + 1, closeIdx));
+        if (inArray) {
+          if (decoded) arrayParts.push(decoded);
+        } else {
+          const tail = content.slice(closeIdx + 1, closeIdx + 16);
+          if (/^\s*(?:Tj|'|"|\s*\])/.test(tail)) {
+            if (decoded.trim()) chunks.push(decoded.trim());
+          }
+        }
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    i++;
   }
+  flushLine();
   return chunks;
 }
 
@@ -162,6 +247,7 @@ export interface ExtractedPdfPage {
   detectedPaperMarkers: string[];
   detectedSubjects: string[];
   combinedPaperWarning: boolean;
+  unsupportedReason?: string;
 }
 
 export interface PdfPagesExtractionResult {
@@ -169,8 +255,9 @@ export interface PdfPagesExtractionResult {
   totalPages: number;
   readablePageCount: number;
   method: PdfExtractionResult["method"];
-  qualityStatus: "ok" | "scanned_or_empty" | "garbled_text" | "incomplete";
+  qualityStatus: "ok" | "scanned_or_empty" | "garbled_text" | "incomplete" | "extraction_unavailable";
   qualityReason: string;
+  pageAssociationVerified: boolean;
 }
 
 const KNOWN_PAPER_SUBJECT_PATTERNS: ReadonlyArray<[string, RegExp]> = [
@@ -332,6 +419,369 @@ function buildExtractedPage(pageNumber: number, rawText: string): ExtractedPdfPa
  *   2. Per-stream PDF `/FlateDecode` and `BT...ET` object mapping.
  * Never promotes garbled, empty, or scanned PDFs to verified generation text.
  */
+interface ParsedPdfObject {
+  objNum: number;
+  genNum: number;
+  dict: string;
+  hasStream: boolean;
+  streamBytes: Uint8Array | null;
+}
+
+const UNSUPPORTED_TEXT_FILTERS = [
+  "LZWDecode",
+  "ASCII85Decode",
+  "ASCIIHexDecode",
+  "RunLengthDecode",
+  "Crypt",
+  "JBIG2Decode",
+  "CCITTFaxDecode",
+];
+
+function extractPdfDictSlice(body: string): { dict: string; streamKeywordRel: number } {
+  const streamIdx = body.indexOf("stream");
+  const headerPart = streamIdx >= 0 ? body.slice(0, streamIdx) : body;
+  const open = headerPart.indexOf("<<");
+  if (open < 0) return { dict: headerPart.trim(), streamKeywordRel: streamIdx };
+  let depth = 0;
+  let end = -1;
+  for (let i = open; i < headerPart.length - 1; i++) {
+    const ch = headerPart[i];
+    if (ch === "(") {
+      let pDepth = 1;
+      i++;
+      while (i < headerPart.length && pDepth > 0) {
+        if (headerPart[i] === "\\") i += 2;
+        else if (headerPart[i] === "(") { pDepth++; i++; }
+        else if (headerPart[i] === ")") { pDepth--; i++; }
+        else i++;
+      }
+      i--;
+      continue;
+    }
+    if (headerPart[i] === "<" && headerPart[i + 1] === "<") {
+      depth++;
+      i++;
+    } else if (headerPart[i] === ">" && headerPart[i + 1] === ">") {
+      depth--;
+      i++;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  return {
+    dict: end > open ? headerPart.slice(open, end) : headerPart.slice(open),
+    streamKeywordRel: streamIdx,
+  };
+}
+
+function parsePdfIndirectObjects(bytes: Uint8Array, latin: string): {
+  objects: Map<number, ParsedPdfObject>;
+  rootRef: number | null;
+  hasEncrypt: boolean;
+  hasObjStm: boolean;
+  hasXRefStream: boolean;
+} {
+  const objects = new Map<number, ParsedPdfObject>();
+  const objHeaderRe = /(?:^|[\r\n\s])(\d+)\s+(\d+)\s+obj(?:\s|<<|\[|\(|\/|%)/g;
+  let hasEncrypt = false;
+  let hasObjStm = false;
+  let hasXRefStream = false;
+
+  let m: RegExpExecArray | null;
+  let guard = 0;
+  while ((m = objHeaderRe.exec(latin)) !== null && guard < 2000) {
+    guard++;
+    const objNum = Number(m[1]);
+    const genNum = Number(m[2]);
+    const matchStr = m[0];
+    const objWordIdx = matchStr.indexOf("obj");
+    const bodyStart = m.index + objWordIdx + 3;
+    const endObjIdx = latin.indexOf("endobj", bodyStart);
+    if (endObjIdx === -1) break;
+
+    // Peek dictionary ONLY within this object (bounded by endObjIdx) before scanning binary stream
+    const prelimWindow = latin.slice(bodyStart, Math.min(endObjIdx, bodyStart + 4096));
+    const streamRel = prelimWindow.search(/[\r\n\s>]stream(?:\r\n|\n|\r)/);
+    let dict = "";
+    let hasStream = false;
+    let streamBytes: Uint8Array | null = null;
+    let nextCursor = endObjIdx + 6;
+
+    if (streamRel >= 0) {
+      const kwIdx = prelimWindow.indexOf("stream", streamRel);
+      const dictEnd = bodyStart + kwIdx;
+      const dictText = latin.slice(bodyStart, dictEnd);
+      dict = extractPdfDictSlice(dictText).dict;
+      let dataStart = dictEnd + 6;
+      if (latin[dataStart] === "\r" && latin[dataStart + 1] === "\n") dataStart += 2;
+      else if (latin[dataStart] === "\n" || latin[dataStart] === "\r") dataStart += 1;
+
+      const lenMatch = dict.match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R)/);
+      let dataEnd = -1;
+      if (lenMatch) {
+        const declared = Number(lenMatch[1]);
+        if (Number.isInteger(declared) && declared >= 0 && dataStart + declared <= bytes.length) {
+          const after = latin.slice(dataStart + declared, Math.min(latin.length, dataStart + declared + 32));
+          if (/^\s*endstream\b/.test(after)) {
+            dataEnd = dataStart + declared;
+          }
+        }
+      }
+      if (dataEnd < 0) {
+        dataEnd = latin.indexOf("endstream", dataStart);
+        if (dataEnd > dataStart) {
+          while (dataEnd > dataStart && (latin[dataEnd - 1] === "\n" || latin[dataEnd - 1] === "\r")) {
+            dataEnd--;
+          }
+        }
+      }
+      if (dataEnd >= dataStart) {
+        hasStream = true;
+        streamBytes = bytes.subarray(dataStart, dataEnd);
+        const afterStream = latin.indexOf("endstream", dataEnd);
+        if (afterStream >= 0) {
+          const realEndObj = latin.indexOf("endobj", afterStream + 9);
+          if (realEndObj >= 0) nextCursor = realEndObj + 6;
+        }
+      }
+    } else {
+      const body = latin.slice(bodyStart, endObjIdx);
+      dict = extractPdfDictSlice(body).dict;
+    }
+
+    if (/\/Type\s*\/ObjStm\b/.test(dict)) hasObjStm = true;
+    if (/\/Type\s*\/XRef\b/.test(dict)) hasXRefStream = true;
+
+    // Later object definition wins (handles incremental PDF updates)
+    objects.set(objNum, { objNum, genNum, dict, hasStream, streamBytes });
+    objHeaderRe.lastIndex = nextCursor;
+  }
+
+  let rootRef: number | null = null;
+  const trailerRe = /\btrailer\s*<<([\s\S]*?)>>/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = trailerRe.exec(latin)) !== null) {
+    const tDict = tm[1] || "";
+    if (/\/Encrypt\b/.test(tDict)) hasEncrypt = true;
+    const rm = tDict.match(/\/Root\s+(\d+)\s+\d+\s+R\b/);
+    if (rm) rootRef = Number(rm[1]);
+  }
+  if (/\/Encrypt\s+\d+\s+\d+\s+R\b/.test(latin)) hasEncrypt = true;
+
+  // Fallback for valid PDFs whose trailer dict had nested dicts or missing trailer keyword:
+  // ONLY accept when there is a UNIQUE /Type /Catalog object.
+  if (rootRef === null) {
+    const catalogs: number[] = [];
+    for (const [id, obj] of objects.entries()) {
+      if (/\/Type\s*\/Catalog\b/.test(obj.dict)) catalogs.push(id);
+    }
+    if (catalogs.length === 1) rootRef = catalogs[0];
+  }
+
+  return { objects, rootRef, hasEncrypt, hasObjStm, hasXRefStream };
+}
+
+function getDictEntryRefOrInline(dict: string, key: string, objects: Map<number, ParsedPdfObject>): string {
+  const re = new RegExp(`/${key}\\s+(?:(\\d+)\\s+\\d+\\s+R|(\\[[\\s\\S]*?\\])|(<<[\\s\\S]*?>>))`);
+  const m = dict.match(re);
+  if (!m) return "";
+  if (m[1]) {
+    const target = objects.get(Number(m[1]));
+    return target ? target.dict : "";
+  }
+  return m[2] || m[3] || "";
+}
+
+function getDictValueRef(dict: string, key: string): number | null {
+  const m = dict.match(new RegExp(`/${key}\\s+(\\d+)\\s+\\d+\\s+R\\b`));
+  return m ? Number(m[1]) : null;
+}
+
+function parseRefList(raw: string): number[] {
+  const refs: number[] = [];
+  for (const m of raw.matchAll(/(\d+)\s+\d+\s+R\b/g)) {
+    refs.push(Number(m[1]));
+  }
+  return refs;
+}
+
+function getStreamFilters(dict: string): string[] {
+  const arrMatch = dict.match(/\/Filter\s*\[([^\]]*)\]/);
+  if (arrMatch) {
+    return Array.from(arrMatch[1].matchAll(/\/([A-Za-z0-9]+)/g)).map((m) => m[1]);
+  }
+  const single = dict.match(/\/Filter\s*\/([A-Za-z0-9]+)/);
+  return single ? [single[1]] : [];
+}
+
+function extractXObjectMap(resourcesDict: string, objects: Map<number, ParsedPdfObject>): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!resourcesDict) return map;
+  const xObjBlock = getDictEntryRefOrInline(resourcesDict, "XObject", objects);
+  if (!xObjBlock) return map;
+  for (const m of xObjBlock.matchAll(/\/([A-Za-z0-9._-]+)\s+(\d+)\s+\d+\s+R\b/g)) {
+    map.set(m[1], Number(m[2]));
+  }
+  return map;
+}
+
+async function decodeContentStreamObj(
+  obj: ParsedPdfObject | undefined
+): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+  if (!obj || !obj.hasStream || !obj.streamBytes) {
+    return { ok: false, reason: "Referenced PDF content stream is missing or unreadable." };
+  }
+  const filters = getStreamFilters(obj.dict);
+  for (const f of filters) {
+    if (UNSUPPORTED_TEXT_FILTERS.includes(f)) {
+      return { ok: false, reason: `Unsupported PDF stream filter /${f} prevents verified page extraction.` };
+    }
+    if (f !== "FlateDecode") {
+      return { ok: false, reason: `Unsupported PDF stream filter /${f} prevents verified page extraction.` };
+    }
+  }
+  if (filters.length === 0) {
+    return { ok: true, text: new TextDecoder("latin1").decode(obj.streamBytes) };
+  }
+  if (filters.length > 1) {
+    return { ok: false, reason: "Chained PDF stream filters are unsupported for verified page extraction." };
+  }
+  const inflated = await tryInflateStream(obj.streamBytes);
+  if (!inflated) {
+    return { ok: false, reason: "Compressed PDF content stream failed decompression." };
+  }
+  return { ok: true, text: inflated };
+}
+
+async function extractTextFromStreamWithXObjects(
+  streamText: string,
+  resourcesDict: string,
+  objects: Map<number, ParsedPdfObject>,
+  visitedForms: Set<number>,
+  depth: number
+): Promise<{ textParts: string[]; unsupportedReason: string }> {
+  const textParts = extractPdfOperatorsText(streamText);
+  let unsupportedReason = "";
+  if (depth > 4) {
+    return { textParts, unsupportedReason: "Nested Form XObject depth exceeded." };
+  }
+  const xObjects = extractXObjectMap(resourcesDict, objects);
+  for (const m of streamText.matchAll(/\/([A-Za-z0-9._-]+)\s+Do\b/g)) {
+    const name = m[1];
+    const refId = xObjects.get(name);
+    if (refId === undefined) continue;
+    const xObj = objects.get(refId);
+    if (!xObj) {
+      unsupportedReason = `Referenced XObject /${name} is missing.`;
+      continue;
+    }
+    if (/\/Subtype\s*\/Image\b/.test(xObj.dict)) {
+      // Image XObject (scanned graphic) contains no extractable text; preserve physical page.
+      continue;
+    }
+    if (/\/Subtype\s*\/Form\b/.test(xObj.dict)) {
+      if (visitedForms.has(refId)) continue;
+      visitedForms.add(refId);
+      const decoded = await decodeContentStreamObj(xObj);
+      if (!decoded.ok) {
+        unsupportedReason = decoded.reason;
+        continue;
+      }
+      const formRes = getDictEntryRefOrInline(xObj.dict, "Resources", objects) || resourcesDict;
+      const nested = await extractTextFromStreamWithXObjects(
+        decoded.text,
+        formRes,
+        objects,
+        visitedForms,
+        depth + 1
+      );
+      if (nested.textParts.length > 0) textParts.push(...nested.textParts);
+      if (nested.unsupportedReason && !unsupportedReason) {
+        unsupportedReason = nested.unsupportedReason;
+      }
+    }
+  }
+  return { textParts, unsupportedReason };
+}
+
+function collectPhysicalPagesFromTree(
+  objects: Map<number, ParsedPdfObject>,
+  rootRef: number
+): { ok: true; pages: Array<{ obj: ParsedPdfObject; inheritedResources: string }> } | { ok: false; reason: string } {
+  const catalog = objects.get(rootRef);
+  if (!catalog) {
+    return { ok: false, reason: "PDF /Catalog root object is missing." };
+  }
+  const pagesRootRef = getDictValueRef(catalog.dict, "Pages");
+  if (pagesRootRef === null) {
+    return { ok: false, reason: "PDF /Catalog does not reference a /Pages tree." };
+  }
+
+  const ordered: Array<{ obj: ParsedPdfObject; inheritedResources: string }> = [];
+  const visitedNodes = new Set<number>();
+
+  const walk = (nodeRef: number, parentResources: string): string => {
+    if (visitedNodes.has(nodeRef)) {
+      return "Cycle detected in PDF /Pages tree.";
+    }
+    visitedNodes.add(nodeRef);
+    if (ordered.length >= 500) {
+      return "PDF exceeds maximum supported page count (500) for verified isolation.";
+    }
+    const node = objects.get(nodeRef);
+    if (!node) {
+      return `PDF page tree node ${nodeRef} is missing; physical page numbering cannot be verified.`;
+    }
+    const ownResources = getDictEntryRefOrInline(node.dict, "Resources", objects);
+    const effectiveResources = ownResources || parentResources;
+
+    const kidsInline = node.dict.match(/\/Kids\s*\[([\s\S]*?)\]/);
+    const kidsRef = getDictValueRef(node.dict, "Kids");
+    const isPagesNode = /\/Type\s*\/Pages\b/.test(node.dict) || Boolean(kidsInline) || kidsRef !== null;
+    if (isPagesNode) {
+      let kidsRaw = kidsInline ? kidsInline[1] : "";
+      if (!kidsRaw && kidsRef !== null) {
+        const kidsObj = objects.get(kidsRef);
+        const km = kidsObj?.dict.match(/\[([\s\S]*?)\]/);
+        if (km) kidsRaw = km[1];
+      }
+      const kidRefs = parseRefList(kidsRaw);
+      if (kidRefs.length === 0 && /\/Count\s+[1-9]/.test(node.dict)) {
+        return "PDF /Pages node declares non-zero /Count but /Kids references could not be read.";
+      }
+      for (const kidRef of kidRefs) {
+        const err = walk(kidRef, effectiveResources);
+        if (err) return err;
+      }
+      return "";
+    }
+
+    if (/\/Type\s*\/Page\b/.test(node.dict) || !isPagesNode) {
+      ordered.push({ obj: node, inheritedResources: effectiveResources });
+      return "";
+    }
+    return "";
+  };
+
+  const err = walk(pagesRootRef, "");
+  if (err) return { ok: false, reason: err };
+  if (ordered.length === 0) {
+    return { ok: false, reason: "PDF /Pages tree yielded zero physical pages." };
+  }
+  return { ok: true, pages: ordered };
+}
+
+/**
+ * R4: Real physical PDF page-tree extractor for Cloudflare Worker / Node.
+ * - Traverses /Catalog -> /Pages -> /Kids strictly in physical reading order.
+ * - Never relies on indirect object numbering or stream ordering as physical page order.
+ * - Supports multiple content streams per page, mixed FlateDecode/uncompressed streams,
+ *   blank/scanned physical pages, shared Form XObjects, and UTF-16BE Hindi/English text.
+ * - Fails honestly (pageAssociationVerified=false) when PDF structure is encrypted,
+ *   uses unsupported object/xref streams, or lacks a verifiable page tree.
+ */
 export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPagesExtractionResult> {
   if (!bytes || bytes.length === 0) {
     return {
@@ -341,105 +791,134 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
       method: "sparse",
       qualityStatus: "scanned_or_empty",
       qualityReason: "PDF file is empty.",
+      pageAssociationVerified: false,
     };
   }
 
   const latin = new TextDecoder("latin1").decode(bytes);
-  const directPageTexts: string[] = [];
-  const inflatedPageTexts: string[] = [];
+  const parsed = parsePdfIndirectObjects(bytes, latin);
 
-  // Parse uncompressed BT...ET blocks grouped per PDF object or explicit form-feed
-  const objMatches = latin.match(/\b\d+\s+\d+\s+obj\b[\s\S]*?\bendobj\b/g) || [];
-  let sawMultipleObjPages = false;
-  for (const objBlock of objMatches.slice(0, 200)) {
-    if (!/\bBT\b[\s\S]*?\bET\b/.test(objBlock)) continue;
-    if (/\/FlateDecode\b/.test(objBlock)) continue;
-    const btBlocks = objBlock.match(/BT[\s\S]{1,24000}?ET/g) || [];
-    const parts: string[] = [];
-    for (const block of btBlocks) {
-      parts.push(...extractPdfOperatorsText(block));
-    }
-    const joined = normalizePageText(parts.join("\n"));
-    if (joined) {
-      if (joined.includes("\f")) {
-        for (const piece of joined.split("\f")) {
-          if (piece.trim()) directPageTexts.push(piece.trim());
-        }
+  if (parsed.hasEncrypt) {
+    return {
+      pages: [],
+      totalPages: 0,
+      readablePageCount: 0,
+      method: "sparse",
+      qualityStatus: "extraction_unavailable",
+      qualityReason: "Encrypted PDF cannot be verified for physical page isolation.",
+      pageAssociationVerified: false,
+    };
+  }
+
+  if (parsed.rootRef === null) {
+    const why = parsed.hasObjStm || parsed.hasXRefStream
+      ? "PDF uses compressed object/xref streams (/ObjStm or /XRef) unsupported by the lightweight Worker extractor."
+      : "PDF lacks a verifiable /Catalog -> /Pages -> /Kids page tree; refusing to infer page numbers from stream order.";
+    return {
+      pages: [],
+      totalPages: 0,
+      readablePageCount: 0,
+      method: "sparse",
+      qualityStatus: "extraction_unavailable",
+      qualityReason: why,
+      pageAssociationVerified: false,
+    };
+  }
+
+  const tree = collectPhysicalPagesFromTree(parsed.objects, parsed.rootRef);
+  if (!tree.ok) {
+    const why = parsed.hasObjStm || parsed.hasXRefStream
+      ? `${tree.reason} (PDF uses /ObjStm or /XRef compressed structures.)`
+      : tree.reason;
+    return {
+      pages: [],
+      totalPages: 0,
+      readablePageCount: 0,
+      method: "sparse",
+      qualityStatus: "extraction_unavailable",
+      qualityReason: why,
+      pageAssociationVerified: false,
+    };
+  }
+
+  const pages: ExtractedPdfPage[] = [];
+  for (let idx = 0; idx < tree.pages.length; idx++) {
+    const pageEntry = tree.pages[idx];
+    const pageNumber = idx + 1;
+    const pageDict = pageEntry.obj.dict;
+    const contentsArrayInline = pageDict.match(/\/Contents\s*\[([\s\S]*?)\]/);
+    const singleContentsRef = getDictValueRef(pageDict, "Contents");
+
+    const contentRefs: number[] = [];
+    if (contentsArrayInline) {
+      contentRefs.push(...parseRefList(contentsArrayInline[1]));
+    } else if (singleContentsRef !== null) {
+      const target = parsed.objects.get(singleContentsRef);
+      if (target && !target.hasStream && /^\s*\[/.test(target.dict)) {
+        contentRefs.push(...parseRefList(target.dict));
       } else {
-        directPageTexts.push(joined);
-      }
-      if (directPageTexts.length > 1) sawMultipleObjPages = true;
-    }
-  }
-  if (!sawMultipleObjPages && directPageTexts.length === 0) {
-    const btMatches = latin.match(/BT[\s\S]{1,24000}?ET/g) || [];
-    const parts: string[] = [];
-    for (const block of btMatches.slice(0, 200)) {
-      parts.push(...extractPdfOperatorsText(block));
-    }
-    const joined = parts.join("\n");
-    if (joined.trim()) {
-      for (const piece of joined.split("\f")) {
-        if (piece.trim()) directPageTexts.push(piece.trim());
+        contentRefs.push(singleContentsRef);
       }
     }
-  }
 
-  // Parse FlateDecode streams (up to 64 streams bounded for Worker CPU safety)
-  let streamCursor = 0;
-  let streamsInspected = 0;
-  while (streamsInspected < 64) {
-    const streamIdx = latin.indexOf("stream", streamCursor);
-    if (streamIdx === -1) break;
-    const dictWindow = latin.slice(Math.max(0, streamIdx - 220), streamIdx);
-    let dataStart = streamIdx + 6;
-    if (latin[dataStart] === "\r" && latin[dataStart + 1] === "\n") dataStart += 2;
-    else if (latin[dataStart] === "\n" || latin[dataStart] === "\r") dataStart += 1;
+    const pageParts: string[] = [];
+    let unsupportedReason = "";
+    const visitedForms = new Set<number>();
 
-    const endIdx = latin.indexOf("endstream", dataStart);
-    if (endIdx === -1) break;
-    streamCursor = endIdx + 9;
-    streamsInspected++;
-
-    if (!/\/FlateDecode\b/.test(dictWindow) && bytes[dataStart] !== 0x78) {
-      continue;
-    }
-    let dataEnd = endIdx;
-    while (dataEnd > dataStart && (latin[dataEnd - 1] === "\n" || latin[dataEnd - 1] === "\r")) {
-      dataEnd--;
-    }
-    if (dataEnd <= dataStart) continue;
-    const inflated = await tryInflateStream(bytes.subarray(dataStart, dataEnd));
-    if (inflated) {
-      const ops = extractPdfOperatorsText(inflated);
-      if (ops.length > 0) {
-        const pageStr = ops.join("\n");
-        for (const piece of pageStr.split("\f")) {
-          if (piece.trim()) inflatedPageTexts.push(piece.trim());
-        }
+    for (const cRef of contentRefs) {
+      const cObj = parsed.objects.get(cRef);
+      const decoded = await decodeContentStreamObj(cObj);
+      if (!decoded.ok) {
+        unsupportedReason = decoded.reason;
+        continue;
+      }
+      const res = await extractTextFromStreamWithXObjects(
+        decoded.text,
+        pageEntry.inheritedResources,
+        parsed.objects,
+        visitedForms,
+        0
+      );
+      if (res.textParts.length > 0) pageParts.push(...res.textParts);
+      if (res.unsupportedReason && !unsupportedReason) {
+        unsupportedReason = res.unsupportedReason;
       }
     }
+
+    const joined = normalizePageText(pageParts.join("\n"));
+    const pageObj = buildExtractedPage(pageNumber, joined);
+    if (unsupportedReason) {
+      pageObj.unsupportedReason = unsupportedReason;
+      // Unsupported text stream filter/missing stream prevents trusting partial page text!
+      pageObj.quality = "garbled";
+    }
+    pages.push(pageObj);
   }
 
-  const useInflated =
-    inflatedPageTexts.reduce((s, p) => s + p.length, 0) >
-    directPageTexts.reduce((s, p) => s + p.length, 0);
-  const chosenTexts = useInflated ? inflatedPageTexts : directPageTexts;
-  const method: PdfExtractionResult["method"] =
-    chosenTexts.length === 0 ? "sparse" : useInflated ? "pdf_deflate_streams" : "pdf_text_streams";
-
-  const pages = chosenTexts.map((txt, idx) => buildExtractedPage(idx + 1, txt));
   const readablePages = pages.filter((p) => p.quality === "readable");
-  const garbledPages = pages.filter((p) => p.quality === "garbled");
+  const unsupportedPages = pages.filter((p) => Boolean(p.unsupportedReason));
+  const garbledPages = pages.filter((p) => p.quality === "garbled" && !p.unsupportedReason);
 
+  if (readablePages.length === 0 && unsupportedPages.length > 0) {
+    return {
+      pages,
+      totalPages: pages.length,
+      readablePageCount: 0,
+      method: "pdf_page_tree",
+      qualityStatus: "extraction_unavailable",
+      qualityReason: unsupportedPages[0].unsupportedReason || "Unsupported PDF content stream.",
+      pageAssociationVerified: true,
+    };
+  }
   if (pages.length === 0 || (readablePages.length === 0 && garbledPages.length === 0)) {
     return {
       pages,
       totalPages: pages.length,
       readablePageCount: 0,
-      method: "sparse",
+      method: "pdf_page_tree",
       qualityStatus: "scanned_or_empty",
-      qualityReason: "PDF yielded no readable text (likely scanned/image-only or unsupported font encoding).",
+      qualityReason: "PDF yielded no readable text (likely scanned/image-only or blank pages).",
+      pageAssociationVerified: true,
     };
   }
   if (readablePages.length === 0 && garbledPages.length > 0) {
@@ -447,28 +926,20 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
       pages,
       totalPages: pages.length,
       readablePageCount: 0,
-      method,
+      method: "pdf_page_tree",
       qualityStatus: "garbled_text",
       qualityReason: "PDF text extraction produced garbled glyphs (cannot safely verify syllabus text).",
-    };
-  }
-  if (garbledPages.length > readablePages.length) {
-    return {
-      pages,
-      totalPages: pages.length,
-      readablePageCount: readablePages.length,
-      method,
-      qualityStatus: "incomplete",
-      qualityReason: "Majority of PDF pages failed readable text extraction.",
+      pageAssociationVerified: true,
     };
   }
   return {
     pages,
     totalPages: pages.length,
     readablePageCount: readablePages.length,
-    method,
+    method: "pdf_page_tree",
     qualityStatus: "ok",
     qualityReason: "",
+    pageAssociationVerified: true,
   };
 }
 
@@ -492,6 +963,15 @@ export function isolatePaperPages(
   selectedPages: ExtractedPdfPage[];
   combinedText: string;
 } {
+  if (extraction.qualityStatus === "extraction_unavailable" || !extraction.pageAssociationVerified) {
+    return {
+      ok: false,
+      status: "extraction_unavailable",
+      reason: extraction.qualityReason || "Verified physical PDF page association could not be established.",
+      selectedPages: [],
+      combinedText: "",
+    };
+  }
   if (extraction.qualityStatus === "scanned_or_empty") {
     return {
       ok: false,
@@ -552,6 +1032,16 @@ export function isolatePaperPages(
   }
 
   // Quality gate on selected pages ONLY
+  const unsupportedPages = selected.filter((p) => Boolean(p.unsupportedReason));
+  if (unsupportedPages.length > 0) {
+    return {
+      ok: false,
+      status: "review_required",
+      reason: unsupportedPages[0].unsupportedReason || `Selected syllabus page(s) ${unsupportedPages.map((p) => p.pageNumber).join(", ")} could not be reliably extracted.`,
+      selectedPages: [],
+      combinedText: "",
+    };
+  }
   const badPages = selected.filter((p) => p.quality === "garbled" || p.quality === "empty");
   if (badPages.length > 0) {
     return {

@@ -31,24 +31,70 @@ import { examRoutes } from "../src/routes/exams.ts";
 import { sha256Hex } from "../src/services/adminAiCopilot.ts";
 import { validateTestPayloadWithReport } from "../src/util/difficultyEngine.ts";
 
-function buildMultiPagePdf(pages) {
-  const chunks = ["%PDF-1.4\n"];
-  let objId = 1;
-  for (const pageText of pages) {
-    const escaped = pageText
-      .replace(/\\/g, "\\\\")
-      .replace(/\(/g, "\\(")
-      .replace(/\)/g, "\\)");
-    const streamData = `BT /F1 12 Tf 72 720 Td (${escaped}) Tj ET\f`;
-    const compressed = zlib.deflateSync(Buffer.from(streamData, "latin1"));
-    const header = `${objId} 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`;
-    chunks.push(Buffer.from(header, "latin1"));
-    chunks.push(compressed);
-    chunks.push(Buffer.from("\nendstream\nendobj\n", "latin1"));
-    objId++;
+function encodePdfLiteral(text) {
+  return String(text || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)");
+}
+
+function serializePdfFromObjects(objectsMap, rootObjNum, extraTrailer = "") {
+  const objNums = Array.from(objectsMap.keys()).sort((a, b) => a - b);
+  const maxObj = objNums.reduce((m, n) => Math.max(m, n), 0);
+  const parts = [Buffer.from("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n", "latin1")];
+  const offsets = new Map();
+  let cursor = parts[0].length;
+
+  for (const num of objNums) {
+    offsets.set(num, cursor);
+    const val = objectsMap.get(num);
+    if (val && typeof val === "object" && val.stream) {
+      const header = Buffer.from(`${num} 0 obj\n${val.dict}\nstream\n`, "latin1");
+      const footer = Buffer.from("\nendstream\nendobj\n", "latin1");
+      parts.push(header, val.stream, footer);
+      cursor += header.length + val.stream.length + footer.length;
+    } else {
+      const buf = Buffer.from(`${num} 0 obj\n${val}\nendobj\n`, "latin1");
+      parts.push(buf);
+      cursor += buf.length;
+    }
   }
-  chunks.push(Buffer.from("%%EOF\n", "latin1"));
-  return new Uint8Array(Buffer.concat(chunks.map((c) => (typeof c === "string" ? Buffer.from(c, "latin1") : c))));
+
+  const xrefOffset = cursor;
+  const xrefLines = [`xref\n0 ${maxObj + 1}\n0000000000 65535 f \n`];
+  for (let i = 1; i <= maxObj; i++) {
+    const off = offsets.has(i) ? String(offsets.get(i)).padStart(10, "0") : "0000000000";
+    const flag = offsets.has(i) ? "00000 n " : "00000 f ";
+    xrefLines.push(`${off} ${flag}\n`);
+  }
+  const trailer = `trailer\n<< /Size ${maxObj + 1} /Root ${rootObjNum} 0 R ${extraTrailer}>>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  parts.push(Buffer.from(xrefLines.join("") + trailer, "latin1"));
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+function buildMultiPagePdf(pages) {
+  const objects = new Map();
+  const rootNum = 1;
+  const pagesNum = 2;
+  const kidRefs = [];
+  let nextNum = 3;
+
+  for (const pageText of pages) {
+    const contentNum = nextNum++;
+    const pageNum = nextNum++;
+    const streamData = `BT /F1 12 Tf 72 720 Td (${encodePdfLiteral(pageText)}) Tj ET`;
+    const compressed = zlib.deflateSync(Buffer.from(streamData, "latin1"));
+    objects.set(contentNum, {
+      dict: `<< /Length ${compressed.length} /Filter /FlateDecode >>`,
+      stream: compressed,
+    });
+    objects.set(pageNum, `<< /Type /Page /Parent ${pagesNum} 0 R /MediaBox [0 0 612 792] /Contents ${contentNum} 0 R >>`);
+    kidRefs.push(`${pageNum} 0 R`);
+  }
+
+  objects.set(rootNum, `<< /Type /Catalog /Pages ${pagesNum} 0 R >>`);
+  objects.set(pagesNum, `<< /Type /Pages /Kids [${kidRefs.join(" ")}] /Count ${kidRefs.length} >>`);
+  return serializePdfFromObjects(objects, rootNum);
 }
 
 function makeEnv(db) {
@@ -724,6 +770,194 @@ test("S3: computePromptFingerprint stays identical across cold/warm and changes 
     const row2 = sqlite.prepare("SELECT * FROM exams WHERE id = 'ex_fp'").get();
     const fp3 = await computePromptFingerprint(row2);
     assert.notEqual(fp1, fp3);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("S3 Package B (R4/R5): real PDF page tree, multi-stream, out-of-order objects, mixed compression, blank/scanned, XObject, Hindi UTF-16BE, unsupported failure", async () => {
+  const p1PartA = Buffer.from("BT /F1 12 Tf 72 720 Td (Paper I Common General Studies SENTINEL_P1_PART_A) Tj ET", "latin1");
+  const p1PartB = zlib.deflateSync(Buffer.from("BT /F1 12 Tf 72 700 Td (Unit 1 Reasoning and Aptitude SENTINEL_P1_PART_B) Tj ET", "latin1"));
+  const p3ImgDraw = Buffer.from("q 200 0 0 200 72 500 cm /Im1 Do Q", "latin1");
+  const p4Stream = Buffer.from("BT /F1 12 Tf 72 720 Td (Paper II Subject: History SENTINEL_P4_HIST) Tj ET", "latin1");
+  const p5Hindi = "Paper II Subject: Geography भूगोल पाठ्यक्रम";
+  const p5Utf16Bytes = [0xfe, 0xff];
+  for (let i = 0; i < p5Hindi.length; i++) {
+    const code = p5Hindi.charCodeAt(i);
+    p5Utf16Bytes.push((code >> 8) & 0xff, code & 0xff);
+  }
+  const p5Hex = p5Utf16Bytes.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  const p5Stream = zlib.deflateSync(Buffer.from(`BT /F1 12 Tf 72 720 Td <${p5Hex}> Tj ( SENTINEL_P5_GEO_HINDI) Tj ET`, "latin1"));
+  const sharedForm = Buffer.from("BT /F1 10 Tf 72 680 Td (Shared Official Header Notice) Tj ET", "latin1");
+  const p6Stream = Buffer.from("q /Fm1 Do Q BT /F1 12 Tf 72 640 Td (Paper III Subject: Polity Constitution SENTINEL_P6_POL) Tj ET", "latin1");
+
+  const objs = new Map();
+  objs.set(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  objs.set(2, "<< /Type /Pages /Kids [50 0 R 40 0 R 30 0 R 20 0 R 10 0 R 5 0 R] /Count 6 >>");
+  objs.set(51, { dict: `<< /Length ${p1PartA.length} >>`, stream: p1PartA });
+  objs.set(52, { dict: `<< /Length ${p1PartB.length} /Filter /FlateDecode >>`, stream: p1PartB });
+  objs.set(50, "<< /Type /Page /Parent 2 0 R /Contents [51 0 R 52 0 R] >>");
+  objs.set(40, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
+  objs.set(32, { dict: "<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /Length 4 >>", stream: Buffer.from([1, 2, 3, 4]) });
+  objs.set(31, { dict: `<< /Length ${p3ImgDraw.length} >>`, stream: p3ImgDraw });
+  objs.set(30, "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 32 0 R >> >> /Contents 31 0 R >>");
+  objs.set(21, { dict: `<< /Length ${p4Stream.length} >>`, stream: p4Stream });
+  objs.set(20, "<< /Type /Page /Parent 2 0 R /Contents 21 0 R >>");
+  objs.set(11, { dict: `<< /Length ${p5Stream.length} /Filter /FlateDecode >>`, stream: p5Stream });
+  objs.set(10, "<< /Type /Page /Parent 2 0 R /Contents 11 0 R >>");
+  objs.set(7, { dict: `<< /Type /XObject /Subtype /Form /Length ${sharedForm.length} >>`, stream: sharedForm });
+  objs.set(6, { dict: `<< /Length ${p6Stream.length} >>`, stream: p6Stream });
+  objs.set(5, "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 7 0 R >> >> /Contents 6 0 R >>");
+
+  const ext = await extractPagesFromPdfBytes(serializePdfFromObjects(objs, 1));
+  assert.equal(ext.pageAssociationVerified, true);
+  assert.equal(ext.method, "pdf_page_tree");
+  assert.equal(ext.totalPages, 6);
+  assert.equal(ext.pages[1].quality, "empty");
+  assert.equal(ext.pages[2].quality, "empty");
+
+  const isoP1 = isolatePaperPages(ext, { pageRange: "1", targetPaperKey: "1", isSharedDocument: true });
+  assert.equal(isoP1.ok, true);
+  assert.match(isoP1.combinedText, /SENTINEL_P1_PART_A/);
+  assert.match(isoP1.combinedText, /SENTINEL_P1_PART_B/);
+  assert.doesNotMatch(isoP1.combinedText, /SENTINEL_P4_HIST|SENTINEL_P5_GEO_HINDI|SENTINEL_P6_POL/);
+
+  const isoBlank = isolatePaperPages(ext, { pageRange: "2", isSharedDocument: true });
+  assert.equal(isoBlank.ok, false);
+  assert.equal(isoBlank.status, "review_required");
+
+  const isoHist = isolatePaperPages(ext, { pageRange: "4", targetPaperKey: "2", targetSubjectKey: "history", isSharedDocument: true });
+  assert.equal(isoHist.ok, true);
+  assert.match(isoHist.combinedText, /SENTINEL_P4_HIST/);
+  assert.doesNotMatch(isoHist.combinedText, /SENTINEL_P1_PART_A|SENTINEL_P5_GEO_HINDI/);
+
+  const isoGeo = isolatePaperPages(ext, { pageRange: "5", targetPaperKey: "2", targetSubjectKey: "geography", isSharedDocument: true });
+  assert.equal(isoGeo.ok, true);
+  assert.match(isoGeo.combinedText, /भूगोल पाठ्यक्रम/);
+  assert.match(isoGeo.combinedText, /SENTINEL_P5_GEO_HINDI/);
+  assert.doesNotMatch(isoGeo.combinedText, /SENTINEL_P4_HIST/);
+
+  const isoPol = isolatePaperPages(ext, { pageRange: "6", targetPaperKey: "3", targetSubjectKey: "polity", isSharedDocument: true });
+  assert.equal(isoPol.ok, true);
+  assert.match(isoPol.combinedText, /Shared Official Header Notice/);
+  assert.match(isoPol.combinedText, /SENTINEL_P6_POL/);
+
+  const looseCompressed = zlib.deflateSync(Buffer.from("BT (Paper I Loose Stream Without Tree) Tj ET", "latin1"));
+  const noTreePdf = new Uint8Array(Buffer.concat([
+    Buffer.from("%PDF-1.4\n1 0 obj\n<< /Length " + looseCompressed.length + " /Filter /FlateDecode >>\nstream\n", "latin1"),
+    looseCompressed,
+    Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1"),
+  ]));
+  const noTreeExt = await extractPagesFromPdfBytes(noTreePdf);
+  assert.equal(noTreeExt.pageAssociationVerified, false);
+  assert.equal(noTreeExt.qualityStatus, "extraction_unavailable");
+  assert.equal(isolatePaperPages(noTreeExt, { pageRange: "1" }).status, "extraction_unavailable");
+
+  const encObjs = new Map();
+  encObjs.set(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  encObjs.set(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+  const encExt = await extractPagesFromPdfBytes(serializePdfFromObjects(encObjs, 1, "/Encrypt 99 0 R "));
+  assert.equal(encExt.pageAssociationVerified, false);
+  assert.equal(encExt.qualityStatus, "extraction_unavailable");
+
+  const lzwObjs = new Map();
+  lzwObjs.set(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  lzwObjs.set(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  lzwObjs.set(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>");
+  lzwObjs.set(4, { dict: "<< /Filter /LZWDecode /Length 5 >>", stream: Buffer.from("12345", "latin1") });
+  const lzwExt = await extractPagesFromPdfBytes(serializePdfFromObjects(lzwObjs, 1));
+  assert.equal(lzwExt.qualityStatus, "extraction_unavailable");
+  assert.equal(isolatePaperPages(lzwExt, { pageRange: "1" }).ok, false);
+});
+
+test("S3 Package B (R6/R7): 1,000 admin PYQs never promoted, previous-paper never replaces syllabus, unverified link & warm-cache downgrade blocked", async () => {
+  const { d1: db, sqlite } = isolatedD1();
+  try {
+    const env = makeEnv(db);
+    const now = Date.now();
+    const pdfBytes = buildMultiPagePdf([
+      "Paper I General Studies\nUnit 1: Indian History and Culture\nUnit 2: Rajasthan Geography\nUnit 3: Current Events",
+    ]);
+    const sha = await sha256Hex(pdfBytes);
+
+    sqlite.prepare(`INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, negative_marking_text, ai_language, ai_difficulty, publish_mode) VALUES ('ex-pyq-1k', 'RPSC Lecturer Paper I', 'Teaching', 50, 60, '1/3', 'bilingual', 'mixed', 'draft')`).run();
+    seedOfficialDocAndLink(sqlite, {
+      docId: "doc-syl-valid",
+      linkId: "lnk-syl-valid",
+      examId: "ex-pyq-1k",
+      sha256: sha,
+      storageRef: "tg:syl:valid",
+      docType: "syllabus",
+      paper: "1",
+      linkPageRange: "1",
+      docPageRange: "1",
+    });
+    const pyqPdfBytes = buildMultiPagePdf([
+      "Paper I Previous Year Question Paper 2024\nQ1. Sample historical question only.",
+    ]);
+    const pyqSha = await sha256Hex(pyqPdfBytes);
+    seedOfficialDocAndLink(sqlite, {
+      docId: "doc-pyq-official",
+      linkId: "lnk-pyq-official",
+      examId: "ex-pyq-1k",
+      sha256: pyqSha,
+      storageRef: "tg:pyq:2024",
+      docType: "previous_paper",
+      paper: "1",
+      linkPageRange: "1",
+      docPageRange: "1",
+    });
+    sqlite.prepare("UPDATE official_document_links SET edition_rank = 99, updated_at = ? WHERE id = 'lnk-pyq-official'").run(now + 10000);
+
+    const qIns = sqlite.prepare(`INSERT INTO questions (id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, topic, is_pyq, pyq_year, pyq_paper) VALUES (?, 'ex-pyq-1k', 'Q?', 'A', 'B', 'C', 'D', 'A', 'History', 1, 2024, 'Paper I')`);
+    sqlite.exec("BEGIN");
+    for (let i = 0; i < 1000; i++) qIns.run(`q-pyq-${i}`);
+    sqlite.exec("COMMIT");
+    sqlite.prepare(`INSERT INTO generated_tests (id, exam_id, exam_name, test_number, title, generated_at, status, question_count, syllabus_used, prompt_used, questions_json, test_kind) VALUES ('gt-pyq-mock', 'ex-pyq-1k', 'RPSC Lecturer Paper I', 'Test 1', 'PYQ Mock', ?, 'draft', 0, '', '', '[]', 'pyq')`).run(now);
+
+    const examRow = sqlite.prepare("SELECT * FROM exams WHERE id = 'ex-pyq-1k'").get();
+    const pyqEv = await loadHistoricalPatternEvidence(db, examRow);
+    assert.equal(pyqEv.authenticEvidenceAvailable, false);
+    assert.equal(pyqEv.officiallyEvidencedPyqCount, 0);
+    assert.equal(pyqEv.adminLabelledPyqCount, 1000);
+    assert.equal(pyqEv.generatedPyqStyleMockCount, 1);
+    assert.deepEqual(pyqEv.officialYears, []);
+    assert.deepEqual(pyqEv.officialTopicDistribution, []);
+    assert.equal(pyqEv.adminLabelledSummary?.isOfficiallyVerified, false);
+
+    const bpCold = await getOrBuildExamGenerationBlueprint(db, env, examRow, {
+      readStorageBytes: async (ref) => (ref === "tg:syl:valid" ? pdfBytes : null),
+    });
+    assert.equal(bpCold.status, "ready");
+    assert.equal(bpCold.provenance?.documentId, "doc-syl-valid");
+
+    sqlite.prepare("UPDATE official_document_links SET verification_status = 'admin_uploaded' WHERE id = 'lnk-syl-valid'").run();
+    const bpDowngraded = await getOrBuildExamGenerationBlueprint(db, env, examRow, {
+      readStorageBytes: async () => {
+        throw new Error("Should not read PDF for downgraded unverified link");
+      },
+    });
+    assert.equal(bpDowngraded.status, "review_required");
+    assert.equal(bpDowngraded.cacheHit, false);
+
+    sqlite.prepare(`INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, negative_marking_text, ai_language, ai_difficulty, publish_mode) VALUES ('ex-unver-link', 'RPSC Lecturer Paper II', 'Teaching', 50, 60, '1/3', 'bilingual', 'mixed', 'draft')`).run();
+    seedOfficialDocAndLink(sqlite, {
+      skipDocUpsert: true,
+      docId: "doc-syl-valid",
+      linkId: "lnk-unver-on-ver-doc",
+      examId: "ex-unver-link",
+      sha256: sha,
+      storageRef: "tg:syl:valid",
+      docType: "syllabus",
+      paper: "1",
+      linkPageRange: "1",
+    });
+    sqlite.prepare("UPDATE official_document_links SET verification_status = 'unverified', capture_method = 'admin_upload' WHERE id = 'lnk-unver-on-ver-doc'").run();
+    const unvExam = sqlite.prepare("SELECT * FROM exams WHERE id = 'ex-unver-link'").get();
+    const bpUnv = await getOrBuildExamGenerationBlueprint(db, env, unvExam, {
+      readStorageBytes: async () => pdfBytes,
+    });
+    assert.equal(bpUnv.status, "review_required");
   } finally {
     sqlite.close();
   }
