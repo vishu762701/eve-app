@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.location.Location;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,6 +21,7 @@ import androidx.test.core.app.ApplicationProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -35,9 +37,14 @@ import org.telegram.ui.eve.admin.EveAdminConfigSubScreens;
 import org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest;
 import org.telegram.ui.eve.admin.EveAdminModels;
 import org.telegram.ui.eve.admin.EveTelegramAvatarPicker;
+import org.telegram.ui.eve.exams.EveExamRepository;
+import org.telegram.ui.eve.storage.EveStorage;
 
+import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -65,10 +72,19 @@ import java.util.Set;
 )
 public class EveMaintenancePoolAndClockTest {
 
+    private static final String PREFS_MAINT_VISUAL = "eve_maintenance_visual_prefs";
+    private static final String KEY_LAST_PICKED_VISUAL = "last_picked_visual";
+
+    private EveExamRepository prevRepoInstance;
+    private EveExamRepository isolatedRepo;
+    private boolean hadPrevLastPickedVisual;
+    private String prevLastPickedVisual;
+    private Context testContext;
+
     @Before
-    public void setUp() {
-        Context context = ApplicationProvider.getApplicationContext();
-        ApplicationLoader.applicationContext = context;
+    public void setUp() throws Exception {
+        testContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = testContext;
         ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
         if (ApplicationLoader.applicationLoaderInstance == null) {
             ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
@@ -106,6 +122,99 @@ public class EveMaintenancePoolAndClockTest {
                 }
             };
         }
+
+        Field instanceField = EveExamRepository.class.getDeclaredField("instance");
+        instanceField.setAccessible(true);
+        prevRepoInstance = (EveExamRepository) instanceField.get(null);
+        isolatedRepo = createIsolatedRepository();
+        EveExamRepository.setInstanceForTest(isolatedRepo);
+
+        SharedPreferences prefs = testContext.getSharedPreferences(PREFS_MAINT_VISUAL, Context.MODE_PRIVATE);
+        hadPrevLastPickedVisual = prefs.contains(KEY_LAST_PICKED_VISUAL);
+        prevLastPickedVisual = prefs.getString(KEY_LAST_PICKED_VISUAL, null);
+        prefs.edit().remove(KEY_LAST_PICKED_VISUAL).commit();
+    }
+
+    @After
+    public void tearDown() {
+        try {
+            if (testContext != null) {
+                SharedPreferences.Editor editor = testContext
+                        .getSharedPreferences(PREFS_MAINT_VISUAL, Context.MODE_PRIVATE)
+                        .edit();
+                if (hadPrevLastPickedVisual) {
+                    editor.putString(KEY_LAST_PICKED_VISUAL, prevLastPickedVisual);
+                } else {
+                    editor.remove(KEY_LAST_PICKED_VISUAL);
+                }
+                editor.commit();
+            }
+        } finally {
+            EveExamRepository.setInstanceForTest(prevRepoInstance);
+            isolatedRepo = null;
+            prevRepoInstance = null;
+        }
+    }
+
+    private static EveExamRepository createIsolatedRepository() throws Exception {
+        Class<?> gwClass = Class.forName("org.telegram.ui.eve.exams.EveExamRepository$BackendGateway");
+        Class<?> tokClass = Class.forName("org.telegram.ui.eve.exams.EveExamRepository$AsyncTokenProvider");
+        Object offlineGateway = Proxy.newProxyInstance(
+                EveExamRepository.class.getClassLoader(),
+                new Class<?>[] { gwClass },
+                (proxy, method, args) -> {
+                    throw new EveBackendClient.BackendException(
+                            0, "offline-test", "OFFLINE",
+                            EveBackendClient.ErrorKind.NETWORK_OFFLINE, "Isolated test repository");
+                });
+        Object noopTokens = Proxy.newProxyInstance(
+                EveExamRepository.class.getClassLoader(),
+                new Class<?>[] { tokClass },
+                (proxy, method, args) -> null);
+        Constructor<EveExamRepository> ctor = EveExamRepository.class.getDeclaredConstructor(
+                EveBackendClient.class, gwClass, boolean.class, tokClass, EveStorage.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(
+                new EveBackendClient("https://example.invalid", (m, u, t, b) -> {
+                    throw new IOException("Network disabled in unit test");
+                }),
+                offlineGateway,
+                false,
+                noopTokens,
+                null);
+    }
+
+    private static void setCachedAppConfigField(
+            EveExamRepository repo, EveBackendClient.AppConfigResult cfg) throws Exception {
+        Field field = EveExamRepository.class.getDeclaredField("cachedAppConfig");
+        field.setAccessible(true);
+        field.set(repo, cfg);
+    }
+
+    private void withCleanVisualState(ThrowingRunnable action) throws Exception {
+        EveExamRepository savedRepo = EveExamRepository.getInstance();
+        SharedPreferences prefs = testContext.getSharedPreferences(PREFS_MAINT_VISUAL, Context.MODE_PRIVATE);
+        boolean hadPref = prefs.contains(KEY_LAST_PICKED_VISUAL);
+        String savedPref = prefs.getString(KEY_LAST_PICKED_VISUAL, null);
+        EveExamRepository cleanRepo = createIsolatedRepository();
+        try {
+            EveExamRepository.setInstanceForTest(cleanRepo);
+            prefs.edit().remove(KEY_LAST_PICKED_VISUAL).commit();
+            action.run();
+        } finally {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (hadPref) {
+                editor.putString(KEY_LAST_PICKED_VISUAL, savedPref);
+            } else {
+                editor.remove(KEY_LAST_PICKED_VISUAL);
+            }
+            editor.commit();
+            EveExamRepository.setInstanceForTest(savedRepo);
+        }
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
     }
 
     @Test
@@ -152,21 +261,24 @@ public class EveMaintenancePoolAndClockTest {
         EveMaintenanceFragment fragment = new EveMaintenanceFragment(
                 rehydratedCfg.maintenanceMessage, "", "info", "", "",
                 rehydratedCfg.maintenanceEndAt, rehydratedCfg.serverTime, rehydratedCfg.maintenanceTimerStyle, null);
-        assertTrue(fragment.onFragmentCreate());
-        View root = fragment.createView(ApplicationProvider.getApplicationContext());
-        assertNotNull(root);
-        Field countdownField = EveMaintenanceFragment.class.getDeclaredField("etaCountdownView");
-        countdownField.setAccessible(true);
-        AnimatedTextView countdownView = (AnimatedTextView) countdownField.get(fragment);
-        assertNotNull(countdownView);
-        assertEquals("00:55", countdownView.getText().toString());
+        try {
+            assertTrue(fragment.onFragmentCreate());
+            View root = fragment.createView(testContext);
+            assertNotNull(root);
+            Field countdownField = EveMaintenanceFragment.class.getDeclaredField("etaCountdownView");
+            countdownField.setAccessible(true);
+            AnimatedTextView countdownView = (AnimatedTextView) countdownField.get(fragment);
+            assertNotNull(countdownView);
+            assertEquals("00:55", countdownView.getText().toString());
 
-        // 5. Subsequent network refresh 1s later continues smoothly at 00:54
-        fragment.updateStatus(
-                rehydratedCfg.maintenanceMessage, "", "info", "", "",
-                maintenanceEndAt, expectedAuthoritativeNowAtT1 + 1_000L, rehydratedCfg.maintenanceTimerStyle);
-        assertEquals("00:54", countdownView.getText().toString());
-        fragment.onFragmentDestroy();
+            // 5. Subsequent network refresh 1s later continues smoothly at 00:54
+            fragment.updateStatus(
+                    rehydratedCfg.maintenanceMessage, "", "info", "", "",
+                    maintenanceEndAt, expectedAuthoritativeNowAtT1 + 1_000L, rehydratedCfg.maintenanceTimerStyle);
+            assertEquals("00:54", countdownView.getText().toString());
+        } finally {
+            fragment.onFragmentDestroy();
+        }
     }
 
     @Test
@@ -222,70 +334,139 @@ public class EveMaintenancePoolAndClockTest {
 
     @Test
     public void maintenanceVisual_sizingNoFlashAndSmartTapNoOp() throws Exception {
+        withCleanVisualState(this::assertPlainEmojiVisualRendering);
+    }
+
+    @Test
+    public void plainEmojiVisual_isolatedFromCachedAnimatedPoolMixedPoolAndPrefs() throws Exception {
+        SharedPreferences prefs = testContext.getSharedPreferences(PREFS_MAINT_VISUAL, Context.MODE_PRIVATE);
+        EveBackendClient.AppConfigResult animatedCfg = EveBackendClient.AppConfigResult.fromJson(new JSONObject()
+                .put("maintenanceMode", true)
+                .put("maintenanceAvatarPool", new JSONArray()
+                        .put("tg_anim:5368324170671202286:ff5a8fbb,ff3e709c")));
+        EveBackendClient.AppConfigResult mixedCfg = EveBackendClient.AppConfigResult.fromJson(new JSONObject()
+                .put("maintenanceMode", true)
+                .put("maintenanceAvatarPool", new JSONArray()
+                        .put("tg_anim_st:1:2:3:ff000000@pack")
+                        .put("tg_anim:444:ff112233")
+                        .put("🔧")));
+
+        // 1. Reproduce why leaked animated config overrides plain emoji constructor arg to View.GONE (8)
+        setCachedAppConfigField(isolatedRepo, animatedCfg);
+        prefs.edit().putString(KEY_LAST_PICKED_VISUAL, "tg_anim:5368324170671202286:ff5a8fbb,ff3e709c").commit();
+        EveMaintenanceFragment contaminated = new EveMaintenanceFragment(
+                "Maintenance active", "", "info", "", "🔧", 0L, 0L, null);
+        try {
+            assertTrue(contaminated.onFragmentCreate());
+            assertNotNull(contaminated.createView(testContext));
+            Field emojiField = EveMaintenanceFragment.class.getDeclaredField("visualEmojiView");
+            emojiField.setAccessible(true);
+            TextView contaminatedEmoji = (TextView) emojiField.get(contaminated);
+            assertNotNull(contaminatedEmoji);
+            assertEquals(View.GONE, contaminatedEmoji.getVisibility());
+        } finally {
+            contaminated.onFragmentDestroy();
+        }
+
+        // 2. With isolation, plain emoji renders View.VISIBLE and restores prior animated config & pref
+        withCleanVisualState(this::assertPlainEmojiVisualRendering);
+        assertEquals(animatedCfg.maintenanceAvatarPool, EveExamRepository.getInstance().getCachedAppConfig().maintenanceAvatarPool);
+        assertEquals("tg_anim:5368324170671202286:ff5a8fbb,ff3e709c", prefs.getString(KEY_LAST_PICKED_VISUAL, null));
+
+        // 3. Previously cached mixed emoji/sticker pool: isolated plain emoji stays View.VISIBLE and pool is restored
+        setCachedAppConfigField(isolatedRepo, mixedCfg);
+        prefs.edit().putString(KEY_LAST_PICKED_VISUAL, "tg_anim:999:ff112233").commit();
+        withCleanVisualState(this::assertPlainEmojiVisualRendering);
+        assertEquals(mixedCfg.maintenanceAvatarPool, EveExamRepository.getInstance().getCachedAppConfig().maintenanceAvatarPool);
+        assertEquals("tg_anim:999:ff112233", prefs.getString(KEY_LAST_PICKED_VISUAL, null));
+
+        // 4. Repeated plain emoji creation stays deterministic
+        for (int i = 0; i < 5; i++) {
+            withCleanVisualState(this::assertPlainEmojiVisualRendering);
+        }
+
+        // 5. Shared state is restored even when an assertion fails inside the isolated block
+        boolean caught = false;
+        try {
+            withCleanVisualState(() -> {
+                throw new AssertionError("simulated_failure");
+            });
+        } catch (AssertionError expected) {
+            caught = "simulated_failure".equals(expected.getMessage());
+        }
+        assertTrue(caught);
+        assertEquals(mixedCfg.maintenanceAvatarPool, EveExamRepository.getInstance().getCachedAppConfig().maintenanceAvatarPool);
+        assertEquals("tg_anim:999:ff112233", prefs.getString(KEY_LAST_PICKED_VISUAL, null));
+    }
+
+    private void assertPlainEmojiVisualRendering() throws Exception {
         EveMaintenanceFragment fragment = new EveMaintenanceFragment(
                 "Maintenance active", "", "info", "", "🔧", 0L, 0L, null);
-        assertTrue(fragment.onFragmentCreate());
-        View root = fragment.createView(ApplicationProvider.getApplicationContext());
-        assertNotNull(root);
+        try {
+            assertTrue(fragment.onFragmentCreate());
+            View root = fragment.createView(testContext);
+            assertNotNull(root);
 
-        // Verify enlarged 172dp container & 132dp emoji view
-        Field containerField = EveMaintenanceFragment.class.getDeclaredField("visualContainer");
-        containerField.setAccessible(true);
-        View visualContainer = (View) containerField.get(fragment);
-        assertNotNull(visualContainer);
-        ViewGroup.LayoutParams lp = visualContainer.getLayoutParams();
-        assertTrue(lp.width > 0);
-        assertEquals(lp.width, lp.height);
+            // Verify enlarged 172dp container & 132dp emoji view
+            Field containerField = EveMaintenanceFragment.class.getDeclaredField("visualContainer");
+            containerField.setAccessible(true);
+            View visualContainer = (View) containerField.get(fragment);
+            assertNotNull(visualContainer);
+            ViewGroup.LayoutParams lp = visualContainer.getLayoutParams();
+            assertTrue(lp.width > 0);
+            assertEquals(lp.width, lp.height);
 
-        Field emojiField = EveMaintenanceFragment.class.getDeclaredField("visualEmojiView");
-        emojiField.setAccessible(true);
-        TextView emojiView = (TextView) emojiField.get(fragment);
-        assertNotNull(emojiView);
-        assertEquals(View.VISIBLE, emojiView.getVisibility());
+            Field emojiField = EveMaintenanceFragment.class.getDeclaredField("visualEmojiView");
+            emojiField.setAccessible(true);
+            TextView emojiView = (TextView) emojiField.get(fragment);
+            assertNotNull(emojiView);
+            assertEquals(View.VISIBLE, emojiView.getVisibility());
 
-        // Verify no fallbackAvatarView placeholder flash field remains
-        boolean hasFallbackField = false;
-        for (Field f : EveMaintenanceFragment.class.getDeclaredFields()) {
-            if ("fallbackAvatarView".equals(f.getName())) {
-                hasFallbackField = true;
-                break;
+            // Verify no fallbackAvatarView placeholder flash field remains
+            boolean hasFallbackField = false;
+            for (Field f : EveMaintenanceFragment.class.getDeclaredFields()) {
+                if ("fallbackAvatarView".equals(f.getName())) {
+                    hasFallbackField = true;
+                    break;
+                }
             }
+            assertFalse("fallbackAvatarView placeholder flash must be removed", hasFallbackField);
+
+            // Plain emoji without interactive pack effect must NOT activate premiumEffectOverlay on tap
+            Field overlayField = EveMaintenanceFragment.class.getDeclaredField("premiumEffectOverlay");
+            overlayField.setAccessible(true);
+            View effectOverlay = (View) overlayField.get(fragment);
+            assertNotNull(effectOverlay);
+            assertEquals(View.GONE, effectOverlay.getVisibility());
+            visualContainer.performClick();
+            assertEquals(View.GONE, effectOverlay.getVisibility());
+        } finally {
+            fragment.onFragmentDestroy();
         }
-        assertFalse("fallbackAvatarView placeholder flash must be removed", hasFallbackField);
-
-        // Plain emoji without interactive pack effect must NOT activate premiumEffectOverlay on tap
-        Field overlayField = EveMaintenanceFragment.class.getDeclaredField("premiumEffectOverlay");
-        overlayField.setAccessible(true);
-        View effectOverlay = (View) overlayField.get(fragment);
-        assertNotNull(effectOverlay);
-        assertEquals(View.GONE, effectOverlay.getVisibility());
-        visualContainer.performClick();
-        assertEquals(View.GONE, effectOverlay.getVisibility());
-
-        fragment.onFragmentDestroy();
     }
 
     @Test
     public void hideBackgroundPickerFlag_propagatesOnlyWhenRequested() throws Exception {
         EveMaintenanceFragment host = new EveMaintenanceFragment("Test", null);
         EveTelegramAvatarPicker defaultPicker = new EveTelegramAvatarPicker(host, true, (bytes, mime, bmp) -> {});
-        Field iuField = EveTelegramAvatarPicker.class.getDeclaredField("imageUpdater");
-        iuField.setAccessible(true);
-        ImageUpdater defaultUpdater = (ImageUpdater) iuField.get(defaultPicker);
-        assertFalse("Regular Exam/Announcement pickers keep background picker enabled", defaultUpdater.isEveHideBackgroundPicker());
-
         EveTelegramAvatarPicker bglessPicker = new EveTelegramAvatarPicker(host, true, (bytes, mime, bmp) -> {});
-        bglessPicker.setHideBackgroundPicker(true);
-        ImageUpdater bglessUpdater = (ImageUpdater) iuField.get(bglessPicker);
-        assertTrue("Maintenance & Leaderboard pickers hide background picker", bglessUpdater.isEveHideBackgroundPicker());
+        try {
+            Field iuField = EveTelegramAvatarPicker.class.getDeclaredField("imageUpdater");
+            iuField.setAccessible(true);
+            ImageUpdater defaultUpdater = (ImageUpdater) iuField.get(defaultPicker);
+            assertFalse("Regular Exam/Announcement pickers keep background picker enabled", defaultUpdater.isEveHideBackgroundPicker());
 
-        defaultPicker.destroy();
-        bglessPicker.destroy();
+            bglessPicker.setHideBackgroundPicker(true);
+            ImageUpdater bglessUpdater = (ImageUpdater) iuField.get(bglessPicker);
+            assertTrue("Maintenance & Leaderboard pickers hide background picker", bglessUpdater.isEveHideBackgroundPicker());
+        } finally {
+            defaultPicker.destroy();
+            bglessPicker.destroy();
+        }
     }
 
     @Test
     public void adminMaintenanceSubFragment_populatesPoolItemsAndAddButton() throws Exception {
-        Context context = ApplicationProvider.getApplicationContext();
         JSONObject cfgJson = new JSONObject()
                 .put("maintenanceMode", true)
                 .put("maintenanceMessage", "Upgrading")
@@ -295,26 +476,29 @@ public class EveMaintenancePoolAndClockTest {
         EveAdminModels.AppConfigModel model = EveAdminModels.AppConfigModel.fromJson(cfgJson);
         EveAdminConfigSubScreens.MaintenanceSubFragment frag =
                 new EveAdminConfigSubScreens.MaintenanceSubFragment(model, null);
-        frag.createSimpleActionBar(context);
-        View root = frag.createView(context);
-        assertNotNull(root);
+        try {
+            frag.createSimpleActionBar(testContext);
+            View root = frag.createView(testContext);
+            assertNotNull(root);
 
-        ArrayList<UItem> items = new ArrayList<>();
-        Method fillItems = EveAdminConfigSubScreens.MaintenanceSubFragment.class.getDeclaredMethod(
-                "fillItems", ArrayList.class, UniversalAdapter.class);
-        fillItems.setAccessible(true);
-        fillItems.invoke(frag, items, null);
+            ArrayList<UItem> items = new ArrayList<>();
+            Method fillItems = EveAdminConfigSubScreens.MaintenanceSubFragment.class.getDeclaredMethod(
+                    "fillItems", ArrayList.class, UniversalAdapter.class);
+            fillItems.setAccessible(true);
+            fillItems.invoke(frag, items, null);
 
-        Set<Integer> ids = new HashSet<>();
-        for (UItem item : items) {
-            if (item != null && item.id > 0) {
-                ids.add(item.id);
+            Set<Integer> ids = new HashSet<>();
+            for (UItem item : items) {
+                if (item != null && item.id > 0) {
+                    ids.add(item.id);
+                }
             }
+            assertTrue("Pool item #1 row must exist", ids.contains(1000));
+            assertTrue("Pool item #2 row must exist", ids.contains(1001));
+            assertTrue("Add Sticker / Emoji row must exist", ids.contains(116));
+            assertTrue("Clear Visual Pool button must exist", ids.contains(117));
+        } finally {
+            frag.onFragmentDestroy();
         }
-        assertTrue("Pool item #1 row must exist", ids.contains(1000));
-        assertTrue("Pool item #2 row must exist", ids.contains(1001));
-        assertTrue("Add Sticker / Emoji row must exist", ids.contains(116));
-        assertTrue("Clear Visual Pool button must exist", ids.contains(117));
-        frag.onFragmentDestroy();
     }
 }
