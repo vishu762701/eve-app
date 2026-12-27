@@ -464,7 +464,9 @@ export function createPremiumRoutes(deps?: {
         },
       });
     } catch (err: any) {
-      return c.json({ success: false, error: err.message }, 500);
+      // R26: Never leak internal D1/runtime exception messages to HTTP 500 clients.
+      console.error("[premium/status] error:", err);
+      return c.json({ success: false, error: "Failed to load premium status." }, 500);
     }
   });
 
