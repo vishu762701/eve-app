@@ -25,6 +25,11 @@ export interface Env {
   STUDENT_JWT_SECRET?: string;       // Dedicated >=32-char secret for Worker-signed HS256 v2 student JWTs (no fallback)
   OWNER_EMAILS?: string;             // Comma-separated Owner email addresses (Worker secret/var)
   FCM_SERVICE_ACCOUNT_JSON?: string; // Optional Firebase Service Account JSON for FCM HTTP v1 push
+  // Disabled unless operators independently confirm an eligible, nonbilling
+  // project and approve the exact public PDF digest for external processing.
+  GEMINI_OFFICIAL_VISUAL_FREE_ENABLED?: string;
+  GEMINI_OFFICIAL_VISUAL_FREE_KEY_SLOT?: string;
+  GEMINI_OFFICIAL_VISUAL_PUBLIC_DIGESTS?: string;
   GEMINI_API_KEY?: string;           // Legacy optional fallback Worker secret (never exposed to Android)
   GEMINI_API_KEY_1?: string;         // Primary Admin AI Copilot Gemini key slot (priority 1)
   GEMINI_API_KEY_2?: string;         // Admin AI Copilot Gemini key slot (priority 2)

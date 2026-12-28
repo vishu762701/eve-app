@@ -1,3 +1,6 @@
+import {currentFixtureProof,readableFixturePdf} from "./support/recordedDocGate.mjs";
+import {createHash} from "node:crypto";
+const fixturePdfRegistry=new Map();
 import test from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
@@ -14,7 +17,9 @@ import {
 import { generatedTestRoutes } from "../src/routes/generatedTests.ts";
 import { sha256Hex } from "../src/services/adminAiCopilot.ts";
 
-function buildValidPdf(pages) {
+function buildValidPdf(pages) {const bytes=buildValidPdfRaw(pages.map((p,i)=>i===0?"RPSC School Lecturer Examination 2026 Syllabus\n"+p:p));fixturePdfRegistry.set(createHash("sha256").update(bytes).digest("hex"),bytes);return bytes;}
+
+function buildValidPdfRaw(pages) {
   const objects = new Map();
   const kids = [];
   let nextNum = 3;
@@ -95,7 +100,7 @@ function wrapDbWithBarrier(d1, onBeforeBatch) {
   });
 }
 
-function seedVerifiedPaper(sqlite, opts) {
+async function seedVerifiedPaper(sqlite, opts) {
   const now = Date.now();
   sqlite
     .prepare(
@@ -113,6 +118,9 @@ function seedVerifiedPaper(sqlite, opts) {
     );
 
   if (!opts.skipDoc) {
+    const fixture=fixturePdfRegistry.get(opts.sha256);
+    if(!fixture) throw Error("Missing exact test PDF bytes");
+    const proof=await currentFixtureProof(fixture,{heading:opts.examName+" School Lecturer",sourceUrl:"https://rpsc.rajasthan.gov.in/s.pdf"});
     sqlite
       .prepare(
         `INSERT INTO official_documents (
@@ -123,7 +131,7 @@ function seedVerifiedPaper(sqlite, opts) {
            doc_type, verify_json, verifier_version, approved_at, revoked_at, revoke_reason,
            is_latest, superseded_at, superseded_by_doc_id, edition_label, department, subject, paper,
            created_at, updated_at
-         ) VALUES (?, ?, 'RPSC', ?, ?, 2026, 'https://rpsc.rajasthan.gov.in/s.pdf', 'rpsc.rajasthan.gov.in', 'worker_fetch', 'verified_official', ?, 's.pdf', 1024, ?, 1, ?, 'syllabus', '{}', 'v1', ?, NULL, '', 1, NULL, '', '2026', 'Edu', ?, ?, ?, ?)`
+         ) VALUES (?, ?, 'RPSC', ?, ?, 2026, 'https://rpsc.rajasthan.gov.in/s.pdf', 'rpsc.rajasthan.gov.in', 'worker_fetch', 'verified_official', ?, 's.pdf', 1024, ?, 1, ?, 'syllabus', ?, ?, ?, NULL, '', 1, NULL, '', '2026', 'Edu', ?, ?, ?, ?)`
       )
       .run(
         opts.docId,
@@ -133,7 +141,7 @@ function seedVerifiedPaper(sqlite, opts) {
         opts.docPageRange || "1",
         `vf_${opts.docId}`,
         `tg:${opts.docId}`,
-        now,
+        proof.verifyJson,proof.verifierVersion,now,
         opts.subject || "",
         opts.paper || "1",
         now,
@@ -190,7 +198,7 @@ test("S3 Package C (R8/R9/R10): atomic barriers block concurrent revocation, sup
     const deps = { readStorageBytes: async () => pdf };
     const env = { DB: d1, OWNER_EMAILS: "owner@eve.test" };
 
-    seedVerifiedPaper(sqlite, {
+    await seedVerifiedPaper(sqlite, {
       examId: "ex-atom-1",
       examName: "RPSC Paper I",
       docId: "doc-atom-1",
@@ -208,7 +216,7 @@ test("S3 Package C (R8/R9/R10): atomic barriers block concurrent revocation, sup
       "Appendix Notes",
     ]);
     const sibSha = await sha256Hex(sibPdf);
-    seedVerifiedPaper(sqlite, {
+    await seedVerifiedPaper(sqlite, {
       examId: "ex-atom-sib",
       examName: "RPSC Paper II Geography",
       docId: "doc-atom-sib",

@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -168,6 +169,7 @@ test("EVE-P3-4A R1: syncCatalogEligibilityForDocument enforces strict provenance
   const { d1 } = isolatedD1();
   const now = Date.now();
   const insertDoc = async (doc) => {
+    const proof=await currentFixtureProof(readableFixturePdf(doc.examName,doc.year,doc.id,2),{heading:doc.examName,sourceUrl:doc.sourceUrl,year:doc.year});
     await d1
       .prepare(
         `INSERT INTO official_documents (
@@ -177,11 +179,11 @@ test("EVE-P3-4A R1: syncCatalogEligibilityForDocument enforces strict provenance
            vault_file_id, vault_message_id, storage_ref,
            doc_type, verify_json, verifier_version, approved_at, revoked_at, revoke_reason,
            is_latest, department, subject, paper, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'worker_fetch', ?, '1-2', 'syl.pdf', 1024, '', '', ?, ?, '{}', 'v2', ?, ?, '', ?, '', '', '', ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'worker_fetch', ?, '1-2', 'syl.pdf', 1024, '', '', ?, ?, ?, ?, ?, ?, '', ?, '', '', '', ?, ?)`
       )
       .bind(
         doc.id,
-        doc.sha,
+        proof.sha256,
         doc.boardName,
         doc.examKey,
         doc.examName,
@@ -191,6 +193,7 @@ test("EVE-P3-4A R1: syncCatalogEligibilityForDocument enforces strict provenance
         doc.verStatus,
         `tg:${doc.id}`,
         doc.docType,
+        proof.verifyJson,proof.verifierVersion,
         doc.approvedAt,
         doc.revokedAt,
         doc.isLatest,
@@ -335,6 +338,7 @@ test("EVE-P3-4A R4: revalidates cat_vdoc_* against live official_documents even 
   const { d1 } = isolatedD1();
   const now = 1_760_000_100_000;
 
+  const proof=await currentFixtureProof(readableFixturePdf('TNPSC Group 2',2026,'stale sync',5),{heading:'TNPSC Group 2',sourceUrl:'https://www.tnpsc.gov.in/static_pdf/syllabus/g2.pdf'});
   await d1
     .prepare(
       `INSERT INTO official_documents (
@@ -347,9 +351,9 @@ test("EVE-P3-4A R4: revalidates cat_vdoc_* against live official_documents even 
        ) VALUES ('odoc_stale_sync', ?, 'TNPSC', 'tnpsc_group_2', 'TNPSC Group 2', 2026,
                  'https://www.tnpsc.gov.in/static_pdf/syllabus/g2.pdf', 'www.tnpsc.gov.in',
                  'worker_fetch', 'verified_official', '1-5', 'g2.pdf', 1000, '', '', 'tg:s:1',
-                 'syllabus', '{}', 'v2', ?, NULL, '', 1, '2026', '', '', '', ?, ?)`
+                 'syllabus', ?, ?, ?, NULL, '', 1, '2026', '', '', '', ?, ?)`
     )
-    .bind("a".repeat(64), now, now, now)
+    .bind(proof.sha256,proof.verifyJson,proof.verifierVersion,now, now, now)
     .run();
   await syncCatalogEligibilityForDocument(d1, "odoc_stale_sync", now);
 
@@ -398,6 +402,7 @@ test("EVE-P3-4A R1 audit: avoids D1 100-bind limit on >100 cat_vdoc_* rows & rec
 
   for (let i = 0; i < 110; i++) {
     const docId = `odoc_100b_${i}`;
+    const proof=await currentFixtureProof(readableFixturePdf(`RPSC Lecturer Post ${i}`,2026,docId,2),{heading:`RPSC Lecturer Post ${i}`,sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/x.pdf"});
     await d1
       .prepare(
         `INSERT INTO official_documents (
@@ -410,9 +415,9 @@ test("EVE-P3-4A R1 audit: avoids D1 100-bind limit on >100 cat_vdoc_* rows & rec
          ) VALUES (?, ?, 'RPSC', 'rpsc_lec', ?, 2026,
                    'https://rpsc.rajasthan.gov.in/Static/Syllabus/x.pdf', 'rpsc.rajasthan.gov.in',
                    'worker_fetch', 'verified_official', '1-2', 'x.pdf', 1000, '', '', ?,
-                   'syllabus', '{}', 'v2', ?, NULL, '', 1, '2026', '', '', '', ?, ?)`
+                   'syllabus', ?, ?, ?, NULL, '', 1, '2026', '', '', '', ?, ?)`
       )
-      .bind(docId, String(i).padStart(64, "0"), `RPSC Lecturer Post ${i}`, `tg:${docId}`, now + i, now + i, now + i)
+      .bind(docId, proof.sha256, `RPSC Lecturer Post ${i}`, `tg:${docId}`, proof.verifyJson,proof.verifierVersion,now + i, now + i, now + i)
       .run();
     await syncCatalogEligibilityForDocument(d1, docId, now + i);
   }

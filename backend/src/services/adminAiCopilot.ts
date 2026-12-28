@@ -8,8 +8,10 @@
 import { z } from "zod";
 import { AuthUser, Env } from "../types";
 import { recordAdminAction } from "../util/auditLog";
+import { extractPagesFromPdfBytes } from "../util/pdfText";
 import { formatRationalLabel, parseRationalInput, reduceRational } from "../util/examScoring";
 import { checkPreAiDenyList, isPrioritizedOfficialSyllabusUrl } from "./officialDocGate";
+import { hasEligibleLocalProof } from "./officialSyllabusVerification";
 import type { OfficialPdfClassifierFn } from "./officialDocGate";
 import {
   buildBilingualExamResearchQueries,
@@ -376,6 +378,7 @@ export interface CopilotDeps {
   fetchImpl?: typeof fetch;
   now?: () => number;
   classifyOfficialPdf?: OfficialPdfClassifierFn;
+  deterministicDiscovery?: boolean;
 }
 
 // ---------- Request & AI Output Schemas ----------
@@ -1141,9 +1144,17 @@ export function extractCandidateSubPageUrlsFromHtml(
 export async function fetchOfficialUrlSafe(
   rawUrl: string,
   fetchImpl: typeof fetch = fetch,
-  timeoutMs: number = OFFICIAL_FETCH_TIMEOUT_MS
+  timeoutMs: number = OFFICIAL_FETCH_TIMEOUT_MS,
+  authorityHosts?: readonly string[]
 ): Promise<FetchedOfficialDocument> {
-  let currentUrl = validateOfficialUrl(rawUrl).toString();
+  const validateForAuthority = (url: string) => {
+    const parsed = validateOfficialUrl(url);
+    if (authorityHosts && !authorityHosts.some(h => parsed.hostname === h || parsed.hostname.endsWith("." + h))) {
+      throw new CopilotError(400, "AUTHORITY_REDIRECT_MISMATCH", "Official source left the validated issuing authority.");
+    }
+    return parsed.toString();
+  };
+  let currentUrl = validateForAuthority(rawUrl);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -1201,7 +1212,7 @@ export async function fetchOfficialUrlSafe(
         } catch {
           throw new CopilotError(400, "INVALID_OFFICIAL_URL", "Official URL redirected to a malformed address.");
         }
-        currentUrl = validateOfficialUrl(nextRaw).toString();
+        currentUrl = validateForAuthority(nextRaw);
         continue;
       }
       break;
@@ -3538,7 +3549,7 @@ async function loadDeterministicSuggestCandidates(
   try {
     const { results: vaultRows } = await db
       .prepare(
-        `SELECT exam_name, board_name, official_year, source_url, verification_status, capture_method
+        `SELECT exam_name, board_name, official_year, source_url, verification_status, capture_method, verifier_version, verify_json, sha256
          FROM official_documents
          WHERE revoked_at IS NULL
            AND approved_at IS NOT NULL
@@ -3555,7 +3566,7 @@ async function loadDeterministicSuggestCandidates(
       const key = name.toLowerCase();
       if (!name || seen.has(key)) continue;
       seen.add(key);
-      const isVerified = r.verification_status === "verified_official" && r.capture_method === "worker_fetch";
+      const isVerified = r.verification_status === "verified_official" && r.capture_method === "worker_fetch" && hasEligibleLocalProof(String(r.verifier_version||""),r.verify_json,r.sha256,r.source_url);
       const safeUrl = sanitizeDisplayUrl(String(r.source_url || ""));
       out.push({
         officialName: name,
@@ -3563,7 +3574,7 @@ async function loadDeterministicSuggestCandidates(
         category: normalizeExamCategory("", name),
         isBundle: false,
         shortMeta: isVerified ? "Verified Vault Syllabus" : "Saved Official Vault",
-        verificationStatus: isVerified ? "verified_official" : "admin_uploaded",
+        verificationStatus: isVerified ? "verified_official" : "unverified",
         questionCount: null,
         totalMarks: null,
         timeLimitMinutes: null,
@@ -4018,7 +4029,7 @@ export async function inspectOfficialPdfMetadata(
   db: D1Database | undefined,
   env: Env,
   user: AuthUser,
-  params: { bytes?: Uint8Array; pdfBase64?: string; fileName?: string },
+  params: { bytes?: Uint8Array; pdfBase64?: string; fileName?: string; localOnly?: boolean },
   deps?: CopilotDeps
 ): Promise<OfficialPdfMetadataResult> {
   const nowMs = deps?.now ? deps.now() : Date.now();
@@ -4033,7 +4044,7 @@ export async function inspectOfficialPdfMetadata(
     const validated = await validatePdfBytes(params.bytes);
     pdfBytes = validated.bytes;
     sha256 = validated.sha256;
-    pdfBase64 = bytesToBase64(pdfBytes);
+    pdfBase64 = params.localOnly ? "" : bytesToBase64(pdfBytes);
   } else if (params.pdfBase64) {
     const validated = await validatePdfBase64(params.pdfBase64);
     pdfBytes = validated.bytes;
@@ -4043,6 +4054,21 @@ export async function inspectOfficialPdfMetadata(
     throw new CopilotError(400, "INVALID_PDF", "Provide a binary PDF file or pdfBase64 payload.", {
       extra: { failureReason: "invalid_pdf_magic" },
     });
+  }
+
+  if (params.localOnly) {
+    // This is an inspection aid for the existing confirmation sheet, not approval.
+    // Leave identity, page ranges and credentials unset until the gate establishes them.
+    const pages = pdfBytes.byteLength <= 5 * 1024 * 1024
+      ? await extractPagesFromPdfBytes(pdfBytes).catch(() => null) : null;
+    const heading = pages?.pages[0]?.text || "";
+    return { boardName: "", examName: "", officialYear: null, syllabusPageRange: "",
+      syllabusOutline: "", isNotificationPdf: /\b(notification|advertisement)\b|विज्ञप्ति/iu.test(heading),
+      scannedOrGarbled: !pages || pages.qualityStatus !== "ok" || !pages.pageAssociationVerified ||
+        pages.pages.some(p => p.quality !== "readable" || p.unsupportedReason),
+      sha256, fileSizeBytes: pdfBytes.byteLength,
+      fileName: String(params.fileName || "document.pdf").trim().slice(0, 140),
+      modelUsed: "local-page-text" };
   }
 
   if (db) {

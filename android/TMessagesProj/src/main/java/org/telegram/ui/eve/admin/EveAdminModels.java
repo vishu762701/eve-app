@@ -3218,6 +3218,10 @@ public final class EveAdminModels {
         public final String recommendedPortalUrl;
         public final List<String> availableSubjects;
         public final List<String> availablePapers;
+        private boolean pendingReview;
+        public boolean isPendingReview() { return pendingReview; }
+        private List<String> availableExams = Collections.emptyList();
+        public List<String> getAvailableExams() { return availableExams; }
         @Nullable public final ExtractedWrittenCredentials extractedCredentials;
 
         public StagedSyllabusResult(
@@ -3447,6 +3451,7 @@ public final class EveAdminModels {
                     || "latest_edition_unestablished".equals(clean)
                     || "portal_temporarily_inaccessible".equals(clean)
                     || "device_capture_required".equals(clean)
+                    || "review_required".equals(clean)
                     || "invalid_or_mismatched_document".equals(clean)
                     || "retryable_provider_failure".equals(clean)) {
                 return clean;
@@ -3542,7 +3547,7 @@ public final class EveAdminModels {
                     || "NEEDS_PAPER".equalsIgnoreCase(gateDecision))) {
                 gateRejectReason = reason;
             }
-            return new StagedSyllabusResult(
+            StagedSyllabusResult parsedResult = new StagedSyllabusResult(
                     o.optBoolean("staged", false),
                     EveAdminSystemModels.clean(o, "syllabusUrl", ""),
                     EveAdminSystemModels.clean(o, "syllabusFileName", ""),
@@ -3579,6 +3584,9 @@ public final class EveAdminModels {
                     availSubjects,
                     availPapers,
                     ExtractedWrittenCredentials.fromJson(o.optJSONObject("extractedCredentials")));
+            parsedResult.availableExams = Collections.unmodifiableList(parseStringList(o.optJSONArray("availableExams")));
+            parsedResult.pendingReview = o.optBoolean("pendingReview", false) && !parsedResult.staged;
+            return parsedResult;
         }
     }
 
@@ -3683,6 +3691,15 @@ public final class EveAdminModels {
         public final String conductingBoard;
         public final String category;
         public final boolean isBundle;
+        private boolean catalogLead;
+        private boolean requiresScopeSelection;
+        public boolean isCatalogLead() { return catalogLead; }
+        public boolean requiresScopeSelection() { return requiresScopeSelection; }
+        private AiExamSuggestionItem withScopeSelection(boolean required) {
+            catalogLead = true;
+            requiresScopeSelection = required;
+            return this;
+        }
         public final String shortMeta;
         public final String verificationStatus;
         public final boolean isVerified;
@@ -4027,7 +4044,7 @@ public final class EveAdminModels {
                         "unverified",
                         false,
                         "",
-                        seeds));
+                        seeds).withScopeSelection(m.requiresScopeSelection || isDirectorySeed));
             }
             for (CatalogAuthorityEntry a : authorities) {
                 if (a.displayName.isEmpty()) continue;
@@ -4052,7 +4069,7 @@ public final class EveAdminModels {
                         "unverified",
                         false,
                         "",
-                        seeds));
+                        seeds).withScopeSelection(true));
             }
             return new AiExamSuggestResult(
                     query,

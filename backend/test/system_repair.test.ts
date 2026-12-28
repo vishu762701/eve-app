@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { maybeHandleGeminiGateFetch } from './support/recordedDocGate.mjs';
@@ -577,7 +578,8 @@ test('confirmed syllabus upload stores sanitized label and creates one audit act
     return Response.json({ ok: true, result: { message_id: 201, document: { file_id: 'BQAC_pdf' } } });
   };
   const request = harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890', GEMINI_API_KEY_1: 'test-gate-key' });
-  const encoded = Buffer.from('%PDF-1.7\ntrailer\n%%EOF').toString('base64');
+  db.sqlite.exec("UPDATE exams SET exam_name = 'Alpha Exam' WHERE id = 'exam'");
+  const encoded = Buffer.from(readableFixturePdf('Alpha Exam',2026)).toString('base64');
   try {
     const response = await request('/api/exams/exam/syllabus', { base64: encoded, fileName: '../folder\\notes\n.pdf' });
     assert.equal(response.status, 200);
@@ -605,7 +607,8 @@ test('database failure after storage upload does not acknowledge a syllabus and 
     return Response.json({ ok: true, result: { message_id: 201, document: { file_id: 'BQAC_pdf' } } });
   };
   const request = harness(db, true, { TELEGRAM_BOT_TOKEN: 'test-bot-token', TELEGRAM_MEDIA_CHANNEL_ID: '-1001234567890', GEMINI_API_KEY_1: 'test-gate-key' });
-  const encoded = Buffer.from('%PDF-1.7\ntrailer\n%%EOF').toString('base64');
+  db.sqlite.exec("UPDATE exams SET exam_name = 'Alpha Exam' WHERE id = 'exam'");
+  const encoded = Buffer.from(readableFixturePdf('Alpha Exam',2026)).toString('base64');
   try {
     const response = await request('/api/exams/exam/syllabus', { base64: encoded });
     assert.equal(response.status, 409);
@@ -629,9 +632,10 @@ test('syllabus reassign is atomic, confirms two rows, and records one audit', as
   assert.equal(blocked.status, 400);
   assert.equal(((await blocked.json()) as any).code, 'DOC_GATE_REQUIRED');
 
+  const proof=await currentFixtureProof(readableFixturePdf("Exam Curriculum",2026,ref),{heading:"Exam Curriculum",sourceUrl:"",manual:true});
   db.sqlite.prepare(
-      "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000)"
-  ).run('od_reassign_1', 'b'.repeat(64), ref, 'a.pdf');
+      "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at,verify_json,verifier_version) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000,?,?)"
+  ).run('od_reassign_1', proof.sha256, ref, 'a.pdf',proof.verifyJson,proof.verifierVersion);
 
   const res = await admin('/api/exams/exam/syllabus/reassign', args);
   assert.equal(res.status, 200);
@@ -653,9 +657,10 @@ test('syllabus reassign denies unauthorized, stale and occupied target writes', 
   const ref = 'syllabi/approved_a.pdf';
   const url = `/api/exams/exam/syllabus?k=${encodeURIComponent(ref)}&v=1000`;
   db.sqlite.prepare("UPDATE exams SET syllabus_url=?, syllabus_file_name='a.pdf' WHERE id='exam'").run(url);
+  const proof=await currentFixtureProof(readableFixturePdf("Exam Curriculum",2026,ref),{heading:"Exam Curriculum",sourceUrl:"",manual:true});
   db.sqlite.prepare(
-      "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000)"
-  ).run('od_reassign_2', 'c'.repeat(64), ref, 'a.pdf');
+      "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at,verify_json,verifier_version) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000,?,?)"
+  ).run('od_reassign_2', proof.sha256, ref, 'a.pdf',proof.verifyJson,proof.verifierVersion);
   const args = { targetExamId: 'dest', expectedSyllabusUrl: url,
     expectedSyllabusFileName: 'a.pdf' };
   assert.equal((await student('/api/exams/exam/syllabus/reassign', args)).status, 403);
@@ -676,9 +681,10 @@ test('syllabus reassign rejects a racing destination and rolls back audit failur
     const ref = 'syllabi/approved_a.pdf';
     const url = `/api/exams/exam/syllabus?k=${encodeURIComponent(ref)}&v=1000`;
     db.sqlite.prepare("UPDATE exams SET syllabus_url=?, syllabus_file_name='a.pdf' WHERE id='exam'").run(url);
+    const proof=await currentFixtureProof(readableFixturePdf("Exam Curriculum",2026,ref),{heading:"Exam Curriculum",sourceUrl:"",manual:true});
     db.sqlite.prepare(
-        "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000)"
-    ).run(`od_reassign_${scenario}`, 'd'.repeat(64), ref, 'a.pdf');
+        "INSERT INTO official_documents (id, sha256, storage_ref, file_name, capture_method, verification_status, doc_type, approved_at, revoked_at, created_at, updated_at,verify_json,verifier_version) VALUES (?, ?, ?, ?, 'admin_upload', 'admin_uploaded', 'syllabus', 1000, NULL, 1000, 1000,?,?)"
+    ).run(`od_reassign_${scenario}`, proof.sha256, ref, 'a.pdf',proof.verifyJson,proof.verifierVersion);
     if (scenario === 'race') {
       db.beforeBatch = () => {
         db.beforeBatch = null;

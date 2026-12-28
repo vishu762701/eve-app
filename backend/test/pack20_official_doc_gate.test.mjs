@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -381,8 +382,9 @@ test("Pack20A_R3_legacyUncheckedAndRevokedRowsQuarantinedAndBoardOnlyLookupRemov
   assert.equal(await lookupCachedVaultSyllabusByHash(d1, "1".repeat(64)), null);
 
   // 2. Approved syllabus row IS returned for exact examName
+  const proof=await currentFixtureProof(readableFixturePdf("RPSC Assistant Professor Sanskrit",2025),{heading:"RPSC Assistant Professor Sanskrit",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/Sanskrit_2025.pdf",year:2025});
   await upsertOfficialDocument(d1, {
-    sha256: "2".repeat(64),
+    sha256:proof.sha256,
     storageRef: "tg:2:F2",
     fileName: "sanskrit_syllabus.pdf",
     fileSizeBytes: 5000,
@@ -393,7 +395,7 @@ test("Pack20A_R3_legacyUncheckedAndRevokedRowsQuarantinedAndBoardOnlyLookupRemov
     captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
     docType: "syllabus",
-    verifierVersion: OFFICIAL_DOC_VERIFIER_VERSION,
+    verifierVersion:proof.verifierVersion,verifyJson:proof.verifyJson,
     approvedAt: now,
     revokedAt: null,
     nowMs: now,
@@ -415,7 +417,7 @@ test("Pack20A_R3_legacyUncheckedAndRevokedRowsQuarantinedAndBoardOnlyLookupRemov
 
   // 4. Revoked row MUST never be served
   await upsertOfficialDocument(d1, {
-    sha256: "2".repeat(64),
+    sha256:proof.sha256,
     storageRef: "tg:2:F2",
     fileName: "sanskrit_syllabus.pdf",
     fileSizeBytes: 5000,
@@ -429,12 +431,14 @@ test("Pack20A_R3_legacyUncheckedAndRevokedRowsQuarantinedAndBoardOnlyLookupRemov
     await lookupOfficialDocumentByExam(d1, { examName: "RPSC Assistant Professor Sanskrit", boardName: "RPSC" }),
     null
   );
-  assert.equal(await lookupCachedVaultSyllabusByHash(d1, "2".repeat(64)), null);
+  assert.equal(await lookupCachedVaultSyllabusByHash(d1, proof.sha256), null);
 });
 
 test("Pack20A_R3_syllabusRecheckEndpointRevokesAndClearsBadAttachedPdf", async () => {
   const { d1, sqlite } = isolatedD1();
   const now = 1_773_200_000_000;
+  const badPdf=readableFixturePdf("",2025,"",1,{pageTexts:[["RPSC Assistant Professor Sanskrit Press Note", "Interview schedule for recruitment 2025", "Candidates shall bring original documents for interview verification", "The commission will issue interview letters separately"]]});
+  const digest=Buffer.from(await crypto.subtle.digest("SHA-256",badPdf)).toString("hex");
   seedOwnerAndExam(sqlite, now, "ex_bad", "RPSC Assistant Professor Sanskrit");
   sqlite
     .prepare(
@@ -443,12 +447,12 @@ test("Pack20A_R3_syllabusRecheckEndpointRevokesAndClearsBadAttachedPdf", async (
            syllabus_file_name = 'misc_notice.pdf',
            syllabus_size_bytes = 2048,
            syllabus_uploaded_at = 1000,
-           syllabus_hash = 'abc123',
+           syllabus_hash = ?,
            syllabus_outline = 'Wrong outline',
            official_syllabus_url = 'https://rpsc.rajasthan.gov.in/Static/Syllabus/misc.pdf'
        WHERE id = 'ex_bad'`
     )
-    .run();
+    .run(digest);
   sqlite
     .prepare(
       `INSERT INTO official_documents (
@@ -462,7 +466,7 @@ test("Pack20A_R3_syllabusRecheckEndpointRevokesAndClearsBadAttachedPdf", async (
                  'worker_fetch', 'verified_official', 'Pages 1-2', 'misc_notice.pdf', 2048,
                  'BAD_FILE', '777', 'tg:777:BAD_FILE', 'syllabus', ?, ?, ?)`
     )
-    .run("3".repeat(64), now - 5000, now - 5000, now - 5000);
+    .run(digest, now - 5000, now - 5000, now - 5000);
 
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -474,7 +478,7 @@ test("Pack20A_R3_syllabusRecheckEndpointRevokesAndClearsBadAttachedPdf", async (
       );
     }
     if (s.includes("api.telegram.org/file/")) {
-      return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
+      return new Response(badPdf, { status: 200, headers: { "Content-Type": "application/pdf" } });
     }
     return origFetch(url);
   };

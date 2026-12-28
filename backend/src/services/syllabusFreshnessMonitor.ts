@@ -27,6 +27,8 @@ import {
   buildExamSyllabusVaultPath,
   linkOfficialDocumentToTargets,
   lookupOfficialDocumentByHash,
+  isApprovedOfficialDocument,
+  checkScopedDocumentCompatibility,
   OfficialAssociationTarget,
   upsertOfficialDocument,
 } from "./adminSyllabusCopilot";
@@ -49,6 +51,7 @@ import {
   OfficialPdfClassifierFn,
   runOfficialDocGate,
 } from "./officialDocGate";
+import { hasEligibleLocalProof, LOCAL_VERIFIER_VERSION } from "./officialSyllabusVerification";
 import { alertPendingSyllabusUpdate } from "./telegramAdminAlerts";
 
 export interface SyllabusPendingUpdateRecord {
@@ -582,7 +585,7 @@ export async function runDailySyllabusFreshnessCheck(
           });
           continue;
         }
-        if (existingHashDoc && existingHashDoc.approvedAt && !existingHashDoc.revokedAt) {
+        if (existingHashDoc && isApprovedOfficialDocument(existingHashDoc)) {
           // R5: Moved identical file — record snapshot without duplicate billable AI or duplicate alert!
           await recordUrlSnapshot(db, {
             sourceUrl: fetched.finalUrl,
@@ -631,7 +634,7 @@ export async function runDailySyllabusFreshnessCheck(
           nowMs,
         });
 
-        const targetHintName = `${link.title || ""} ${link.fileName || ""}`.trim() || adapter.displayName;
+        const targetHintName = String(link.title || "").trim() || adapter.displayName;
         const gateRes = await runOfficialDocGate({
           env,
           pdfBytes: validated.bytes,
@@ -645,6 +648,8 @@ export async function runDailySyllabusFreshnessCheck(
           fetchImpl,
           nowMs,
           classifier: opts?.classifier,
+          deterministic: true,
+          listingEvidence: { url: link.listingUrl, title: link.title },
         });
 
         if (!isGateAcceptedForFreshnessQueue(gateRes)) {
@@ -683,7 +688,7 @@ export async function runDailySyllabusFreshnessCheck(
           verificationStatus: "admin_uploaded",
           syllabusPageRange: formatGatePageRange(gateRes.syllabus_pages),
           docType: gateRes.doc_type || "syllabus",
-          verifyJson: JSON.stringify(gateRes.classification || gateRes),
+          verifyJson: JSON.stringify({...(gateRes.classification || gateRes), ...(gateRes.scopeEvidence ? {scopeEvidence:gateRes.scopeEvidence,verifiedPdfSha256:validated.sha256} : {})}),
           verifierVersion: gateRes.verifierVersion,
           approvedAt: null,
           revokedAt: null,
@@ -753,7 +758,7 @@ export async function runDailySyllabusFreshnessCheck(
             officialYearVal,
             editionLabel,
             gateRes.doc_type || "syllabus",
-            JSON.stringify(gateRes.classification || gateRes),
+            JSON.stringify({...(gateRes.classification || gateRes), ...(gateRes.scopeEvidence ? {scopeEvidence:gateRes.scopeEvidence,verifiedPdfSha256:validated.sha256} : {})}),
             matchedExamId,
             nowMs,
             nowMs,
@@ -938,6 +943,13 @@ export async function decidePendingSyllabusUpdate(
   const targetDept = String(input.department || existing.detectedDepartment).trim();
 
   const docRow = await lookupOfficialDocumentByHash(db, existing.sha256);
+  if (!docRow || !hasEligibleLocalProof(docRow.verifierVersion,docRow.verifyJson,docRow.sha256,docRow.sourceUrl) || docRow.revokedAt) {
+    throw new CopilotError(400,"PDF_REVERIFICATION_REQUIRED","Pending syllabus requires current independent verification.");
+  }
+  if (docRow.verifierVersion===LOCAL_VERIFIER_VERSION &&
+      !checkScopedDocumentCompatibility(docRow,{examName:targetExamName,subject:targetSubject,paper:targetPaper,department:targetDept,officialYear:existing.officialYear}).compatible) {
+    throw new CopilotError(400,"SCOPED_VERIFICATION_MISMATCH","Pending syllabus does not cover the selected examination.");
+  }
   const canVerifyOfficial = Boolean(existing.sourceUrl && isAllowlistedOfficialUrl(existing.sourceUrl));
 
   await db

@@ -1,3 +1,6 @@
+import {currentFixtureProof,readableFixturePdf} from "./support/recordedDocGate.mjs";
+import {createHash} from "node:crypto";
+const fixturePdfRegistry=new Map();
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -72,7 +75,9 @@ function serializePdfFromObjects(objectsMap, rootObjNum, extraTrailer = "") {
   return new Uint8Array(Buffer.concat(parts));
 }
 
-function buildMultiPagePdf(pages) {
+function buildMultiPagePdf(pages) {const bytes=buildMultiPagePdfRaw(pages);fixturePdfRegistry.set(createHash("sha256").update(bytes).digest("hex"),bytes);return bytes;}
+
+function buildMultiPagePdfRaw(pages) {
   const objects = new Map();
   const rootNum = 1;
   const pagesNum = 2;
@@ -108,13 +113,15 @@ function makeEnv(db) {
   };
 }
 
-function seedOfficialDocAndLink(sqlite, opts) {
+async function seedOfficialDocAndLink(sqlite, opts) {
   const now = Date.now();
   const docId = opts.docId;
   const linkId = opts.linkId;
   const srcUrl = opts.sourceUrl || "https://rpsc.rajasthan.gov.in/syllabus.pdf";
   const srcHost = new URL(srcUrl).hostname.toLowerCase();
   if (!opts.skipDocUpsert) {
+    const fixture=fixturePdfRegistry.get(opts.sha256);
+    const proof=fixture ? await currentFixtureProof(fixture,{heading:opts.examName||"RPSC Lecturer",sourceUrl:srcUrl,year:opts.cycleYear||2026}) : null;
     sqlite
       .prepare(
         `INSERT OR REPLACE INTO official_documents (
@@ -125,7 +132,7 @@ function seedOfficialDocAndLink(sqlite, opts) {
            doc_type, verify_json, verifier_version, approved_at, revoked_at, revoke_reason,
            is_latest, superseded_at, superseded_by_doc_id, edition_label, department, subject, paper,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'worker_fetch', 'verified_official', ?, ?, ?, ?, 100, ?, ?, '{}', 'v1', ?, NULL, '', 1, NULL, '', ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'worker_fetch', 'verified_official', ?, ?, ?, ?, 100, ?, ?, ?, ?, ?, NULL, '', 1, NULL, '', ?, ?, ?, ?, ?, ?)`
       )
       .run(
         docId,
@@ -142,7 +149,7 @@ function seedOfficialDocAndLink(sqlite, opts) {
         `vf_${docId}`,
         opts.storageRef || `tg://vault/${docId}`,
         opts.docType || "syllabus",
-        now,
+        proof?.verifyJson||"{}",proof?.verifierVersion||"v1",now,
         opts.editionLabel || "2026",
         opts.department || "",
         opts.docSubject !== undefined ? opts.docSubject : (opts.subject || ""),
@@ -331,7 +338,7 @@ test("S3: cold creation, warm 0-PDF-read reuse, concurrent dedup, selective inva
       )
       .run();
 
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       docId: "doc_shared",
       linkId: "lnk_p1",
       examId: "ex_p1",
@@ -342,7 +349,7 @@ test("S3: cold creation, warm 0-PDF-read reuse, concurrent dedup, selective inva
       sha256: pdfSha,
       storageRef: "tg://vault/doc_shared",
     });
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       docId: "doc_shared",
       linkId: "lnk_p2",
       examId: "ex_p2",
@@ -453,7 +460,7 @@ test("S3: R7 generic instruction, R8 >20 topics pagination, R9 stale/revocation 
       )
       .run(JSON.stringify([{ id: "sec_hist", name: "History", questionCount: 4 }]));
 
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       docId: "doc_gen",
       linkId: "lnk_gen",
       examId: "ex_gen",
@@ -687,7 +694,7 @@ test("S3: R6 syncOfficialSyllabusForMcp protects approved Vault syllabus and rep
          VALUES ('ex_sync', 'RPSC Protected Exam', 'RPSC', 90, 4, 'https://rpsc.rajasthan.gov.in/old.pdf', 'oldhash123', '/api/exams/ex_sync/syllabus?k=tg://vault/doc_sync', 'draft')`
       )
       .run();
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       docId: "doc_sync",
       linkId: "lnk_sync",
       examId: "ex_sync",
@@ -881,7 +888,7 @@ test("S3 Package B (R6/R7): 1,000 admin PYQs never promoted, previous-paper neve
     const sha = await sha256Hex(pdfBytes);
 
     sqlite.prepare(`INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, negative_marking_text, ai_language, ai_difficulty, publish_mode) VALUES ('ex-pyq-1k', 'RPSC Lecturer Paper I', 'Teaching', 50, 60, '1/3', 'bilingual', 'mixed', 'draft')`).run();
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       docId: "doc-syl-valid",
       linkId: "lnk-syl-valid",
       examId: "ex-pyq-1k",
@@ -896,7 +903,7 @@ test("S3 Package B (R6/R7): 1,000 admin PYQs never promoted, previous-paper neve
       "Paper I Previous Year Question Paper 2024\nQ1. Sample historical question only.",
     ]);
     const pyqSha = await sha256Hex(pyqPdfBytes);
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       docId: "doc-pyq-official",
       linkId: "lnk-pyq-official",
       examId: "ex-pyq-1k",
@@ -941,7 +948,7 @@ test("S3 Package B (R6/R7): 1,000 admin PYQs never promoted, previous-paper neve
     assert.equal(bpDowngraded.cacheHit, false);
 
     sqlite.prepare(`INSERT INTO exams (id, exam_name, category, question_count, time_limit_minutes, negative_marking_text, ai_language, ai_difficulty, publish_mode) VALUES ('ex-unver-link', 'RPSC Lecturer Paper II', 'Teaching', 50, 60, '1/3', 'bilingual', 'mixed', 'draft')`).run();
-    seedOfficialDocAndLink(sqlite, {
+    await seedOfficialDocAndLink(sqlite, {
       skipDocUpsert: true,
       docId: "doc-syl-valid",
       linkId: "lnk-unver-on-ver-doc",

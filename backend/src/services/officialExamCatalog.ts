@@ -15,9 +15,10 @@
 // ============================================================================
 
 import { isAllowlistedOfficialHost, isAllowlistedOfficialUrl } from "./adminAiCopilot";
-import { OFFICIAL_EXAM_REGISTRY_HINTS } from "./examDiscoveryBudget";
+import { OFFICIAL_EXAM_REGISTRY_HINTS, explicitRegistryPostLabel, unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
 import { OFFICIAL_BOARD_ADAPTERS } from "./officialBoardAdapters";
 import { canonicalBoard, checkPreAiDenyList } from "./officialDocGate";
+import { hasEligibleLocalProof, LOCAL_VERIFIER_VERSION } from "./officialSyllabusVerification";
 
 export type DiscoveryCandidateRole =
   | "direct_pdf"
@@ -419,13 +420,18 @@ export function resolveAuthoritySeedUrls(query: string, boardName?: string): str
 
 function isVaultDocEligibleForVerifiedCatalog(row: {
   verification_status?: string | null;
+  capture_method?: string | null;
   approved_at?: number | null;
   revoked_at?: number | null;
   is_latest?: number | boolean | null;
   doc_type?: string | null;
   source_url?: string | null;
+  verifier_version?: string | null;
+  verify_json?: string | null;
+  sha256?: string | null;
 }): boolean {
-  if (String(row.verification_status || "") !== "verified_official") return false;
+  if (!hasEligibleLocalProof(String(row.verifier_version||""),row.verify_json||undefined,row.sha256||undefined,row.source_url||undefined)) return false;
+  if (String(row.verification_status || "") !== "verified_official" || row.capture_method!=="worker_fetch") return false;
   if (row.approved_at === null || row.approved_at === undefined || Number(row.approved_at) <= 0) return false;
   if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
   if (row.is_latest === 0 || row.is_latest === false) return false;
@@ -493,8 +499,8 @@ export async function syncCatalogEligibilityForDocument(
     row = await db
       .prepare(
         `SELECT id, sha256, board_name, exam_key, exam_name, official_year,
-                source_url, verification_status, doc_type, approved_at, revoked_at,
-                is_latest, department, subject, paper
+                source_url, verification_status, capture_method, doc_type, approved_at, revoked_at,
+                is_latest, department, subject, paper, verifier_version, verify_json
          FROM official_documents
          WHERE id = ? OR sha256 = ? OR storage_ref = ?
          LIMIT 1`
@@ -687,6 +693,17 @@ export async function searchOfficialExamCatalogLocal(
   if (!norm || norm.length < 2) {
     return { matches: [], authorities, elapsedMs: Date.now() - started };
   }
+  const constableChoices=unscopedRajasthanConstableChoices(rawQuery);
+  if (constableChoices.length) {
+    const matches=constableChoices.slice(0,boundedLimit).map(displayName=>({
+      id:"scope_"+normalizeCatalogQuery(displayName).replace(/ /g,"_"),displayName,
+      boardKey:"raj_police",boardName:"Rajasthan Police",category:"Police & Defence",stateCode:"RJ",
+      officialYear:Number(displayName.match(/\b(?:19|20)\d{2}\b/)?.[0])||null,
+      portalSeedUrl:"https://police.rajasthan.gov.in/",sourceCategory:"scope_option" as const,
+      score:40,requiresScopeSelection:false,
+    }));
+    return {matches,authorities:[],elapsedMs:Date.now()-started};
+  }
   // A department name is a scope picker, never a fillable exam. Reuse registry families
   // only on exact broad queries; qualified queries keep every user-specified token.
   const family = OFFICIAL_EXAM_REGISTRY_HINTS.find(h => h.selectionDimension === "post" &&
@@ -697,8 +714,8 @@ export async function searchOfficialExamCatalogLocal(
       normalizeCatalogQuery(h.officialName).startsWith(prefix) && isAllowlistedOfficialUrl(h.officialWebsiteUrl));
     if (options.length > 1) {
       const matches = options.slice(0, boundedLimit).map(h => ({
-        id: "scope_" + normalizeCatalogQuery(h.officialName).replace(/ /g, "_"),
-        displayName: h.officialName, boardKey: canonicalBoard(h.conductingBoard),
+        id: "scope_" + normalizeCatalogQuery(explicitRegistryPostLabel(h)).replace(/ /g, "_"),
+        displayName: explicitRegistryPostLabel(h), boardKey: canonicalBoard(h.conductingBoard),
         boardName: h.conductingBoard, category: h.category, stateCode: authorities[0]?.stateCode || "IN",
         officialYear: null, portalSeedUrl: h.officialWebsiteUrl, sourceCategory: "scope_option" as const,
         score: 40, requiresScopeSelection: false,
@@ -730,7 +747,7 @@ export async function searchOfficialExamCatalogLocal(
   // Using LEFT JOIN avoids D1's 100-bind-parameter limit and excludes stale cat_vdoc_* BEFORE LIMIT.
   const vdocJoinCols = `c.id, c.display_name, c.normalized_name, c.aliases_json, c.board_key, c.board_name,
                         c.state_code, c.category, c.portal_url, c.official_year, c.source_category, c.last_verified_at,
-                        d.source_url AS live_doc_source_url`;
+                        d.source_url AS live_doc_source_url, d.verifier_version AS live_verifier_version, d.verify_json AS live_verify_json, d.sha256 AS live_doc_sha256`;
   const vdocJoinClause = `LEFT JOIN official_documents d ON c.id LIKE 'cat_vdoc_%' AND d.id = SUBSTR(c.id, 10)`;
   const vdocEligiblePred = `(
     c.id NOT LIKE 'cat_vdoc_%'
@@ -740,6 +757,7 @@ export async function searchOfficialExamCatalogLocal(
       AND d.approved_at IS NOT NULL AND d.approved_at > 0
       AND d.revoked_at IS NULL
       AND d.is_latest = 1
+      AND d.capture_method = 'worker_fetch' AND d.verifier_version = '${LOCAL_VERIFIER_VERSION}'
       AND d.doc_type IN ('syllabus', 'notification_with_syllabus')
       AND d.source_url IS NOT NULL AND d.source_url != ''
     )
@@ -874,6 +892,7 @@ export async function searchOfficialExamCatalogLocal(
   }
 
   for (const r of rawCatalogRows) {
+    if (String(r.id||"").startsWith("cat_vdoc_") && !hasEligibleLocalProof(String(r.live_verifier_version||""),r.live_verify_json,r.live_doc_sha256,r.live_doc_source_url)) continue;
     const id = String(r.id || "");
     if (!id || seenIds.has(id)) continue;
     const rawCat = String(r.source_category || "directory_seed");
@@ -946,13 +965,13 @@ export async function searchOfficialExamCatalogLocal(
       const vaultRes = await db
         .prepare(
           `SELECT id, exam_name, board_name, official_year, source_url, subject, paper,
-                  department, verification_status, doc_type, approved_at, revoked_at, is_latest
+                  department, verification_status, capture_method, doc_type, approved_at, revoked_at, is_latest, verifier_version, verify_json, sha256
            FROM official_documents
            WHERE is_latest = 1
              AND doc_type IN ('syllabus', 'notification_with_syllabus')
              AND revoked_at IS NULL
              AND approved_at IS NOT NULL
-             AND verification_status = 'verified_official'
+             AND verification_status = 'verified_official' AND capture_method = 'worker_fetch' AND verifier_version = '${LOCAL_VERIFIER_VERSION}'
              AND (LOWER(exam_name) LIKE ? ESCAPE '\\' OR LOWER(board_name) LIKE ? ESCAPE '\\')
            ORDER BY COALESCE(official_year, 0) DESC, updated_at DESC
            LIMIT ?`

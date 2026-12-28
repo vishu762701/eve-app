@@ -21,6 +21,7 @@ import {
   selectBoardsForFreshnessRun,
 } from "../src/services/syllabusFreshnessMonitor.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { readableFixturePdf, currentFixtureProof, verifiedFixtureProof } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 
@@ -206,7 +207,12 @@ test("Pack21_R1_boardAdaptersCoverAll11BoardsAndDiscoverOfficialSyllabiFirst", a
   const env = makeEnv(d1);
 
   for (const check of boardChecks) {
-    const pdfBytes = makePdfBytes(check.expectedAdapter + "-" + check.post);
+    const pdfBytes = readableFixturePdf("",2026,"",4,{pageTexts:Array.from({length:4},(_,i)=>[
+      check.docBoard+" "+check.examName+" Examination 2026 Syllabus",
+      check.samples[i%check.samples.length].text,
+      "Quantitative aptitude and analytical reasoning",
+      "Examination subject fundamentals and applied concepts",
+    ])});
     const origFetch = globalThis.fetch;
     const requestedUrls = [];
     globalThis.fetch = async (url) => {
@@ -557,7 +563,13 @@ test("Pack21_R4_20ExamAcceptanceMatrix_zeroWrongAttachmentsAcrossRecordedClassif
   for (const c of cases) {
     const res = await runOfficialDocGate({
       env,
-      pdfBytes: makePdfBytes(c.id),
+      pdfBytes: c.expectedDecision==="NEEDS_CONFIRM"
+        ? readableFixturePdf("",c.fixture.cycle_year||2026,"",Math.max(1,c.fixture.syllabus_pages[1]),{pageTexts:Array.from({length:Math.max(1,c.fixture.syllabus_pages[1])},(_,i)=>[
+          c.fixture.page1_heading+" Examination "+(c.fixture.cycle_year||2026)+" Syllabus",
+          ...c.fixture.topic_samples.filter(t=>t.page===i+1).map(t=>t.text),
+          "Curriculum fundamentals and subject-specific concepts",
+        ])})
+        : makePdfBytes(c.id),
       targetExam: c.target,
       sourceUrl: c.sourceUrl,
       nowMs: now,
@@ -613,23 +625,21 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
   seedExam(sqlite, "ex_ras", "RPSC RAS", "Administrative");
   const { request } = makeApp(d1);
 
-  const histP1 = makePdfBytes("ap_history_p1");
-  const histP2 = makePdfBytes("ap_history_p2");
-  const collegeP3 = makePdfBytes("ap_college_p3");
-  const combinedNotif = makePdfBytes("combined_notif_ras_si");
-  const rasOld = makePdfBytes("ras_2023");
-  const rasRevised = makePdfBytes("ras_2025_revised");
-
-  const sha = async (bytes) => {
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  };
+  const histP1 = readableFixturePdf("RPSC Assistant Professor History College Education Paper I",2025,"", 4);
+  const histP2 = readableFixturePdf("RPSC Assistant Professor History College Education Paper II",2025,"", 4);
+  const collegeP3 = readableFixturePdf("RPSC Assistant Professor College Education Paper III",2025,"", 4);
+  const combinedNotif = readableFixturePdf("",2025,"",4,{pageTexts:[
+    ["RPSC Combined Examination 2025 Notification","Assistant Professor Political Science Paper I and Sub Inspector Written Examination","Separate syllabi on pages below"],
+    ["RPSC Assistant Professor Political Science Paper I Examination 2025 Syllabus","Constitutional law and public administration","Political theory and political institutions","International relations and comparative government"],
+    ["RPSC Sub Inspector Combined Examination 2025 Written Syllabus","History and heritage of Rajasthan","Geography and environmental science fundamentals","Constitutional law and public administration"],
+    ["RPSC Examination 2025 Syllabus Annexure","Current affairs and Indian political institutions","Quantitative aptitude and reasoning exercises","Science and technology in public administration"],
+  ]});
+  const rasOld = readableFixturePdf("RPSC RAS",2023,"", 4);
+  const rasRevised = readableFixturePdf("RPSC RAS Revised",2025,"", 4);
 
   // Upsert AP History Paper I, Paper II, and shared College Education Paper III
   const dP1 = await upsertOfficialDocument(d1, {
-    sha256: await sha(histP1),
+    ...await verifiedFixtureProof(histP1,{heading:"RPSC Assistant Professor History College Education Paper I",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/AP_History_P1.pdf",year:2025}),
     storageRef: "tg:doc_ap_hist_p1",
     fileName: "AP_History_Paper_1.pdf",
     fileSizeBytes: histP1.byteLength,
@@ -650,7 +660,7 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
   });
 
   const dP2 = await upsertOfficialDocument(d1, {
-    sha256: await sha(histP2),
+    ...await verifiedFixtureProof(histP2,{heading:"RPSC Assistant Professor History College Education Paper II",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/AP_History_P2.pdf",year:2025}),
     storageRef: "tg:doc_ap_hist_p2",
     fileName: "AP_History_Paper_2.pdf",
     fileSizeBytes: histP2.byteLength,
@@ -672,7 +682,7 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
 
   // Shared College Education Paper III linked to History AND generalized College Education AP Paper III scope
   const dP3 = await upsertOfficialDocument(d1, {
-    sha256: await sha(collegeP3),
+    ...await verifiedFixtureProof(collegeP3,{heading:"RPSC Assistant Professor College Education Paper III",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/AP_College_P3.pdf",year:2025}),
     storageRef: "tg:doc_ap_college_p3",
     fileName: "AP_College_Edu_Paper_3.pdf",
     fileSizeBytes: collegeP3.byteLength,
@@ -746,7 +756,7 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
 
   // Combined notification linked across multiple exams via POST /api/admin/ai/syllabus-links
   const dComb = await upsertOfficialDocument(d1, {
-    sha256: await sha(combinedNotif),
+    ...await currentFixtureProof(combinedNotif,{heading:"RPSC Combined Examination 2025 Notification",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/Combined_2025.pdf",year:2025,manual:true}),
     storageRef: "tg:doc_combined_notif",
     fileName: "Combined_Notification_2025.pdf",
     fileSizeBytes: combinedNotif.byteLength,
@@ -754,8 +764,8 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
     examName: "RPSC Combined Notification",
     officialYear: 2025,
     sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/Combined_2025.pdf",
-    captureMethod: "worker_fetch",
-    verificationStatus: "verified_official",
+    captureMethod: "admin_upload",
+    verificationStatus: "admin_uploaded",
     docType: "notification_with_syllabus",
     approvedAt: now,
     nowMs: now + 300,
@@ -778,7 +788,7 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
 
   // Edition versioning: RAS 2023 followed by RAS 2025 Revised supersedes 2023 cleanly without deleting history
   const doc2023 = await upsertOfficialDocument(d1, {
-    sha256: await sha(rasOld),
+    ...await verifiedFixtureProof(rasOld,{heading:"RPSC RAS",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_2023.pdf",year:2023}),
     storageRef: "tg:doc_ras_2023",
     fileName: "RAS_Syllabus_2023.pdf",
     fileSizeBytes: rasOld.byteLength,
@@ -796,7 +806,7 @@ test("Pack21_R2_multiPaperSharedPaper3CombinedLinksAndEditionVersioning", async 
   });
 
   const doc2025 = await upsertOfficialDocument(d1, {
-    sha256: await sha(rasRevised),
+    ...await verifiedFixtureProof(rasRevised,{heading:"RPSC RAS Revised",sourceUrl:"https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_Revised_2025.pdf",year:2025}),
     storageRef: "tg:doc_ras_2025_rev",
     fileName: "RAS_Revised_Syllabus_2025.pdf",
     fileSizeBytes: rasRevised.byteLength,
@@ -858,7 +868,7 @@ test("Pack21_R3_dailyRoundRobinFreshnessCronAlertsOwnerWithoutSilentOverwriteUnt
     ["rpsc", "rssb"]
   );
 
-  const newRasPdf = makePdfBytes("ras_2026_new_edition");
+  const newRasPdf = readableFixturePdf("RPSC RAS Revised",2026,"", 8);
   const rpscHtml = `
     <html><body>
       <a href="https://rpsc.rajasthan.gov.in/Static/PressNotes/RAS_Interview_Schedule.pdf">RAS Interview Press Note 2026</a>
@@ -1010,15 +1020,21 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
   seedOwner(sqlite, now);
   const { request } = makeApp(d1);
 
-  const shaParent = "1".repeat(64);
-  const shaP1 = "2".repeat(64);
-  const shaP2Hist = "3".repeat(64);
-  const shaP2Geo = "4".repeat(64);
-  const shaCommon = "5".repeat(64);
-
-  const seedDoc = (sha, ref, fileName, size, board, examName, dept, subject, paper, pageRange, year = 2026) =>
+  const makeSized = async (heading, file, size, pageRange, year=2026, host="https://rpsc.rajasthan.gov.in/") => {
+    const range = pageRange.match(/\d+/g).map(Number);
+    const bytes = readableFixturePdf(heading,year,"",range.at(-1),{sizeBytes:size});
+    if(size>5*1024*1024) return verifiedFixtureProof(bytes,{heading,sourceUrl:host+file,year,manual:true});
+    return currentFixtureProof(bytes,{heading,sourceUrl:host+file,year,pageRange:range});
+  };
+  const parentProof=await makeSized("RPSC Asst Prof", "combined_parent.pdf", 8_000_000,"Pages 1-2");
+  const p1Proof=await makeSized("RPSC Asst Prof History Paper I College Education","paper1_history.pdf",1_100_000,"Pages 3-8");
+  const p2HistProof=await makeSized("RPSC Asst Prof History Paper II College Education","paper2_history.pdf",1_200_000,"Pages 9-14");
+  const p2GeoProof=await makeSized("RPSC Asst Prof Geography Paper II College Education","paper2_geography.pdf",1_300_000,"Pages 15-20");
+  const commonProof=await makeSized("UGC NET Common Paper I Assistant Professor","common_paper1.pdf",900_000,"Pages 1-5",2026,"https://ugcnet.nta.ac.in/");
+  const shaParent=parentProof.sha256,shaP1=p1Proof.sha256,shaP2Hist=p2HistProof.sha256,shaP2Geo=p2GeoProof.sha256,shaCommon=commonProof.sha256;
+  const seedDoc = (proof, ref, fileName, size, board, examName, dept, subject, paper, pageRange, year = 2026) =>
     upsertOfficialDocument(d1, {
-      sha256: sha,
+      ...proof,
       storageRef: ref,
       fileName,
       fileSizeBytes: size,
@@ -1028,9 +1044,9 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
       subject,
       paper,
       officialYear: year,
-      sourceUrl: `https://rpsc.rajasthan.gov.in/${fileName}`,
-      captureMethod: "worker_fetch",
-      verificationStatus: "verified_official",
+      sourceUrl: JSON.parse(proof.verifyJson).scopeEvidence.sourceUrl,
+      captureMethod: JSON.parse(proof.verifyJson).scopeEvidence.origin==="manual_review"?"admin_upload":"worker_fetch",
+      verificationStatus: JSON.parse(proof.verifyJson).scopeEvidence.origin==="manual_review"?"admin_uploaded":"verified_official",
       syllabusPageRange: pageRange,
       docType: "syllabus",
       approvedAt: now,
@@ -1038,18 +1054,18 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
       nowMs: now,
     });
 
-  await seedDoc(shaParent, "tg:100:PARENT", "combined_parent.pdf", 8_000_000, "RPSC", "RPSC Asst Prof", "College Education", "", "", "Pages 1-2");
-  await seedDoc(shaP1, "tg:101:P1", "paper1_history.pdf", 1_100_000, "RPSC", "RPSC Asst Prof History Paper I", "College Education", "History", "Paper I", "Pages 3-8");
-  await seedDoc(shaP2Hist, "tg:102:P2H", "paper2_history.pdf", 1_200_000, "RPSC", "RPSC Asst Prof History Paper II", "College Education", "History", "Paper II", "Pages 9-14");
-  await seedDoc(shaP2Geo, "tg:103:P2G", "paper2_geography.pdf", 1_300_000, "RPSC", "RPSC Asst Prof Geography Paper II", "College Education", "Geography", "Paper II", "Pages 15-20");
-  await seedDoc(shaCommon, "tg:104:COMMON", "common_paper1.pdf", 900_000, "UGC", "UGC NET Common Paper I", "", "", "Paper I", "Pages 1-5");
+  await seedDoc(parentProof, "tg:100:PARENT", "combined_parent.pdf", 8_000_000, "RPSC", "RPSC Asst Prof", "College Education", "", "", "Pages 1-2");
+  await seedDoc(p1Proof, "tg:101:P1", "paper1_history.pdf", 1_100_000, "RPSC", "RPSC Asst Prof History Paper I", "College Education", "History", "Paper I", "Pages 3-8");
+  await seedDoc(p2HistProof, "tg:102:P2H", "paper2_history.pdf", 1_200_000, "RPSC", "RPSC Asst Prof History Paper II", "College Education", "History", "Paper II", "Pages 9-14");
+  await seedDoc(p2GeoProof, "tg:103:P2G", "paper2_geography.pdf", 1_300_000, "RPSC", "RPSC Asst Prof Geography Paper II", "College Education", "Geography", "Paper II", "Pages 15-20");
+  await seedDoc(commonProof, "tg:104:COMMON", "common_paper1.pdf", 900_000, "UGC", "UGC NET Common Paper I", "", "", "Paper I", "Pages 1-5");
 
   // 1. Standalone exam with verified staged PDF (6-15 MB preserved!)
   const standRes = await request("/api/exams", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      examName: "Standalone Verified Exam",
+      examName: "RPSC Asst Prof Standalone Verified Exam",
       category: "State PSC",
       timeLimitMinutes: 120,
       questionCount: 100,
@@ -1078,6 +1094,7 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
       syllabusFileName: "combined_parent.pdf",
       syllabusSizeBytes: 8_000_000,
       boardName: "RPSC",
+      post: "Assistant Professor",
       subExams: [
         {
           examName: "History Paper I",
@@ -1100,7 +1117,7 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
           syllabusPageRange: "Pages 9-14",
         },
         {
-          examName: "Unattached Child Paper",
+          examName: "Assistant Professor Unattached Child Paper",
           questionCount: 100,
           timeLimitMinutes: 120,
           subject: "Economics",
@@ -1109,12 +1126,12 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
       ],
     }),
   });
-  assert.equal(bundleRes.status, 201);
+  assert.equal(bundleRes.status, 201, await bundleRes.clone().text());
   const bJson = await bundleRes.json();
   const parentId = bJson.data.id;
   const p1 = bJson.data.subExams.find((s) => s.examName === "History Paper I");
   const p2h = bJson.data.subExams.find((s) => s.examName === "History Paper II");
-  const unatt = bJson.data.subExams.find((s) => s.examName === "Unattached Child Paper");
+  const unatt = bJson.data.subExams.find((s) => s.examName === "Assistant Professor Unattached Child Paper");
   assert.equal(p1.syllabusHash, shaP1);
   assert.equal(p1.syllabusSizeBytes, 1_100_000);
   assert.equal(p2h.syllabusHash, shaP2Hist);
@@ -1172,7 +1189,7 @@ test("S2A_bundlesIndependentPapersNoInheritanceRollbackAndIdempotency", async ()
 
   // 6, 7. Universal Common Paper I independent of subject + legacy Paper III compatibility
   await upsertOfficialDocument(d1, {
-    sha256: shaCommon,
+    ...commonProof,
     storageRef: "tg:104:COMMON",
     fileName: "common_paper1.pdf",
     fileSizeBytes: 900_000,
@@ -1234,8 +1251,13 @@ test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", asyn
   seedExam(sqlite, "ex_other_b", "State PSC Exam");
   seedExam(sqlite, "ex_foreign", "Foreign Unrelated Exam");
 
-  const combinedPdfBytes = makePdfBytes("COMBINED_MULTI_PAPER_BYTES");
-  const p1OnlyBytes = makePdfBytes("PAPER_ONE_ONLY_BYTES");
+  const combinedPdfBytes = readableFixturePdf("",2026,"",9,{pageTexts:Array.from({length:9},(_,i)=>[
+    "RPSC Assistant Professor History Sanskrit Education Mains Paper "+(i<4?"I":"II")+" Examination 2026 Syllabus",
+    i<4?"Ancient India history and archaeological sources":"Modern India history and freedom movement",
+    "Geography and environmental science fundamentals",
+    "Constitutional law and public administration",
+  ])});
+  const p1OnlyBytes = readableFixturePdf("RPSC Assistant Professor History Sanskrit Education Paper I",2026,"", 4);
   const combinedSha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", combinedPdfBytes)))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -1263,7 +1285,7 @@ test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", asyn
     verificationStatus: "verified_official",
     syllabusPageRange: "Pages 1-4",
     sectionLabel: "Ancient India",
-    verifyJson: JSON.stringify({ paper: "Paper I", subject: "History", department: "Sanskrit Education" }),
+    ...await verifiedFixtureProof(combinedPdfBytes,{heading:"RPSC Assistant Professor History Sanskrit Education Mains Paper I",sourceUrl:"https://rpsc.rajasthan.gov.in/history_combined.pdf",year:2026,target:{paper:"Paper I",subject:"History"}}),
     docType: "syllabus",
     approvedAt: now,
     revokedAt: null,
@@ -1288,7 +1310,7 @@ test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", asyn
     verificationStatus: "admin_uploaded",
     syllabusPageRange: "Pages 5-9",
     sectionLabel: "Modern India",
-    verifyJson: JSON.stringify({ paper: "Paper II", subject: "History", department: "Sanskrit Education" }),
+    ...await verifiedFixtureProof(combinedPdfBytes,{heading:"RPSC Assistant Professor History Sanskrit Education Mains Paper II",sourceUrl:"https://rpsc.rajasthan.gov.in/history_combined.pdf",year:2026,manual:true,target:{paper:"Paper II",subject:"History"}}),
     docType: "syllabus",
     approvedAt: now + 10,
     revokedAt: null,
@@ -1345,10 +1367,11 @@ test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", asyn
   assert.equal(p1LinkCnt.c, 1);
 
   // 13. Independent exam_id rows sharing equivalent logical metadata DO NOT supersede each other
-  const shaEdA = "a".repeat(64);
-  const shaEdB = "b".repeat(64);
+  const edA=await currentFixtureProof(readableFixturePdf("State PSC Exam",2025),{heading:"State PSC Exam",sourceUrl:"",year:2025,manual:true});
+  const edB=await currentFixtureProof(readableFixturePdf("State PSC Exam",2026),{heading:"State PSC Exam",sourceUrl:"",year:2026,manual:true});
+  const shaEdA=edA.sha256, shaEdB=edB.sha256;
   await upsertOfficialDocument(d1, {
-    sha256: shaEdA,
+    ...edA,
     storageRef: "tg:301:EXA",
     fileName: "exa.pdf",
     fileSizeBytes: 5000,
@@ -1362,7 +1385,7 @@ test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", asyn
     nowMs: now,
   });
   await upsertOfficialDocument(d1, {
-    sha256: shaEdB,
+    ...edB,
     storageRef: "tg:302:EXB",
     fileName: "exb.pdf",
     fileSizeBytes: 5000,
@@ -1384,7 +1407,7 @@ test("S2A_sharedPdfPerLinkEvidenceRetrievalBytesSupersessionAndQueryPlans", asyn
   sqlite.prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = 'default_p1.pdf' WHERE id = 'ex_combo'")
     .run("/api/exams/ex_combo/syllabus?k=tg%3A201%3AP1ONLY&v=1");
   await upsertOfficialDocument(d1, {
-    sha256: p1Sha,
+    ...await verifiedFixtureProof(p1OnlyBytes,{heading:"RPSC Assistant Professor History Sanskrit Education Paper I",sourceUrl:"",manual:true,year:2026}),
     storageRef: "tg:201:P1ONLY",
     fileName: "default_p1.pdf",
     fileSizeBytes: p1OnlyBytes.byteLength,
@@ -1452,7 +1475,13 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
   seedExam(sqlite, "ex_race", "Concurrent Update Exam");
   const { request } = makeApp(d1);
 
-  const sharedBytes = makePdfBytes("SHARED_MULTI_STAGE_AND_ROLE");
+  const sharedBytes = readableFixturePdf("",2025,"",20,{pageTexts:Array.from({length:20},(_,i)=>[
+    "RPSC RAS Examination 2025 and 2026 Syllabus",
+    i<4?"Preliminary examination common syllabus for both recruitment cycles":i<12?"Main examination common syllabus":"Main examination subject-specific syllabus",
+    "History and development of Indian civilization",
+    "Geography and environmental science fundamentals",
+    "Constitutional law and public administration",
+  ])});
   const sharedSha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", sharedBytes)))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -1461,7 +1490,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
   //    DISTINCT paper_role (common vs subject_specific), AND independent cycles (2025 vs 2026)
   //    must ALL coexist as distinct rows without colliding or overwriting each other!
   await upsertOfficialDocument(d1, {
-    sha256: sharedSha,
+    ...await currentFixtureProof(sharedBytes,{heading:"RPSC RAS Prelims and Mains",sourceUrl:"",manual:true,year:2025,pageRange:[1,4]}),
     storageRef: "tg:500:SHARED",
     fileName: "ras_2025_pre.pdf",
     fileSizeBytes: sharedBytes.byteLength,
@@ -1478,7 +1507,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
     nowMs: now,
   });
   await upsertOfficialDocument(d1, {
-    sha256: sharedSha,
+    ...await currentFixtureProof(sharedBytes,{heading:"RPSC RAS Prelims and Mains",sourceUrl:"",manual:true,year:2025,pageRange:[5,12]}),
     storageRef: "tg:500:SHARED",
     fileName: "ras_2025_mains.pdf",
     fileSizeBytes: sharedBytes.byteLength,
@@ -1495,7 +1524,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
     nowMs: now + 10,
   });
   await upsertOfficialDocument(d1, {
-    sha256: sharedSha,
+    ...await currentFixtureProof(sharedBytes,{heading:"RPSC RAS Prelims and Mains",sourceUrl:"",manual:true,year:2025,pageRange:[13,20]}),
     storageRef: "tg:500:SHARED",
     fileName: "ras_2025_mains_subj.pdf",
     fileSizeBytes: sharedBytes.byteLength,
@@ -1512,7 +1541,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
     nowMs: now + 20,
   });
   await upsertOfficialDocument(d1, {
-    sha256: sharedSha,
+    ...await currentFixtureProof(sharedBytes,{heading:"RPSC RAS Prelims and Mains",sourceUrl:"",manual:true,year:2026,pageRange:[1,5]}),
     storageRef: "tg:500:SHARED",
     fileName: "ras_2026_pre.pdf",
     fileSizeBytes: sharedBytes.byteLength,
@@ -1547,8 +1576,10 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
   assert.equal(mainsSubj.is_latest, 1);
 
   // 2. Concurrent PUT replacement race guarded by expectedSyllabusUrl (deterministic, zero sleeps)
+  const raceA=await currentFixtureProof(readableFixturePdf("RPSC Concurrent Update Exam",2025),{heading:"RPSC Concurrent Update Exam",sourceUrl:"",manual:true,year:2025});
+  const raceB=await currentFixtureProof(readableFixturePdf("RPSC Concurrent Update Exam",2026),{heading:"RPSC Concurrent Update Exam",sourceUrl:"",manual:true,year:2026});
   const docA = await upsertOfficialDocument(d1, {
-    sha256: "1".repeat(64),
+    ...raceA,
     storageRef: "tg:510:DOCA",
     fileName: "doc_a.pdf",
     fileSizeBytes: 10000,
@@ -1562,7 +1593,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
     nowMs: now,
   });
   const docB = await upsertOfficialDocument(d1, {
-    sha256: "2".repeat(64),
+    ...raceB,
     storageRef: "tg:511:DOCB",
     fileName: "doc_b.pdf",
     fileSizeBytes: 12000,
@@ -1579,7 +1610,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
 
   const initialUrl = "/api/exams/ex_race/syllabus?k=tg%3A510%3ADOCA&v=1";
   sqlite.prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = 'doc_a.pdf', syllabus_hash = ? WHERE id = 'ex_race'")
-    .run(initialUrl, "1".repeat(64));
+    .run(initialUrl, raceA.sha256);
 
   const put1 = await request("/api/exams/ex_race", {
     method: "PUT",
@@ -1606,7 +1637,7 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
 
   // 3. Revocation during attachment: attaching a revoked vault doc via PUT MUST fail with DOC_REVOKED
   await upsertOfficialDocument(d1, {
-    sha256: "2".repeat(64),
+    sha256: raceB.sha256,
     storageRef: "tg:511:DOCB",
     fileName: "doc_b.pdf",
     fileSizeBytes: 12000,
@@ -1638,9 +1669,12 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
     resolveUpload = r;
   });
   let fetchCount = 0;
+  let capturedBytes;
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     const s = String(url);
+    if (s.includes("/getFile")) return Response.json({ok:true,result:{file_path:"documents/inflight.pdf"}});
+    if (s.includes("api.telegram.org/file/")) return mockResponsePdf(capturedBytes);
     if (s.includes("api.telegram.org") && s.includes("/sendDocument")) {
       fetchCount++;
       await uploadBarrier;
@@ -1652,83 +1686,41 @@ test("S2B_PackageA_uniqueDimensionsRacesRevocationInFlightAndRollback", async ()
     return origFetch(url);
   };
   try {
-    const inflightBytes = makePdfBytes("INFLIGHT_SHARED_PDF");
+    const inflightBytes = readableFixturePdf("",2026,"",10,{pageTexts:Array.from({length:10},(_,i)=>[
+      "RPSC Assistant Professor History Paper "+(i<5?"I":"II")+" Examination 2026 Syllabus",
+      "History and development of Indian civilization",
+      "Geography and environmental science fundamentals",
+      "Constitutional law and public administration",
+    ])});
+    capturedBytes=inflightBytes;
     const env = makeEnv(d1);
     const admin = { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true };
     const p1 = stageOfficialSyllabusPdf(env, admin, {
       officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/shared_inflight.pdf",
-      examName: "RPSC Asst Prof History Paper I",
+      examName: "RPSC Assistant Professor History Paper I",
       boardName: "RPSC",
       subject: "History",
       paper: "Paper I",
     }, {
       now: () => now + 500,
       fetchImpl: async () => mockResponsePdf(inflightBytes),
-      classifyOfficialPdf: async () => ({
-        modelUsed: "recorded-json",
-        classification: {
-          doc_type: "syllabus",
-          is_original_govt_document: true,
-          has_third_party_branding: false,
-          page1_heading: "RPSC Asst Prof History",
-          board: "RPSC",
-          department: "College Education",
-          post: "Assistant Professor",
-          level: "",
-          subject: "History",
-          paper: "Paper I",
-          advt_no: "",
-          issue_date: "2026-01-01",
-          cycle_year: 2026,
-          syllabus_pages: [1, 5],
-          topic_samples: [
-            { page: 1, text: "Ancient India Mauryan Empire Gupta Period" },
-            { page: 2, text: "Medieval India Delhi Sultanate Mughals" },
-            { page: 3, text: "Modern India Freedom Movement Historiography" },
-          ],
-        },
-      }),
     });
     const p2 = stageOfficialSyllabusPdf(env, admin, {
       officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/shared_inflight.pdf",
-      examName: "RPSC Asst Prof History Paper II",
+      examName: "RPSC Assistant Professor History Paper II",
       boardName: "RPSC",
       subject: "History",
       paper: "Paper II",
     }, {
       now: () => now + 510,
       fetchImpl: async () => mockResponsePdf(inflightBytes),
-      classifyOfficialPdf: async () => ({
-        modelUsed: "recorded-json",
-        classification: {
-          doc_type: "syllabus",
-          is_original_govt_document: true,
-          has_third_party_branding: false,
-          page1_heading: "RPSC Asst Prof History",
-          board: "RPSC",
-          department: "College Education",
-          post: "Assistant Professor",
-          level: "",
-          subject: "History",
-          paper: "Paper II",
-          advt_no: "",
-          issue_date: "2026-01-01",
-          cycle_year: 2026,
-          syllabus_pages: [6, 10],
-          topic_samples: [
-            { page: 6, text: "World History Renaissance Enlightenment" },
-            { page: 7, text: "Industrial Revolution French Revolution" },
-            { page: 8, text: "Twentieth Century Cold War Decolonization" },
-          ],
-        },
-      }),
     });
     // Release barrier on next microtask turn so both requests overlap deterministically
     await Promise.resolve();
     resolveUpload();
     const [r1, r2] = await Promise.all([p1, p2]);
-    assert.equal(r1.staged, true);
-    assert.equal(r2.staged, true);
+    assert.equal(r1.staged, true, JSON.stringify(r1));
+    assert.equal(r2.staged, true, JSON.stringify(r2));
     assert.equal(r1.sha256, r2.sha256, "Same bytes deduplicate to single SHA-256");
     assert.ok(fetchCount >= 1 && fetchCount <= 2);
     const linkCount = sqlite.prepare("SELECT COUNT(*) AS c FROM official_document_links WHERE paper_key IN ('1','2')").get();
@@ -1768,7 +1760,7 @@ test("S2B_PackageB_officialOnlyHttpNameOnlyDiscoveryBudgetRevokedCacheAndRbac", 
   const now = 1_785_000_000_000;
   seedOwner(sqlite, now);
 
-  const randomPdfBytes = makePdfBytes("RANDOM_FILENAME_SYLLABUS_2026");
+  const randomPdfBytes = readableFixturePdf("RPSC School Lecturer Paper I Common General Studies",2026,"", 4);
   const fakeHtmlPdfBytes = new TextEncoder().encode("<html><body>Not a PDF</body></html>");
 
   let mirrorRequests = 0;
@@ -1776,6 +1768,8 @@ test("S2B_PackageB_officialOnlyHttpNameOnlyDiscoveryBudgetRevokedCacheAndRbac", 
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     const s = String(url);
+    if(s.includes("/getFile")) return Response.json({ok:true,result:{file_path:"documents/s2b.pdf"}});
+    if(s.includes("api.telegram.org/file/")) return mockResponsePdf(randomPdfBytes);
     if (s.includes("api.telegram.org") && s.includes("/sendDocument")) {
       return new Response(
         JSON.stringify({ ok: true, result: { message_id: 1200, document: { file_id: "S2B_VAULT_FILE" } } }),
@@ -1991,9 +1985,10 @@ test("S2C_PackageA_scopedVerificationRejectionDirectBudgetAndMultipartParity", a
   });
 
   // 1. Seed a genuinely verified Paper I History PDF
-  const p1Sha = "a".repeat(64);
+  const p1Proof = await currentFixtureProof(readableFixturePdf("RPSC School Lecturer History Paper I Secondary Education",2026,"",4),{heading:"RPSC School Lecturer History Paper I Secondary Education",sourceUrl:"https://rpsc.rajasthan.gov.in/hist_p1.pdf",year:2026,pageRange:[1,4]});
+  const p1Sha = p1Proof.sha256;
   await upsertOfficialDocument(d1, {
-    sha256: p1Sha,
+    ...p1Proof,
     storageRef: "tg:880:HIST_P1",
     fileName: "hist_p1.pdf",
     fileSizeBytes: 250000,
@@ -2103,7 +2098,7 @@ test("S2C_PackageA_scopedVerificationRejectionDirectBudgetAndMultipartParity", a
     assert.ok(directFetches <= 3, `Expected bounded <= 3 doc fetches, got ${directFetches}`);
 
     // 4. Test #25 & R1: Multipart upload forwards stage/paperRole/sectionLabel AND stays unverified_manual_attachment
-    const mpBytes = makePdfBytes("MULTIPART_S2C_PARITY");
+    const mpBytes = readableFixturePdf("RPSC School Lecturer History Paper II Mains",2026,"", 5);
     const form = new FormData();
     form.set("file", new File([mpBytes], "hist_p2_mp.pdf", { type: "application/pdf" }));
     form.set("examName", "RPSC School Lecturer History Paper II");

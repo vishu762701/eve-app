@@ -94,9 +94,13 @@ import {
   DiscoveryBudgetStats,
   discoverSyllabusFromBoardAdapter,
   getBoardListingUrlsForTarget,
+  isMachineListingUrl,
 } from "./officialBoardAdapters";
 
+import { unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
+import { LOCAL_VERIFIER_VERSION, postScopeVariants, hasEligibleLocalProof, verifyOfficialSyllabusText } from "./officialSyllabusVerification";
 import { discoverSyllabusFromTrustedMirror } from "./officialMirrorDiscovery";
+import { discoverAuthorityExamChoices, discoverDirectoryAuthority, isAuthorityOnlyQuery } from "./officialExamDiscovery";
 import {
   ExtractedWrittenExamCredentials,
   extractPagesFromPdfBytes,
@@ -451,8 +455,13 @@ export interface OfficialAssociationTarget {
   fileName?: string;
 }
 
+/** Existing attachment metadata is not a current trust decision. */
+export function isHistoricalAttachmentReadable(doc: OfficialDocumentRecord | null | undefined): doc is OfficialDocumentRecord {
+  return Boolean(doc && (doc.docType==="syllabus"||doc.docType==="notification_with_syllabus") &&
+    doc.approvedAt!==null && doc.approvedAt>0 && doc.revokedAt===null && extractSyllabusStorageRef(doc.storageRef));
+}
 export function isApprovedOfficialDocument(doc: OfficialDocumentRecord | null | undefined): boolean {
-  if (!doc) return false;
+  if (!doc || !hasEligibleLocalProof(doc.verifierVersion,doc.verifyJson,doc.sha256,doc.sourceUrl,doc.verificationStatus==="admin_uploaded")) return false;
   return (
     (doc.docType === "syllabus" || doc.docType === "notification_with_syllabus") &&
     doc.approvedAt !== null &&
@@ -887,6 +896,58 @@ export interface ScopedCompatibilityResult {
  * Never allows a Paper I verification to authorize Paper II, or a client-supplied
  * page range to establish official verification.
  */
+async function storedSyllabusMatchesDigest(env: Env, ref: string, hash: string): Promise<boolean> {
+  try {
+    const object = await new AssetStorage(env).getObjectBytes(ref);
+    return Boolean(object && object.body.byteLength > 4 && object.body.byteLength <= MAX_PDF_BYTES &&
+      await sha256Hex(object.body) === hash);
+  } catch { return false; }
+}
+
+function verifiedPostScopeMatches(doc: OfficialDocumentRecord, targetName: string): boolean {
+  if (!hasEligibleLocalProof(doc.verifierVersion,doc.verifyJson,doc.sha256,doc.sourceUrl,doc.verificationStatus==="admin_uploaded")) return false;
+  const wanted = postScopeVariants(targetName);
+  if (doc.verifierVersion === LOCAL_VERIFIER_VERSION && unscopedRajasthanConstableChoices(targetName,doc.boardName).length) return false;
+  try {
+    const meta = JSON.parse(doc.verifyJson || "{}");
+    if (doc.verifierVersion === LOCAL_VERIFIER_VERSION) {
+      const ev = meta.scopeEvidence;
+      if (!ev || meta.verifiedPdfSha256 !== doc.sha256 || !Array.isArray(ev.variants) || !Array.isArray(ev.excluded) || wanted.some(v=>ev.excluded.includes(v))) return false;
+      const actual = ev.variants as string[];
+      const requestedPosts = detectPosts(targetName);
+      const actualPosts = detectPosts(String(ev.heading || ""));
+      if (requestedPosts.length !== actualPosts.length || !requestedPosts.every(p=>actualPosts.includes(p))) return false;
+      return wanted.every(v => actual.includes(v)) &&
+        (wanted.length === actual.length || (wanted.length > 0 && ev.shared === true));
+    }
+    const actual = postScopeVariants([doc.examName, meta.post].filter(Boolean).join(" "));
+    // Legacy explicit variant conflicts cannot be treated as a generic match.
+    return (!wanted.length && !actual.length) ||
+      (wanted.length === actual.length && wanted.every(v => actual.includes(v)));
+  } catch { return false; }
+}
+
+function currentOfficialScopeProofMatches(doc: OfficialDocumentRecord, target: {
+  examName?:string; post?:string; paper?:string; subject?:string; stage?:string; officialYear?:number|null;
+}, proofJson = doc.verifyJson, proofSource = doc.sourceUrl): boolean {
+  if(!hasEligibleLocalProof(doc.verifierVersion,proofJson,doc.sha256,proofSource)) return false;
+  try {
+    const proof=JSON.parse(proofJson||"{}");
+    const heading=String(proof.scopeEvidence.heading||"");
+    const scoped={...doc,verifyJson:proofJson,sourceUrl:proofSource,verificationStatus:"verified_official" as const};
+    if(!verifiedPostScopeMatches(scoped,[target.examName,target.post].filter(Boolean).join(" "))) return false;
+    const papers=extractPaperNumbers([target.examName,target.paper].filter(Boolean).join(" "));
+    const proved=extractPaperNumbers(heading);
+    if(papers.length && (papers.length!==1 || proved.length!==1 || papers[0]!==proved[0])) return false;
+    const stage=extractStageToken(target.stage||target.examName||"");
+    if(stage && extractStageToken(heading)!==stage) return false;
+    if(target.officialYear && proof.scopeEvidence.cycle!==target.officialYear) return false;
+    const subject=canonicalSubject(target.subject||"");
+    if(subject && !detectKnownSubjects(heading).includes(subject)) return false;
+    return true;
+  }catch{return false;}
+}
+
 export function checkScopedDocumentCompatibility(
   doc: OfficialDocumentRecord,
   target: {
@@ -905,6 +966,9 @@ export function checkScopedDocumentCompatibility(
 ): ScopedCompatibilityResult {
   const targetName = String(target.examName || "").trim();
   const docName = String(doc.examName || "").trim();
+  if (!verifiedPostScopeMatches(doc, [targetName,target.post].filter(Boolean).join(" "))) {
+    return { compatible:false, mismatchCode:"POST_MISMATCH", reason:"Verified post variant does not cover the selected examination." };
+  }
 
   const targetBoard = canonicalBoard(target.boardName || "") || canonicalBoard(targetName);
   const docBoard = canonicalBoard(doc.boardName || "") || canonicalBoard(docName);
@@ -1069,6 +1133,8 @@ export async function lookupOfficialDocumentsForExam(
     officialYear?: number | null;
     requireVerifiedOfficial?: boolean;
     includeSuperseded?: boolean;
+    /** Direct exam history only: never use this in staging, linking or generation. */
+    historicalAttachmentOnly?: boolean;
   }
 ): Promise<OfficialDocumentRecord[]> {
   if (!db) return [];
@@ -1108,7 +1174,7 @@ export async function lookupOfficialDocumentsForExam(
       linkMatchParts.push("l.exam_id = ?");
       linkBinds.push(examId);
     }
-    if (examKey) {
+    if (examKey && !params.historicalAttachmentOnly) {
       linkMatchParts.push("l.exam_key = ?");
       linkBinds.push(examKey);
       // Universal shared common-paper lookup (paper_role='common') + backward-compat legacy Paper III
@@ -1193,8 +1259,11 @@ export async function lookupOfficialDocumentsForExam(
     for (const row of res.results || []) {
       const mapped = mapOfficialDocumentRow(row);
       if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) continue;
-      if (!isApprovedOfficialDocument(mapped)) continue;
       const linkExamId = String((row as any).link_exam_id || "").trim();
+      const currentProof=isApprovedOfficialDocument(mapped);
+      if(params.historicalAttachmentOnly && (!examId||linkExamId!==examId)) continue;
+      const historical=Boolean(!currentProof && params.historicalAttachmentOnly && !params.requireVerifiedOfficial && examId && linkExamId===examId && isHistoricalAttachmentReadable(mapped));
+      if (!currentProof && !historical) continue;
       const linkSub = String((row as any).link_subject_key || "").trim();
       const linkPaper = String((row as any).link_paper_key || "").trim();
       const linkDept = String((row as any).link_department_key || "").trim();
@@ -1202,6 +1271,7 @@ export async function lookupOfficialDocumentsForExam(
       const linkLevel = String((row as any).link_level_key || "").trim();
       const linkStage = String((row as any).link_stage_key || "").trim();
       const linkRole = normalizePaperRole(String((row as any).link_paper_role || ""));
+      if(historical && ((targetPaper && linkPaper!==targetPaper) || (targetSub && linkSub!==targetSub) || (targetDept && linkDept!==targetDept) || (targetStage && linkStage!==targetStage) || (targetRole && linkRole!==targetRole))) continue;
       const isCommonShared =
         (linkRole === "common" && linkSub === "") ||
         (linkRole === "" && linkPaper === "3" && linkSub === "");
@@ -1221,7 +1291,7 @@ export async function lookupOfficialDocumentsForExam(
       // cross-exam/examKey discovery MUST fail closed when targetPaper is requested and docPaper is empty.
       const allowUntaggedPaper = Boolean(examId && linkExamId === examId && !targetPaper);
       if (
-        !docMatchesTargetScope(
+        !historical && !docMatchesTargetScope(
           mapped,
           { ...params, stage: targetStage || params.stage, paperRole: targetRole || params.paperRole, allowUntaggedPaper },
           {
@@ -1260,7 +1330,7 @@ export async function lookupOfficialDocumentsForExam(
       if (!seenKeys.has(dedupeKey)) {
         seenKeys.add(dedupeKey);
         const effVerStatus: OfficialDocVerificationStatus =
-          linkVerRaw === "verified_official" && mapped.verificationStatus === "verified_official"
+          !currentProof ? "admin_uploaded" : linkVerRaw === "verified_official" && mapped.verificationStatus === "verified_official"
             ? "verified_official"
             : linkVerRaw === "admin_uploaded"
               ? "admin_uploaded"
@@ -1296,7 +1366,7 @@ export async function lookupOfficialDocumentsForExam(
     // Fall through to legacy official_documents query if table not yet migrated
   }
 
-  if (out.length > 0 || !examKey) {
+  if (out.length > 0 || !examKey || params.historicalAttachmentOnly) {
     return out;
   }
 
@@ -1528,12 +1598,11 @@ export async function linkOfficialDocumentToTargets(
     const linkPageRange = sanitizePageRange(target.syllabusPageRange || "");
     const linkSectionLabel = String(target.sectionLabel || "").trim().slice(0, 160);
     const linkVerifyJson = target.verifyJson !== undefined ? String(target.verifyJson) : "";
+    const proposedSource=sanitizeDisplayUrl(target.sourceUrl || doc.sourceUrl || "");
     const linkVerStatus: OfficialDocVerificationStatus =
-      target.verificationStatus === "admin_uploaded"
-        ? "admin_uploaded"
-        : target.verificationStatus === "verified_official" && doc.verificationStatus === "verified_official"
-          ? "verified_official"
-          : doc.verificationStatus;
+      target.verificationStatus !== "admin_uploaded" && doc.verificationStatus==="verified_official" &&
+      currentOfficialScopeProofMatches(doc,{...target,officialYear:effYear},linkVerifyJson||doc.verifyJson,proposedSource)
+        ? "verified_official" : "admin_uploaded";
     const linkCapture: OfficialCaptureMethod =
       target.captureMethod === "worker_fetch" || target.captureMethod === "webview_capture" || target.captureMethod === "admin_upload"
         ? target.captureMethod
@@ -1852,6 +1921,7 @@ export async function upsertOfficialDocument(
     level?: string;
     post?: string;
     additionalTargets?: OfficialAssociationTarget[];
+    deferAssociation?: boolean;
     nowMs: number;
   }
 ): Promise<OfficialDocumentRecord | null> {
@@ -1920,6 +1990,7 @@ export async function upsertOfficialDocument(
     params.verificationStatus === "verified_official" &&
     incomingCapture === "worker_fetch" &&
     isGateApproved &&
+    hasEligibleLocalProof(verifierVersion,verifyJson,hash,scopedSourceUrl) &&
     Boolean(scopedSourceUrl && isAllowlistedOfficialUrl(scopedSourceUrl))
       ? "verified_official"
       : "admin_uploaded";
@@ -1968,8 +2039,8 @@ export async function upsertOfficialDocument(
            vault_message_id = CASE WHEN official_documents.vault_message_id != '' THEN official_documents.vault_message_id WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
            storage_ref = CASE WHEN official_documents.storage_ref != '' THEN official_documents.storage_ref ELSE excluded.storage_ref END,
            doc_type = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.doc_type WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
-           verify_json = CASE WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
-           verifier_version = CASE WHEN official_documents.verifier_version != '' THEN official_documents.verifier_version WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
+           verify_json = CASE WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.revoked_at IS NULL AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verify_json WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
+           verifier_version = CASE WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.revoked_at IS NULL AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verifier_version WHEN official_documents.verifier_version != '' THEN official_documents.verifier_version WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
            approved_at = COALESCE(official_documents.approved_at, excluded.approved_at),
            revoked_at = COALESCE(official_documents.revoked_at, excluded.revoked_at),
            revoke_reason = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.revoke_reason WHEN excluded.revoked_at IS NOT NULL THEN excluded.revoke_reason ELSE official_documents.revoke_reason END,
@@ -2021,7 +2092,7 @@ export async function upsertOfficialDocument(
         .bind(nowMs, id)
         .run()
         .catch(() => {});
-    } else if (isGateApproved) {
+    } else if (isGateApproved && !params.deferAssociation) {
       const targets: OfficialAssociationTarget[] = [];
       const primaryKey = normalizeOfficialExamKey(params.examKey || params.examName || "");
       if (primaryKey || params.examId) {
@@ -2252,6 +2323,7 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
   level?: string;
   post?: string;
   additionalTargets?: OfficialAssociationTarget[];
+  deferAssociation?: boolean;
 }): Promise<VaultPdfUploadResult> {
   const hash = String(params.sha256 || "").trim().toLowerCase();
   const sizeBytes = params.pdfBytes.byteLength;
@@ -2302,6 +2374,7 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
       level: params.level,
       post: params.post,
       additionalTargets: params.additionalTargets,
+      deferAssociation: params.deferAssociation,
       nowMs: params.nowMs,
     });
     return {
@@ -2316,6 +2389,10 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
   const flightPromise = (async (): Promise<VaultPdfUploadResult> => {
     const permanent = await lookupOfficialDocumentByHash(params.db, hash);
     if (permanent) {
+      const currentIncoming = hasEligibleLocalProof(params.verifierVersion||"",params.verifyJson,hash,params.sourceUrl,params.verificationStatus==="admin_uploaded");
+      if (currentIncoming && !isApprovedOfficialDocument(permanent) &&
+         (!await storedSyllabusMatchesDigest(params.env,permanent.storageRef,hash) || await sha256Hex(params.pdfBytes)!==hash))
+        throw new CopilotError(400,"PDF_IDENTITY_MISMATCH","Historical stored PDF could not be revalidated against the authoritative bytes.");
       const updated = await upsertOfficialDocument(params.db, {
         sha256: hash,
         storageRef: permanent.storageRef,
@@ -2346,6 +2423,7 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
         level: params.level,
         post: params.post,
         additionalTargets: params.additionalTargets,
+      deferAssociation: params.deferAssociation,
         nowMs: params.nowMs,
       });
       return {
@@ -2394,6 +2472,7 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
       level: params.level,
       post: params.post,
       additionalTargets: params.additionalTargets,
+      deferAssociation: params.deferAssociation,
       nowMs: params.nowMs,
     });
     return {
@@ -3268,6 +3347,7 @@ async function prepareSyllabusAttachMutation(
       fetchImpl,
       nowMs,
       classifier: deps?.classifyOfficialPdf,
+      deterministic: true, manualEvidence: true,
     });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
       throw new CopilotError(
@@ -3279,7 +3359,7 @@ async function prepareSyllabusAttachMutation(
     }
     gateMetaForVault = {
       docType: gateRes.doc_type || "syllabus",
-      verifyJson: JSON.stringify(gateRes.classification || gateRes),
+      verifyJson: JSON.stringify({...(gateRes.classification || gateRes), ...(gateRes.scopeEvidence ? {scopeEvidence: gateRes.scopeEvidence, verifiedPdfSha256: computedHash} : {})}),
       verifierVersion: gateRes.verifierVersion,
       approvedAt: nowMs,
       revokedAt: null,
@@ -3354,12 +3434,7 @@ async function prepareSyllabusAttachMutation(
       ? fileName
       : (urlName && urlName !== "official-syllabus.pdf" ? urlName : displayFileName);
     const attachCaptureMethod: OfficialCaptureMethod = input.pdfBase64 ? "admin_upload" : "worker_fetch";
-    const attachVerification: OfficialDocVerificationStatus =
-      attachCaptureMethod === "worker_fetch" &&
-      Boolean(gateMetaForVault) &&
-      Boolean(officialUrl && isAllowlistedOfficialUrl(officialUrl))
-        ? "verified_official"
-        : "admin_uploaded";
+    const attachVerification: OfficialDocVerificationStatus = "admin_uploaded";
     const vaultRes = await uploadOrReuseVaultSyllabusPdf({
       db,
       env,
@@ -4004,6 +4079,7 @@ export type DiscoveryStatus =
   | "latest_edition_unestablished"
   | "portal_temporarily_inaccessible"
   | "device_capture_required"
+  | "review_required"
   | "invalid_or_mismatched_document"
   | "retryable_provider_failure";
 
@@ -4035,6 +4111,8 @@ export interface StageSyllabusResult {
   recommendedPortalUrl?: string;
   availableSubjects?: string[];
   availablePapers?: string[];
+  availableExams?: string[];
+  pendingReview?: boolean;
   candidateMatches?: Array<{ url: string; fileName?: string; reason?: string }>;
   budgetStats?: DiscoveryBudgetStats;
   failureReason?: string;
@@ -4352,6 +4430,7 @@ export async function stageOfficialSyllabusPdf(
   if (!parsed.success) {
     return { staged: false, reason: "Invalid syllabus staging request." };
   }
+  const localOnly = deps?.deterministicDiscovery === true;
   const fetchImpl = deps?.fetchImpl ?? fetch;
   const nowMs = deps?.now ? deps.now() : Date.now();
   const examLabel = parsed.data.examName || parsed.data.fileName || "";
@@ -4367,16 +4446,19 @@ export async function stageOfficialSyllabusPdf(
     stage: parsed.data.stage || "",
     paperRole: (parsed.data.paperRole || "") as PaperRole,
     officialYear: parsed.data.officialYear ?? null,
-    requireExactExamIdentity: !parsed.data.pdfBase64 && !parsed.data.officialSyllabusUrl,
+    requireExactExamIdentity: !parsed.data.pdfBase64 && (localOnly || !parsed.data.officialSyllabusUrl),
   };
   const localIssuers = resolveMatchingAuthorities(targetExamMeta.boardName + " " + targetExamMeta.examName);
+  const unscopedChoices = localOnly && !deps?.classifyOfficialPdf
+    ? unscopedRajasthanConstableChoices(targetExamMeta.examName,targetExamMeta.boardName,targetExamMeta.post,targetExamMeta.officialYear) : [];
+
   // S2B R8: HTTP route explicitly forces allowMirrorFallback=false (official-only automatic staging).
   // Legacy direct helper calls (without flag) remain compatible until pack20b test suite migrates.
-  const allowMirrorFallback = parsed.data.allowMirrorFallback ?? true;
+  const allowMirrorFallback = !localOnly && (parsed.data.allowMirrorFallback ?? true);
   const discoveryBudget = new DiscoveryBudget({
     maxListingFetches: 5,
     maxDocFetches: 3,
-    maxAiCalls: 3,
+    maxAiCalls: localOnly ? (env.GEMINI_OFFICIAL_VISUAL_FREE_ENABLED==="true" ? 1 : 0) : 3,
     totalBudgetMs: STAGE_OPERATION_BUDGET_MS,
     startedMs: Date.now(),
   });
@@ -4442,6 +4524,8 @@ export async function stageOfficialSyllabusPdf(
             nowMs,
             timeoutMs: Math.max(MIN_HTTP_FETCH_BUDGET_MS, Math.min(20_000, gateRemainingMs)),
             classifier: deps?.classifyOfficialPdf,
+            deterministic: localOnly,
+            manualEvidence: opts?.captureMethod !== "worker_fetch",
           });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
       return finalizeDiscoveryResult({
@@ -4484,13 +4568,16 @@ export async function stageOfficialSyllabusPdf(
       paper: parsed.data.paper || gateRes.paper || undefined,
       subject: parsed.data.subject || gateRes.subject || undefined,
     });
-    const resolvedPost = parsed.data.post || detectPosts(parsed.data.examName || "")[0] || "";
+    const resolvedPost = parsed.data.post || (gateRes.scopeEvidence ? (gateRes.post || "") : (detectPosts(parsed.data.examName || "")[0] || ""));
     const resolvedLevel = parsed.data.level || extractQualificationLevel(parsed.data.examName || "");
     const resolvedStage = parsed.data.stage || "";
     const resolvedPaperRole = (parsed.data.paperRole || "") as PaperRole;
     const resolvedSectionLabel = parsed.data.sectionLabel || "";
     const verifyPayload = {
       ...(gateRes.classification || gateRes),
+      ...(gateRes.scopeEvidence ? { scopeEvidence: gateRes.scopeEvidence, verifiedPdfSha256: sha256 } : {}),
+      ...(gateRes.listingEvidence ? { listingEvidence: gateRes.listingEvidence } : {}),
+      ...(gateRes.directoryEvidence ? { directoryEvidence: gateRes.directoryEvidence } : {}),
       ...(resolvedPost ? { post: resolvedPost } : {}),
       ...(resolvedLevel ? { level: resolvedLevel } : {}),
       ...(resolvedStage ? { stage: resolvedStage } : {}),
@@ -4502,6 +4589,11 @@ export async function stageOfficialSyllabusPdf(
       ...(opts?.adapterId ? { adapterId: opts.adapterId } : {}),
       ...(extractedCredentials ? { extractedCredentials } : {}),
     };
+    if (localOnly && opts?.captureMethod==="worker_fetch" &&
+        !hasEligibleLocalProof(gateRes.verifierVersion,JSON.stringify(verifyPayload),sha256,resolvedOfficialUrl)) {
+      return finalizeDiscoveryResult({staged:false,reason:"Complete current document evidence could not be established before storage.",
+        failureReason:"doc_gate_rejected",budgetStats:discoveryBudget.stats()});
+    }
     const gateMeta = {
       docType: gateRes.doc_type || "syllabus",
       verifyJson: JSON.stringify(verifyPayload),
@@ -4556,14 +4648,15 @@ export async function stageOfficialSyllabusPdf(
         existingExam = null;
       }
       const existingRef = extractSyllabusStorageRef(String(existingExam?.syllabus_url || ""));
-      if (existingRef && String(existingExam?.syllabus_hash || "").toLowerCase() === sha256) {
+      if (existingRef && String(existingExam?.syllabus_hash || "").toLowerCase() === sha256 &&
+          (!gateRes.scopeEvidence || await storedSyllabusMatchesDigest(env,existingRef,sha256))) {
         const doc = await upsertOfficialDocument(env.DB, {
           sha256,
           storageRef: existingRef,
           fileName: existingExam?.syllabus_file_name || resolvedName,
           fileSizeBytes: pdfBytes.byteLength,
           boardName: parsed.data.boardName || gateRes.board,
-          examId: parsed.data.examId,
+          // Stage only: the exam-specific association is committed by POST/PUT /api/exams.
           examName: parsed.data.examName,
           officialYear: parsed.data.officialYear ?? gateRes.cycle_year ?? null,
           sourceUrl: resolvedOfficialUrl,
@@ -4573,6 +4666,11 @@ export async function stageOfficialSyllabusPdf(
           ...gateMeta,
           nowMs,
         });
+        if (gateRes.scopeEvidence && (!doc || !isApprovedOfficialDocument(doc) ||
+            !verifiedPostScopeMatches(doc, [targetExamMeta.examName,targetExamMeta.post].filter(Boolean).join(" ")))) {
+          return finalizeDiscoveryResult({staged:false,reason:"Stored approval or scope could not be established.",
+            failureReason:"doc_gate_rejected",budgetStats:discoveryBudget.stats()});
+        }
         const finalName = resolvedName || existingExam?.syllabus_file_name || doc?.fileName || "official-syllabus.pdf";
         const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingRef)}&name=${encodeURIComponent(finalName)}`;
         // R6/R7: Return THIS association's authoritative scoped evidence — never let global doc metadata
@@ -4630,7 +4728,7 @@ export async function stageOfficialSyllabusPdf(
       fileName: resolvedName,
       nowMs,
       boardName: parsed.data.boardName || gateRes.board,
-      examId: parsed.data.examId || undefined,
+      // Do not supersede an existing exam attachment until the editor saves.
       examName: parsed.data.examName,
       officialYear: parsed.data.officialYear ?? gateRes.cycle_year ?? null,
       sourceUrl: resolvedOfficialUrl,
@@ -4640,6 +4738,12 @@ export async function stageOfficialSyllabusPdf(
       ...gateMeta,
     });
     const doc = vaultRes.officialDoc;
+    if (gateRes.scopeEvidence && (!isApprovedOfficialDocument(doc) || !doc ||
+        !verifiedPostScopeMatches(doc,[targetExamMeta.examName,targetExamMeta.post].filter(Boolean).join(" ")) ||
+        (vaultRes.deduplicated && !await storedSyllabusMatchesDigest(env,vaultRes.storageRef,sha256)))) {
+      return finalizeDiscoveryResult({staged:false,reason:"Persisted document approval or scope could not be established.",
+        failureReason:"doc_gate_rejected",budgetStats:discoveryBudget.stats()});
+    }
     const finalName = resolvedName || doc?.fileName || "official-syllabus.pdf";
     const stagedUrl =
       `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
@@ -4719,8 +4823,21 @@ export async function stageOfficialSyllabusPdf(
     }
   }
 
+  // A board-only query is an explicit discovery intent, not a specific exam.
+  if (localOnly && isAuthorityOnlyQuery(targetExamMeta.examName, targetExamMeta.boardName)) {
+    const choices = await discoverAuthorityExamChoices(targetExamMeta.examName, targetExamMeta.boardName, fetchImpl);
+    return finalizeDiscoveryResult({
+      staged: false,
+      discoveryStatus: choices.options.length ? "multiple_exams_found" : "official_document_unavailable",
+      availableExams: choices.options,
+      recommendedPortalUrl: choices.portal || undefined,
+      reason: choices.options.length ? "Select a specific official examination." :
+        "No specific written-exam notice could be established from the official portal.",
+    });
+  }
+
   // 0. Check permanent official_documents vault (approved, non-revoked, exact exam_key + scope) BEFORE re-fetching .gov.in!
-  if (!parsed.data.forceRefresh && env.DB && (parsed.data.examName || parsed.data.examId)) {
+  if (!unscopedChoices.length && !parsed.data.forceRefresh && env.DB && (parsed.data.examName || parsed.data.examId)) {
     const existingDoc = await lookupOfficialDocumentByExam(env.DB, {
       examId: parsed.data.examId || undefined,
       examName: parsed.data.examName,
@@ -4733,13 +4850,21 @@ export async function stageOfficialSyllabusPdf(
       paperRole: (parsed.data.paperRole || undefined) as PaperRole | undefined,
       level: parsed.data.level,
       officialYear: parsed.data.officialYear ?? null,
+      requireVerifiedOfficial: localOnly,
     });
     // A cached single paper cannot resolve an unscoped new exam.
     const needsPaperScope = existingDoc && !parsed.data.examId && !parsed.data.paper &&
       !parsed.data.subject && !parsed.data.paperRole &&
       !extractPaperNumbers(targetExamMeta.examName).length &&
       extractPaperNumbers(existingDoc.paper).length > 0;
-    if (existingDoc && !needsPaperScope) {
+    if (existingDoc && !needsPaperScope &&
+        (!localOnly || (
+          existingDoc.verifierVersion === LOCAL_VERIFIER_VERSION &&
+          existingDoc.verificationStatus === "verified_official" && existingDoc.captureMethod === "worker_fetch" &&
+          isApprovedOfficialDocument(existingDoc) &&
+          currentOfficialScopeProofMatches(existingDoc,targetExamMeta) &&
+          await storedSyllabusMatchesDigest(env,existingDoc.storageRef,existingDoc.sha256)
+        ))) {
       const stagedUrl =
         `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingDoc.storageRef)}&name=${encodeURIComponent(existingDoc.fileName)}`;
       const vjMeta = parseMetaFromVerifyJson(existingDoc.verifyJson);
@@ -4790,8 +4915,14 @@ export async function stageOfficialSyllabusPdf(
   const bareHomepageCandidates = rawCandidates.filter((u) => isBareHomepageUrl(u)).slice(0, 4);
   const boardListings = getBoardListingUrlsForTarget(targetExamMeta, rawCandidates);
   const directoryListings = resolveAuthoritySeedUrls(targetExamMeta.examName, targetExamMeta.boardName);
-  const adapterSeeds = [...new Set([...rawCandidates, ...directoryListings])];
-  const defaultPortalUrl = boardListings[0] || "";
+  // A government directory result is a lead; final document verification must
+  // independently match the issuer and content. Never invent a domain.
+  const directoryAuthority = localOnly && !directoryListings.length
+    ? await discoverDirectoryAuthority(targetExamMeta.boardName || targetExamMeta.examName, fetchImpl)
+    : null;
+  if (directoryAuthority) directoryListings.push(directoryAuthority.homepage);
+  const adapterSeeds = [...new Set(localOnly ? [...rawCandidates.filter(u => !/\.pdf(?:$|[?#])/i.test(u)), ...directoryListings] : [...rawCandidates, ...directoryListings])];
+  const defaultPortalUrl = [...boardListings, ...directoryListings].find(u => !isMachineListingUrl(u)) || "";
 
   const tryTier3MirrorFallback = async (
     fallbackFailureReason: FetchFailureReason | undefined,
@@ -4985,7 +5116,7 @@ export async function stageOfficialSyllabusPdf(
       return null;
     }
 
-    if (!discoveryBudget.canCallAi()) {
+    if (!localOnly && !discoveryBudget.canCallAi()) {
       budgetExhausted = true;
       return finalizeDiscoveryResult({
         staged: false,
@@ -4995,7 +5126,7 @@ export async function stageOfficialSyllabusPdf(
         reason: "Official document verification budget exhausted. Retry to continue.",
       });
     }
-    discoveryBudget.aiCalls++;
+    if (!localOnly) discoveryBudget.aiCalls++;
 
     try {
       const stagedRes = await finalizeStagedPdf(pdfBytes, validatedPdf.sha256, fetched.finalUrl, {
@@ -5030,7 +5161,7 @@ export async function stageOfficialSyllabusPdf(
   };
 
   // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages)
-  for (const candidateUrl of specificCandidates) {
+  for (const candidateUrl of localOnly && !deps?.classifyOfficialPdf ? [] : specificCandidates) {
     // Known listings need the adapter's scope-aware ranking, not first-link HTML discovery.
     if ((boardListings.includes(candidateUrl) || directoryListings.includes(candidateUrl)) && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
     if (budgetExhausted || discoveryBudget.isExhausted()) {
@@ -5057,6 +5188,8 @@ export async function stageOfficialSyllabusPdf(
       explicitUrls: adapterSeeds,
       interactiveStage: true,
       localIssuers,
+      deterministic: localOnly,
+      directoryEvidence: directoryAuthority || undefined,
       fetchImpl,
       nowMs,
       classifier: deps?.classifyOfficialPdf,
@@ -5065,6 +5198,14 @@ export async function stageOfficialSyllabusPdf(
     for (const u of boardRes.attemptedUrls) boardAttempted.add(u);
     if (boardRes.recommendedPortalUrl) boardRecommendedUrl = boardRes.recommendedPortalUrl;
 
+    if (boardRes.listingStageChoices) {
+      return finalizeDiscoveryResult({
+        staged: false, discoveryStatus: "multiple_exams_found",
+        availableExams: boardRes.listingStageChoices, adapterId: boardRes.adapterId,
+        recommendedPortalUrl: boardRecommendedUrl, budgetStats: boardRes.budgetStats,
+        reason: "Select the examination stage listed by the official authority.",
+      });
+    }
     if (boardRes.listingPaperChoices) {
       return finalizeDiscoveryResult({
         staged: false, failureReason: "needs_paper", availablePapers: boardRes.listingPaperChoices,
@@ -5088,6 +5229,13 @@ export async function stageOfficialSyllabusPdf(
         adapterId: boardRes.adapterId,
         recommendedPortalUrl: boardRecommendedUrl,
         candidateMatches: boardRes.candidateMatches,
+        ...(localOnly && boardRes.candidateMatches.every(m => /^Official (?:Hindi|English) edition$/i.test(m.reason || ""))
+          ? { availableExams: boardRes.candidateMatches.map(m => {
+              const stage = extractStageToken(m.scopeTitle || "");
+              const suffix = !extractStageToken(parsed.data.examName) && (stage === "prelims" || stage === "mains")
+                ? (stage === "prelims" ? " Prelims" : " Mains") : "";
+              return parsed.data.examName + suffix + " in " + (/Hindi/i.test(m.reason || "") ? "Hindi" : "English");
+            }) } : {}),
         budgetStats: boardRes.budgetStats || discoveryBudget.stats(),
         reason: boardRes.lastRejectReason || "Multiple official editions matched. Select a preferred option.",
       });
@@ -5163,6 +5311,18 @@ export async function stageOfficialSyllabusPdf(
       }
     }
 
+    if (localOnly && boardRes.reviewCandidate) {
+      const review = boardRes.reviewCandidate;
+      return finalizeDiscoveryResult({
+        staged: false, pendingReview: true, sourceUrl: review.sourceUrl,
+        ...(unscopedChoices.length ? {availableExams:unscopedChoices} : {}),
+        sha256: review.sha256, sizeBytes: review.sizeBytes,
+        recommendedPortalUrl: review.listingUrl, reason: review.reason, gateResult:review.gateResult,
+        discoveryStatus: "review_required", failureReason: "doc_gate_rejected",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+
     if (boardRes.failureReason) {
       recordStageFailure(
         boardRes.failureReason,
@@ -5171,8 +5331,14 @@ export async function stageOfficialSyllabusPdf(
     }
   }
 
+  if (unscopedChoices.length) return finalizeDiscoveryResult({
+    staged:false,discoveryStatus:"multiple_exams_found",availableExams:unscopedChoices,
+    recommendedPortalUrl:boardRecommendedUrl || "https://police.rajasthan.gov.in/",
+    budgetStats:discoveryBudget.stats(),reason:"Choose a Constable post before searching for its official syllabus. These are search scopes, not verified vacancies.",
+  });
+
   // Tier 2C: Bare homepage URLs passed in request (only if not already tried by board adapter)
-  for (const bareUrl of bareHomepageCandidates) {
+  for (const bareUrl of localOnly && !deps?.classifyOfficialPdf ? [] : bareHomepageCandidates) {
     if (boardAttempted.has(bareUrl)) continue;
     if (budgetExhausted || discoveryBudget.isExhausted()) {
       return finalizeDiscoveryResult({
@@ -5190,7 +5356,7 @@ export async function stageOfficialSyllabusPdf(
   // Tier 2D: Zero-URL & fallback nationwide lead bridge — runs whenever earlier tiers have not
   // staged a verified PDF and budget remains (including after 404/empty listing or irrelevant URL).
   // Reuses BOTH eligible catalog/Vault seeds AND trusted authority directory listing/homepage seeds.
-  if (!budgetExhausted && !discoveryBudget.isExhausted() && (parsed.data.examName || parsed.data.boardName)) {
+  if (!localOnly && !budgetExhausted && !discoveryBudget.isExhausted() && (parsed.data.examName || parsed.data.boardName)) {
     const leadUrls: string[] = [];
     const seenLead = new Set<string>();
     const addLead = (raw: string) => {
@@ -5236,6 +5402,7 @@ export async function stageOfficialSyllabusPdf(
   // Tier 2E: Bounded grounded official search bridge (reuses runGeminiSearchWithGrounding when no
   // DB/Vault/adapter/directory seed produced a verified PDF; NEVER trusts search snippets as proof).
   if (
+    !localOnly &&
     !budgetExhausted &&
     !discoveryBudget.isExhausted() &&
     discoveryBudget.aiCalls + 1 < discoveryBudget.maxAiCalls &&
@@ -5412,6 +5579,8 @@ export async function stageBinaryOfficialSyllabusPdf(
       level: params.level || "",
       post: params.post || "",
       department: params.department || "",
+      stage: params.stage || "",
+      paperRole: params.paperRole || "",
       officialYear: params.officialYear ?? null,
     },
     sourceUrl: safeOfficialUrl,
@@ -5419,10 +5588,16 @@ export async function stageBinaryOfficialSyllabusPdf(
     fetchImpl,
     nowMs,
     classifier: deps?.classifyOfficialPdf,
+    deterministic: deps?.deterministicDiscovery === true,
+    manualEvidence: true,
   });
   if (gateRes.decision !== "NEEDS_CONFIRM") {
     return finalizeDiscoveryResult({
       staged: false,
+      ...(["DOCUMENT_READABILITY_GAP","UNSUPPORTED_DOCUMENT"].includes(gateRes.errorCode || "") ? {
+        pendingReview: true, sha256: validated.sha256, sizeBytes: validated.bytes.byteLength,
+        discoveryStatus: "review_required",
+      } : {}),
       sourceUrl: safeOfficialUrl,
       officialSyllabusUrl: safeOfficialUrl,
       ...(gateRes.availablePapers?.length ? { availablePapers: gateRes.availablePapers } : {}),
@@ -5447,7 +5622,7 @@ export async function stageBinaryOfficialSyllabusPdf(
 
   const derivedPageRange =
     sanitizePageRange(params.syllabusPageRange || "") || formatSyllabusPageRange(gateRes.syllabus_pages);
-  const resolvedPost = params.post || detectPosts(params.examName || "")[0] || "";
+  const resolvedPost = gateRes.scopeEvidence ? (gateRes.post || "") : (params.post || detectPosts(params.examName || "")[0] || "");
   const resolvedLevel = params.level || extractQualificationLevel(params.examName || "");
   const resolvedStage = params.stage || "";
   const resolvedPaperRole = (params.paperRole || "") as PaperRole;
@@ -5462,6 +5637,7 @@ export async function stageBinaryOfficialSyllabusPdf(
   });
   const verifyPayload = {
     ...(gateRes.classification || gateRes),
+    ...(gateRes.scopeEvidence ? { scopeEvidence:gateRes.scopeEvidence, verifiedPdfSha256:validated.sha256 } : {}),
     ...(resolvedPost ? { post: resolvedPost } : {}),
     ...(resolvedLevel ? { level: resolvedLevel } : {}),
     ...(resolvedStage ? { stage: resolvedStage } : {}),
@@ -5480,7 +5656,7 @@ export async function stageBinaryOfficialSyllabusPdf(
       fileName: originalName,
       nowMs,
       boardName: params.boardName || gateRes.board,
-      examId: params.examId || undefined,
+      // A captured PDF is staged, not attached to an existing exam yet.
       examName: params.examName,
       officialYear: params.officialYear ?? gateRes.cycle_year ?? null,
       sourceUrl: safeOfficialUrl,
@@ -5507,6 +5683,13 @@ export async function stageBinaryOfficialSyllabusPdf(
       post: resolvedPost,
     });
     const doc = vaultRes.officialDoc;
+    if (gateRes.scopeEvidence && (!doc || !isApprovedOfficialDocument(doc) ||
+        !verifiedPostScopeMatches(doc,[params.examName,params.post].filter(Boolean).join(" ")) ||
+        (vaultRes.deduplicated && !await storedSyllabusMatchesDigest(env,vaultRes.storageRef,validated.sha256)))) {
+      return finalizeDiscoveryResult({staged:false,reason:"Stored PDF proof is unavailable or inconsistent.",
+        failureReason:"doc_gate_rejected"});
+    }
+
     const finalName = originalName || doc?.fileName || "official-syllabus.pdf";
     const stagedUrl =
       `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(vaultRes.storageRef)}&name=${encodeURIComponent(finalName)}`;
@@ -5598,20 +5781,67 @@ export async function recheckExamAttachedSyllabus(
     throw new CopilotError(404, "SYLLABUS_OBJECT_MISSING", "Attached syllabus PDF could not be read from Media Vault.");
   }
 
+  const localOnly = deps?.deterministicDiscovery === true;
+  const existingDoc = localOnly ? await lookupOfficialDocumentByStorageRef(db, storageRef) : null;
+  const actualDigest = localOnly ? await sha256Hex(obj.body) : "";
+  if (localOnly && (!existingDoc || actualDigest !== existingDoc.sha256 || existingDoc.revokedAt !== null || !existingDoc.isLatest ||
+      (existingDoc.captureMethod==="worker_fetch" && existingDoc.sourceUrl!==String(exam.official_syllabus_url||"")))) {
+    const gateResult: OfficialDocGateResult = { decision:"REJECT", approved:false,
+      reason:"Stored PDF identity changed or the document was revoked. Rediscover its official source.",
+      errorCode:"PDF_IDENTITY_MISMATCH", verifierVersion:LOCAL_VERIFIER_VERSION, sourceUrl:String(exam.official_syllabus_url || "") };
+    return {examId:exam.id,rechecked:false,revoked:false,gateDecision:"REJECT",
+      reason:gateResult.reason,docType:existingDoc?.docType||"unchecked",verifierVersion:gateResult.verifierVersion,gateResult};
+  }
+  let savedListing: { url: string; title: string } | undefined;
+  if (existingDoc) {
+    try {
+      const meta = JSON.parse(existingDoc.verifyJson || "{}");
+      if (meta.listingEvidence && typeof meta.listingEvidence.url === "string" &&
+          typeof meta.listingEvidence.title === "string") savedListing = meta.listingEvidence;
+    } catch { /* Older records can lack listing evidence. */ }
+  }
   const gateRes = await runOfficialDocGate({
     env,
     pdfBytes: obj.body,
-    targetExam: { examName: String(exam.exam_name || "") },
+    targetExam: {
+      examName: String(exam.exam_name || ""),
+      ...(existingDoc ? { boardName: existingDoc.boardName, officialYear: existingDoc.officialYear,
+        paper: existingDoc.paper, subject: existingDoc.subject, department: existingDoc.department,
+        requireExactExamIdentity: true } : {}),
+    },
     sourceUrl: String(exam.official_syllabus_url || ""),
     fileName: String(exam.syllabus_file_name || ""),
     fetchImpl,
     nowMs,
     classifier: deps?.classifyOfficialPdf,
+    deterministic: localOnly,
+    manualEvidence:localOnly && existingDoc?.captureMethod!=="worker_fetch",
+    listingEvidence: savedListing,
   });
 
-  const docType = gateRes.doc_type || "other";
-  const verifyJson = JSON.stringify(gateRes.classification || gateRes);
+  // Explicit, independently established document-wide disqualification may
+  // revoke the identical stored bytes. Scope mismatch, OCR gaps and provider
+  // failures are not global revocation evidence.
+  const localRejection = localOnly && gateRes.decision !== "NEEDS_CONFIRM" ? await verifyOfficialSyllabusText({
+    pdfBytes:obj.body,sourceUrl:String(exam.official_syllabus_url||""),target:{examName:String(exam.exam_name||"")},
+    listing:savedListing,manual:existingDoc?.captureMethod!=="worker_fetch"
+  }) : null;
+  const globalRejection=localRejection && (localRejection.errorCode==="LOCAL_PRESS_NOTE" ||
+    localRejection.errorCode==="DOCUMENT_WITHDRAWN" && localRejection.restrictions?.some(r=>r.kind==="withdrawn"&&!r.variants.length));
+  if ((localOnly && gateRes.decision !== "NEEDS_CONFIRM" && !globalRejection) ||
+      isOfficialVerifierFailure(gateRes.errorCode)) {
+    return { examId: exam.id, rechecked: false, revoked: false,
+      gateDecision: gateRes.decision, reason: gateRes.reason,
+      docType: gateRes.doc_type || existingDoc?.docType || "other",
+      verifierVersion: gateRes.verifierVersion, gateResult: gateRes };
+  }
+  const docType = globalRejection ? localRejection!.doc_type || existingDoc?.docType || "other" : gateRes.doc_type || "other";
+  const verifyJson = JSON.stringify({ ...(gateRes.classification || gateRes), ...(savedListing ? { listingEvidence: savedListing } : {}),
+    ...(gateRes.scopeEvidence ? {scopeEvidence:gateRes.scopeEvidence, verifiedPdfSha256:actualDigest} : {}) });
   const revoked = gateRes.decision !== "NEEDS_CONFIRM";
+  if(localOnly && !globalRejection && !hasEligibleLocalProof(gateRes.verifierVersion,verifyJson,actualDigest,String(exam.official_syllabus_url||""),existingDoc?.captureMethod!=="worker_fetch")){
+    return {examId:exam.id,rechecked:false,revoked:false,gateDecision:"REJECT",reason:"Current evidence not established.",docType,verifierVersion:gateRes.verifierVersion,gateResult:gateRes};
+  }
 
   if (revoked) {
     const examCols = await getTableColumns(db, "exams");
@@ -5624,8 +5854,8 @@ export async function recheckExamAttachedSyllabus(
     if (examCols.has("syllabus_outline")) sets.push("syllabus_outline = ''");
     if (examCols.has("syllabus_checked_at")) sets.push("syllabus_checked_at = ?");
     const examUpdate = examCols.has("syllabus_checked_at")
-      ? db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ?`).bind(nowMs, exam.id)
-      : db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ?`).bind(exam.id);
+      ? db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ? AND syllabus_url = ? AND EXISTS (SELECT 1 FROM official_documents WHERE storage_ref = ? AND revoked_at = ?)`).bind(nowMs, exam.id,String(exam.syllabus_url||""),storageRef,nowMs)
+      : db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ? AND syllabus_url = ? AND EXISTS (SELECT 1 FROM official_documents WHERE storage_ref = ? AND revoked_at = ?)`).bind(exam.id,String(exam.syllabus_url||""),storageRef,nowMs);
 
     const revokeDocStmt = db
       .prepare(
@@ -5638,17 +5868,19 @@ export async function recheckExamAttachedSyllabus(
              is_latest = 0,
              verification_status = 'admin_uploaded',
              updated_at = ?
-         WHERE storage_ref = ?`
+         WHERE storage_ref = ? AND revoked_at IS NULL AND (? = '' OR (sha256 = ? AND source_url = ? AND is_latest = 1
+           AND EXISTS (SELECT 1 FROM exams WHERE id = ? AND syllabus_url = ?)))`
       )
-      .bind(docType, verifyJson, gateRes.verifierVersion, nowMs, gateRes.reason, nowMs, storageRef);
+      .bind(docType, verifyJson, gateRes.verifierVersion, nowMs, globalRejection ? localRejection!.reason : gateRes.reason, nowMs, storageRef,
+        actualDigest, actualDigest, String(exam.official_syllabus_url||""), exam.id,String(exam.syllabus_url||""));
 
     const revokeLinksStmt = db
       .prepare(
         `UPDATE official_document_links
          SET is_latest = 0, updated_at = ?
-         WHERE document_id IN (SELECT id FROM official_documents WHERE storage_ref = ?)`
+         WHERE document_id IN (SELECT id FROM official_documents WHERE storage_ref = ? AND revoked_at = ?)`
       )
-      .bind(nowMs, storageRef);
+      .bind(nowMs, storageRef, nowMs);
 
     const bpCols = await getTableColumns(db, "exam_generation_blueprints").catch(() => new Set<string>());
     const revokeBlueprintsStmts = bpCols.size > 0
@@ -5657,9 +5889,9 @@ export async function recheckExamAttachedSyllabus(
             .prepare(
               `UPDATE exam_generation_blueprints
                SET status = 'invalidated', status_reason = ?, invalidated_at = ?, updated_at = ?
-               WHERE document_id IN (SELECT id FROM official_documents WHERE storage_ref = ?) AND invalidated_at IS NULL`
+               WHERE document_id IN (SELECT id FROM official_documents WHERE storage_ref = ? AND revoked_at = ?) AND invalidated_at IS NULL`
             )
-            .bind(String(gateRes.reason || "Official syllabus revoked.").slice(0, 300), nowMs, nowMs, storageRef),
+            .bind(String(gateRes.reason || "Official syllabus revoked.").slice(0, 300), nowMs, nowMs, storageRef, nowMs),
         ]
       : [];
 
@@ -5676,9 +5908,12 @@ export async function recheckExamAttachedSyllabus(
         verifierVersion: gateRes.verifierVersion,
       },
       source: "server",
+      condition:{sql:"EXISTS (SELECT 1 FROM official_documents WHERE storage_ref = ? AND revoked_at = ?)",bindings:[storageRef,nowMs]},
     });
 
-    await runBatch(db, [examUpdate, revokeDocStmt, revokeLinksStmt, ...revokeBlueprintsStmts, auditStmt]);
+    const results=await runBatch(db, [revokeDocStmt, examUpdate, revokeLinksStmt, ...revokeBlueprintsStmts, auditStmt]);
+    if(results[0]?.meta?.changes!==1) return {examId:exam.id,rechecked:false,revoked:false,gateDecision:"REJECT",
+      reason:"Stored document changed during recheck.",docType,verifierVersion:gateRes.verifierVersion,gateResult:gateRes};
     try {
       await syncCatalogEligibilityForDocument(db, storageRef, nowMs);
     } catch (err) {
@@ -5695,12 +5930,11 @@ export async function recheckExamAttachedSyllabus(
              verify_json = ?,
              verifier_version = ?,
              approved_at = ?,
-             revoked_at = NULL,
-             revoke_reason = '',
              updated_at = ?
-         WHERE storage_ref = ?`
+         WHERE storage_ref = ? AND revoked_at IS NULL AND is_latest = 1
+           AND (? = '' OR sha256 = ?)`
       )
-      .bind(docType, verifyJson, gateRes.verifierVersion, nowMs, nowMs, storageRef);
+      .bind(docType, verifyJson, gateRes.verifierVersion, nowMs, nowMs, storageRef, actualDigest, actualDigest);
 
     const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
       actionType: "SYLLABUS_RECHECK_PASSED",
@@ -5714,9 +5948,12 @@ export async function recheckExamAttachedSyllabus(
         verifierVersion: gateRes.verifierVersion,
       },
       source: "server",
+      condition: {sql:"changes() = 1",bindings:[]},
     });
 
-    await runBatch(db, [approveDocStmt, auditStmt]);
+    const results=await runBatch(db, [approveDocStmt, auditStmt]);
+    if(results[0]?.meta?.changes!==1 || results[1]?.meta?.changes!==1)
+      return {examId:exam.id,rechecked:false,revoked:false,gateDecision:"REJECT",reason:"Stored document changed while revalidation was running.",docType,verifierVersion:gateRes.verifierVersion,gateResult:gateRes};
     try {
       await syncCatalogEligibilityForDocument(db, storageRef, nowMs);
     } catch (err) {

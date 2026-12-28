@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -67,20 +68,22 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
   const t0 = 1_700_000_000_000;
   seedOwner(sqlite, t0);
 
-  const hash = "a".repeat(64);
+  const proof=await currentFixtureProof(readableFixturePdf("Rajasthan Police Constable General",2025,"",15),{heading:"Rajasthan Police Constable General",sourceUrl:"https://police.rajasthan.gov.in/uploads/Rajasthan_Police_Constable_Vigyapti_2025.pdf",year:2025,pageRange:[11,15]});
+  const hash=proof.sha256;
   await upsertOfficialDocument(d1, {
     sha256: hash,
     storageRef: "tg:501:FILE_501",
     fileName: "Rajasthan_Police_Constable_Vigyapti_2025.pdf",
     fileSizeBytes: 6_500_000,
     boardName: "Rajasthan Police Recruitment and Promotion Board",
-    examName: "Rajasthan Police Constable 2025",
+    examName: "Rajasthan Police Constable General 2025",
     officialYear: 2025,
     sourceUrl: "https://police.rajasthan.gov.in/uploads/Rajasthan_Police_Constable_Vigyapti_2025.pdf",
     captureMethod: "worker_fetch",
     verificationStatus: "verified_official",
     syllabusPageRange: "Pages 11-15",
     docType: "syllabus",
+    verifyJson:proof.verifyJson,verifierVersion:proof.verifierVersion,
     approvedAt: t0,
     revokedAt: null,
     nowMs: t0,
@@ -98,7 +101,7 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
   assert.equal(byHash.syllabusPageRange, "Pages 11-15");
 
   const byExam = await lookupOfficialDocumentByExam(d1, {
-    examName: "Rajasthan Police Constable",
+    examName: "Rajasthan Police Constable General",
     officialYear: 2025,
   });
   assert.ok(byExam);
@@ -124,7 +127,7 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
     { DB: d1, OWNER_EMAILS: OWNER_EMAIL },
     { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
     {
-      examName: "Rajasthan Police Constable",
+      examName: "Rajasthan Police Constable General",
       officialYear: 2025,
       officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/should_not_fetch.pdf",
     },
@@ -191,20 +194,20 @@ test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async 
     return origFetch(url);
   };
   try {
-    const h = makeApp(d1, { now: () => now, classifyOfficialPdf: approvedClassifier() });
+    const h = makeApp(d1, { now: () => now });
     const form = new FormData();
-    form.set("file", new File([SAMPLE_PDF_BYTES], "Constable_Standing_Order_2025.pdf", { type: "application/pdf" }));
+    form.set("file", new File([readableFixturePdf("Rajasthan Police Constable General",2025,"",10)], "Constable_Standing_Order_2025.pdf", { type: "application/pdf" }));
     form.set("sourceUrl", "https://police.rajasthan.gov.in/uploads/Constable_Standing_Order_2025.pdf");
     form.set("captureMethod", "webview_capture");
     form.set("boardName", "Rajasthan Police");
-    form.set("examName", "Rajasthan Police Constable");
+    form.set("examName", "Rajasthan Police Constable General");
     form.set("officialYear", "2025");
     form.set("syllabusPageRange", "Pages 7-10");
 
     const r1 = await h.req("/api/admin/ai/syllabus-stage", { method: "POST", body: form });
     assert.equal(r1.status, 200);
     const j1 = await r1.json();
-    assert.equal(j1.data.staged, true);
+    assert.equal(j1.data.staged, true, JSON.stringify(j1.data));
     // Pack 18.1 R2: Client-uploaded webview_capture bytes MUST stay admin_uploaded (never verified_official).
     assert.equal(j1.data.verificationStatus, "admin_uploaded");
     assert.equal(j1.data.captureMethod, "webview_capture");
@@ -213,11 +216,12 @@ test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async 
     assert.equal(tgUploads, 1);
 
     // Manual admin upload (even with a pasted .gov.in URL) MUST be marked admin_uploaded, NOT verified_official
-    const manualPdf = new TextEncoder().encode("%PDF-1.4\n% manual copy\n%%EOF\n");
+    const manualPdf = readableFixturePdf("Rajasthan Police Constable General",2025,"Manual copy distinct edition");
     const manualForm = new FormData();
     manualForm.set("file", new File([manualPdf], "my_manual_syllabus.pdf", { type: "application/pdf" }));
     manualForm.set("sourceUrl", "https://police.rajasthan.gov.in/uploads/manual.pdf");
     manualForm.set("captureMethod", "admin_upload");
+    manualForm.set("examName", "Rajasthan Police Constable General");
     const r2 = await h.req("/api/admin/ai/syllabus-stage", { method: "POST", body: manualForm });
     assert.equal(r2.status, 200);
     const j2 = await r2.json();
@@ -237,7 +241,7 @@ test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async 
         "x-exam-name": "RPSC RAS",
         "x-syllabus-page-range": "Pages 2-4",
       },
-      body: new TextEncoder().encode("%PDF-1.4\n% raw\n%%EOF\n"),
+      body: readableFixturePdf("RPSC RAS",2026,"",4),
     });
     assert.equal(r3.status, 200);
     const j3 = await r3.json();
@@ -543,10 +547,10 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
     return origFetch(url);
   };
   try {
-    const h = makeApp(d1, { now: () => now, classifyOfficialPdf: approvedClassifier() });
+    const h = makeApp(d1, { now: () => now });
 
     // 1. Legacy JSON/base64 staging with webview_capture + allowlisted .gov.in URL MUST stay admin_uploaded
-    const b64Pdf = Buffer.from("%PDF-1.4\n% fake webview b64\n%%EOF\n").toString("base64");
+    const b64Pdf = Buffer.from(readableFixturePdf("Fake WebView Exam",2026)).toString("base64");
     const rB64 = await h.req("/api/admin/ai/syllabus-stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -559,15 +563,16 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
     });
     assert.equal(rB64.status, 200);
     const jB64 = await rB64.json();
-    assert.equal(jB64.data.staged, true);
+    assert.equal(jB64.data.staged, true, JSON.stringify(jB64.data));
     assert.equal(jB64.data.verificationStatus, "admin_uploaded");
     assert.equal(jB64.data.captureMethod, "webview_capture");
 
     // 2. Spoofed captureMethod=worker_fetch on binary upload MUST be downgraded to admin_upload / admin_uploaded
     const spoofForm = new FormData();
-    spoofForm.set("file", new File([new TextEncoder().encode("%PDF-1.4\n% spoof worker\n%%EOF\n")], "spoof.pdf", { type: "application/pdf" }));
+    spoofForm.set("file", new File([readableFixturePdf("Rajasthan Police Constable Driver",2026)], "spoof.pdf", { type: "application/pdf" }));
     spoofForm.set("sourceUrl", "https://police.rajasthan.gov.in/uploads/spoof.pdf");
     spoofForm.set("captureMethod", "worker_fetch");
+    spoofForm.set("examName", "Rajasthan Police Constable Driver");
     const rSpoof = await h.req("/api/admin/ai/syllabus-stage", { method: "POST", body: spoofForm });
     assert.equal(rSpoof.status, 200);
     const jSpoof = await rSpoof.json();
@@ -576,18 +581,17 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
     assert.equal(jSpoof.data.captureMethod, "admin_upload");
 
     // 3. Genuine server-executed Worker fetch from allowlisted official host MUST be verified_official
-    const workerPdf = new TextEncoder().encode("%PDF-1.4\n% genuine worker fetch\n%%EOF\n");
+    const workerPdf = readableFixturePdf("Rajasthan Police Constable General",2026);
     const workerStage = await stageOfficialSyllabusPdf(
       { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" },
       { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
       {
         officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/genuine.pdf",
-        examName: "Genuine Worker Exam",
+        examName: "Rajasthan Police Constable General",
         boardName: "Rajasthan Police",
       },
       {
         now: () => now,
-        classifyOfficialPdf: approvedClassifier(),
         fetchImpl: async (url) => {
           if (String(url).includes("api.telegram.org")) {
             return new Response(
@@ -671,13 +675,15 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
   assert.equal(hindiKey, "राजस्थान पुलिस कांस्टेबल");
   assert.ok(hindiKey.length > 0);
 
+  const proofRaj=await currentFixtureProof(readableFixturePdf("Rajasthan Police Constable General",2025),{heading:"Rajasthan Police Constable General",sourceUrl:"https://police.rajasthan.gov.in/raj_constable_2025.pdf",year:2025});
+  const proofUp=await currentFixtureProof(readableFixturePdf("Uttar Pradesh Police Constable General",2025),{heading:"Uttar Pradesh Police Constable General",sourceUrl:"https://uppbpb.gov.in/up_constable_2025.pdf",year:2025});
   await upsertOfficialDocument(d1, {
-    sha256: "b".repeat(64),
+    sha256:proofRaj.sha256,verifyJson:proofRaj.verifyJson,verifierVersion:proofRaj.verifierVersion,
     storageRef: "tg:601:FILE_RAJ",
     fileName: "raj_constable_2025.pdf",
     fileSizeBytes: 500_000,
     boardName: "Rajasthan Police",
-    examName: "Police Constable",
+    examName: "Police Constable General",
     officialYear: 2025,
     sourceUrl: "https://police.rajasthan.gov.in/raj_constable_2025.pdf",
     captureMethod: "worker_fetch",
@@ -689,12 +695,12 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
   });
 
   await upsertOfficialDocument(d1, {
-    sha256: "c".repeat(64),
+    sha256:proofUp.sha256,verifyJson:proofUp.verifyJson,verifierVersion:proofUp.verifierVersion,
     storageRef: "tg:602:FILE_UP",
     fileName: "up_constable_2025.pdf",
     fileSizeBytes: 600_000,
     boardName: "Uttar Pradesh Police",
-    examName: "Police Constable",
+    examName: "Police Constable General",
     officialYear: 2025,
     sourceUrl: "https://uppbpb.gov.in/up_constable_2025.pdf",
     captureMethod: "worker_fetch",
@@ -707,7 +713,7 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
 
   // 2. Cross-board same exam name MUST NOT collide
   const rajHit = await lookupOfficialDocumentByExam(d1, {
-    examName: "Police Constable",
+    examName: "Police Constable General",
     boardName: "  rajasthan   police ",
     officialYear: 2025,
   });
@@ -715,7 +721,7 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
   assert.equal(rajHit.storageRef, "tg:601:FILE_RAJ");
 
   const upHit = await lookupOfficialDocumentByExam(d1, {
-    examName: "Police Constable",
+    examName: "Police Constable General",
     boardName: "Uttar Pradesh Police",
     officialYear: 2025,
   });
@@ -723,7 +729,7 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
   assert.equal(upHit.storageRef, "tg:602:FILE_UP");
 
   const mpMiss = await lookupOfficialDocumentByExam(d1, {
-    examName: "Police Constable",
+    examName: "Police Constable General",
     boardName: "Madhya Pradesh Police",
     officialYear: 2025,
   });
@@ -731,7 +737,7 @@ test("Pack18_1_R3_boardScopedLookupAndDevanagariExamKey", async () => {
 
   // 3. Hindi-only exam name round-trip lookup
   await upsertOfficialDocument(d1, {
-    sha256: "d".repeat(64),
+    ...await currentFixtureProof(readableFixturePdf("राजस्थान पुलिस कांस्टेबल",2025,"राजस्थान कर्मचारी चयन बोर्ड"),{heading:"राजस्थान पुलिस कांस्टेबल",sourceUrl:"https://rssb.rajasthan.gov.in/hindi_exam_2025.pdf",year:2025}),
     storageRef: "tg:603:FILE_HINDI",
     fileName: "hindi_exam_2025.pdf",
     fileSizeBytes: 400_000,
@@ -987,7 +993,8 @@ test("S2B_PackageA_populated0071To0076UpgradeAndRevocationVsScopedRejection", as
     },
   };
   await upsertOfficialDocument(d1, {
-    sha256: "0".repeat(64),
+    ...await currentFixtureProof(readableFixturePdf("RPSC RAS Mains",2025),{heading:"RPSC RAS Mains",sourceUrl:"https://rpsc.rajasthan.gov.in/valid_mains.pdf",year:2025}),
+    sourceUrl:"https://rpsc.rajasthan.gov.in/valid_mains.pdf", captureMethod:"worker_fetch", verificationStatus:"verified_official",
     storageRef: "tg:902:VALID",
     fileName: "valid_mains.pdf",
     fileSizeBytes: 300000,

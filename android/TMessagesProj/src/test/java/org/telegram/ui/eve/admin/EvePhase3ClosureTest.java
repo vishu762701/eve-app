@@ -206,13 +206,13 @@ public class EvePhase3ClosureTest {
         assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("invalid_pdf_magic", 200));
 
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_403_waf", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_404", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_404", 200));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_5xx", 200));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("ssl_error", 200));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 200));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("network_error", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(null, 504));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(null, 502));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(null, 504));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(null, 502));
     }
 
     @Test

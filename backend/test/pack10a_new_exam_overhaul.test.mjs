@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -15,7 +16,7 @@ import { approvedClassifier } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
 const TEST_KEY = "test-gemini-secret-key-pack10a";
-const SAMPLE_PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+const SAMPLE_PDF_BYTES=readableFixturePdf("RPSC RAS",2026);
 
 function seedOwner(sqlite, now) {
   sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(OWNER_EMAIL, now);
@@ -257,9 +258,9 @@ test("Pack 10A: syllabus-stage rejects non-PDF/non-allowlisted URLs and stages v
       actor,
       { TELEGRAM_BOT_TOKEN: "12345:TESTTOKEN", TELEGRAM_MEDIA_CHANNEL_ID: "-1001234567890" },
       {
-        classifyOfficialPdf: approvedClassifier(),
         fetchImpl: async (url) => {
           const s = String(url);
+          if(s==="https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL") return new Response('<li>RPSC RAS Examination 2026 Syllabus <a href="/valid.pdf">Download</a></li>',{headers:{"content-type":"text/html"}});
           if (s === "https://rpsc.rajasthan.gov.in/valid.pdf") {
             return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
           }
@@ -305,11 +306,11 @@ test("Pack 10A: syllabus-stage rejects non-PDF/non-allowlisted URLs and stages v
     const rOk = await harness.req("/api/admin/ai/syllabus-stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/valid.pdf" }),
+      body: JSON.stringify({ examName:"RPSC RAS",boardName:"RPSC",officialYear:2026,officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/valid.pdf" }),
     });
     assert.equal(rOk.status, 200);
     const jOk = await rOk.json();
-    assert.equal(jOk.data.staged, true);
+    assert.equal(jOk.data.staged, true, JSON.stringify(jOk.data));
     assert.ok(jOk.data.syllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?k=tg%3A"));
     assert.equal(jOk.data.syllabusFileName, "valid.pdf");
     assert.equal(jOk.data.sizeBytes, SAMPLE_PDF_BYTES.byteLength);
@@ -389,7 +390,8 @@ test("Pack 10A: POST/PUT/GET /exams enforce server-authoritative officialVerifie
   assert.equal(spoofRow.officialName, "Rajasthan Police Constable Recruitment Examination");
 
   // 2. Genuine approved compatible Worker-fetched official_documents row gets officialVerified:true
-  const verifiedHash = "b".repeat(64);
+  const proof=await currentFixtureProof(readableFixturePdf("RPSC Assistant Professor History Paper II",2026,"College Education",12),{heading:"RPSC Assistant Professor History Paper II",sourceUrl:"https://rpsc.rajasthan.gov.in/ap_history_p2.pdf",pageRange:[5,12]});
+  const verifiedHash=proof.sha256;
   const docId = "odoc_pack10a_verified_1";
   const storageRef = "tg:999:VERIFIED_DOC_1";
   sqlite.prepare(
@@ -400,7 +402,7 @@ test("Pack 10A: POST/PUT/GET /exams enforce server-authoritative officialVerifie
        approved_at, revoked_at, revoke_reason, is_latest, department, subject, paper,
        created_at, updated_at
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'worker_fetch', 'verified_official', 'Pages 5-12', 'ap_history_p2.pdf', 22222,
-               'VERIFIED_DOC_1', '999', ?, 'syllabus', '{}', 'pack20a-v1', ?, NULL, '', 1,
+               'VERIFIED_DOC_1', '999', ?, 'syllabus', ?, ?, ?, NULL, '', 1,
                'College Education', 'History', 'Paper II', ?, ?)`
   ).run(
     docId,
@@ -412,7 +414,7 @@ test("Pack 10A: POST/PUT/GET /exams enforce server-authoritative officialVerifie
     "https://rpsc.rajasthan.gov.in/ap_history_p2.pdf",
     "rpsc.rajasthan.gov.in",
     storageRef,
-    now,
+    proof.verifyJson,proof.verifierVersion,now,
     now,
     now
   );

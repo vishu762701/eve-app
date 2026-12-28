@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -213,7 +214,8 @@ test("R3: real Rajasthan Police Constable reference bytes (outside Git) honestly
 test("R4: warm Vault lookup strictly isolates different syllabusPageRange and sectionLabel on identical SHA", async () => {
   const { d1 } = isolatedD1();
   const now = 1_700_000_000_000;
-  const sha = "a".repeat(64);
+  const proof=await currentFixtureProof(readableFixturePdf("RPSC Combined Exam",2025,"",12),{heading:"RPSC Combined Exam",sourceUrl:"https://rpsc.rajasthan.gov.in/combined.pdf",year:2025});
+  const sha=proof.sha256;
   const doc = await upsertOfficialDocument(d1, {
     sha256: sha,
     storageRef: "tg:vault:shared_1",
@@ -227,8 +229,8 @@ test("R4: warm Vault lookup strictly isolates different syllabusPageRange and se
     verificationStatus: "verified_official",
     syllabusPageRange: "",
     docType: "notification_with_syllabus",
-    verifyJson: JSON.stringify({ doc_type: "notification_with_syllabus" }),
-    verifierVersion: "pack20b-blind-v2",
+    verifyJson:proof.verifyJson,
+    verifierVersion:proof.verifierVersion,
     approvedAt: now,
     nowMs: now,
   });
@@ -294,8 +296,8 @@ test("R4: warm Vault lookup strictly isolates different syllabusPageRange and se
 test("R5: freshness monitor detects same-URL changed bytes, moved identical SHA, and withdrawn URLs", async () => {
   const { d1 } = isolatedD1();
   const baseNow = 1_700_000_000_000;
-  const pdfV1 = makeDigitalPdf("RPSC Syllabus Edition 1");
-  const pdfV2 = makeDigitalPdf("RPSC Syllabus Edition 2 Revised Corrigendum");
+  const pdfV1 = readableFixturePdf("RPSC RAS Paper I",2025,"Edition 1",2);
+  const pdfV2 = readableFixturePdf("RPSC RAS Paper I",2025,"Edition 2 revised curriculum",2);
   const listingUrl = "https://rpsc.rajasthan.gov.in/syllabus";
   const pdfUrl = "https://rpsc.rajasthan.gov.in/uploads/syllabus_common.pdf";
   const movedUrl = "https://rpsc.rajasthan.gov.in/uploads/syllabus_moved.pdf";
@@ -305,7 +307,7 @@ test("R5: freshness monitor detects same-URL changed bytes, moved identical SHA,
   const mockFetch = async (url) => {
     const u = String(url);
     if (u === listingUrl || u.includes("/Static/Syllabus")) {
-      const anchors = serveListing.map((href) => `<a href="${href}">Syllabus PDF</a>`).join("\n");
+      const anchors = serveListing.map((href) => `<a href="${href}">RPSC RAS Syllabus 2025 Paper I</a>`).join("\n");
       return new Response(`<html><body>${anchors}</body></html>`, {
         status: 200,
         headers: { "content-type": "text/html" },
@@ -325,7 +327,7 @@ test("R5: freshness monitor detects same-URL changed bytes, moved identical SHA,
       doc_type: "syllabus",
       is_original_govt_document: true,
       has_third_party_branding: false,
-      page1_heading: "RPSC Syllabus",
+      page1_heading: "RPSC RAS Syllabus 2025 Paper I",
       board: "RPSC",
       department: "",
       post: "",

@@ -449,10 +449,9 @@ public final class EveExamDiscoveryCoordinator {
         }
         String r = serverFailureReason != null ? serverFailureReason.trim().toLowerCase(Locale.US) : "";
         if (r.isEmpty()) {
-            return apiHttpStatus == 502 || apiHttpStatus == 504 || apiHttpStatus == 0;
+            return false;
         }
         return "http_403_waf".equals(r)
-                || "http_404".equals(r)
                 || "http_5xx".equals(r)
                 || "ssl_error".equals(r)
                 || "timeout".equals(r)

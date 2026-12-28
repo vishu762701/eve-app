@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -356,20 +357,21 @@ test("R11/R12: legacy Devanagari detection and written-exam credential extractio
 
 test("R14: lookupOfficialDocumentByExam propagates post filter", async () => {
   const { d1: db } = isolatedD1();
+  const proof=await currentFixtureProof(readableFixturePdf("Rajasthan Police Constable General",2025,"",8),{heading:"Rajasthan Police Constable General",sourceUrl:"https://police.rajasthan.gov.in/uploads/constable_2025.pdf",year:2025,pageRange:[7,8]});
   await db
     .prepare(
       `INSERT INTO official_documents (
         id, sha256, board_name, exam_key, exam_name, official_year, source_url, file_name,
         file_size_bytes, storage_ref, capture_method, verification_status, doc_type,
-        syllabus_page_range, verify_json, approved_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        syllabus_page_range, verify_json, verifier_version, approved_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       "doc-constable",
-      "b".repeat(64),
+      proof.sha256,
       "Rajasthan Police",
-      "rajasthan police constable",
-      "Rajasthan Police Constable",
+      "rajasthan police constable general",
+      "Rajasthan Police Constable General",
       2025,
       "https://police.rajasthan.gov.in/uploads/constable_2025.pdf",
       "constable_2025.pdf",
@@ -379,7 +381,7 @@ test("R14: lookupOfficialDocumentByExam propagates post filter", async () => {
       "verified_official",
       "syllabus",
       "Pages 7-8",
-      JSON.stringify({ post: "Constable", stage: "Written Exam", page1_heading: "Constable 2025" }),
+      proof.verifyJson,proof.verifierVersion,
       1_700_000_000_000,
       1_700_000_000_000,
       1_700_000_000_000
@@ -387,7 +389,7 @@ test("R14: lookupOfficialDocumentByExam propagates post filter", async () => {
     .run();
 
   const hit = await lookupOfficialDocumentByExam(db, {
-    examName: "Rajasthan Police Constable",
+    examName: "Rajasthan Police Constable General",
     boardName: "Rajasthan Police",
     post: "Constable",
     officialYear: 2025,
@@ -716,26 +718,8 @@ test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Bran
   };
   const pdfText =
     "Written Examination Scheme 150 questions 150 marks 120 minutes Negative marking 1/4";
-  const pdfBytes = makeMinimalPdfBytes(pdfText);
+  const pdfBytes = readableFixturePdf("Rajasthan Police Constable General 12th Written Exam Paper I",2025,pdfText);
   const env = { DB: db, EMOJI_BUCKET: mockR2, GEMINI_API_KEY: "test-key-synthetic" };
-
-  const classifier = async () => ({
-    modelUsed: "synthetic-gate",
-    classification: {
-      doc_type: "syllabus",
-      exam_name: "Rajasthan Police Constable",
-      board: "Rajasthan Police",
-      year: 2025,
-      page1_heading: "Rajasthan Police Constable Written Exam Syllabus 2025",
-      syllabus_pages: [1, 1],
-      topic_samples: [
-        { page: 1, text: "Reasoning & Computer Applications" },
-        { page: 1, text: "General Knowledge & General Science" },
-        { page: 1, text: "Rajasthan GK, History & Culture" },
-      ],
-      is_hindi_garbled: false,
-    },
-  });
 
   const mockFetch = async () =>
     new Response(pdfBytes, { status: 200, headers: { "content-type": "application/pdf" } });
@@ -745,7 +729,7 @@ test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Bran
     env,
     ADMIN_USER,
     {
-      examName: "Rajasthan Police Constable",
+      examName: "Rajasthan Police Constable General",
       boardName: "Rajasthan Police",
       post: "Constable",
       level: "12th",
@@ -757,7 +741,7 @@ test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Bran
       officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/constable_2025_test.pdf",
       allowMirrorFallback: false,
     },
-    { fetchImpl: mockFetch, classifyOfficialPdf: classifier, now: () => 1_750_000_000_000 }
+    { fetchImpl: mockFetch, now: () => 1_750_000_000_000 }
   );
   assert.equal(fresh.staged, true);
   assert.ok(fresh.documentId, "Branch 2 must emit documentId");
@@ -779,7 +763,7 @@ test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Bran
     env,
     ADMIN_USER,
     {
-      examName: "Rajasthan Police Constable",
+      examName: "Rajasthan Police Constable General",
       boardName: "Rajasthan Police",
       post: "Constable",
       level: "12th",
@@ -789,7 +773,7 @@ test("R7/R12: stageOfficialSyllabusPdf wires extractedCredentials and keeps Bran
       officialYear: 2025,
       allowMirrorFallback: false,
     },
-    { fetchImpl: async () => { throw new Error("Branch 0 must reuse Vault without HTTP fetch"); }, classifyOfficialPdf: classifier, now: () => 1_750_000_001_000 }
+    { fetchImpl: async () => { throw new Error("Branch 0 must reuse Vault without HTTP fetch"); }, now: () => 1_750_000_001_000 }
   );
   assert.equal(reused.staged, true);
   assert.equal(reused.reusedFromVault, true);
@@ -1047,14 +1031,15 @@ test("R5/R6/R7: Branch 1 existing exam SHA reuse and manual binary upload matchi
 test("R8/R10: exams routes reject explicit post mismatch and untimed (0 min) duration", async () => {
   const { d1: db, sqlite } = isolatedD1();
   sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(ADMIN_USER.email, 1_750_000_000_000);
-  const docSha = "c".repeat(64);
+  const proof=await currentFixtureProof(readableFixturePdf("Rajasthan Police Sub Inspector",2025),{heading:"Rajasthan Police Sub Inspector",sourceUrl:"https://police.rajasthan.gov.in/uploads/si_2025.pdf",year:2025,classification:{post:"Sub Inspector",level:"Graduate"}});
+  const docSha=proof.sha256;
   await db
     .prepare(
       `INSERT INTO official_documents (
         id, sha256, board_name, exam_key, exam_name, official_year, source_url, file_name,
         file_size_bytes, storage_ref, capture_method, verification_status, doc_type,
-        syllabus_page_range, verify_json, approved_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        syllabus_page_range, verify_json, verifier_version, approved_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       "doc-si-only",
@@ -1071,7 +1056,7 @@ test("R8/R10: exams routes reject explicit post mismatch and untimed (0 min) dur
       "verified_official",
       "syllabus",
       "Page 1",
-      JSON.stringify({ post: "Sub Inspector", level: "Graduate" }),
+      proof.verifyJson,proof.verifierVersion,
       1_750_000_000_000,
       1_750_000_000_000,
       1_750_000_000_000
@@ -1173,32 +1158,33 @@ test("R8/R10: exams routes reject explicit post mismatch and untimed (0 min) dur
 
 test("R3: newer requested cycle MUST NOT inherit older or undated Vault edition", async () => {
   const { d1: db } = isolatedD1();
+  const proof=await currentFixtureProof(readableFixturePdf("Rajasthan Police Constable General",2024,"",7),{heading:"Rajasthan Police Constable General",sourceUrl:"https://police.rajasthan.gov.in/uploads/constable_2024.pdf",year:2024,pageRange:[7,7]});
   const ins = db.prepare(
     `INSERT INTO official_documents (
       id, sha256, board_name, exam_key, exam_name, official_year, source_url, file_name,
       file_size_bytes, storage_ref, capture_method, verification_status, doc_type,
-      syllabus_page_range, verify_json, approved_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      syllabus_page_range, verify_json, verifier_version, approved_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   await ins
     .bind(
-      "doc-undated", "d".repeat(64), "Rajasthan Police", "rajasthan police constable",
-      "Rajasthan Police Constable", null, "https://police.rajasthan.gov.in/uploads/old_undated.pdf",
+      "doc-undated", "d".repeat(64), "Rajasthan Police", "rajasthan police constable general",
+      "Rajasthan Police Constable General", null, "https://police.rajasthan.gov.in/uploads/old_undated.pdf",
       "old_undated.pdf", 2048, "syllabi/old_undated.pdf", "worker_fetch", "verified_official",
-      "syllabus", "Page 7", JSON.stringify({ post: "Constable" }), 1_700_000_000_000, 1_700_000_000_000, 1_700_000_000_000
+      "syllabus", "Page 7", JSON.stringify({ post: "Constable" }), "v1", 1_700_000_000_000, 1_700_000_000_000, 1_700_000_000_000
     )
     .run();
   await ins
     .bind(
-      "doc-2024", "e".repeat(64), "Rajasthan Police", "rajasthan police constable",
-      "Rajasthan Police Constable", 2024, "https://police.rajasthan.gov.in/uploads/constable_2024.pdf",
+      "doc-2024", proof.sha256, "Rajasthan Police", "rajasthan police constable general",
+      "Rajasthan Police Constable General", 2024, "https://police.rajasthan.gov.in/uploads/constable_2024.pdf",
       "constable_2024.pdf", 2048, "syllabi/constable_2024.pdf", "worker_fetch", "verified_official",
-      "syllabus", "Page 7", JSON.stringify({ post: "Constable" }), 1_710_000_000_000, 1_710_000_000_000, 1_710_000_000_000
+      "syllabus", "Page 7", proof.verifyJson,proof.verifierVersion, 1_710_000_000_000, 1_710_000_000_000, 1_710_000_000_000
     )
     .run();
 
   const req2026 = await lookupOfficialDocumentByExam(db, {
-    examName: "Rajasthan Police Constable",
+    examName: "Rajasthan Police Constable General",
     boardName: "Rajasthan Police",
     post: "Constable",
     officialYear: 2026,
@@ -1206,7 +1192,7 @@ test("R3: newer requested cycle MUST NOT inherit older or undated Vault edition"
   assert.equal(req2026, null, "Requested 2026 cycle must NEVER inherit 2024 or undated Vault docs");
 
   const req2024 = await lookupOfficialDocumentByExam(db, {
-    examName: "Rajasthan Police Constable",
+    examName: "Rajasthan Police Constable General",
     boardName: "Rajasthan Police",
     post: "Constable",
     officialYear: 2024,

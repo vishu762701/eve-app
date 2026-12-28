@@ -194,6 +194,34 @@ export function normalizeExamSearchQuery(raw: string): string {
   return s.replace(/[^\p{L}\p{M}\p{N}\s./-]+/gu, " ").replace(/\s+/g, " ").trim();
 }
 
+/** A generic constable label is a search family, not the General post.
+ * Return explicit search scopes (not claims of available exams or PDFs).
+ * The caller still establishes each choice against official content.
+ */
+export function unscopedRajasthanConstableChoices(examName: string, boardName = "", post = "", officialYear?: number|null): string[] {
+  const norm=normalizeExamSearchQuery(examName);
+  const board=normalizeExamSearchQuery(boardName);
+  const combined=norm+" "+board;
+  if (!/(?:\b(?:rajasthan|raj)\s+police\b|राजस्थान\s*पुलिस)/iu.test(combined) ||
+      !/\bconstable\b|कांस्टेबल|कॉन्स्टेबल|कानिस्टेबल|कानीस्टेबल/iu.test(norm)) return [];
+  // Only accept a genuinely unqualified family. Unknown additional terms
+  // are never silently stripped or converted to General.
+  const remainder = norm.replace(/\b(?:rajasthan|raj|police|constable|recruitment|examination|exam|test|written|syllabus|notification)\b|राजस्थान|पुलिस|कांस्टेबल|कॉन्स्टेबल|कानिस्टेबल|कानीस्टेबल|भर्ती|परीक्षा|लिखित|पाठ्यक्रम|विज्ञप्ति/giu," ")
+    .replace(/\b(?:19|20)\d{2}\b/g," ").replace(/[\s./-]+/g,"").trim();
+  const normalizedPost=normalizeExamSearchQuery(post);
+  if (remainder || (normalizedPost && !/^(?:constable|कांस्टेबल|कॉन्स्टेबल|कानिस्टेबल|कानीस्टेबल)$/iu.test(normalizedPost))) return [];
+  const typedYear=norm.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  const year=officialYear && officialYear>=1990 && officialYear<=2100 ? String(officialYear) : typedYear;
+  return ["General","Driver","Band","Mounted","Telecom"].map(variant=>"Rajasthan Police Constable "+variant+(year?" "+year:""));
+}
+
+/** The legacy registry generic Constable hint is retained for family matching;
+ * when displayed as an explicit post picker, label the General search lead. */
+export function explicitRegistryPostLabel(hint: OfficialRegistryHint): string {
+  return hint.officialName === "Rajasthan Police Constable" && hint.post === "Constable"
+    ? "Rajasthan Police Constable General" : hint.officialName;
+}
+
 /** Expand verified Indian exam aliases so First Grade / 1st Grade match School Lecturer, etc. */
 export function expandExamSearchTokens(raw: string): string[] {
   const norm = normalizeExamSearchQuery(raw);
@@ -332,7 +360,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     selectionDimension: "none",
     post: "Constable",
     keywords: ["rajasthan police constable", "raj police constable", "police constable", "constable general", "constable", "कांस्टेबल"],
-    shortMeta: "Rajasthan Police • Constable • Single Written Paper",
+    shortMeta: "Rajasthan Police • Constable • Select Post Scope",
   },
   {
     officialName: "Rajasthan Police Constable Driver",

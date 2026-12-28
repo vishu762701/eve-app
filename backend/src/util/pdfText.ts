@@ -203,7 +203,8 @@ async function tryInflateStream(slice: Uint8Array): Promise<string> {
           total += value.byteLength;
           if (total > 512 * 1024) {
             await reader.cancel().catch(() => {});
-            break;
+            // Truncated streams are not reliable page evidence.
+            return "";
           }
           outChunks.push(value);
         }
@@ -248,6 +249,12 @@ export interface ExtractedPdfPage {
   detectedSubjects: string[];
   combinedPaperWarning: boolean;
   unsupportedReason?: string;
+  /** Used, embedded legacy glyph font detected in this physical page. Not decoded text. */
+  legacyLanguageFont?: boolean;
+  /** A page may contain visible information absent from the parsed text layer. */
+  containsRasterContent?: boolean;
+  /** Proven empty physical page: no Contents or annotations in page dictionary. */
+  independentlyBlank?: boolean;
 }
 
 export interface PdfPagesExtractionResult {
@@ -282,7 +289,11 @@ function detectPaperMarkersInText(text: string): string[] {
   const norm = normalizeDevanagariDigitsLocal(text);
   const found = new Set<string>();
   const map: Record<string, string> = { i: "1", ii: "2", iii: "3", iv: "4", v: "5" };
-  for (const m of norm.matchAll(/\bpaper[\s._:-]*(iv|iii|ii|i|v|[1-5])\b/gi)) {
+  for (const m of norm.matchAll(/\bpaper[ \t._:-]*(iv|iii|ii|i|v|[1-5])\b/gi)) {
+    const tok = m[1].toLowerCase();
+    found.add(map[tok] || tok);
+  }
+  for (const m of norm.matchAll(/^[ 	]*paper[ 	]*\n[ 	]*(iv|iii|ii|i|v|[1-5])[ 	]*$/gim)) {
     const tok = m[1].toLowerCase();
     found.add(map[tok] || tok);
   }
@@ -295,7 +306,7 @@ function detectPaperMarkersInText(text: string): string[] {
   for (const m of norm.matchAll(/(?:तृतीय|तीसरा)\s*(?:प्रश्न[\s_-]*पत्र|पेपर)/gi)) {
     if (m[0]) found.add("3");
   }
-  for (const m of norm.matchAll(/(?:प्रश्न[\s_-]*पत्र|पेपर)[\s._:-]*([1-5])/gi)) {
+  for (const m of norm.matchAll(/(?:प्रश्न[\s_-]*पत्र|पेपर)[ \t._:-]*([1-5])(?![0-9])/gi)) {
     found.add(m[1]);
   }
   return Array.from(found).sort();
@@ -411,7 +422,8 @@ function normalizePageText(raw: string): string {
 }
 
 function buildExtractedPage(pageNumber: number, rawText: string): ExtractedPdfPage {
-  const text = normalizePageText(rawText).slice(0, 12_000);
+  const normalized = normalizePageText(rawText);
+  const text = normalized.slice(0, 12_000);
   const { quality } = classifyTextQuality(text);
   const detectedPaperMarkers = detectPaperMarkersInText(text);
   const detectedSubjects = detectSubjectHeadersInText(text);
@@ -420,7 +432,8 @@ function buildExtractedPage(pageNumber: number, rawText: string): ExtractedPdfPa
     pageNumber,
     text,
     chars: text.length,
-    quality,
+    quality: normalized.length > text.length ? "incomplete" : quality,
+    ...(normalized.length > text.length ? {unsupportedReason:"Physical page text exceeds bounded extraction; suffix not reviewed."} : {}),
     detectedPaperMarkers,
     detectedSubjects,
     combinedPaperWarning,
@@ -599,14 +612,27 @@ function parsePdfIndirectObjects(bytes: Uint8Array, latin: string): {
 }
 
 function getDictEntryRefOrInline(dict: string, key: string, objects: Map<number, ParsedPdfObject>): string {
-  const re = new RegExp(`/${key}\\s+(?:(\\d+)\\s+\\d+\\s+R|(\\[[\\s\\S]*?\\])|(<<[\\s\\S]*?>>))`);
-  const m = dict.match(re);
-  if (!m) return "";
-  if (m[1]) {
-    const target = objects.get(Number(m[1]));
-    return target ? target.dict : "";
+  const m = dict.match(new RegExp(`/${key}(?=[\\s/\\[<])\\s*`));
+  if (!m || m.index === undefined) return "";
+  const start=m.index+m[0].length;
+  const value=dict.slice(start);
+  const ref=value.match(/^(\d+)\s+\d+\s+R\b/);
+  if(ref) return objects.get(Number(ref[1]))?.dict || "";
+  if(!value.startsWith("<<")) return value.match(/^\[[\s\S]*?\]/)?.[0]||"";
+  // A non-greedy regexp stops at the first nested Font or XObject dictionary.
+  // Walk balanced PDF dictionary delimiters, ignoring literal/hex strings.
+  let depth=0;
+  for(let i=0;i<value.length;i++){
+    if(value[i]==="%"){while(i+1<value.length&&!/[\r\n]/.test(value[i+1]))i++;continue;}
+    if(value[i]==="("){
+      let literal=1;while(++i<value.length&&literal){if(value[i]==="\\"){i++;continue;}if(value[i]==="(")literal++;else if(value[i]===")")literal--;}
+      i--;continue;
+    }
+    if(value.startsWith("<<",i)){depth++;i++;continue;}
+    if(value.startsWith(">>",i)){depth--;i++;if(depth===0)return value.slice(0,i+1);continue;}
+    if(value[i]==="<"){while(i+1<value.length&&value[i+1]!==">")i++;i++;}
   }
-  return m[2] || m[3] || "";
+  return "";
 }
 
 function getDictValueRef(dict: string, key: string): number | null {
@@ -640,6 +666,23 @@ function extractXObjectMap(resourcesDict: string, objects: Map<number, ParsedPdf
     map.set(m[1], Number(m[2]));
   }
   return map;
+}
+
+function usesEmbeddedLegacyLanguageFont(content: string, resources: string, objects: Map<number,ParsedPdfObject>): boolean {
+  const fonts = getDictEntryRefOrInline(resources,"Font",objects);
+  if (!fonts) return false;
+  const used = new Set(Array.from(content.matchAll(/\/([A-Za-z0-9._-]+)\s+[-+\d.]+\s+Tf\b/g),m=>m[1]));
+  for (const match of fonts.matchAll(/\/([A-Za-z0-9._-]+)\s+(\d+)\s+\d+\s+R\b/g)) {
+    if (!used.has(match[1])) continue;
+    const font=objects.get(Number(match[2]));
+    if (!font || !/\/BaseFont\s*\/(?:[A-Z]{6}\+)?(?:DevLys|KrutiDev|Kruti-Dev|Chanakya)[A-Za-z0-9._-]*/i.test(font.dict)) continue;
+    const descriptor = getDictEntryRefOrInline(font.dict,"FontDescriptor",objects);
+    if (!descriptor) continue;
+    const fileRef = getDictValueRef(descriptor,"FontFile2") ?? getDictValueRef(descriptor,"FontFile3") ?? getDictValueRef(descriptor,"FontFile");
+    const embedded = fileRef !== null ? objects.get(fileRef) : undefined;
+    if (embedded?.hasStream && embedded.streamBytes && embedded.streamBytes.byteLength > 0) return true;
+  }
+  return false;
 }
 
 async function decodeContentStreamObj(
@@ -676,24 +719,26 @@ async function extractTextFromStreamWithXObjects(
   objects: Map<number, ParsedPdfObject>,
   visitedForms: Set<number>,
   depth: number
-): Promise<{ textParts: string[]; unsupportedReason: string }> {
+): Promise<{ textParts: string[]; unsupportedReason: string; containsRasterContent: boolean }> {
   const textParts = extractPdfOperatorsText(streamText);
+  let containsRasterContent = /(?:^|\s)BI(?:\s|$)/.test(streamText);
   let unsupportedReason = "";
   if (depth > 4) {
-    return { textParts, unsupportedReason: "Nested Form XObject depth exceeded." };
+    return { textParts, unsupportedReason: "Nested Form XObject depth exceeded.", containsRasterContent };
   }
   const xObjects = extractXObjectMap(resourcesDict, objects);
   for (const m of streamText.matchAll(/\/([A-Za-z0-9._-]+)\s+Do\b/g)) {
     const name = m[1];
     const refId = xObjects.get(name);
-    if (refId === undefined) continue;
+    if (refId === undefined) { unsupportedReason = "Unresolved referenced XObject."; continue; }
     const xObj = objects.get(refId);
     if (!xObj) {
       unsupportedReason = `Referenced XObject /${name} is missing.`;
       continue;
     }
     if (/\/Subtype\s*\/Image\b/.test(xObj.dict)) {
-      // Image XObject (scanned graphic) contains no extractable text; preserve physical page.
+      // Even readable text may omit a visible scanned table or footer.
+      containsRasterContent = true;
       continue;
     }
     if (/\/Subtype\s*\/Form\b/.test(xObj.dict)) {
@@ -713,17 +758,18 @@ async function extractTextFromStreamWithXObjects(
         depth + 1
       );
       if (nested.textParts.length > 0) textParts.push(...nested.textParts);
+      containsRasterContent ||= nested.containsRasterContent;
       if (nested.unsupportedReason && !unsupportedReason) {
         unsupportedReason = nested.unsupportedReason;
       }
     }
   }
-  return { textParts, unsupportedReason };
+  return { textParts, unsupportedReason, containsRasterContent };
 }
 
 function collectPhysicalPagesFromTree(
   objects: Map<number, ParsedPdfObject>,
-  rootRef: number
+  rootRef: number, maxPages=500
 ): { ok: true; pages: Array<{ obj: ParsedPdfObject; inheritedResources: string }> } | { ok: false; reason: string } {
   const catalog = objects.get(rootRef);
   if (!catalog) {
@@ -737,13 +783,14 @@ function collectPhysicalPagesFromTree(
   const ordered: Array<{ obj: ParsedPdfObject; inheritedResources: string }> = [];
   const visitedNodes = new Set<number>();
 
-  const walk = (nodeRef: number, parentResources: string): string => {
+  const walk = (nodeRef: number, parentResources: string, depth=0): string => {
+    if(depth>64 || visitedNodes.size>4000) return "PDF page tree nesting or node limit exceeded.";
     if (visitedNodes.has(nodeRef)) {
       return "Cycle detected in PDF /Pages tree.";
     }
     visitedNodes.add(nodeRef);
-    if (ordered.length >= 500) {
-      return "PDF exceeds maximum supported page count (500) for verified isolation.";
+    if (ordered.length >= maxPages) {
+      return "PDF exceeds maximum supported page count for verified isolation.";
     }
     const node = objects.get(nodeRef);
     if (!node) {
@@ -766,10 +813,13 @@ function collectPhysicalPagesFromTree(
       if (kidRefs.length === 0 && /\/Count\s+[1-9]/.test(node.dict)) {
         return "PDF /Pages node declares non-zero /Count but /Kids references could not be read.";
       }
+      const before=ordered.length;
       for (const kidRef of kidRefs) {
-        const err = walk(kidRef, effectiveResources);
+        const err = walk(kidRef, effectiveResources, depth+1);
         if (err) return err;
       }
+      const declared=Number(node.dict.match(/\/Count\s+(\d+)\b/)?.[1]);
+      if(!Number.isInteger(declared)||declared!==ordered.length-before) return "PDF page count does not match the physical page tree.";
       return "";
     }
 
@@ -797,7 +847,7 @@ function collectPhysicalPagesFromTree(
  * - Fails honestly (pageAssociationVerified=false) when PDF structure is encrypted,
  *   uses unsupported object/xref streams, or lacks a verifiable page tree.
  */
-export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPagesExtractionResult> {
+export async function extractPagesFromPdfBytes(bytes: Uint8Array, limits?:{maxPages?:number;maxTotalChars?:number}): Promise<PdfPagesExtractionResult> {
   if (!bytes || bytes.length === 0) {
     return {
       pages: [],
@@ -840,7 +890,7 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
     };
   }
 
-  const tree = collectPhysicalPagesFromTree(parsed.objects, parsed.rootRef);
+  const tree = collectPhysicalPagesFromTree(parsed.objects, parsed.rootRef,limits?.maxPages);
   if (!tree.ok) {
     const why = parsed.hasObjStm || parsed.hasXRefStream
       ? `${tree.reason} (PDF uses /ObjStm or /XRef compressed structures.)`
@@ -857,6 +907,7 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
   }
 
   const pages: ExtractedPdfPage[] = [];
+  let reviewedChars=0;
   for (let idx = 0; idx < tree.pages.length; idx++) {
     const pageEntry = tree.pages[idx];
     const pageNumber = idx + 1;
@@ -878,6 +929,8 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
 
     const pageParts: string[] = [];
     let unsupportedReason = "";
+    let legacyLanguageFont = false;
+    let containsRasterContent = false;
     const visitedForms = new Set<number>();
 
     for (const cRef of contentRefs) {
@@ -887,6 +940,7 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
         unsupportedReason = decoded.reason;
         continue;
       }
+      legacyLanguageFont ||= usesEmbeddedLegacyLanguageFont(decoded.text,pageEntry.inheritedResources,parsed.objects);
       const res = await extractTextFromStreamWithXObjects(
         decoded.text,
         pageEntry.inheritedResources,
@@ -895,6 +949,7 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
         0
       );
       if (res.textParts.length > 0) pageParts.push(...res.textParts);
+      containsRasterContent ||= res.containsRasterContent;
       if (res.unsupportedReason && !unsupportedReason) {
         unsupportedReason = res.unsupportedReason;
       }
@@ -902,12 +957,19 @@ export async function extractPagesFromPdfBytes(bytes: Uint8Array): Promise<PdfPa
 
     const joined = normalizePageText(pageParts.join("\n"));
     const pageObj = buildExtractedPage(pageNumber, joined);
+    if (!/#/.test(pageDict) && !/\/(?:Contents|Annots|AA|XFA)\b/.test(pageDict) && !contentRefs.length && !unsupportedReason) pageObj.independentlyBlank=true;
+    if (legacyLanguageFont) pageObj.legacyLanguageFont = true;
+    if (containsRasterContent) pageObj.containsRasterContent = true;
     if (unsupportedReason) {
       pageObj.unsupportedReason = unsupportedReason;
       // Unsupported text stream filter/missing stream prevents trusting partial page text!
       pageObj.quality = "garbled";
     }
     pages.push(pageObj);
+    reviewedChars+=pageObj.text.length;
+    if(limits?.maxTotalChars && reviewedChars>limits.maxTotalChars) return {pages,totalPages:tree.pages.length,
+      readablePageCount:0,method:"pdf_page_tree",qualityStatus:"incomplete",
+      qualityReason:"Document text exceeds bounded full-document review.",pageAssociationVerified:false};
   }
 
   const readablePages = pages.filter((p) => p.quality === "readable");
@@ -1322,7 +1384,7 @@ const QUALIFYING_MARK_LINE_RE =
   /(?:qualifying|passing|pass\s+mark|cut[\s-]*off|eligibility|eligible|minimum\s+(?:marks?|score|percentage)|reservation|reserved\s+category|उत्तीर्णांक|पात्रता|योग्यता|अर्हता|न्यूनतम\s+(?:अंक|योग्यता|उत्तीर्ण)|पास\s+होने|आरक्षण)/iu;
 
 const WRITTEN_HEADING_RE =
-  /(?:written\s+(?:exam(?:ination)?|test)|लिखित\s*परीक्षा)/iu;
+  /(?:written\s+(?:exam(?:ination)?|test)|^pattern\s+of\s+(?:the\s+)?question\s+paper\s*[:.]?$|लिखित\s*परीक्षा)/iu;
 
 const NON_WRITTEN_STAGE_HEADING_RE =
   /(?:physical\s+(?:efficiency|standard|measurement|test)|\bpet\b|\bpst\b|pet\s*\/\s*pst|\bpmt\b|proficiency\s+test|skill\s+test|typing\s+test|trade\s+test|interview|viva[\s-]*voce|personality\s+test|document\s+verification|medical\s+(?:exam(?:ination)?|test|standard)|eligibility(?:\s+criteria|\s+marks?|\s+test)?|minimum\s+qualifying|reservation|overall(?:\s+total|\s+stage|\s+merit)?|grand\s+total|total\s+selection\s+marks|recruitment\s+(?:stage\s+)?total|शारीरिक\s*(?:दक्षता|मापदंड|मानक|परीक्षण)|दक्षता\s*परीक्षा|कौशल\s*परीक्षा|टंकण\s*परीक्षा|साक्षात्कार|दस्तावे[जज़]\s*सत्यापन|चिकित्सा\s*(?:परीक्षा|जांच|जाँच)|पात्रता|अर्हता|आरक्षण|महायोग|संपूर्ण\s*योग|कुल\s*चयन\s*अंक|चयन\s*प्रक्रिया\s*कुल)/iu;
@@ -1526,7 +1588,7 @@ export function extractWrittenExamCredentialsFromPages(
         /(?:no\s+negative\s+mark(?:ing)?|zero\s+negative|without\s+negative|कोई\s*(?:भी\s*)?(?:ऋणात्मक|नकारात्मक)\s*अंक(?:न)?\s*नहीं|(?:ऋणात्मक|नकारात्मक)\s*अंक(?:न)?\s*नहीं(?:\s*(?:है|होगा))?|नो\s*नेगेटिव\s*मार्किंग)/iu.test(line);
       const fracMatch =
         line.match(/(?:negative\s+mark(?:ing)?|ऋणात्मक\s*अंक(?:न)?|नकारात्मक\s*अंक(?:न)?|नेगेटिव\s*मार्किंग|गलत\s*उत्तर)[^0-9]{0,48}(\d{1,2})\s*\/\s*(\d{1,2})(?![\p{N}])/iu) ||
-        line.match(/(?<![\p{N}])(\d{1,2})\s*\/\s*(\d{1,2})\s*(?:negative|deduct(?:ed|ion)?|penalty|भाग\s*अंक|अंक|marks?)?(?:\s*(?:काटा|काटे|काटी|कटौती|घटाया|deduct|penalty|negative|ऋणात्मक|नकारात्मक))/iu);
+        line.match(/(?<![\p{N}])(\d{1,2})\s*\/\s*(\d{1,2})\s*(?:negative|deduct(?:ed|ion)?|penalty|भाग\s*अंक|अंक|marks?)?(?:\s*(?:काटा|काटे|काटी|कटौती|घटाया|(?:will\s+be\s+)?deduct|penalty|negative|ऋणात्मक|नकारात्मक))/iu);
       const pctMatch =
         line.match(/(?<![\p{N}])(\d{1,2}(?:\.\d+)?)\s*%\s*(?:negative|deduct(?:ed|ion)?|penalty|mark[s]?\s*(?:deducted|will\s+be\s+deducted)|ऋणात्मक|नकारात्मक|अंक\s*(?:काटा|काटे|काटी|कटौती|घटाया))/iu) ||
         line.match(/(?:negative\s+mark(?:ing)?|penalty|deduct(?:ed|ion)?|wrong\s+answer|ऋणात्मक|नकारात्मक|गलत\s*उत्तर)[^0-9%]{0,48}(\d{1,2}(?:\.\d+)?)\s*%/iu);
@@ -1561,7 +1623,13 @@ export function extractWrittenExamCredentialsFromPages(
     const norm = normalizeDevanagariDigitsLocal(page.text)
       .replace(/[\u200B-\u200D\uFEFF]/g, "")
       .replace(/[ \t]+/g, " ");
-    const lines = norm.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
+    // Merge only a known exam-pattern heading and its exact label/value
+    // continuations; never flatten unrelated table rows/sections.
+    const patternNormalized = norm
+      .replace(/(^|\n)[ \t]*Pattern[ \t]*\n[ \t]*of Question Paper[ \t]*:/gi, "$1Pattern of Question Paper:")
+      .replace(/((?:Maximum|Total written) Marks|Duration of Paper)[ \t]*\n[ \t]*[±:=–—-][ \t]*\n[ \t]*(\d+(?:[ \t]*\([A-Za-z]+\))?(?:[ \t]+(?:Hours?|Minutes?))?)/gi, "$1: $2")
+      .replace(/(\d+)[ \t]*\([A-Za-z]+\)[ \t]+(Hours?|Minutes?)/gi, "$1 $2");
+    const lines = patternNormalized.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
 
     // Start FALSE on every page so pre-written sections (e.g. "Eligibility 80 marks")
     // NEVER leak into written examination marks!
@@ -1684,6 +1752,14 @@ export function extractWrittenExamCredentialsFromPages(
       }
     }
     flushWrappedBuffer();
+  }
+
+  if (questionCount !== null && writtenMarks !== null && writtenMarks !== questionCount &&
+      negativeMarkFraction && negativeMarkFraction !== "0" &&
+      pages.some(p => /\b\d{1,2}\s*\/\s*\d{1,2}\s+marks?\s+(?:will\s+be\s+)?deducted/iu.test(p.text.replace(/\s+/g, " ")))) {
+    addWarning("The source states an absolute mark deduction; confirm its interpretation relative to marks per question.");
+    negativeMarkFraction = null;
+    reviewRequired = true;
   }
 
   // R2/R3: Validate section totals against extracted written totals

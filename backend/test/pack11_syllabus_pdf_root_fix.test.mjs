@@ -5,10 +5,10 @@ import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.t
 import { examRoutes, isValidStoredSyllabusRef, mapExamRow } from "../src/routes/exams.ts";
 import { extractCandidatePdfUrlsFromHtml } from "../src/services/adminAiCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
-import { approvedClassifier } from "./support/recordedDocGate.mjs";
+import { readableFixturePdf } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
-const SAMPLE_PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+const SAMPLE_PDF_BYTES = readableFixturePdf("RPSC EO/RO Grade II", 2026);
 
 function seedOwner(sqlite, now) {
   sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(OWNER_EMAIL, now);
@@ -68,12 +68,12 @@ test("Pack 11 Bug #1: stageOfficialSyllabusPdf discovers real PDF from official 
       await next();
     });
     app.route("/api/admin/ai", createAdminAiCopilotRoutes({
-      classifyOfficialPdf: approvedClassifier(),
+
       fetchImpl: async (url) => {
         const s = String(url);
         if (s === "https://rpsc.rajasthan.gov.in/syllabus-page") {
           return new Response(
-            `<html><body><a href="/Static/Syllabus/eoro_2026.pdf">EO/RO Syllabus PDF</a></body></html>`,
+            `<html><body><a href="/Static/Syllabus/eoro_2026.pdf">RPSC EO/RO Grade II Examination 2026 Syllabus</a></body></html>`,
             { status: 200, headers: { "Content-Type": "text/html" } }
           );
         }
@@ -99,11 +99,12 @@ test("Pack 11 Bug #1: stageOfficialSyllabusPdf discovers real PDF from official 
       body: JSON.stringify({
         officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/syllabus-page",
         fileName: "eoro_syllabus.pdf",
+        examName: "RPSC EO/RO Grade II", boardName: "RPSC", officialYear: 2026,
       }),
     }), env, {});
     assert.equal(rOk.status, 200);
     const jOk = await rOk.json();
-    assert.equal(jOk.data.staged, true);
+    assert.equal(jOk.data.staged, true, JSON.stringify(jOk.data));
     assert.ok(jOk.data.syllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?k=tg%3A"));
     assert.equal(jOk.data.officialSyllabusUrl, "https://rpsc.rajasthan.gov.in/Static/Syllabus/eoro_2026.pdf");
 

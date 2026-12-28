@@ -1,3 +1,4 @@
+import {readableFixturePdf} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -31,7 +32,7 @@ function makeR2Mock() {
   };
 }
 
-function makeApp(d1, sqlite, user = { uid: "u-owner", email: "pronlike9@gmail.com", isAdmin: true }, r2 = makeR2Mock()) {
+function makeApp(d1, sqlite, user = { uid: "u-owner", email: "owner@example.test", isAdmin: true }, r2 = makeR2Mock()) {
   if (user?.isAdmin) {
     sqlite.prepare("INSERT OR IGNORE INTO admins(email, created_at) VALUES (?, 1)").run(user.email);
   }
@@ -40,9 +41,9 @@ function makeApp(d1, sqlite, user = { uid: "u-owner", email: "pronlike9@gmail.co
     c.env = {
       DB: d1,
       EMOJI_BUCKET: r2,
-      OWNER_EMAILS: "pronlike9@gmail.com",
+      OWNER_EMAILS: "owner@example.test",
       FIREBASE_PROJECT_ID: "test-project",
-      GEMINI_API_KEY_1: "test-batch2-gemini-key",
+      GEMINI_API_KEY_1: "synthetic-fixture-only",
     };
     if (user) c.set("user", user);
     await next();
@@ -156,7 +157,7 @@ test("Batch 2 Exams & Syllabus: PUT /api/exams/reorder persists order and syllab
   assert.deepEqual(listJson.data.map((e) => e.id), [idB, idA]);
 
   // Upload syllabus PDF -> sizeBytes & uploadedAt returned and persisted
-  const pdfHeader = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF");
+  const pdfHeader = readableFixturePdf("Alpha Exam",2026);
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     const gateResp = maybeHandleGeminiGateFetch(url, init);
@@ -230,7 +231,7 @@ test("Batch 2 Questions: bulk-topic updates topic cleanly and GET attaches isFla
 test("Batch 2 Review Queue: bulk-status, failures route, and provenance visibility", async (t) => {
   const { sqlite, d1 } = isolatedD1();
   t.after(() => sqlite.close());
-  const { app: adminApp } = makeApp(d1, sqlite, { uid: "u-owner", email: "pronlike9@gmail.com", isAdmin: true });
+  const { app: adminApp } = makeApp(d1, sqlite, { uid: "u-owner", email: "owner@example.test", isAdmin: true });
   const { app: studentApp } = makeApp(d1, sqlite, { uid: "u-stu", email: "stu@example.com", isAdmin: false });
 
   sqlite.prepare(

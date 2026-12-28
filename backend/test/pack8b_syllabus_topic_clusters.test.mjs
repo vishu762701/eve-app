@@ -1,3 +1,4 @@
+import { readableFixturePdf } from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -262,7 +263,7 @@ test("syllabus-fetch dedupes via SHA-256 ('Already attached'), never mutates exa
   assert.equal(beforeRow.syllabus_outline, "");
 
   // Attach new PDF with different bytes -> uploads to AssetStorage (EMOJI_BUCKET fallback in test) & updates exams + audit log
-  const newPdfBytes = makePdfBytes("RPSC 2nd Grade Revised 2026 v2");
+  const newPdfBytes = readableFixturePdf("RPSC 2nd Grade", 2026, "Revised version 2");
   const newHash = await sha256Hex(newPdfBytes);
   const rAttach = await req("/api/admin/ai/syllabus-attach", {
     method: "POST",

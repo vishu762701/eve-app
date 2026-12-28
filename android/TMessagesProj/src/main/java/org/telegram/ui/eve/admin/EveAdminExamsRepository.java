@@ -535,7 +535,7 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.StagedSyllabusResult.fromJson(data);
     }
 
-    /** Pack 19: Binary multipart/form-data Gemini metadata inspection strictly from attached PDF bytes. */
+    /** Pack 19: Binary multipart/form-data local-only metadata inspection strictly from attached PDF bytes. */
     public EveAdminModels.PdfMetadataResult inspectPdfMetadataMultipart(
             String token,
             @NonNull byte[] pdfBytes,
@@ -543,6 +543,7 @@ public final class EveAdminExamsRepository {
         java.util.Map<String, String> fields = new java.util.LinkedHashMap<>();
         String safeName = fileName != null && !fileName.trim().isEmpty() ? fileName.trim() : "official-syllabus.pdf";
         fields.put("fileName", safeName);
+        fields.put("metadataMode", "local");
         JSONObject root = core.client.postMultipartPdfRootWithTimeout(
                 "/api/admin/ai/pdf-metadata",
                 token,

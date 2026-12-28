@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -350,7 +351,7 @@ test("EVE-P3-4A R3/R5: rejected press-note URL never masks recoverable portal fa
   assert.equal(wafRes.failureReason, "http_403_waf", "Recoverable 403 WAF must surface instead of press-note doc_gate_rejected!");
 
   // Mixed-link: press-note first, valid non-adapter TNPSC PDF succeeds & stages cleanly!
-  const validPdf = makeDigitalPdf("TNPSC Group 2 Official Syllabus General Studies");
+  const validPdf = readableFixturePdf("TNPSC Group 2",2026);
   const okRes = await stageOfficialSyllabusPdf(
     mockEnv,
     { uid: "admin-1", email: "owner@eve.app", displayName: "Owner", isAdmin: true },
@@ -371,30 +372,7 @@ test("EVE-P3-4A R3/R5: rejected press-note URL never masks recoverable portal fa
         }
         return new Response(validPdf, { status: 200, headers: { "content-type": "application/pdf" } });
       },
-      classifyOfficialPdf: async () => ({
-        classification: {
-          doc_type: "syllabus",
-          is_original_govt_document: true,
-          has_third_party_branding: false,
-          page1_heading: "TNPSC Group 2 Syllabus 2026",
-          board: "TNPSC",
-          department: "",
-          post: "Group 2",
-          level: "Graduation",
-          subject: "",
-          paper: "",
-          advt_no: "01/2026",
-          issue_date: "2026-01-10",
-          cycle_year: 2026,
-          syllabus_pages: [1, 1],
-          topic_samples: [
-            { page: 1, text: "General Studies" },
-            { page: 1, text: "Aptitude and Mental Ability" },
-            { page: 1, text: "History of India" },
-          ],
-        },
-        modelUsed: "mock-gate",
-      }),
+
     }
   );
   assert.equal(okRes.staged, true, `Expected valid TNPSC PDF to stage (got failureReason=${okRes.failureReason}, reason=${okRes.reason})`);
@@ -413,12 +391,14 @@ test("EVE-P3-4A R4/R5: create, admin read-after-write vs stale replica, replace 
   const { d1, sqlite } = isolatedD1();
   const now = Date.now();
   sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.app", now);
-  const shaA = "1".repeat(64);
-  const shaB = "2".repeat(64);
   const refA = "tg:msg1:fileA";
   const refB = "tg:msg2:fileB";
   const urlA = "https://tnpsc.gov.in/syllabus/g2_2025.pdf";
   const urlB = "https://tnpsc.gov.in/syllabus/g2_2026.pdf";
+
+  const proofA=await currentFixtureProof(readableFixturePdf("TNPSC Group 2",2025,"A",2),{heading:"TNPSC Group 2",sourceUrl:urlA,year:2025});
+  const proofB=await currentFixtureProof(readableFixturePdf("TNPSC Group 2",2026,"B",3),{heading:"TNPSC Group 2",sourceUrl:urlB,year:2026});
+  const shaA=proofA.sha256,shaB=proofB.sha256;
 
   // Seed two distinct verified official Vault docs A and B with identical filename!
   const docA = await upsertOfficialDocument(d1, {
@@ -434,8 +414,7 @@ test("EVE-P3-4A R4/R5: create, admin read-after-write vs stale replica, replace 
     fileSizeBytes: 1200,
     storageRef: refA,
     docType: "syllabus",
-    verifyJson: JSON.stringify({ doc_type: "syllabus", board: "TNPSC" }),
-    verifierVersion: "v2",
+    verifyJson:proofA.verifyJson,verifierVersion:proofA.verifierVersion,
     approvedAt: now,
     nowMs: now,
   });
@@ -452,8 +431,7 @@ test("EVE-P3-4A R4/R5: create, admin read-after-write vs stale replica, replace 
     fileSizeBytes: 2400,
     storageRef: refB,
     docType: "syllabus",
-    verifyJson: JSON.stringify({ doc_type: "syllabus", board: "TNPSC" }),
-    verifierVersion: "v2",
+    verifyJson:proofB.verifyJson,verifierVersion:proofB.verifierVersion,
     approvedAt: now + 10,
     nowMs: now + 10,
   });
@@ -836,6 +814,7 @@ test("EVE-P3-4A R4: linkOfficialDocumentToTargets atomically rolls back old-link
   const { d1 } = isolatedD1();
   const now = 1_760_000_300_000;
   const insertDoc = async (id, sha, year, url) => {
+    const proof=await currentFixtureProof(readableFixturePdf("RPSC RAS",year,id,4),{heading:"RPSC RAS",sourceUrl:url,year});
     await d1
       .prepare(
         `INSERT INTO official_documents (
@@ -847,9 +826,9 @@ test("EVE-P3-4A R4: linkOfficialDocumentToTargets atomically rolls back old-link
            is_latest, edition_label, department, subject, paper, created_at, updated_at
          ) VALUES (?, ?, 'RPSC', 'rpsc_ras', 'RPSC RAS', ?, ?, 'rpsc.rajasthan.gov.in',
                    'worker_fetch', 'verified_official',
-                   '1-4', 'ras.pdf', 1500, '', '', ?, 'syllabus', '{}', 'v2', ?, NULL, '', 1, ?, '', '', '', ?, ?)`
+                   '1-4', 'ras.pdf', 1500, '', '', ?, 'syllabus', ?, ?, ?, NULL, '', 1, ?, '', '', '', ?, ?)`
       )
-      .bind(id, sha, year, url, `tg:${id}`, now, String(year), now, now)
+      .bind(id, proof.sha256, year, url, `tg:${id}`,proof.verifyJson,proof.verifierVersion,now, String(year), now, now)
       .run();
   };
 
@@ -1137,7 +1116,7 @@ test("SI verifier upload timeout is retryable and does not trigger another paper
 });
 
 function makeReadableSiPdf() {
-  const content = "BT /F1 18 Tf 45 760 Td (RPSC Sub Inspector Paper II) Tj 0 -35 Td /F1 12 Tf (General Knowledge and General Science) Tj ET";
+  const content = "BT /F1 18 Tf 45 760 Td (RPSC Sub Inspector Combined Competitive Examination 2025 Paper II Syllabus) Tj 0 -35 Td /F1 12 Tf (Indian History and civilization) Tj 0 -20 Td (General Science and environment) Tj 0 -20 Td (Indian Geography and agriculture) Tj ET";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

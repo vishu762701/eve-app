@@ -1,3 +1,4 @@
+import {readableFixturePdf,currentFixtureProof} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
@@ -118,6 +119,7 @@ test("Phase 3 Search Independence (R3/R4): autocomplete stays useful when Gemini
   const { d1, sqlite } = isolatedD1();
   try {
     const now = Date.now();
+    const proof=await currentFixtureProof(readableFixturePdf("RPSC School Lecturer Paper I",2026,"",4),{heading:"RPSC School Lecturer Paper I",sourceUrl:"https://rpsc.rajasthan.gov.in/syl.pdf"});
     // Seed one real verified Vault syllabus for RPSC School Lecturer
     sqlite
       .prepare(
@@ -128,11 +130,11 @@ test("Phase 3 Search Independence (R3/R4): autocomplete stays useful when Gemini
            doc_type, verify_json, verifier_version, approved_at, revoked_at, revoke_reason,
            is_latest, superseded_at, superseded_by_doc_id, edition_label, department, subject, paper,
            created_at, updated_at
-         ) VALUES ('v-rpsc-1', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'RPSC', 'rpsc school lecturer', 'RPSC School Lecturer Paper I', 2026,
+         ) VALUES ('v-rpsc-1', ?, 'RPSC', 'rpsc school lecturer', 'RPSC School Lecturer Paper I', 2026,
            'https://rpsc.rajasthan.gov.in/syl.pdf', 'rpsc.rajasthan.gov.in', 'worker_fetch', 'verified_official',
-           '1-4', 'syl.pdf', 1024, 'vf1', 1, 'tg:v1', 'syllabus', '{}', 'v1', ?, NULL, '', 1, NULL, '', '2026', 'Edu', '', '1', ?, ?)`
+           '1-4', 'syl.pdf', 1024, 'vf1', 1, 'tg:v1', 'syllabus', ?, ?, ?, NULL, '', 1, NULL, '', '2026', 'Edu', '', '1', ?, ?)`
       )
-      .run(now, now, now);
+      .run(proof.sha256,proof.verifyJson,proof.verifierVersion,now, now, now);
 
     // 1. No Gemini key configured -> preserves strict 503 AI_NOT_CONFIGURED while attaching deterministic fallbackSuggestions!
     await assert.rejects(

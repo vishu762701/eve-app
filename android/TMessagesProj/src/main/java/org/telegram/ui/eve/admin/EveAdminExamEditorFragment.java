@@ -362,6 +362,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             new java.util.concurrent.atomic.AtomicReference<>();
     private boolean stagingSyllabusBusy = false;
     private String stagedInFlightKey = "";
+    private String stagedAttachedScopeKey = "";
     private String stagedSyllabusUrl = "";
     private String stagedSyllabusFileName = "";
     private String stagedOfficialSyllabusUrl = "";
@@ -1104,10 +1105,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private String resolveInAppPortal(String examName) {
         String typed = textOr(syllabusUrlInput, "");
-        if (EvePdfHelper.isAllowlistedOfficialUrl(typed)) return typed;
         if (EvePdfHelper.isAllowlistedOfficialUrl(stagedRecommendedPortalUrl) && stagedSyllabusUrl.isEmpty()) {
             return stagedRecommendedPortalUrl;
         }
+        if (EvePdfHelper.isAllowlistedOfficialUrl(typed)) return typed;
         String url = EveOfficialBoardRegistry.resolveUrlOrFallback(
                 EvePdfHelper.isAllowlistedOfficialUrl(stagedOfficialSyllabusUrl) ? stagedOfficialSyllabusUrl : "",
                 examName, linkedConductingBoard);
@@ -1236,6 +1237,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         // The confirmation sheet already staged this exact digest. All modes use
                         // the same staged reference and stale-attachment guard on save.
                         stagedRecommendedPortalUrl = "";
+                        stagedAttachedScopeKey = buildCurrentIdentityRequest().buildRequestKey(currentTargetExamName(), "");
                         if (!confirmedSourceUrl.isEmpty() && syllabusUrlInput != null) {
                             syllabusUrlInput.setText(confirmedSourceUrl);
                         }
@@ -3092,11 +3094,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (suggestionsContainer != null) {
             suggestionsContainer.setVisibility(View.GONE);
         }
-        setSuggestLoading(true);
-        showSuggestStatus("Searching official exams online...", false);
+        setSuggestLoading(false);
+        showSuggestStatus("Tap to search official exams.", false);
         pendingSuggestRunnable = () -> {
             pendingSuggestRunnable = null;
-            executeExamSuggest(query, seq);
+            if (destroyed || seq != suggestRequestSeq) return;
+            // Global server rate limiting itself writes D1 counters. Keep
+            // typing entirely local; perform catalog lookup only on user intent.
+            renderEmptyCatalogConfirmAction(query, true);
         };
         AndroidUtilities.runOnUIThread(pendingSuggestRunnable, SUGGEST_DEBOUNCE_MS);
     }
@@ -3180,7 +3185,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         }
                         setSuggestLoading(false);
                         if (result == null || result.suggestions.isEmpty()) {
-                            renderEmptyCatalogConfirmAction(query);
+                            launchNameOnlyDiscovery(query);
+                            return;
+                        }
+                        if (result.suggestions.size() == 1) {
+                            applyExamSuggestion(result.suggestions.get(0));
                             return;
                         }
                         renderExamSuggestions(result);
@@ -3343,6 +3352,31 @@ public class EveAdminExamEditorFragment extends BaseFragment {
      * typed name immediately launches official discovery with zero URL/PDF/AI command.
      */
     private void renderEmptyCatalogConfirmAction(@NonNull String rawTypedQuery) {
+        renderEmptyCatalogConfirmAction(rawTypedQuery, false);
+    }
+
+    private void launchNameOnlyDiscovery(@NonNull String cleanName) {
+        cancelPendingSuggest();
+        hideSuggestionsUi();
+        if (stagedSyllabusUrl.isEmpty() && initialSyllabusUrl.isEmpty()) clearAutoOwnedFieldsOnScopeChange();
+        if (!cleanName.equalsIgnoreCase(linkedOfficialName)) {
+            selectionGeneration++;
+            linkedConductingBoard = "";
+            selectedDepartment = ""; selectedPost = ""; selectedLevel = "";
+            selectedStage = ""; selectedPaper = ""; selectedPaperRole = "";
+            selectedSubject = ""; selectedSectionLabel = ""; selectedOfficialYear = 0;
+        }
+        linkedExamActive = false;
+        linkedOfficialName = cleanName;
+        linkedOfficialVerified = false;
+        linkedVerificationStatus = "unverified";
+        expandSyllabus = true;
+        updateLinkedCredentialBar();
+        updateList();
+        startStageOfficialSyllabusPdf("", "", cleanName, Collections.emptyList(), cleanName, null);
+    }
+
+    private void renderEmptyCatalogConfirmAction(@NonNull String rawTypedQuery, boolean searchCatalogFirst) {
         if (suggestionsContainer == null || destroyed) return;
         final String cleanName = rawTypedQuery.trim();
         if (cleanName.length() < SUGGEST_MIN_CHARS) {
@@ -3376,34 +3410,62 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         row.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         TextView subTv = new TextView(context);
-        subTv.setText("No catalog match yet \u2014 tap to run official-only discovery (no URL needed)");
+        subTv.setText(searchCatalogFirst ? "Search the verified catalog and official sources" :
+                "No catalog match yet — tap to run official-only discovery (no URL needed)");
         subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
         subTv.setTextColor(gray);
         row.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
         row.setOnClickListener(v -> {
-            cancelPendingSuggest();
-            hideSuggestionsUi();
-            discardStagedSyllabusPdf(false);
-            linkedExamActive = true;
-            linkedOfficialName = cleanName;
-            linkedOfficialVerified = false;
-            linkedVerificationStatus = "unverified";
-            expandSyllabus = true;
-            updateLinkedCredentialBar();
-            updateList();
-            startStageOfficialSyllabusPdf("", "", cleanName, Collections.emptyList(), cleanName, null);
+            if (searchCatalogFirst) {
+                setSuggestLoading(true);
+                showSuggestStatus("Searching official exams…", false);
+                executeExamSuggest(cleanName, suggestRequestSeq);
+            } else {
+                launchNameOnlyDiscovery(cleanName);
+            }
         });
         suggestionsContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
                 dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
         suggestionsContainer.setVisibility(View.VISIBLE);
-        showSuggestStatus("No catalog match \u2014 tap below to discover official syllabus.", false);
+        showSuggestStatus(searchCatalogFirst ? "Tap below to search official examinations." :
+                "No catalog match — tap below to discover official syllabus.", false);
     }
 
     public void applyExamSuggestion(@NonNull EveAdminModels.AiExamSuggestionItem item) {
         cancelPendingSuggest();
         hideSuggestionsUi();
+
+        // A directory/catalog lead is not a resolved exam. Do not autofill any
+        // credentials or mark the editor linked until a real document is found.
+        if (item.isCatalogLead()) {
+            if (stagedSyllabusUrl.isEmpty() && initialSyllabusUrl.isEmpty()) {
+                clearAutoOwnedFieldsOnScopeChange();
+                if (categoryInput != null && !isFieldManual("category")) {
+                    suppressDraftSave = true;
+                    try { categoryInput.setText(""); markFieldOwner("category", "none"); }
+                    finally { suppressDraftSave = false; }
+                }
+            }
+            if (!item.officialName.equalsIgnoreCase(linkedOfficialName)
+                    || !item.conductingBoard.equalsIgnoreCase(linkedConductingBoard)) {
+                selectionGeneration++;
+                selectedDepartment = ""; selectedPost = ""; selectedLevel = "";
+                selectedStage = ""; selectedPaper = ""; selectedPaperRole = "";
+                selectedSubject = ""; selectedSectionLabel = ""; selectedOfficialYear = 0;
+            }
+            linkedConductingBoard = item.conductingBoard;
+            linkedOfficialName = item.officialName;
+            linkedOfficialVerified = false;
+            linkedVerificationStatus = "unverified";
+            linkedExamActive = false;
+            expandSyllabus = true;
+            updateLinkedCredentialBar();
+            startStageOfficialSyllabusPdf("", item.officialWebsiteUrl, item.officialName,
+                    item.sourceUrls, item.officialName, null);
+            return;
+        }
 
         // Pack 10A: Instant auto-swap — immediately discard previous staged PDF before starting new lookup/staging
         discardStagedSyllabusPdf(false);
@@ -3994,6 +4056,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cancelAndClearActiveDeviceFallbackHandle();
         stagingSyllabusBusy = false;
         stagedInFlightKey = "";
+        stagedAttachedScopeKey = "";
         stagedSyllabusUrl = "";
         stagedSyllabusFileName = "";
         stagedOfficialSyllabusUrl = "";
@@ -4416,14 +4479,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         final EveAdminExamEditorHelper.CallbackSnapshot stageSnap = captureCallbackSnapshot(seq);
         stagingSyllabusBusy = true;
         stagedInFlightKey = requestKey;
-        stagedSyllabusUrl = "";
-        stagedSyllabusFileName = "";
-        stagedOfficialSyllabusUrl = "";
-        stagedSyllabusSizeBytes = 0L;
-        stagedSyllabusSha256 = "";
-        stagedDiscoveryStatus = "";
-        stagedDocumentId = "";
-        stagedRecommendedPortalUrl = "";
+        final String scopeKey = identitySnapshot.buildRequestKey(effectiveExamName, "");
+        final boolean retainPrior = !stagedSyllabusUrl.isEmpty() && scopeKey.equals(stagedAttachedScopeKey);
+        if (!retainPrior) {
+            stagedSyllabusUrl = "";
+            stagedSyllabusFileName = "";
+            stagedOfficialSyllabusUrl = "";
+            stagedSyllabusSizeBytes = 0L;
+            stagedSyllabusSha256 = "";
+            stagedDiscoveryStatus = "";
+            stagedDocumentId = "";
+            stagedRecommendedPortalUrl = "";
+        }
         stagedSourceUrls.clear();
         stagedSourceUrls.addAll(candidateUrls);
         cachedStagedPdfFile = null;
@@ -4442,6 +4509,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
                         if (result != null && result.staged && !result.syllabusUrl.isEmpty()) {
                             stagingSyllabusBusy = false;
+                            cachedStagedPdfFile = null;
                             stagedSyllabusUrl = result.syllabusUrl;
                             stagedSyllabusFileName = !result.syllabusFileName.isEmpty() ? result.syllabusFileName : safeFileName;
                             // R15: Never allow a staging seed URL to become officialSyllabusUrl when server omits it.
@@ -4469,12 +4537,29 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             if (!result.paperRole.isEmpty() && selectedPaperRole.isEmpty()) selectedPaperRole = result.paperRole;
                             if (!result.sectionLabel.isEmpty() && selectedSectionLabel.isEmpty()) selectedSectionLabel = result.sectionLabel;
                             if (result.officialYear >= 1990 && selectedOfficialYear <= 0) selectedOfficialYear = result.officialYear;
+                            if (result.officialYear >= 1990 && officialYearInput != null && !isFieldManual("officialYear")) {
+                                officialYearInput.setText(String.valueOf(result.officialYear));
+                                markFieldOwner("officialYear", "pdf_verified");
+                            }
                             stagedGateRejectReason = "";
                             stagedFailureReason = "";
                             stagedSyllabusStatusNote = "";
                             expandSyllabus = true;
                             if (result.isAuthoritativelyVerified() && !stagedOfficialSyllabusUrl.isEmpty()) {
-                                if (syllabusUrlInput != null) {
+                                linkedExamActive = true;
+                                linkedOfficialName = effectiveExamName;
+                                if (nameInput != null && !isFieldProtectedFromAi("name")) {
+                                    suppressSuggestSearch = true;
+                                    try {
+                                        String displayName = EveAdminExamEditorHelper.suggestShortDisplayName(effectiveExamName);
+                                        lastAutoFilledName = displayName;
+                                        nameInput.setText(displayName);
+                                        markFieldOwner("name", "auto");
+                                    } finally {
+                                        suppressSuggestSearch = false;
+                                    }
+                                }
+                                if (syllabusUrlInput != null && !isFieldManual("syllabusUrl")) {
                                     syllabusUrlInput.setText(stagedOfficialSyllabusUrl);
                                     markFieldOwner("syllabusUrl", "pdf_verified");
                                 }
@@ -4483,11 +4568,57 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 }
                             }
                             clearPendingSyllabus = false;
+                            stagedAttachedScopeKey = buildCurrentIdentityRequest().buildRequestKey(currentTargetExamName(), "");
                             applyExtractedPdfCredentials(result);
                             updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
                             updateStagedPdfBarUi();
                             persistDraftSafely();
                             updateList();
+                            return;
+                        }
+                        if (result != null && result.isPendingReview() && result.getAvailableExams().isEmpty()) {
+                            stagingSyllabusBusy = false;
+                            stagedInFlightKey = "";
+                            stagedRecommendedPortalUrl = result.recommendedPortalUrl;
+                            stagedDiscoveryStatus = "review_required";
+                            stagedSyllabusStatusNote = "Document needs offline review — not attached.";
+                            updateStagedPdfBarUi();
+                            openPendingOcrReview(stageSnap, result);
+                            return;
+                        }
+                        if (result != null && !result.getAvailableExams().isEmpty() && !destroyed) {
+                            stagingSyllabusBusy = false;
+                            stagedInFlightKey = "";
+                            stagedRecommendedPortalUrl = result.recommendedPortalUrl;
+                            stagedSyllabusStatusNote = "Select an official examination.";
+                            updateStagedPdfBarUi();
+                            final List<String> examOptions = result.getAvailableExams();
+                            showRecycledChoicePickerDialog("Select examination", "Search examinations…",
+                                    examOptions, "", selected -> {
+                                        if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
+                                        selectionGeneration++;
+                                        linkedOfficialName = selected;
+                                        if (nameInput != null) {
+                                            suppressSuggestSearch = true;
+                                            suppressDraftSave = true;
+                                            try {
+                                                nameInput.setText(EveAdminExamEditorHelper.suggestShortDisplayName(selected));
+                                                markFieldOwner("name", "manual");
+                                            } finally {
+                                                suppressSuggestSearch = false;
+                                                suppressDraftSave = false;
+                                            }
+                                        }
+                                        linkedExamActive = false;
+                                        linkedOfficialVerified = false;
+                                        selectedPaper = "";
+                                        selectedSubject = "";
+                                        selectedPost = "";
+                                        selectedStage = "";
+                                        selectedOfficialYear = 0;
+                                        startStageOfficialSyllabusPdf("", result.recommendedPortalUrl,
+                                                selected, Collections.emptyList(), selected, null);
+                                    });
                             return;
                         }
                         String serverFailReason = result != null ? result.failureReason : "";
@@ -4631,7 +4762,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         List<String> nonDenied = EveExamDiscoveryCoordinator.filterEligibleFallbackUrls(upgraded);
         List<String> allowlisted = new ArrayList<>();
         for (String u : nonDenied) {
-            if (EvePdfHelper.isAllowlistedOfficialUrl(u)) {
+            if (EvePdfHelper.isAllowlistedOfficialUrl(u) && EveExamDiscoveryCoordinator.isDirectDocumentUrl(u)) {
                 allowlisted.add(u);
             }
         }
@@ -4800,6 +4931,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 BulletinFactory.of(EveAdminExamEditorFragment.this).createErrorBulletin(
                                         stagedSyllabusStatusNote).show();
                             }
+                            return;
+                        }
+                        if (result != null && !result.rechecked) {
+                            stagedSyllabusStatusNote = result.reason.isEmpty() ? "Re-check inconclusive; original attachment preserved." : result.reason;
+                            updateStagedPdfBarUi();
                             return;
                         }
                         if (result != null) {
@@ -4983,11 +5119,61 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedPdfBar.setVisibility(View.GONE);
     }
 
+    private void openPendingOcrReview(@NonNull EveAdminExamEditorHelper.CallbackSnapshot snap,
+                                      @NonNull EveAdminModels.StagedSyllabusResult result) {
+        if (isCallbackSnapshotStale(snap, stagedPdfSeq) || !EvePdfHelper.isAllowlistedOfficialUrl(result.sourceUrl)
+                || result.sha256.length() != 64 || getParentActivity() == null) return;
+        final Context app = getParentActivity().getApplicationContext();
+        final String sha = result.sha256;
+        final String url = result.sourceUrl;
+        final String scopeName = currentTargetExamName();
+        final EvePdfHelper.StreamReadHandle handle = new EvePdfHelper.StreamReadHandle();
+        replaceActiveDeviceFallbackHandle(handle);
+        repo.runDownloadTask(() -> {
+            java.io.File pending = null;
+            try {
+                EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchOfficialPdfFromDevice(
+                        Collections.singletonList(url), "", EvePdfHelper.DEVICE_FETCH_TOTAL_BUDGET_MS, handle);
+                if (fetched == null || !url.equals(fetched.finalUrl) || !sha.equalsIgnoreCase(EvePdfHelper.sha256Hex(fetched.bytes))) {
+                    throw new java.io.IOException("PDF identity changed.");
+                }
+                pending = java.io.File.createTempFile("eve_review_", ".pdf", app.getCacheDir());
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(pending)) {
+                    out.write(fetched.bytes);
+                }
+                if (!EvePdfHelper.matchesFileSha256(pending, sha)) throw new java.io.IOException("Digest mismatch.");
+                final java.io.File file = pending;
+                AndroidUtilities.runOnUIThread(() -> {
+                    clearActiveDeviceFallbackHandleIfMatches(handle);
+                    if (handle.isCancelled() || isCallbackSnapshotStale(snap, stagedPdfSeq)) {
+                        EvePdfHelper.runOnPdfIoExecutor(() -> file.delete());
+                        return;
+                    }
+                    presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forAdminReviewFile(
+                            file, scopeName + " — review only", sha, true, url));
+                });
+            } catch (Exception e) {
+                if (pending != null) pending.delete();
+                AndroidUtilities.runOnUIThread(() -> {
+                    clearActiveDeviceFallbackHandleIfMatches(handle);
+                    if (isCallbackSnapshotStale(snap, stagedPdfSeq)) return;
+                    stagedSyllabusStatusNote = "Review PDF unavailable or changed. Retry official discovery.";
+                    updateStagedPdfBarUi();
+                });
+            }
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            clearActiveDeviceFallbackHandleIfMatches(handle);
+            if (isCallbackSnapshotStale(snap, stagedPdfSeq)) return;
+            stagedSyllabusStatusNote = "PDF review queue busy. Retry discovery.";
+            updateStagedPdfBarUi();
+        }));
+    }
+
     private void openStagedSyllabusInViewer() {
         if (destroyed || viewingStagedPdf || stagedSyllabusUrl.isEmpty()) return;
         if (cachedStagedPdfFile != null && cachedStagedPdfFile.exists() && cachedStagedPdfFile.length() > 0L) {
-            presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forCachedFile(
-                    cachedStagedPdfFile, stagedSyllabusFileName, stagedSyllabusFileName));
+            presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forAdminReviewFile(
+                    cachedStagedPdfFile, stagedSyllabusFileName, stagedSyllabusSha256, false));
             return;
         }
         final Context ctx = getParentActivity();
@@ -5008,8 +5194,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 cachedStagedPdfFile = pdfFile;
                 updateStagedPdfBarUi();
                 if (pdfFile != null && pdfFile.exists()) {
-                    presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forCachedFile(
-                            pdfFile, targetName, targetName));
+                    presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forAdminReviewFile(
+                            pdfFile, targetName, expectedSha, false));
                 }
             }
 
@@ -6486,6 +6672,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             final Map<String, String> ownersSnap = new LinkedHashMap<>(fieldOwners);
             final String stagedUrlSnap = stagedSyllabusUrl;
             final String stagedFileSnap = stagedSyllabusFileName;
+            final String stagedOfficialUrlSnap = stagedOfficialSyllabusUrl;
             final String stagedShaSnap = stagedSyllabusSha256;
             final long stagedSizeSnap = stagedSyllabusSizeBytes;
             final String stagedDocIdSnap = stagedDocumentId;
@@ -6516,6 +6703,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 obj, idSnap, ownersSnap, stagedUrlSnap, stagedFileSnap,
                                 stagedShaSnap, stagedSizeSnap, stagedDocIdSnap, stagedCapSnap,
                                 stagedVerSnap, papersSnap, subjectsSnap);
+                        obj.put("stagedOfficialSyllabusUrl", stagedOfficialUrlSnap);
                         if (stagedCredsSnap != null) {
                             obj.put("stagedExtractedCredentials", stagedCredsSnap.toJson());
                         }
@@ -6730,6 +6918,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (!dStagedUrl.isEmpty() && draftOwnerCompatible) {
                 stagedSyllabusUrl = dStagedUrl;
                 stagedSyllabusFileName = draft.optString("stagedFileName", "");
+                String savedSource = draft.optString("stagedOfficialSyllabusUrl", "");
+                stagedOfficialSyllabusUrl = EvePdfHelper.isAllowlistedOfficialUrl(savedSource) ? savedSource : "";
+                stagedAttachedScopeKey = buildCurrentIdentityRequest().buildRequestKey(currentTargetExamName(), "");
                 stagedSyllabusSha256 = draft.optString("stagedSha256", "");
                 stagedSyllabusSizeBytes = Math.max(0L, draft.optLong("stagedSizeBytes", 0L));
                 stagedDocumentId = draft.optString("stagedDocumentId", "");
@@ -6972,7 +7163,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (!selectedStage.isEmpty()) payload.put("stage", selectedStage);
             if (!selectedPaperRole.isEmpty()) payload.put("paperRole", selectedPaperRole);
             if (!selectedSectionLabel.isEmpty()) payload.put("sectionLabel", selectedSectionLabel);
-            if (selectedOfficialYear >= 1990 && !payload.has("officialYear")) {
+            if (selectedOfficialYear >= 1990 && !isFieldManual("officialYear")) {
                 payload.put("officialYear", selectedOfficialYear);
             }
             if (!stagedSyllabusPageRange.isEmpty()) {

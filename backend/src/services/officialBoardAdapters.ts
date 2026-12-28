@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { Env } from "../types";
+import { collectSyllabusRestrictions, postScopeVariants } from "./officialSyllabusVerification";
 import {
   classifyFetchFailureReason,
   CopilotError,
@@ -177,6 +178,12 @@ function normalizeDiscoveryUrlKey(rawUrl: string): string {
   }
 }
 
+/** Public JSON feeds are discovery sources, not human-facing portal recovery pages. */
+export function isMachineListingUrl(url: string): boolean {
+  try { return /^\/(?:api|cms)\//i.test(new URL(url).pathname); }
+  catch { return false; }
+}
+
 export interface BoardAdapterDiscoveryResult {
   found: boolean;
   adapterId?: BoardAdapterId;
@@ -190,11 +197,13 @@ export interface BoardAdapterDiscoveryResult {
   needsSubjectResult?: OfficialDocGateResult;
   needsPaperResult?: OfficialDocGateResult;
   listingPaperChoices?: string[];
+  listingStageChoices?: string[];
   listingCycleYear?: number;
   providerFailure?: OfficialDocGateResult;
+  reviewCandidate?: { sourceUrl: string; listingUrl: string; sha256: string; sizeBytes: number; reason: string; gateResult: OfficialDocGateResult };
   availableSubjects?: string[];
   availablePapers?: string[];
-  candidateMatches?: Array<{ url: string; fileName?: string; reason?: string }>;
+  candidateMatches?: Array<{ url: string; fileName?: string; reason?: string; scopeTitle?: string }>;
   budgetStats?: DiscoveryBudgetStats;
   failureReason?: FetchFailureReason;
   lastRejectReason?: string;
@@ -304,8 +313,11 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     canonicalBoardId: "raj_police",
     officialHosts: ["police.rajasthan.gov.in"],
     listingUrls: [
+      // Public, unauthenticated feed used by the issuer's own recruitment listing.
+      "https://police.rajasthan.gov.in/cms/recruitments?sort%5B0%5D=id%3Adesc&pagination%5Bpage%5D=1&pagination%5BpageSize%5D=100&populate=*&locale=hi",
       "https://police.rajasthan.gov.in/portal/RecruitmentsResults",
       "https://police.rajasthan.gov.in/",
+      "https://police.rajasthan.gov.in/portal/JoinTheForce",
     ],
     matchKeywords: [
       /\b(rajasthan police|raj police|rprpb)\b/i,
@@ -362,8 +374,9 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     officialHosts: ["ssc.gov.in", "ssc.nic.in"],
     listingUrls: [
       "https://ssc.gov.in/api/general-website/portal/notice-boards?page=1&limit=100&contentType=notice-boards&key=createdAt&order=DESC&isAttachment=true&language=english&attributes=id,headline,examId,startDate",
-      "https://ssc.gov.in/home/syllabus",
       "https://ssc.gov.in/portal/notices",
+      "https://ssc.gov.in/for-candidates/syllabus",
+      "https://ssc.gov.in/home/syllabus",
     ],
     matchKeywords: [
       /\b(ssc|staff selection commission|ssc cgl|ssc chsl|ssc gd|ssc mts|ssc cpo|ssc je)\b/i,
@@ -608,7 +621,7 @@ function extractCycleYear(text: string): number {
  * Otherwise retain the existing year heuristic; content verification is authoritative.
  */
 function extractListedExamYear(context: string): number {
-  const years = new Set(Array.from(context.matchAll(/\b(?:exam(?:ination)?|recruitment)[\s:._–—-]*(20[12]\d)\b/gi), m => Number(m[1])));
+  const years = new Set(Array.from(context.matchAll(/(?:\b(?:exam(?:ination)?|recruitment)|भर्ती(?:\s*वर्ष)?|परीक्षा(?:\s*वर्ष)?)[\s,:._–—-]*(20[12]\d)\b/giu), m => Number(m[1])));
   return years.size === 1 ? [...years][0] : 0;
 }
 
@@ -714,7 +727,26 @@ function extractAnchorContext(html: string, lower: string, startIdx: number, end
     if (openIdx >= 0 && openIdx > closeBefore && startIdx - openIdx < 1600) {
       const closeAfter = lower.indexOf(`</${tag}>`, endIdx);
       if (closeAfter >= endIdx && closeAfter - openIdx < 2400) {
-        return stripTags(html.slice(openIdx, closeAfter + tag.length + 3)).slice(0, 520);
+        const rowText = stripTags(html.slice(openIdx, closeAfter + tag.length + 3));
+        if (tag === "tr") {
+          // Official syllabus tables often put the examination/stage in a
+          // preceding full-width header row, with icon-only links beneath it.
+          // Limit to the current table and a bounded window of preceding rows.
+          const tableStart = lower.lastIndexOf("<table", openIdx);
+          const tableEnd = lower.lastIndexOf("</table", openIdx);
+          if (tableStart > tableEnd) {
+            const preceding = html.slice(Math.max(tableStart, openIdx - 20_000), openIdx);
+            const headings = [...preceding.matchAll(/<tr\b[^>]*>\s*<(?:td|th)\b[^>]*\bcolspan\s*=\s*["']?\d+["']?[^>]*>([\s\S]*?)<\/(?:td|th)>\s*<\/tr>/gi)];
+            const latest = headings.at(-1);
+            if (latest && !/<a\b/i.test(latest[1])) {
+              const title = stripTags(latest[1]).slice(0, 170);
+              if (/\b(?:exam(?:ination)?|group|recruitment|syllabus)\b|परीक्षा|पाठ्यक्रम/iu.test(title)) {
+                return (title + " " + rowText).slice(0, 520);
+              }
+            }
+          }
+        }
+        return rowText.slice(0, 520);
       }
     }
   }
@@ -839,6 +871,8 @@ export function extractBoardCandidateLinksFromHtml(
     return { pdfCandidates: [], subPageCandidates: [], discoveredSubjects: [] };
   }
 
+  // Commented-out historical links are not published document options.
+  rawHtml = rawHtml.replace(/<!--[\s\S]*?-->/g, "");
   const targetTokens = tokenizeTarget(`${target.examName || ""} ${target.subject || ""} ${target.paper || ""}`);
   const targetPosts = detectPosts(`${target.post || ""} ${target.examName || ""}`);
   const targetLevel = extractQualificationLevel(target.level) || extractQualificationLevel(target.examName);
@@ -961,6 +995,7 @@ export function extractBoardCandidateLinksFromHtml(
     const combined = `${safeDecode(resolved.pathname + resolved.search)} ${contextText}`;
     if (checkPreAiDenyList({ url: urlStr, linkText: documentLabel(anchorText, contextText) }).denied) return;
     if (TRAINING_TRAP_RE.test(combined)) return;
+    if (/(?:^|\/)(?:login|signin|signup|register|logout)(?:\/|$)/i.test(new URL(urlStr).pathname)) return;
     if (!SUBPAGE_LINK_RE.test(combined) && !isPrioritizedOfficialSyllabusUrl(urlStr)) return;
     if (isConflictingLinkForTarget(combined, target)) return;
 
@@ -1011,6 +1046,22 @@ export function extractBoardCandidateLinksFromHtml(
   while ((match = jsonUrlRe.exec(rawHtml)) !== null) {
     const rawUrl = String(match[1] || "").replace(/\\\//g, "/");
     const mIdx = match.index ?? 0;
+    // UPSC archive hydration exposes the examination label and its document
+    // category separately from each attachment. Retain that actual label, not
+    // dateOfUpload/availableUpTo or a guessed identity from the filename.
+    if (/(^|\.)upsc\.gov\.in$/i.test(parsedBase.hostname)) {
+      const prefix = rawHtml.slice(Math.max(0, mIdx - 40_000), mIdx).replace(/\\+"/g, '"');
+      const examLabels = [...prefix.matchAll(/"id"\s*:\s*"[^"]{1,40}"\s*,\s*"label"\s*:\s*"([^"]{1,200})"/g)];
+      const label = examLabels.at(-1);
+      if (label) {
+        const tail = prefix.slice((label.index || 0) + label[0].length);
+        const category = [...tail.matchAll(/"type"\s*:\s*"([^"]{1,80})"\s*,\s*"slug"\s*:\s*"([^"]{1,80})"/g)].at(-1);
+        if (category && /^(?:examination-notice|syllabus)$/i.test(category[2])) {
+          considerPdf(rawUrl, label[1] + " " + category[1], "");
+        }
+        continue;
+      }
+    }
     const objOpen = rawHtml.lastIndexOf("{", mIdx);
     const sectionHintStart = rawHtml.lastIndexOf("examination-notice", mIdx);
     const sliceStart =
@@ -1061,6 +1112,34 @@ export function extractBoardCandidateLinksFromHtml(
     } catch {
       // Malformed JSON response — ignore cleanly without crashing HTML extraction.
     }
+  }
+
+  if (parsedBase.hostname === "police.rajasthan.gov.in" && parsedBase.pathname === "/cms/recruitments" &&
+      rawHtml.trimStart().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawHtml);
+      const rows = Array.isArray(parsed?.data) ? parsed.data : [];
+      const reject = /(?:संशोधित|संशोधन|प्रेस[ -]*नोट|परिणाम|नियुक्ति|निरस्त|स्थगित|योग्यात्मक|पदोन्नति|पदौन्नति|उत्तर कुंजी|दस्तावेज सत्यापन|शारीरिक दक्षता|(?:खिलाड़ी|खिलाड़ी|खिलाडी) कोटा|amendment|corrigendum|result|press note|promotion|sports quota)/iu;
+      for (const row of rows.slice(0, 100)) {
+        const title = typeof row?.post === "string" ? stripTags(row.post).trim().slice(0, 240) : "";
+        if (!title || reject.test(title) || /स्थाय[ीि] आदेश|स्थाई आदेश|आवेदन तिथि|अस्वीकृत|रोजगार उत्सव|परीक्षा तिथि|के संबंध|के सम्बंध/iu.test(title) ||
+            !/(?:भर्ती|विज्ञप्ति|recruitment|advertisement|syllabus)/iu.test(title)) continue;
+        const attachments = Array.isArray(row.advertisementFile) ? row.advertisementFile : [];
+        for (const item of attachments.slice(0, 3)) {
+          const raw = typeof item?.url === "string" ? item.url : "";
+          if (!raw.startsWith("/uploads/") || !/\.pdf$/i.test(raw)) continue;
+          // Source rows carry recruitment title; do not use issue date as cycle year.
+          considerPdf(raw, title, title);
+        }
+      }
+      const pagination = parsed?.meta?.pagination;
+      const current = Number(parsedBase.searchParams.get("pagination[page]") || "1");
+      if (Number(pagination?.page) === current && current < Math.min(3, Number(pagination?.pageCount))) {
+        const next = new URL(parsedBase.toString());
+        next.searchParams.set("pagination[page]", String(current + 1));
+        subByUrl.set(next.toString(), { url: next.toString(), contextText: "Official recruitment next page", score: 100 });
+      }
+    } catch { /* A malformed feed cannot become a verified document. */ }
   }
 
   const pdfCandidates = Array.from(pdfByUrl.values()).sort(
@@ -1138,6 +1217,8 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   explicitUrls?: string[];
   interactiveStage?: boolean;
   localIssuers?: import("./officialDocGate").RunOfficialDocGateParams["localIssuers"];
+  deterministic?: boolean;
+  directoryEvidence?: import("./officialExamDiscovery").DirectoryAuthorityEvidence;
   fetchImpl?: typeof fetch;
   nowMs?: number;
   classifier?: OfficialPdfClassifierFn;
@@ -1147,6 +1228,8 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   budget?: DiscoveryBudget;
 }): Promise<BoardAdapterDiscoveryResult> {
   const attemptedUrls: string[] = [];
+  const localOnly = params.deterministic === true;
+  const canVerify = (budget: DiscoveryBudget) => localOnly ? !budget.isExhausted() : budget.canCallAi();
   const fetchImpl = params.fetchImpl ?? fetch;
   const nowMs = params.nowMs ?? Date.now();
   const timeoutMs = params.timeoutMs ?? DEFAULT_ADAPTER_TIMEOUT_MS;
@@ -1157,7 +1240,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     new DiscoveryBudget({
       maxListingFetches: maxListingPages + DEFAULT_MAX_SUBPAGES,
       maxDocFetches: maxCandidatePdfs,
-      maxAiCalls: maxCandidatePdfs,
+      maxAiCalls: localOnly ? 0 : maxCandidatePdfs,
       totalBudgetMs: Math.max(timeoutMs * 2, 12_000),
       startedMs: Date.now(),
     });
@@ -1204,13 +1287,23 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   }
 
   const primaryAdapter = adapters[0];
-  const recommendedPortalUrl = primaryAdapter.listingUrls[0] || "";
+  const recommendedPortalUrl = primaryAdapter.listingUrls.find(u => !isMachineListingUrl(u)) || primaryAdapter.listingUrls[0] || "";
   const listingCandidates: Array<{ url: string; adapter: OfficialBoardAdapter }> = [];
   const seenListing = new Set<string>();
   const targetLower = `${params.targetExam.examName || ""} ${params.targetExam.boardName || ""}`.toLowerCase();
 
   for (const adapter of adapters) {
-    for (const url of adapter.listingUrls) {
+    // User-supplied official HTML leads can be traversed, but never
+    // authorize a direct PDF. The listing and document still pass the
+    // same host, scope, and page-evidence gates.
+    const explicitListings = localOnly ? (params.explicitUrls || []).filter(raw => {
+      try {
+        const u = new URL(raw);
+        return isAllowlistedOfficialUrl(raw) && !/\.pdf$/i.test(u.pathname) &&
+          adapter.officialHosts.some(h => u.hostname === h || u.hostname.endsWith("." + h));
+      } catch { return false; }
+    }) : [];
+    for (const url of [...explicitListings, ...adapter.listingUrls]) {
       if (adapter.id === "nta") {
         if (/\bneet\b/.test(targetLower) && url.includes("jeemain.nta.nic.in")) continue;
         if (/\bjee\b/.test(targetLower) && url.includes("neet.nta.nic.in")) continue;
@@ -1228,6 +1321,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   let lastRejectReason = "";
   const discoveredSubjects = new Set<string>();
   const discoveredPapers = new Set<string>();
+  let reviewCandidate: BoardAdapterDiscoveryResult["reviewCandidate"];
 
   const perRequestTimeout = () => {
     const rem = budget.remainingMs();
@@ -1237,9 +1331,10 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   const evaluatePrefetchedPdf = async (
     fetchedPdf: Awaited<ReturnType<typeof fetchOfficialUrlSafe>>,
     adapter: OfficialBoardAdapter,
-    fileNameHint?: string
+    fileNameHint?: string,
+    listingEvidence?: { url: string; title: string }
   ): Promise<BoardAdapterDiscoveryResult | null> => {
-    if (!budget.canCallAi()) return null;
+    if (!canVerify(budget)) return null;
     if (fetchedPdf.kind !== "pdf" || !fetchedPdf.pdfBase64) {
       bestFailure = pickMoreSpecificFailureReason(bestFailure, "non_pdf_html");
       return null;
@@ -1265,7 +1360,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       return null;
     }
     const fName = fileNameHint || fileNameFromUrl(fetchedPdf.finalUrl);
-    budget.aiCalls++;
+    if (!localOnly) budget.aiCalls++;
     const gateRes = await runOfficialDocGate({
       localIssuers: params.localIssuers,
       env: params.env,
@@ -1279,7 +1374,24 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       nowMs,
       timeoutMs: gateTimeout,
       classifier: params.classifier,
+      deterministic: localOnly,
+      reserveVisualCall: localOnly && params.interactiveStage ? ()=>{if(!budget.canCallAi()) return false;budget.aiCalls++;return true;} : undefined,
+      listingEvidence,
+      directoryEvidence: params.directoryEvidence,
     });
+
+    if (localOnly && ["DOCUMENT_READABILITY_GAP","UNSUPPORTED_DOCUMENT"].includes(gateRes.errorCode || "") && listingEvidence &&
+        listingScopeMatches(listingEvidence.title, adapter) && isAllowlistedOfficialUrl(fetchedPdf.finalUrl) &&
+        adapter.officialHosts.some(h => {
+          const host = new URL(fetchedPdf.finalUrl).hostname;
+          const listingHost = new URL(listingEvidence.url).hostname;
+          return (host === h || host.endsWith("." + h)) &&
+            (listingHost === h || listingHost.endsWith("." + h));
+        })) {
+      // Fetched bytes remain unverified. Return a digest-bound review candidate.
+      reviewCandidate ||= { sourceUrl: fetchedPdf.finalUrl, listingUrl: isMachineListingUrl(listingEvidence.url) ? recommendedPortalUrl : listingEvidence.url,
+        sha256: validated.sha256, sizeBytes: validated.bytes.byteLength, reason: gateRes.reason, gateResult:gateRes };
+    }
 
     if (params.interactiveStage && isOfficialVerifierFailure(gateRes.errorCode)) {
       // A verifier timeout says nothing about the next candidate. Do not burn more calls.
@@ -1292,7 +1404,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
         found: true,
         adapterId: adapter.id,
         adapterName: adapter.displayName,
-        recommendedPortalUrl,
+        recommendedPortalUrl: listingEvidence?.url && isMachineListingUrl(listingEvidence.url) ? recommendedPortalUrl : (listingEvidence?.url || recommendedPortalUrl),
         pdfBytes: validated.bytes,
         sha256: validated.sha256,
         fileName: fName,
@@ -1336,12 +1448,79 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     return null;
   };
 
+  const listingScopeMatches = (title: string, adapter?: OfficialBoardAdapter) => {
+    const target = params.targetExam;
+    const intended=postScopeVariants([target.examName,target.post].join(" "));
+    if(localOnly && collectSyllabusRestrictions([{pageNumber:0,text:title}]).some(r=>!r.variants.length||intended.some(v=>r.variants.includes(v)))) return false;
+    const requested = detectPosts([target.examName, target.post].join(" "));
+    const listed = detectPosts(title);
+    if (requested.length && !requested.every(p => listed.includes(p))) return false;
+    const requestedStage = extractStageToken(target.stage || target.examName);
+    const listedStage = extractStageToken(title);
+    if (requestedStage && listedStage && requestedStage !== listedStage) return false;
+    if (!requested.length) {
+      // An unknown post cannot be established by issuer-only keywords. Require
+      // exact non-issuer words before even offering a review candidate.
+      const authorityTokens = new Set([target.boardName, adapter?.displayName, adapter?.canonicalBoardId,
+        ...((params.localIssuers || []).map(a => a.boardKey))]
+        .filter(Boolean).join(" ").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u));
+      const titleTokens = new Set(normalizeGroupOrdinals(title).split(/[^\p{L}\p{M}\p{N}]+/u));
+      const ignored = /^(?:exam|examination|syllabus|recruitment|notice|advertisement|paper|part|group|stage|tier|prelim|prelims|preliminary|main|mains|in|hindi|english|of|for|the|and|\d+)$/i;
+      const terms = normalizeGroupOrdinals(target.examName).split(/[^\p{L}\p{M}\p{N}]+/u)
+        .filter(t => t && !authorityTokens.has(t) && !ignored.test(t));
+      if (terms.some(t => !titleTokens.has(t))) return false;
+      if (!terms.length && !/\bgroup\s+(?:\d+a?|[a-f])\b/i.test(normalizeGroupOrdinals(target.examName))) return false;
+    }
+    const variantGroups = [
+      /\btelecom(?:munication)?\b|दूर[ं\s]*संचार|दूरंसचार/iu,
+      /\b(?:sports|sportsperson)\b|खिलाड़ी|खिलाड़ी|खिलाडी/iu,
+    ];
+    for (const variant of variantGroups) {
+      if (variant.test([target.examName, target.post].join(" ")) !== variant.test(title)) return false;
+    }
+    const requestedGroup = normalizeGroupOrdinals(target.examName).match(/\bgroup\s+(\d+a?|[a-f])\b/i)?.[1];
+    if (requestedGroup && normalizeGroupOrdinals(title).match(/\bgroup\s+(\d+a?|[a-f])\b/i)?.[1] !== requestedGroup) return false;
+    const desiredPaper = extractPaperToken(target.paper) || extractPaperToken(target.examName);
+    if (desiredPaper && extractPaperToken(title) !== desiredPaper) return false;
+    const requestedCycle = target.officialYear || extractCycleYear(target.examName);
+    if (requestedCycle && (extractListedExamYear(title) || extractCycleYear(title)) !== requestedCycle) return false;
+    return true;
+  };
+
+  let latestObservedCycle = 0;
+  const observedRevisedScopes=new Set<string>();
+  const scopedCandidates = (rows: BoardPdfLinkCandidate[], adapter: OfficialBoardAdapter) => {
+    if (!localOnly) return rows;
+    const matches = rows.filter(row => listingScopeMatches(row.contextText, adapter));
+    const explicitCycle = params.targetExam.officialYear || extractCycleYear(params.targetExam.examName || "");
+    if (!explicitCycle) {
+      latestObservedCycle = Math.max(latestObservedCycle, ...matches.map(row => extractListedExamYear(row.contextText)), 0);
+    }
+    // An unreadable current edition is not permission to silently attach an
+    // older edition. Only compare explicitly labelled recruitment cycles.
+    const current = latestObservedCycle > 0
+      ? matches.filter(row => extractListedExamYear(row.contextText) === latestObservedCycle)
+      : matches;
+    // A revision must match the selected paper/language as well as cycle. When
+    // paper/language remains ambiguous, let the existing picker resolve it.
+    const revisionScope=(r:BoardPdfLinkCandidate)=>`${extractListedExamYear(r.contextText)}:${r.detectedPaper}:${r.detectedLanguage||""}`;
+    for(const row of current) if(row.isRevised && extractListedExamYear(row.contextText)>0) {
+      observedRevisedScopes.add(revisionScope(row));
+    }
+    return current.filter(r=>r.isRevised || !observedRevisedScopes.has(revisionScope(r)));
+  };
+
   const tryEvaluatePdfUrl = async (
     pdfUrl: string,
     adapter: OfficialBoardAdapter,
-    fileNameHint?: string
+    fileNameHint?: string,
+    listingEvidence?: { url: string; title: string }
   ): Promise<BoardAdapterDiscoveryResult | null> => {
-    if (!budget.canFetchDoc() || !budget.canCallAi()) return null;
+    if (!budget.canFetchDoc() || !canVerify(budget)) return null;
+    if (localOnly && (!listingEvidence || !listingScopeMatches(listingEvidence.title, adapter))) return null;
+    const requestedLanguage = detectExplicitEditionLanguage(params.targetExam.examName);
+    const listedLanguage = detectExplicitEditionLanguage(pdfUrl, listingEvidence?.title || "");
+    if (localOnly && requestedLanguage && listedLanguage !== requestedLanguage) return null;
     const reqTimeout = perRequestTimeout();
     if (reqTimeout === 0) {
       bestFailure = pickMoreSpecificFailureReason(bestFailure, "timeout");
@@ -1353,8 +1532,8 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     attemptedUrls.push(pdfUrl);
 
     try {
-      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, reqTimeout);
-      return await evaluatePrefetchedPdf(fetchedPdf, adapter, fileNameHint);
+      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, reqTimeout, localOnly ? adapter.officialHosts : undefined);
+      return await evaluatePrefetchedPdf(fetchedPdf, adapter, fileNameHint, listingEvidence);
     } catch (err: any) {
       bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
       if (err instanceof CopilotError && err.message && !lastRejectReason) {
@@ -1393,6 +1572,19 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       budgetStats: budget.stats() };
   };
 
+  const stageChoice = (rows: BoardPdfLinkCandidate[], adapter: OfficialBoardAdapter): BoardAdapterDiscoveryResult | null => {
+    const target = params.targetExam;
+    if (!localOnly || !params.interactiveStage || extractStageToken(target.stage || target.examName) ||
+        target.paper || extractPaperNumbers(target.examName).length) return null;
+    const stages = new Set(rows.filter(row => listingScopeMatches(row.contextText, adapter))
+      .map(row => extractStageToken(row.contextText)).filter(Boolean));
+    // Do not infer that a generic group query means the preliminary or main examination.
+    if (!stages.has("prelims") || !stages.has("mains")) return null;
+    return { found: false, adapterId: adapter.id, recommendedPortalUrl, attemptedUrls,
+      listingStageChoices: [target.examName + " Prelims", target.examName + " Mains"],
+      budgetStats: budget.stats() };
+  };
+
   // Interactive: fetch one prioritized listing at a time; background: at most two. Discard raw HTML after extraction.
   const primaryBatch = listingCandidates.slice(0, maxListingPages);
   const batchSize = params.interactiveStage ? 1 : 2;
@@ -1408,7 +1600,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       chunk.map(async (item) => {
         attemptedUrls.push(item.url);
         try {
-          const doc = await fetchOfficialUrlSafe(item.url, fetchImpl, perRequestTimeout());
+          const doc = await fetchOfficialUrlSafe(item.url, fetchImpl, perRequestTimeout(), localOnly ? item.adapter.officialHosts : undefined);
           if (doc.kind === "pdf" && doc.pdfBase64) {
             return { adapter: item.adapter, kind: "pdf" as const, pdfDoc: doc };
           }
@@ -1419,7 +1611,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
               params.interactiveStage ? { ...params.targetExam, requireExactExamIdentity: true } : params.targetExam,
               item.adapter
             );
-            return { adapter: item.adapter, kind: "html" as const, extracted };
+            return { adapter: item.adapter, kind: "html" as const, extracted, listingUrl: doc.finalUrl };
           }
           return { adapter: item.adapter, kind: "html" as const };
         } catch (err: any) {
@@ -1431,7 +1623,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     // Evaluate the prioritized listing before fetching more fallback portals.
     for (const entry of settled) {
       if (!entry) continue;
-      if (!budget.canCallAi()) break;
+      if (!canVerify(budget)) break;
       const { adapter } = entry;
 
       if (entry.kind === "pdf" && entry.pdfDoc?.pdfBase64) {
@@ -1453,9 +1645,10 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       }
 
       const extracted = entry.extracted;
+      if (localOnly) extracted.pdfCandidates = scopedCandidates(extracted.pdfCandidates, adapter);
       for (const s of extracted.discoveredSubjects) discoveredSubjects.add(s);
 
-      const choice = paperChoice(extracted.pdfCandidates, adapter);
+      const choice = stageChoice(extracted.pdfCandidates, adapter) || paperChoice(extracted.pdfCandidates, adapter);
       if (choice) return choice;
       // R2: Preserve explicit Hindi/English official edition ties instead of picking arbitrarily by DOM order.
       const targetRequestedLang = detectExplicitEditionLanguage(params.targetExam.examName || "");
@@ -1474,8 +1667,8 @@ export async function discoverSyllabusFromBoardAdapter(params: {
             adapterName: adapter.displayName,
             recommendedPortalUrl,
             candidateMatches: [
-              { url: c0.url, fileName: c0.fileName, reason: `Official ${c0.detectedLanguage} edition` },
-              { url: c1.url, fileName: c1.fileName, reason: `Official ${c1.detectedLanguage} edition` },
+              { url: c0.url, fileName: c0.fileName, reason: `Official ${c0.detectedLanguage} edition`, scopeTitle: c0.contextText },
+              { url: c1.url, fileName: c1.fileName, reason: `Official ${c1.detectedLanguage} edition`, scopeTitle: c1.contextText },
             ],
             availableSubjects: Array.from(discoveredSubjects),
             availablePapers: Array.from(discoveredPapers),
@@ -1489,7 +1682,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
 
       for (const cand of extracted.pdfCandidates.slice(0, maxCandidatePdfs)) {
         if (!budget.canFetchDoc()) break;
-        const hit = await tryEvaluatePdfUrl(cand.url, adapter, cand.fileName);
+        const hit = await tryEvaluatePdfUrl(cand.url, adapter, cand.fileName, { url: entry.listingUrl || recommendedPortalUrl, title: cand.contextText });
         if (hit) return hit;
       }
 
@@ -1505,7 +1698,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
         budget.listingFetches++;
         attemptedUrls.push(sub.url);
         try {
-          const subDoc = await fetchOfficialUrlSafe(sub.url, fetchImpl, perRequestTimeout());
+          const subDoc = await fetchOfficialUrlSafe(sub.url, fetchImpl, perRequestTimeout(), localOnly ? adapter.officialHosts : undefined);
           if (subDoc.kind === "pdf" && subDoc.pdfBase64) {
             const hit = await evaluatePrefetchedPdf(subDoc, adapter);
             if (hit) return hit;
@@ -1524,11 +1717,12 @@ export async function discoverSyllabusFromBoardAdapter(params: {
                 if (!subQueue.some(e => e.sub.url === next.url)) subQueue.push({ sub: next, depth: depth + 1 });
               }
             }
-            const subChoice = paperChoice(subExtracted.pdfCandidates, adapter);
+            if (localOnly) subExtracted.pdfCandidates = scopedCandidates(subExtracted.pdfCandidates, adapter);
+            const subChoice = stageChoice(subExtracted.pdfCandidates, adapter) || paperChoice(subExtracted.pdfCandidates, adapter);
             if (subChoice) return subChoice;
             for (const cand of subExtracted.pdfCandidates.slice(0, maxCandidatePdfs)) {
               if (!budget.canFetchDoc()) break;
-              const hit = await tryEvaluatePdfUrl(cand.url, adapter, cand.fileName);
+              const hit = await tryEvaluatePdfUrl(cand.url, adapter, cand.fileName, { url: subDoc.finalUrl, title: cand.contextText });
               if (hit) return hit;
             }
           }
@@ -1548,6 +1742,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     availablePapers: Array.from(discoveredPapers),
     budgetStats: budget.stats(),
     failureReason: bestFailure || "non_pdf_html",
+    ...(reviewCandidate ? { reviewCandidate } : {}),
     lastRejectReason: lastRejectReason || undefined,
     attemptedUrls,
   };

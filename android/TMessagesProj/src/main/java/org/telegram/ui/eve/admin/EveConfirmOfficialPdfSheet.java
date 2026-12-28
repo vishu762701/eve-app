@@ -22,11 +22,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.TextRecognition;
-import com.google.mlkit.vision.text.TextRecognizer;
-import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -36,6 +31,7 @@ import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.eve.exams.EvePdfHelper;
+import org.telegram.ui.eve.exams.EvePdfOcr;
 
 /**
  * Telegram-native BottomSheet confirming a captured or manually picked official PDF before
@@ -495,40 +491,29 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
             StringBuilder preview = new StringBuilder();
             int total = 0;
             int processed = 0;
-            final long end = android.os.SystemClock.elapsedRealtime() + 45000L;
             try {
                 temp = java.io.File.createTempFile("eve_scan_", ".pdf", appContext.getCacheDir());
                 try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
                     out.write(pdfBytes);
                 }
-                try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(
-                            temp, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
-                     android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(fd);
-                     TextRecognizer hindi = TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
-                     TextRecognizer latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)) {
+                final String digest = EvePdfHelper.sha256Hex(pdfBytes);
+                // PdfRenderer owns its descriptor; do not open two pages simultaneously.
+                try (android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(
+                        android.os.ParcelFileDescriptor.open(temp, android.os.ParcelFileDescriptor.MODE_READ_ONLY))) {
                     total = renderer.getPageCount();
-                    for (int i = 0; i < Math.min(total, 20) && !sheetDismissed; i++) {
-                        if (android.os.SystemClock.elapsedRealtime() >= end) break;
-                        try (android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(i)) {
-                            float scale = 1440f / Math.max(1, Math.max(page.getWidth(), page.getHeight()));
-                            android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(
-                                    Math.max(1, Math.round(page.getWidth() * scale)),
-                                    Math.max(1, Math.round(page.getHeight() * scale)), android.graphics.Bitmap.Config.ARGB_8888);
-                            image.eraseColor(android.graphics.Color.WHITE);
-                            page.render(image, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                            InputImage input = InputImage.fromBitmap(image, 0);
-                            String text = readPage(hindi, input, end);
-                            if (!sheetDismissed && !text.matches("(?s).*[\u0900-\u097f].*")) {
-                                String english = readPage(latin, input, end);
-                                if (english.length() > text.length()) text = english;
-                            }
-                            image.recycle();
-                            processed++;
-                            if (!text.trim().isEmpty()) {
-                                preview.append("Page ").append(i + 1).append("\n")
-                                        .append(text, 0, Math.min(text.length(), 600)).append("\n\n");
-                            }
+                }
+                // Shared bounded OCR lane; the original PDF remains the authority.
+                for (int first = 1; first <= Math.min(total, 8) && !sheetDismissed; first += 4) {
+                    for (EvePdfOcr.Page page : EvePdfOcr.read(temp, digest, first,
+                            Math.min(4, total - first + 1), () -> sheetDismissed, null)) {
+                        processed++;
+                        preview.append("Page ").append(page.physicalPage).append("\n");
+                        for (EvePdfOcr.Block block : page.blocks) {
+                            if (preview.length() >= 22000) break;
+                            preview.append('[').append(block.bounds.left).append(',').append(block.bounds.top)
+                                    .append("] ").append(block.text).append("\n");
                         }
+                        preview.append("\n");
                     }
                 }
             } catch (Exception | OutOfMemoryError ignored) {
@@ -553,13 +538,6 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
             metaSpinner.setVisibility(View.GONE);
             metaStatusText.setText("PDF reader busy. Reopen to retry.");
         }));
-    }
-
-    private static String readPage(TextRecognizer recognizer, InputImage image, long end) throws Exception {
-        long remaining = end - android.os.SystemClock.elapsedRealtime();
-        if (remaining <= 0) throw new java.util.concurrent.TimeoutException();
-        return com.google.android.gms.tasks.Tasks.await(recognizer.process(image), remaining,
-                java.util.concurrent.TimeUnit.MILLISECONDS).getText().trim();
     }
 
     private void performMultipartUpload() {
@@ -617,6 +595,10 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                                 : (!detail.isEmpty()
                                         ? detail
                                         : "Failed to upload PDF to Media Vault.");
+                        if (result != null && result.isPendingReview()) {
+                            showError("PDF content still needs review. No attachment was saved. OCR text cannot verify an official source.");
+                            return;
+                        }
                         showError(msg);
                     }
 

@@ -1,3 +1,4 @@
+import {readableFixturePdf} from "./support/recordedDocGate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -9,7 +10,7 @@ import { isolatedD1 } from "./support/sqliteD1.mjs";
 import { approvedClassifier, maybeHandleGeminiGateFetch } from "./support/recordedDocGate.mjs";
 
 const OWNER_EMAIL = "owner@eve.test";
-const SAMPLE_PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+const SAMPLE_PDF_BYTES=readableFixturePdf("National Testing Agency NEET UG",2026);
 
 function seedOwner(sqlite, now) {
   sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(OWNER_EMAIL, now);
@@ -48,6 +49,8 @@ test("Pack 12 R2.D1+D2: stage + save and stage + attach trigger Media Vault uplo
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
+    if(String(url).includes("api.telegram.org") && String(url).includes("/getFile"))return Response.json({ok:true,result:{file_path:"documents/fixture.pdf"}});
+    if(String(url).includes("api.telegram.org/file/"))return new Response(SAMPLE_PDF_BYTES,{headers:{"content-type":"application/pdf"}});
     return origFetch(url, init);
   };
 
@@ -65,8 +68,8 @@ test("Pack 12 R2.D1+D2: stage + save and stage + attach trigger Media Vault uplo
     });
     app.route("/api/admin/ai", createAdminAiCopilotRoutes({
       now: () => now,
-      classifyOfficialPdf: approvedClassifier(),
       fetchImpl: async (url) => {
+        if(String(url)==="https://nta.ac.in/")return new Response('<li>National Testing Agency NEET UG Examination 2026 Syllabus <a href="/neet_ug_syllabus.pdf">Download</a></li>',{headers:{"content-type":"text/html"}});
         if (String(url) === "https://nta.ac.in/neet_ug_syllabus.pdf") {
           return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
         }
@@ -88,7 +91,7 @@ test("Pack 12 R2.D1+D2: stage + save and stage + attach trigger Media Vault uplo
     }), env, {});
     assert.equal(rStage1.status, 200);
     const jStage1 = await rStage1.json();
-    assert.equal(jStage1.data.staged, true);
+    assert.equal(jStage1.data.staged, true,JSON.stringify(jStage1.data));
     assert.equal(uploadCalls, 1);
     assert.ok(lastUploadedFileName.includes("NEET_UG_Syllabus"));
     assert.ok(lastUploadedFileName.endsWith(".pdf"));
@@ -138,7 +141,7 @@ test("Pack 12 R2.D1+D2: stage + save and stage + attach trigger Media Vault uplo
         syllabusOutline: "Physics, Chemistry, Biology",
       }),
     }), env, {});
-    assert.equal(rAttach.status, 200);
+    assert.equal(rAttach.status, 200, await rAttach.clone().text());
     assert.equal(uploadCalls, 1);
   } finally {
     globalThis.fetch = origFetch;
@@ -152,7 +155,7 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
   seedOwner(sqlite, now);
   sqlite
     .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
-    .run("ex_raj", "Rajasthan Police Constable", "Police & Defence", 120, 150);
+    .run("ex_raj", "Rajasthan Police Constable General", "Police & Defence", 120, 150);
 
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -173,7 +176,7 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
     });
     app.route("/api/admin/ai", createAdminAiCopilotRoutes({
       now: () => now,
-      classifyOfficialPdf: approvedClassifier(),
+
       fetchImpl: async (url, init) => {
         const s = String(url);
         if (s.includes("generativelanguage.googleapis.com")) {
@@ -210,7 +213,7 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
                 content: {
                   parts: [{
                     text: JSON.stringify({
-                      officialName: "Rajasthan Police Constable",
+                      officialName: "Rajasthan Police Constable General",
                       conductingBoard: "Rajasthan Police",
                       category: "Police & Defence",
                       questionCount: 150,
@@ -238,9 +241,13 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
           err.name = "AbortError";
           throw err;
         }
+        // Independent official listing corroborates the second candidate.
+        if (s.startsWith("https://police.rajasthan.gov.in/") && !s.endsWith(".pdf")) {
+          return new Response('<a href="/uploads/constable_syllabus.pdf">Rajasthan Police Constable General Examination 2026 Syllabus</a>', {headers:{"Content-Type":"text/html"}});
+        }
         // 2nd candidate .pdf succeeds
         if (s === "https://police.rajasthan.gov.in/uploads/constable_syllabus.pdf") {
-          return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
+          return new Response(readableFixturePdf("Rajasthan Police Constable General",2026), { status: 200, headers: { "Content-Type": "application/pdf" } });
         }
         return new Response("not found", { status: 404 });
       },
@@ -257,7 +264,7 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
     const rLookup = await app.fetch(new Request("https://example.test/api/admin/ai/exam-lookup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "search", query: "Rajasthan Police Constable" }),
+      body: JSON.stringify({ mode: "search", query: "Rajasthan Police Constable General" }),
     }), env, {});
     assert.equal(rLookup.status, 200);
     const jLookup = await rLookup.json();
@@ -274,12 +281,12 @@ test("Pack 12 R2.D3: homepage timeout falls back to 2nd candidate .pdf -> verifi
           "https://police.rajasthan.gov.in/",
           "https://police.rajasthan.gov.in/uploads/constable_syllabus.pdf",
         ],
-        examName: "Rajasthan Police Constable",
+        examName: "Rajasthan Police Constable General",
       }),
     }), env, {});
     assert.equal(rStage.status, 200);
     const jStage = await rStage.json();
-    assert.equal(jStage.data.staged, true);
+    assert.equal(jStage.data.staged, true, JSON.stringify(jStage.data));
     assert.equal(jStage.data.verificationStatus, "verified_official");
     assert.equal(jStage.data.officialSyllabusUrl, "https://police.rajasthan.gov.in/uploads/constable_syllabus.pdf");
 
@@ -322,13 +329,17 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
   seedOwner(sqlite, now);
 
   let uploadCount = 0;
+  let uploadedBytes;
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
+    if (uploadedBytes && String(url).includes("/getFile")) return Response.json({ok:true,result:{file_path:"documents/dedup.pdf"}});
+    if (uploadedBytes && String(url).includes("api.telegram.org/file/")) return new Response(uploadedBytes);
     const gateResp = maybeHandleGeminiGateFetch(url, init);
     if (gateResp) return gateResp;
     if (String(url).includes("api.telegram.org") && String(url).includes("/sendDocument")) {
       uploadCount++;
       const current = uploadCount;
+      uploadedBytes = readableFixturePdf("Pack16 Dedup Exam", 2026, "Common syllabus for Exam 1 and Exam 2");
       await new Promise((r) => setTimeout(r, 25));
       return new Response(
         JSON.stringify({ ok: true, result: { message_id: 900 + current, document: { file_id: `TG_PACK16_${current}` } } }),
@@ -350,7 +361,7 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
       });
       await next();
     });
-    app.route("/api/admin/ai", createAdminAiCopilotRoutes({ now: () => now, classifyOfficialPdf: approvedClassifier() }));
+    app.route("/api/admin/ai", createAdminAiCopilotRoutes({ now: () => now }));
     app.route("/api/exams", examRoutes);
 
     const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001", GEMINI_API_KEY_1: "test-pack16-key" };
@@ -378,7 +389,7 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
     assert.ok(initialTextHash.length === 64);
 
     // 1. Concurrent burst: 2x POST /api/exams/:id/syllabus + 1x syllabus-stage + 1x syllabus-attach with identical PDF bytes
-    const sharedPdf = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\n%Pack16 Concurrent Dedup\ntrailer<<>>\n%%EOF\n");
+    const sharedPdf = readableFixturePdf("Pack16 Dedup Exam", 2026, "Common syllabus for Exam 1 and Exam 2");
     const sharedBase64 = bytesToBase64(sharedPdf);
     const sharedDigest = await crypto.subtle.digest("SHA-256", sharedPdf);
     const sharedSha = Array.from(new Uint8Array(sharedDigest)).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -398,7 +409,7 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
       app.fetch(new Request("https://example.test/api/admin/ai/syllabus-stage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pdfBase64: sharedBase64, examName: "Pack16 Dedup Exam 1" }),
+        body: JSON.stringify({ pdfBase64: sharedBase64, examName: "Pack16 Dedup Exam" }),
       }), env, {}),
       app.fetch(new Request("https://example.test/api/admin/ai/syllabus-attach", {
         method: "POST",
@@ -413,10 +424,10 @@ test("Pack 16 R3: sequential and concurrent PDF uploads/staging/attach invoke Me
       }), env, {}),
     ]);
 
-    assert.equal(rPost1.status, 200);
-    assert.equal(rPost2.status, 200);
+    assert.equal(rPost1.status, 200, await rPost1.clone().text());
+    assert.equal(rPost2.status, 200, await rPost2.clone().text());
     assert.equal(rStage.status, 200);
-    assert.equal(rAttach.status, 200);
+    assert.equal(rAttach.status, 200, await rAttach.clone().text());
     assert.equal(uploadCount, 1);
 
     const ref1 = extractRefParam((await rPost1.json()).data.syllabusUrl);

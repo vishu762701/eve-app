@@ -11,6 +11,7 @@ import {
   CopilotError,
   inspectOfficialPdfMetadata,
   MAX_PDF_BYTES,
+  sha256Hex,
   runAdminExamLookup,
   runAdminExamSuggest,
 } from "../../services/adminAiCopilot";
@@ -20,6 +21,9 @@ import {
   linkOfficialDocumentToTargets,
   listOfficialDocumentVersions,
   lookupOfficialDocumentByHash,
+  lookupOfficialDocumentByStorageRef,
+  isApprovedOfficialDocument,
+  isHistoricalAttachmentReadable,
   OfficialCaptureMethod,
   recheckExamAttachedSyllabus,
   runSyllabusFetchPreview,
@@ -53,6 +57,8 @@ import {
   classifyDistinctDiscoveryFailure,
   searchOfficialExamCatalogLocal,
 } from "../../services/officialExamCatalog";
+import { LOCAL_VERIFIER_VERSION, RETIRED_LOCAL_VERIFIER_VERSIONS, hasEligibleLocalProof } from "../../services/officialSyllabusVerification";
+import { AssetStorage } from "../../storage";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
 import { AdminAppEnv, adminError } from "./common";
 
@@ -265,7 +271,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
             syllabusPageRange: String(formData.get("syllabusPageRange") || ""),
             examId: String(formData.get("examId") || ""),
           },
-          deps
+          { ...deps, deterministicDiscovery: true }
         );
         c.header("Cache-Control", "no-store");
         return c.json({ success: true, data: result });
@@ -297,7 +303,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
             syllabusPageRange: String(c.req.header("x-syllabus-page-range") || ""),
             examId: String(c.req.header("x-exam-id") || ""),
           },
-          deps
+          { ...deps, deterministicDiscovery: true }
         );
         c.header("Cache-Control", "no-store");
         return c.json({ success: true, data: result });
@@ -309,7 +315,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
           ? { ...(parsed.body as Record<string, unknown>), allowMirrorFallback: false }
           : parsed.body;
-      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, deps);
+      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, { ...deps, deterministicDiscovery: true });
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: result });
     } catch (err: any) {
@@ -329,6 +335,22 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return adminError(c, 400, "INVALID_STORAGE_REF", "Invalid staged syllabus storage reference.");
     }
     const safeName = safeSyllabusFileName(c.req.query("name") || "official-syllabus.pdf").replace(/"/g, "");
+    const approved = await lookupOfficialDocumentByStorageRef(c.env.DB,keyParam);
+    // Versioned proof must survive storage and cache boundaries. Only the
+    // admin review path verifies the full bytes on read, not every student request.
+    if (approved && !isHistoricalAttachmentReadable(approved)) {
+      return adminError(c,409,"PDF_REVERIFICATION_REQUIRED","Stored syllabus is unavailable or revoked.");
+    }
+    // Historical review is deliberately read-only. Check actual bytes, but
+    // do not promote the record or allow it to enter automatic attachment.
+    if (approved) {
+      const object = await new AssetStorage(c.env).getObjectBytes(keyParam).catch(()=>null);
+      if (!object || object.body.byteLength > MAX_PDF_BYTES || await sha256Hex(object.body) !== approved.sha256)
+        return adminError(c,409,"PDF_IDENTITY_MISMATCH","Stored PDF bytes do not match their verified digest.");
+      return new Response(object.body.slice().buffer as ArrayBuffer,{headers:{
+        "Content-Type":"application/pdf","Content-Disposition":`inline; filename="${safeName}"`,"Cache-Control":"no-store"
+      }});
+    }
     return serveCachedStorageMedia(c, keyParam, {
       notFoundMessage: "Staged syllabus PDF unavailable.",
       fallbackContentType: "application/pdf",
@@ -405,7 +427,8 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
           c.env.DB,
           c.env,
           c.get("user"),
-          { bytes, fileName: String(formData.get("fileName") || pdfFile.name || "") },
+          { bytes, fileName: String(formData.get("fileName") || pdfFile.name || ""),
+            localOnly: formData.get("metadataMode") === "local" },
           deps
         );
         c.header("Cache-Control", "no-store");
@@ -449,7 +472,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     const parsed = await readBoundedJsonBody(c);
     if (!parsed.ok) return parsed.response;
     try {
-      const result = await recheckExamAttachedSyllabus(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      const result = await recheckExamAttachedSyllabus(c.env.DB, c.env, c.get("user"), parsed.body, { ...deps, deterministicDiscovery: true });
       if (result.revoked) {
         await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
       }
@@ -660,10 +683,10 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       } else if (documentId || pdfSha256) {
         const doc = documentId
           ? await c.env.DB.prepare(
-              "SELECT sha256, storage_ref, verification_status, capture_method, revoked_at FROM official_documents WHERE id = ? LIMIT 1"
+              "SELECT sha256, storage_ref, verification_status, capture_method, revoked_at, verifier_version, verify_json, source_url FROM official_documents WHERE id = ? LIMIT 1"
             )
               .bind(documentId)
-              .first<{ sha256?: string; storage_ref?: string; verification_status?: string; capture_method?: string; revoked_at?: number | null }>()
+              .first<{ sha256?: string; storage_ref?: string; verification_status?: string; capture_method?: string; revoked_at?: number | null; verifier_version?:string; verify_json?:string; source_url?:string }>()
           : await lookupOfficialDocumentByHash(c.env.DB, pdfSha256);
         if (!doc) {
           return adminError(c, 404, "NOT_FOUND", "Referenced official document not found.");
@@ -675,7 +698,9 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         resolvedSha = String(doc.sha256 || resolvedSha).toLowerCase();
         authStatus = revoked
           ? "revoked"
-          : verStatus === "verified_official" && capMethod === "worker_fetch"
+          : verStatus === "verified_official" && capMethod === "worker_fetch" &&
+            hasEligibleLocalProof(String((doc as any).verifier_version ?? (doc as any).verifierVersion ?? ""),
+              (doc as any).verify_json ?? (doc as any).verifyJson,resolvedSha,(doc as any).source_url ?? (doc as any).sourceUrl)
             ? "worker_verified_official"
             : "admin_uploaded_unverified";
         if (c.env.EMOJI_BUCKET && storageRef) {
@@ -687,6 +712,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         if (!binary) {
           return adminError(c, 503, "STORAGE_UNAVAILABLE", "Could not load referenced Vault PDF bytes.");
         }
+        if (resolvedSha && await sha256Hex(binary)!==resolvedSha) return adminError(c,409,"PDF_IDENTITY_MISMATCH","Stored PDF bytes do not match the referenced digest.");
       } else {
         return adminError(c, 400, "INVALID_REQUEST", "Provide pdfBase64, documentId, or pdfSha256.");
       }
