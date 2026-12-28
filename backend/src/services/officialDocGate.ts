@@ -80,6 +80,13 @@ export interface OfficialDocTargetExam {
   stage?: string;
   paperRole?: PaperRole;
   officialYear?: number | null;
+  /** Server-selected for automatic name-only discovery, not direct/manual import. */
+  requireExactExamIdentity?: boolean;
+}
+
+/** Verifier/service failures are not evidence against an official document. */
+export function isOfficialVerifierFailure(code: string | undefined): boolean {
+  return /^(?:AI_|FILES_API_|MODEL_UNAVAILABLE$|CLASSIFIER_ERROR$|INVALID_CLASSIFICATION(?:_JSON)?$|BUDGET_EXHAUSTED$)/i.test(code || "");
 }
 
 export interface OfficialDocGateResult {
@@ -212,6 +219,19 @@ const BOARD_ALIAS_MAP: ReadonlyArray<[string, RegExp]> = [
   ["rpsc", /\b(rpsc|rajasthan public service commission)\b/i],
   ["rssb", /\b(rssb|rsmssb|rajasthan staff selection board|rajasthan subordinate)\b/i],
   ["upsc", /\b(upsc|union public service commission)\b/i],
+  // State commissions must be recognized before the generic central SSC label.
+  ["hssc", /\b(hssc|haryana staff selection commission)\b|हरियाणा\s*कर्मचारी\s*चयन/i],
+  ["jssc", /\b(jssc|jharkhand staff selection commission)\b|झारखंड\s*कर्मचारी\s*चयन/i],
+  ["bssc", /\b(bssc|bihar staff selection commission)\b|बिहार\s*कर्मचारी\s*चयन/i],
+  ["ossc", /\b(ossc|odisha staff selection commission)\b/i],
+  ["upsssc", /\b(upsssc|uttar pradesh subordinate services selection commission)\b/i],
+  ["uksssc", /\b(uksssc|uttarakhand subordinate service selection commission)\b/i],
+  ["tnpsc", /\b(tnpsc|tamil nadu public service commission)\b/i],
+  ["opsc", /\b(opsc|odisha public service commission|orissa public service commission)\b/i],
+  ["keralapsc", /\b(keralapsc|kerala psc|kerala public service commission)\b/i],
+  ["kpsc", /\b(kpsc|karnataka public service commission)\b/i],
+  ["gpsc", /\b(gpsc|gujarat public service commission)\b/i],
+  ["mpsc", /\b(mpsc|maharashtra public service commission)\b/i],
   ["ssc", /\b(ssc|staff selection commission)\b/i],
   ["ibps", /\b(ibps|institute of banking personnel selection)\b/i],
   ["sbi", /\b(sbi|state bank of india)\b/i],
@@ -224,7 +244,6 @@ const BOARD_ALIAS_MAP: ReadonlyArray<[string, RegExp]> = [
   ["uppbpb", /\b(uppbpb|uttar pradesh police)\b/i],
   ["mppsc", /\b(mppsc|madhya pradesh public service commission)\b/i],
   ["bpsc", /\b(bpsc|bihar public service commission)\b/i],
-  ["hssc", /\b(hssc|haryana staff selection commission)\b/i],
   ["reet", /\b(bser|rbse|reet|rtet|board of secondary education rajasthan)\b|माध्यमिक शिक्षा बोर्ड/i],
   ["raj_police", /\b(rajasthan police|raj police)\b/i],
 ];
@@ -735,6 +754,45 @@ export function evaluateOfficialDocGate(
       c,
       { ...metaExtra, errorCode: "LATEST_EDITION_UNESTABLISHED" }
     );
+  }
+
+  // Exact historical-cycle requests must not attach a different newer edition either.
+  if (targetExam.requireExactExamIdentity && targetExam.officialYear && c.cycle_year && c.cycle_year > targetExam.officialYear) {
+    return rejectResult("PDF belongs to a different recruitment cycle.", sourceUrl, c,
+      { ...metaExtra, errorCode: "CYCLE_MISMATCH" });
+  }
+
+  // Generic authority/subject identity is not enough to match distinct exam groups.
+  const groupToken = (raw: string) => {
+    const match = raw.toLowerCase().match(/\bgroup[\s_-]*(iv|iii|ii[\s_-]*a|ii|i|[0-9]+a?|[a-f])\b/);
+    if (!match) return "";
+    const token = match[1].replace(/[\s_-]+/g, "");
+    return ({ i: "1", ii: "2", iia: "2a", iii: "3", iv: "4" } as Record<string, string>)[token] || token;
+  };
+  const requestedGroup = groupToken(targetName);
+  const documentGroup = groupToken(c.page1_heading + " " + c.post);
+  if (requestedGroup && documentGroup && requestedGroup !== documentGroup) {
+    return rejectResult("PDF belongs to a different examination group.", sourceUrl, c,
+      { ...metaExtra, errorCode: "GROUP_MISMATCH" });
+  }
+
+  // Unknown post patterns must still establish the requested title from the
+  // classifier's document evidence. Do not silently attach another teacher/post
+  // merely because it belongs to the correct board.
+  if (targetExam.requireExactExamIdentity && targetBoard && targetPosts.length === 0 && !requestedGroup) {
+    const excluded = new Set([
+      targetBoard, ...normalizePlain(targetBoardRaw).split(" "),
+      "exam", "examination", "syllabus", "scheme", "paper", "part", "stage",
+      "prelims", "preliminary", "mains", "main", "written", "test", "recruitment",
+      "official", "notification", "of", "for", "the", "and", "i", "ii", "iii", "iv",
+    ]);
+    const needed = normalizePlain(targetName).split(" ").filter(t =>
+      t.length >= 2 && !excluded.has(t) && !/^\d+$/.test(t));
+    const found = new Set(normalizePlain(c.page1_heading + " " + c.post + " " + c.subject).split(" "));
+    if (needed.length >= 2 && needed.some(t => !found.has(t))) {
+      return rejectResult("The PDF does not establish the requested examination title.", sourceUrl, c,
+        { ...metaExtra, errorCode: "EXAM_IDENTITY_UNESTABLISHED" });
+    }
   }
 
   // 8. Subject check: NEEDS_SUBJECT when PDF is subject-specific & target exam names no subject;

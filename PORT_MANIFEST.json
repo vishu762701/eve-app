@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "ba840e8f13776083124a88c77e033e3cade3c06659d7de0e14bf187292ad532d"
+      "eve_sha256": "8496ea818c47b81c4e9bf6c36a8c2429e707dfe3fba62dc313bfe9cf0291c34f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -25294,7 +25294,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 curated HTTPS official Indian/Rajasthan board registry with Hindi-friendly matching",
-      "eve_sha256": "0e55d46f9865cd4e6859b4bf99ea23bd3f066026f2de3b82c21cf0e0352f6a0d"
+      "eve_sha256": "fe5bd1c73f6bbf82f5a1afdc9096c78ed34492c44744880d062defb0b1426f2b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialDocumentLibraryFragment.java",

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.ts";
 import {
   applyAdminCorrectionsToEvidence,
   extractOrReuseOfficialExamEvidence,
@@ -9,9 +11,10 @@ import { runDailySyllabusFreshnessCheck } from "../src/services/syllabusFreshnes
 import { getOrBuildExamGenerationBlueprint, loadVerifiedBlueprintPyqContext } from "../src/services/examGenerationBlueprint.ts";
 import { pickMoreSpecificFailureReason } from "../src/services/adminAiCopilot.ts";
 import { discoverSyllabusFromBoardAdapter } from "../src/services/officialBoardAdapters.ts";
+import { canonicalBoard, evaluateOfficialDocGate } from "../src/services/officialDocGate.ts";
 import { Hono } from "hono";
 import { examRoutes } from "../src/routes/exams.ts";
-import { searchOfficialExamCatalogLocal } from "../src/services/officialExamCatalog.ts";
+import { searchOfficialExamCatalogLocal, resolveAuthoritySeedUrls } from "../src/services/officialExamCatalog.ts";
 import { linkOfficialDocumentToTargets, stageOfficialSyllabusPdf, upsertOfficialDocument } from "../src/services/adminSyllabusCopilot.ts";
 import {
   importPreviousPaperRecord,
@@ -1040,4 +1043,275 @@ test("EVE-P3-4A R2/R3: preserves Hindi/English ties without arbitrary pick & dep
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("Name-only SI separates written papers before verification, then stages only the chosen PDF", async () => {
+  const { d1 } = isolatedD1();
+  const portal = "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL";
+  const rows = [
+    "Scheme of Physical Test for Sub Inspector Comp. Exam - 2025",
+    "27 Oct 2025 Syllabus for Sub Inspector Comb. Comp. Exam - 2025 (Paper II)",
+    "27 Oct 2025 Syllabus for Sub Inspector Comb. Comp. Exam - 2025 (Paper I)",
+    "24 Jan 2025 Syllabus for Sub Inspector (Telecom) Comp. Exam - 2024 (Paper I)",
+    "24 Jan 2025 Syllabus for Sub Inspector (Telecom) Comp. Exam - 2024 (Paper II)",
+  ];
+  const listing = rows.map((title, i) =>
+    `<div class="release-row"><span>${title}</span><a href="/Static/Syllabus/${i}.pdf">Download</a></div>`
+  ).join("");
+  const files = [];
+  const verified = [];
+  const stored = new Map();
+  const env = { DB: d1, EMOJI_BUCKET: {
+    async put(k, v) { stored.set(k, v); },
+    async get(k) { return stored.has(k) ? { arrayBuffer: async () => stored.get(k) } : null; },
+  } };
+  const admin = { uid: "admin-1", email: "owner@eve.app", displayName: "Owner", isAdmin: true };
+  const deps = {
+    fetchImpl: async url => {
+      if (String(url) === portal) return new Response(listing, { headers: { "content-type": "text/html" } });
+      if (!String(url).endsWith(".pdf")) return new Response("Unavailable", { status: 404 });
+      files.push(String(url));
+      return new Response(makeDigitalPdf("RPSC Sub Inspector Paper II"), { headers: { "content-type": "application/pdf" } });
+    },
+    classifyOfficialPdf: async ({ sourceUrl }) => {
+      verified.push(sourceUrl);
+      return { modelUsed: "test", classification: {
+        doc_type: "syllabus", is_original_govt_document: true, has_third_party_branding: false,
+        page1_heading: "RPSC Sub Inspector Combined Competitive Exam 2025 Paper II",
+        board: "RPSC", department: "", post: "Sub Inspector", level: "", subject: "",
+        paper: "Paper II", advt_no: "", issue_date: "2025-10-27", cycle_year: 2025,
+        syllabus_pages: [1, 1], topic_samples: ["Indian History", "General Science", "Indian Geography"]
+          .map(text => ({ page: 1, text })),
+      } };
+    },
+  };
+  const request = { examName: "Rpsc si", boardName: "RPSC", allowMirrorFallback: false };
+  for (const sourceUrls of [[], [portal]]) {
+    const choice = await stageOfficialSyllabusPdf(env, admin, { ...request, sourceUrls }, deps);
+    assert.equal(choice.discoveryStatus, "paper_selection_required", choice.reason);
+    assert.deepEqual(choice.availablePapers, ["Paper 1", "Paper 2"]);
+    assert.equal(choice.officialYear, 2025);
+    assert.equal(choice.staged, false);
+    assert.ok(!choice.officialSyllabusUrl);
+    assert.deepEqual(files, []);
+    assert.deepEqual(verified, []);
+  }
+  const staged = await stageOfficialSyllabusPdf(env, admin, { ...request, paper: "Paper 2" }, deps);
+  const exact = "https://rpsc.rajasthan.gov.in/Static/Syllabus/1.pdf";
+  assert.deepEqual(files, [exact]);
+  assert.deepEqual(verified, [exact]);
+  assert.equal(staged.discoveryStatus, "verified_document", staged.reason);
+  assert.equal(staged.officialSyllabusUrl, exact);
+  assert.match(staged.sha256, /^[a-f0-9]{64}$/);
+});
+
+test("SI verifier upload timeout is retryable and does not trigger another paper or grounding", async () => {
+  const { d1 } = isolatedD1();
+  const files = [];
+  let uploads = 0;
+  const result = await stageOfficialSyllabusPdf(
+    { DB: d1, GEMINI_API_KEY: "test-only" },
+    { uid: "admin-1", email: "owner@eve.app", displayName: "Owner", isAdmin: true },
+    { examName: "Rpsc si", boardName: "RPSC", paper: "Paper 1", allowMirrorFallback: false },
+    { fetchImpl: async url => {
+      const u = String(url);
+      if (u.includes("/upload/v1beta/files")) {
+        uploads++;
+        return new Response("timeout", { status: 504 });
+      }
+      if (u.endsWith(".pdf")) {
+        files.push(u);
+        return new Response(makeDigitalPdf("Sub Inspector Paper I"), { headers: { "content-type": "application/pdf" } });
+      }
+      const listing = [2025, 2021].map(year =>
+        `<li><a href="/Static/Syllabus/${year}.pdf">Sub Inspector Syllabus ${year} Paper I</a></li>`
+      ).join("");
+      return new Response(listing, { headers: { "content-type": "text/html" } });
+    } }
+  );
+  assert.equal(result.staged, false);
+  assert.equal(result.discoveryStatus, "retryable_provider_failure");
+  assert.equal(result.gateResult?.errorCode, "AI_TIMEOUT");
+  assert.equal(uploads, 1);
+  assert.deepEqual(files, ["https://rpsc.rajasthan.gov.in/Static/Syllabus/2025.pdf"]);
+});
+
+function makeReadableSiPdf() {
+  const content = "BT /F1 18 Tf 45 760 Td (RPSC Sub Inspector Paper II) Tj 0 -35 Td /F1 12 Tf (General Knowledge and General Science) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Length " + Buffer.byteLength(content) + " >>\nstream\n" + content + "\nendstream",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [i, obj] of objects.entries()) {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += (i + 1) + " 0 obj\n" + obj + "\nendobj\n";
+  }
+  const xref = Buffer.byteLength(pdf);
+  pdf += "xref\n0 " + offsets.length + "\n0000000000 65535 f \n";
+  for (const offset of offsets.slice(1)) pdf += String(offset).padStart(10, "0") + " 00000 n \n";
+  pdf += "trailer\n<< /Size " + offsets.length + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n";
+  return new Uint8Array(Buffer.from(pdf));
+}
+
+test("SI connected HTTP routes: name-only scope, verified bytes, save, fresh reopen and preview digest", async () => {
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT OR IGNORE INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.app", Date.now());
+  const portal = "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL";
+  const source = "https://rpsc.rajasthan.gov.in/Static/Syllabus/si2-fixture.pdf";
+  const pdf = makeReadableSiPdf();
+  const digest = createHash("sha256").update(pdf).digest("hex");
+  const stored = new Map();
+  const fetched = [];
+  let calls = 0;
+  const env = { DB: d1, OWNER_EMAILS: "owner@eve.app", EMOJI_BUCKET: {
+    async put(k, bytes) { stored.set(k, new Uint8Array(bytes).slice()); },
+    async get(k) { return stored.has(k) ? { arrayBuffer: async () => stored.get(k).slice().buffer, httpMetadata: { contentType: "application/pdf" } } : null; }
+  } };
+  const deps = {
+    fetchImpl: async url => {
+      fetched.push(String(url));
+      if (String(url) === portal) return new Response(
+        '<li>Scheme of Physical Test for Sub Inspector 2025 <a href="/Static/Syllabus/physical.pdf">Download</a></li>' +
+        '<li>Syllabus for Sub Inspector Combined Competitive Exam 2025 Paper I <a href="/Static/Syllabus/si1-fixture.pdf">Download</a></li>' +
+        '<li>Syllabus for Sub Inspector Combined Competitive Exam 2025 Paper II <a href="/Static/Syllabus/si2-fixture.pdf">Download</a></li>',
+        { headers: { "content-type": "text/html" } });
+      if (String(url) === source) return new Response(pdf, { headers: { "content-type": "application/pdf" } });
+      return new Response("Not found", { status: 404 });
+    },
+    classifyOfficialPdf: async ({ sourceUrl }) => {
+      calls++;
+      assert.equal(sourceUrl, source);
+      return { modelUsed: "controlled-fixture", classification: {
+        doc_type: "syllabus", is_original_govt_document: true, has_third_party_branding: false,
+        page1_heading: "RPSC Sub Inspector Combined Competitive Exam 2025 Paper II",
+        board: "RPSC", department: "", post: "Sub Inspector", level: "", subject: "",
+        paper: "Paper II", advt_no: "", issue_date: "2025-10-27", cycle_year: 2025,
+        syllabus_pages: [1, 1], topic_samples: ["Indian History", "General Science", "Indian Geography"].map(text => ({ page: 1, text })),
+      } };
+    },
+  };
+  const buildApp = () => {
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("user", { uid: "admin-1", email: "owner@eve.app", displayName: "Owner", isAdmin: true, isOwner: true, rights: ["manage_exams"] });
+      await next();
+    });
+    app.route("/api/admin/ai", createAdminAiCopilotRoutes(deps));
+    app.route("/api/exams", examRoutes);
+    return app;
+  };
+  const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let app = buildApp();
+  const target = { examName: "Rpsc si", boardName: "RPSC" };
+  const choice = await app.request("/api/admin/ai/syllabus-stage", json(target), env);
+  assert.equal(choice.status, 200);
+  const choiceData = (await choice.json()).data;
+  assert.deepEqual(choiceData.availablePapers, ["Paper 1", "Paper 2"], JSON.stringify(choiceData));
+  assert.equal(choiceData.officialYear, 2025);
+  assert.equal(calls, 0);
+  const stage = await app.request("/api/admin/ai/syllabus-stage", json({ ...target, paper: "Paper 2", officialYear: choiceData.officialYear }), env);
+  assert.equal(stage.status, 200);
+  const staged = (await stage.json()).data;
+  assert.equal(staged.discoveryStatus, "verified_document", staged.reason);
+  assert.equal(staged.officialSyllabusUrl, source);
+  assert.equal(staged.sha256, digest);
+  assert.ok(staged.documentId);
+  assert.equal(calls, 1);
+  assert.deepEqual(fetched, [portal, portal, source]);
+  const firstPreview = await app.request(staged.syllabusUrl, {}, env);
+  assert.equal(firstPreview.status, 200);
+  assert.equal(createHash("sha256").update(new Uint8Array(await firstPreview.arrayBuffer())).digest("hex"), digest);
+  const saved = await app.request("/api/exams", json({
+    ...target, name: target.examName, category: "State PSC", timeLimitMinutes: 120,
+    questionCount: 100, officialYear: 2025, paper: "Paper 2",
+    syllabusUrl: staged.syllabusUrl, syllabusFileName: staged.syllabusFileName,
+    officialSyllabusUrl: source, syllabusHash: digest,
+  }), env);
+  const savedBody = await saved.json();
+  assert.equal(saved.status, 201, JSON.stringify(savedBody));
+  const examId = savedBody.data.id;
+  app = buildApp(); // New HTTP app instance, no client cache: same persisted D1 and object store.
+  const reopened = await app.request("/api/exams/" + encodeURIComponent(examId), {}, env);
+  assert.equal(reopened.status, 200);
+  const exam = (await reopened.json()).data;
+  assert.equal(exam.officialSyllabusUrl, source);
+  assert.equal(exam.syllabusHash, digest);
+  const link = await d1.prepare("SELECT document_id FROM official_document_links WHERE exam_id = ? AND is_latest = 1").bind(examId).first();
+  assert.equal(link.document_id, staged.documentId);
+  const bytes = await app.request(exam.syllabusUrl, {}, env);
+  assert.equal(bytes.status, 200);
+  assert.equal(createHash("sha256").update(new Uint8Array(await bytes.arrayBuffer())).digest("hex"), digest);
+  assert.equal(calls, 1);
+});
+
+test("Expanded state commission identities never collapse into central SSC or Karnataka", () => {
+  assert.equal(canonicalBoard("Haryana Staff Selection Commission"), "hssc");
+  assert.equal(canonicalBoard("Jharkhand Staff Selection Commission"), "jssc");
+  assert.equal(canonicalBoard("Staff Selection Commission"), "ssc");
+  assert.equal(canonicalBoard("Kerala Public Service Commission"), "keralapsc");
+  assert.equal(canonicalBoard("Karnataka Public Service Commission"), "kpsc");
+  assert.ok(resolveAuthoritySeedUrls("OPSC Civil Services").includes("https://opsc.gov.in/syllabus/"));
+  assert.ok(resolveAuthoritySeedUrls("Kerala PSC High School Teacher").some(u => u.includes("keralapsc.gov.in")));
+  const result = evaluateOfficialDocGate({
+    doc_type: "syllabus", is_original_govt_document: true, has_third_party_branding: false,
+    page1_heading: "Staff Selection Commission Group C Syllabus", board: "Staff Selection Commission",
+    department: "", post: "", level: "", subject: "", paper: "", advt_no: "", issue_date: "2026-01-01",
+    cycle_year: 2026, syllabus_pages: [1, 1], topic_samples: ["English", "Mathematics", "Reasoning"].map(text => ({ page: 1, text }))
+  }, { examName: "HSSC Group C", boardName: "Haryana Staff Selection Commission" },
+  { sourceUrl: "https://ssc.gov.in/official-fixture.pdf" });
+  assert.equal(result.errorCode, "BOARD_MISMATCH", result.reason);
+});
+
+test("SSC public notice pagination resolves a notification-contained syllabus without a supplied PDF URL", async () => {
+  const pdf = makeReadableSiPdf();
+  const seen = [];
+  const result = await discoverSyllabusFromBoardAdapter({
+    env: {}, targetExam: { examName: "SSC CGL 2026", boardName: "SSC", officialYear: 2026 },
+    interactiveStage: true,
+    fetchImpl: async url => {
+      const u = new URL(String(url)); seen.push(u.toString());
+      if (u.pathname === "/api/general-website/portal/notice-boards") {
+        const page = Number(u.searchParams.get("page"));
+        return Response.json({ data: page === 1
+          ? [{ headline: "Declaration of result", attachments: [{ path: "uploads/Result.pdf" }] }]
+          : [{ headline: "Notice of Combined Graduate Level Examination, 2026", attachments: [{ path: "uploads/masterData/NoticeBoards/cgl-fixture.pdf" }] }],
+          paginate: { nextPage: page === 1 ? 2 : 0, totalPage: 2 } });
+      }
+      if (u.pathname.endsWith("/cgl-fixture.pdf")) return new Response(pdf, { headers: { "content-type": "application/pdf" } });
+      return new Response("Unexpected URL", { status: 404 });
+    },
+    classifier: async () => ({ modelUsed: "controlled-fixture", classification: {
+      doc_type: "notification_with_syllabus", is_original_govt_document: true, has_third_party_branding: false,
+      page1_heading: "SSC Combined Graduate Level Examination 2026", board: "SSC",
+      department: "", post: "CGL", level: "", subject: "", paper: "", advt_no: "",
+      issue_date: "2026-01-01", cycle_year: 2026, syllabus_pages: [1, 1],
+      topic_samples: ["English", "Quantitative Aptitude", "Reasoning"].map(text => ({ page: 1, text })),
+    } }),
+  });
+  assert.equal(result.found, true, JSON.stringify(result));
+  assert.equal(result.sourceUrl, "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/cgl-fixture.pdf");
+  assert.equal(seen.length, 3);
+  assert.ok(seen[1].includes("page=2"));
+});
+
+test("A same-board unrelated syllabus or wrong cycle cannot verify an unfamiliar exam title", () => {
+  const doc = {
+    doc_type: "syllabus", is_original_govt_document: true, has_third_party_branding: false,
+    page1_heading: "Kerala Public Service Commission UP School Teacher English", board: "Kerala Public Service Commission",
+    department: "", post: "UP School Teacher", level: "", subject: "English", paper: "", advt_no: "", issue_date: "2025-01-01",
+    cycle_year: 2025, syllabus_pages: [1, 1],
+    topic_samples: ["Grammar", "Pedagogy", "English Literature"].map(text => ({ page: 1, text }))
+  };
+  const result = evaluateOfficialDocGate(doc,
+    { examName: "Kerala PSC High School Teacher English", boardName: "Kerala PSC", requireExactExamIdentity: true },
+    { sourceUrl: "https://keralapsc.gov.in/teacher-fixture.pdf" });
+  assert.equal(result.errorCode, "EXAM_IDENTITY_UNESTABLISHED");
+  assert.equal(evaluateOfficialDocGate({ ...doc, page1_heading: "Kerala Public Service Commission High School Teacher English", post: "High School Teacher" },
+    { examName: "Kerala PSC High School Teacher English", boardName: "Kerala PSC", officialYear: 2024, requireExactExamIdentity: true },
+    { sourceUrl: "https://keralapsc.gov.in/teacher-fixture.pdf" }).errorCode, "CYCLE_MISMATCH");
 });

@@ -3552,6 +3552,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     seedUrls,
                     item.officialName,
                     null);
+            // The official document is the authoritative source. Do not launch a
+            // second enrichment request that competes for the verifier and can
+            // invalidate its paper-selection callback.
+            if (stagingSyllabusBusy || !stagedSyllabusUrl.isEmpty()) return;
         }
         runAiExamLookupDirect(item);
     }
@@ -4439,7 +4443,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             stagedSyllabusFileName = !result.syllabusFileName.isEmpty() ? result.syllabusFileName : safeFileName;
                             // R15: Never allow a staging seed URL to become officialSyllabusUrl when server omits it.
                             stagedOfficialSyllabusUrl = !result.officialSyllabusUrl.isEmpty()
-                                    && EveExamDiscoveryCoordinator.isDirectDocumentUrl(result.officialSyllabusUrl)
+                                    && (EveExamDiscoveryCoordinator.isDirectDocumentUrl(result.officialSyllabusUrl)
+                                        || (result.isAuthoritativelyVerified() && EvePdfHelper.isAllowlistedOfficialUrl(result.officialSyllabusUrl)))
                                     ? result.officialSyllabusUrl : "";
                             stagedSyllabusSizeBytes = result.sizeBytes;
                             stagedSyllabusSha256 = result.sha256;
@@ -4465,9 +4470,20 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             stagedFailureReason = "";
                             stagedSyllabusStatusNote = "";
                             expandSyllabus = true;
+                            if (result.isAuthoritativelyVerified() && !stagedOfficialSyllabusUrl.isEmpty()) {
+                                if (syllabusUrlInput != null) {
+                                    syllabusUrlInput.setText(stagedOfficialSyllabusUrl);
+                                    markFieldOwner("syllabusUrl", "pdf_verified");
+                                }
+                                if (linkedConductingBoard.isEmpty() && !result.boardName.isEmpty()) {
+                                    linkedConductingBoard = result.boardName;
+                                }
+                            }
+                            clearPendingSyllabus = false;
                             applyExtractedPdfCredentials(result);
                             updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
                             updateStagedPdfBarUi();
+                            persistDraftSafely();
                             updateList();
                             return;
                         }
@@ -4508,6 +4524,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         stagedPage1Heading = result != null ? result.page1Heading : "";
                         stagedMirrorSourceUrl = result != null ? result.mirrorSourceUrl : "";
                         stagedGateRejectReason = isGateReject ? gateDetail : "";
+                        if ("paper_selection_required".equals(discStatus) && !availableDiscoveryPapers.isEmpty()) {
+                            lastMultiPaperLookupResult = null;
+                            availablePaperCandidates.clear();
+                            // The listing identifies the cycle to request, not a verified document.
+                            // Bind the subsequent paper choice to that cycle so an older cached
+                            // sibling paper cannot win after the selection.
+                            if (result != null && selectedOfficialYear <= 0 && result.officialYear >= 1990) {
+                                selectedOfficialYear = result.officialYear;
+                            }
+                        }
                         stagedSyllabusStatusNote = !serverFailReason.isEmpty()
                                 ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(serverFailReason, gateDetail)
                                 : (!gateDetail.isEmpty()
@@ -4515,6 +4541,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                         : EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(""));
                         updateStagedPdfBarUi();
                         updateList();
+                        if ("paper_selection_required".equals(discStatus) && result != null
+                                && !result.availablePapers.isEmpty() && selectedPaper.isEmpty()
+                                && !destroyed && getParentActivity() != null && fragmentView != null && fragmentView.isShown() && fragmentView.hasWindowFocus()) {
+                            showDiscoveryPaperPicker();
+                        }
                     }
 
                     @Override

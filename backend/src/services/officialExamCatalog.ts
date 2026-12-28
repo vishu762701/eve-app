@@ -111,6 +111,7 @@ const EXTRA_AUTHORITY_DIRECTORY: readonly AuthorityDirectoryEntry[] = [
     stateCode: "MP",
     officialHosts: ["mppsc.mp.gov.in"],
     aliases: ["mppsc", "mp psc", "madhya pradesh public service commission", "मध्य प्रदेश लोक सेवा आयोग"],
+    listingUrls: ["https://mppsc.mp.gov.in/Syllabus"],
   },
   {
     boardKey: "rbi",
@@ -161,6 +162,23 @@ const EXTRA_AUTHORITY_DIRECTORY: readonly AuthorityDirectoryEntry[] = [
     stateCode: "HR",
     officialHosts: ["hssc.gov.in"],
     aliases: ["hssc", "haryana staff selection commission", "हरियाणा कर्मचारी चयन आयोग"],
+    listingUrls: ["https://www.hssc.gov.in/examsyllabus", "https://hssc.gov.in/advertisement"],
+  },
+  {
+    boardKey: "opsc",
+    displayName: "Odisha Public Service Commission (OPSC)",
+    stateCode: "OD",
+    officialHosts: ["opsc.gov.in"],
+    aliases: ["opsc", "odisha public service commission", "orissa public service commission", "ओडिशा लोक सेवा आयोग"],
+    listingUrls: ["https://opsc.gov.in/syllabus/", "https://opsc.gov.in/advertisement/"],
+  },
+  {
+    boardKey: "keralapsc",
+    displayName: "Kerala Public Service Commission",
+    stateCode: "KL",
+    officialHosts: ["keralapsc.gov.in", "www.keralapsc.gov.in"],
+    aliases: ["keralapsc", "kerala psc", "kerala public service commission", "केरल लोक सेवा आयोग"],
+    listingUrls: ["https://www.keralapsc.gov.in/index.php/syllabus1?page=1&tid=All"],
   },
   {
     boardKey: "jssc",
@@ -352,8 +370,11 @@ export function resolveMatchingAuthorities(query: string): AuthorityDirectoryEnt
       matches.push(extra);
     }
   }
+  const hasDirectoryMatch = matches.length > 0;
   for (const adapter of OFFICIAL_BOARD_ADAPTERS) {
     if (adapter.id === "generic_official" || seen.has(adapter.canonicalBoardId)) continue;
+    if (hasDirectoryMatch && !seen.has(adapter.canonicalBoardId)
+        && !(adapter.id === "nmc" && seen.has("nta") && /\bneet\b/i.test(query))) continue;
     if (adapter.canonicalBoardId === "ssc" && (hasSpecificStateSsc || seen.has("hssc") || seen.has("jssc"))) continue;
     const hit = adapter.matchKeywords.some((re) => re.test(query));
     if (hit) {

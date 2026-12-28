@@ -81,6 +81,7 @@ import {
   extractPaperToken,
   extractQualificationLevel,
   isPrioritizedOfficialSyllabusUrl,
+  isOfficialVerifierFailure,
   OfficialDocGateDecision,
   OfficialDocGateResult,
   runOfficialDocGate,
@@ -4080,12 +4081,7 @@ export function classifyStageDiscoveryStatus(res: Partial<StageSyllabusResult>):
   }
   if (
     failure === "budget_exhausted" ||
-    errCode === "AI_TIMEOUT" ||
-    errCode === "AI_RATE_LIMIT" ||
-    errCode === "AI_NETWORK_ERROR" ||
-    errCode === "AI_NOT_CONFIGURED" ||
-    errCode === "CLASSIFIER_ERROR" ||
-    errCode.startsWith("AI_HTTP_5")
+    isOfficialVerifierFailure(errCode)
   ) {
     return "retryable_provider_failure";
   }
@@ -4361,6 +4357,7 @@ export async function stageOfficialSyllabusPdf(
     stage: parsed.data.stage || "",
     paperRole: (parsed.data.paperRole || "") as PaperRole,
     officialYear: parsed.data.officialYear ?? null,
+    requireExactExamIdentity: !parsed.data.pdfBase64 && !parsed.data.officialSyllabusUrl,
   };
   // S2B R8: HTTP route explicitly forces allowMirrorFallback=false (official-only automatic staging).
   // Legacy direct helper calls (without flag) remain compatible until pack20b test suite migrates.
@@ -4406,7 +4403,7 @@ export async function stageOfficialSyllabusPdf(
           : (originalUrlName && originalUrlName !== "official-syllabus.pdf" ? originalUrlName : displayFileName);
 
     // 0. Run BLIND official syllabus gate BEFORE storing or staging (strictly bounded by remaining budget)!
-    const gateRemainingMs = discoveryBudget.remainingMs();
+    const gateRemainingMs = Math.max(0, discoveryBudget.remainingMs() - 1_500);
     if (!opts?.preVerifiedGateResult && gateRemainingMs < MIN_HTTP_FETCH_BUDGET_MS && !deps?.classifyOfficialPdf) {
       return finalizeDiscoveryResult({
         staged: false,
@@ -4725,7 +4722,12 @@ export async function stageOfficialSyllabusPdf(
       level: parsed.data.level,
       officialYear: parsed.data.officialYear ?? null,
     });
-    if (existingDoc) {
+    // A cached single paper cannot resolve an unscoped new exam.
+    const needsPaperScope = existingDoc && !parsed.data.examId && !parsed.data.paper &&
+      !parsed.data.subject && !parsed.data.paperRole &&
+      !extractPaperNumbers(targetExamMeta.examName).length &&
+      extractPaperNumbers(existingDoc.paper).length > 0;
+    if (existingDoc && !needsPaperScope) {
       const stagedUrl =
         `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingDoc.storageRef)}&name=${encodeURIComponent(existingDoc.fileName)}`;
       const vjMeta = parseMetaFromVerifyJson(existingDoc.verifyJson);
@@ -4774,7 +4776,10 @@ export async function stageOfficialSyllabusPdf(
     ...rawCandidates.filter((u) => !isBareHomepageUrl(u) && !isPrioritizedOfficialSyllabusUrl(u) && !u.toLowerCase().includes(".pdf")),
   ].slice(0, 10);
   const bareHomepageCandidates = rawCandidates.filter((u) => isBareHomepageUrl(u)).slice(0, 4);
-  const defaultPortalUrl = getBoardListingUrlsForTarget(targetExamMeta, rawCandidates)[0] || "";
+  const boardListings = getBoardListingUrlsForTarget(targetExamMeta, rawCandidates);
+  const directoryListings = resolveAuthoritySeedUrls(targetExamMeta.examName, targetExamMeta.boardName);
+  const adapterSeeds = [...new Set([...rawCandidates, ...directoryListings])];
+  const defaultPortalUrl = boardListings[0] || "";
 
   const tryTier3MirrorFallback = async (
     fallbackFailureReason: FetchFailureReason | undefined,
@@ -4986,7 +4991,7 @@ export async function stageOfficialSyllabusPdf(
         verificationStatus: "verified_official",
         recommendedPortalUrl: defaultPortalUrl || undefined,
       });
-      if (stagedRes.staged) {
+      if (stagedRes.staged || isOfficialVerifierFailure(stagedRes.gateResult?.errorCode)) {
         return stagedRes;
       }
       lastRejectedGateRes = stagedRes;
@@ -5014,6 +5019,8 @@ export async function stageOfficialSyllabusPdf(
 
   // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages)
   for (const candidateUrl of specificCandidates) {
+    // Known listings need the adapter's scope-aware ranking, not first-link HTML discovery.
+    if ((boardListings.includes(candidateUrl) || directoryListings.includes(candidateUrl)) && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
     if (budgetExhausted || discoveryBudget.isExhausted()) {
       return finalizeDiscoveryResult({
         staged: false,
@@ -5035,7 +5042,8 @@ export async function stageOfficialSyllabusPdf(
     const boardRes = await discoverSyllabusFromBoardAdapter({
       env,
       targetExam: targetExamMeta,
-      explicitUrls: rawCandidates,
+      explicitUrls: adapterSeeds,
+      interactiveStage: true,
       fetchImpl,
       nowMs,
       classifier: deps?.classifyOfficialPdf,
@@ -5044,6 +5052,22 @@ export async function stageOfficialSyllabusPdf(
     for (const u of boardRes.attemptedUrls) boardAttempted.add(u);
     if (boardRes.recommendedPortalUrl) boardRecommendedUrl = boardRes.recommendedPortalUrl;
 
+    if (boardRes.listingPaperChoices) {
+      return finalizeDiscoveryResult({
+        staged: false, failureReason: "needs_paper", availablePapers: boardRes.listingPaperChoices,
+        officialYear: boardRes.listingCycleYear ?? null,
+        adapterId: boardRes.adapterId, recommendedPortalUrl: boardRecommendedUrl,
+        budgetStats: boardRes.budgetStats, reason: "Select a paper to verify its official syllabus.",
+      });
+    }
+    if (boardRes.providerFailure) {
+      return finalizeDiscoveryResult({
+        staged: false, discoveryStatus: "retryable_provider_failure",
+        adapterId: boardRes.adapterId, recommendedPortalUrl: boardRecommendedUrl,
+        budgetStats: boardRes.budgetStats, gateResult: boardRes.providerFailure,
+        reason: boardRes.providerFailure.reason,
+      });
+    }
     if (boardRes.candidateMatches && boardRes.candidateMatches.length >= 2) {
       return finalizeDiscoveryResult({
         staged: false,

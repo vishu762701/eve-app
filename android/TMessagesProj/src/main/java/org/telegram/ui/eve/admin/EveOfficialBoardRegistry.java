@@ -60,7 +60,7 @@ public final class EveOfficialBoardRegistry {
             new BoardEntry(
                     "rpsc",
                     "RPSC Rajasthan",
-                    "https://rpsc.rajasthan.gov.in/syllabus",
+                    "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
                     Arrays.asList(
                             "rpsc",
                             "rajasthan public service commission",
