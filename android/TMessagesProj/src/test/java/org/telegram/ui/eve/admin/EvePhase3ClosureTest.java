@@ -1001,7 +1001,7 @@ public class EvePhase3ClosureTest {
         String realSha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
         String outlineOnly = EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle(
                 "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL", realSha, 0L, false, false);
-        assertTrue(outlineOnly.contains("Outline hash"));
+        assertTrue(outlineOnly.contains("Outline SHA"));
         assertFalse(outlineOnly.contains("PDF SHA"));
         assertFalse(outlineOnly.contains("Verified"));
 

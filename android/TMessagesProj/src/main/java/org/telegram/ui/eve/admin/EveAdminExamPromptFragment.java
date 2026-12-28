@@ -502,7 +502,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         } else if (hasPdf) {
             sb.append(" \u2022 PDF attached (no SHA-256)");
         } else if (!cleanHash.isEmpty()) {
-            sb.append(" \u2022 Outline hash ").append(cleanHash.substring(0, Math.min(8, cleanHash.length())));
+            sb.append(" \u2022 Outline SHA ").append(cleanHash.substring(0, Math.min(8, cleanHash.length())));
         } else {
             sb.append(" \u2022 Not hashed yet");
         }
