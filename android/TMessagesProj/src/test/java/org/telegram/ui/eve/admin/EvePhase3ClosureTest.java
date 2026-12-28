@@ -1041,7 +1041,8 @@ public class EvePhase3ClosureTest {
         String err401 = EveExamDiscoveryCoordinator.classifyHonestError(401, "Unauthorized");
         String err403 = EveExamDiscoveryCoordinator.classifyHonestError(403, "Forbidden");
         assertTrue(err401.toLowerCase(java.util.Locale.US).contains("authentication"));
-        assertTrue(err403.toLowerCase(java.util.Locale.US).contains("unavailable"));
+        assertTrue(err403.toLowerCase(java.util.Locale.US).contains("permission denied"));
+        assertFalse(err403.toLowerCase(java.util.Locale.US).contains("official authority"));
     }
 
     @Test
