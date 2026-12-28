@@ -555,29 +555,68 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.PdfMetadataResult.fromJson(data);
     }
 
-    /** Pack 10A: Download staged PDF strictly into private cacheDir with %PDF- magic-byte check. */
+    /** Pack 10A + EVE-P3-4A R4: Download staged PDF strictly into account/doc-isolated private cacheDir with origin-bound auth, safe redirects, %PDF- magic bytes, and optional SHA-256 check. */
     public java.io.File downloadStagedSyllabusToCache(
             android.content.Context context,
             String token,
             String syllabusUrl,
             String fileName) throws Exception {
+        return downloadStagedSyllabusToCache(context, token, syllabusUrl, fileName, null, "");
+    }
+
+    public java.io.File downloadStagedSyllabusToCache(
+            android.content.Context context,
+            String token,
+            String syllabusUrl,
+            String fileName,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope) throws Exception {
         if (context == null || syllabusUrl == null || syllabusUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("Missing staged PDF URL.");
         }
         String raw = syllabusUrl.trim();
+        String baseUrl = core.client.getBaseUrl();
+        java.net.URL baseParsed = new java.net.URL(baseUrl);
         String fullUrl = raw.startsWith("http://") || raw.startsWith("https://")
                 ? raw
-                : (core.client.getBaseUrl() + (raw.startsWith("/") ? raw : "/" + raw));
-        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(fullUrl).openConnection();
-        conn.setRequestMethod("GET");
-        conn.setConnectTimeout(10_000);
-        conn.setReadTimeout(15_000);
-        if (token != null && !token.trim().isEmpty()) {
-            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+                : (baseUrl + (raw.startsWith("/") ? raw : "/" + raw));
+        java.net.URL currentUrl = new java.net.URL(fullUrl);
+        boolean sameOrigin = isSameOrigin(baseParsed, currentUrl);
+        if (!sameOrigin && (raw.startsWith("/api/") || fullUrl.contains("/syllabus-stage/preview"))) {
+            throw new SecurityException("Refusing to send admin credentials to untrusted origin.");
         }
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            conn.disconnect();
+        int maxRedirects = 3;
+        java.net.HttpURLConnection conn = null;
+        int code = 0;
+        for (int hop = 0; hop <= maxRedirects; hop++) {
+            boolean hopSameOrigin = isSameOrigin(baseParsed, currentUrl);
+            conn = (java.net.HttpURLConnection) currentUrl.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(15_000);
+            // EVE-P3-4A R4: Confine Bearer token strictly to EVE's exact backend origin.
+            if (hopSameOrigin && token != null && !token.trim().isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token.trim());
+            }
+            code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.trim().isEmpty() || hop == maxRedirects) {
+                    throw new IllegalStateException("Staged PDF redirect could not be verified.");
+                }
+                java.net.URL nextUrl = new java.net.URL(currentUrl, loc.trim());
+                if (!isSameOrigin(baseParsed, nextUrl)) {
+                    throw new SecurityException("Refusing cross-origin redirect on authenticated staged PDF.");
+                }
+                currentUrl = nextUrl;
+                continue;
+            }
+            break;
+        }
+        if (conn == null || code < 200 || code >= 300) {
+            if (conn != null) conn.disconnect();
             throw new IllegalStateException("Staged PDF returned HTTP " + code);
         }
         java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
@@ -601,6 +640,12 @@ public final class EveAdminExamsRepository {
                 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-') {
             throw new IllegalStateException("Downloaded file is not a valid PDF.");
         }
+        String actualSha = sha256HexLower(bytes);
+        String expSha = expectedSha256 != null ? expectedSha256.trim().toLowerCase(java.util.Locale.US) : "";
+        if (expSha.length() == 64 && !expSha.equals(actualSha)) {
+            throw new IllegalStateException("Staged PDF integrity check failed (SHA-256 mismatch).");
+        }
+        String scopeKey = sha256HexLower(((ownerScope != null ? ownerScope.trim() : "") + "|" + raw).getBytes("UTF-8")).substring(0, 16);
         java.io.File dir = new java.io.File(context.getCacheDir(), "eve_staged_syllabus");
         if (!dir.exists()) {
             dir.mkdirs();
@@ -610,11 +655,33 @@ public final class EveAdminExamsRepository {
         if (!safeName.toLowerCase(java.util.Locale.US).endsWith(".pdf")) {
             safeName += ".pdf";
         }
-        java.io.File outFile = new java.io.File(dir, "staged_" + System.currentTimeMillis() + "_" + safeName);
+        java.io.File outFile = new java.io.File(dir, "staged_" + scopeKey + "_" + actualSha.substring(0, 12) + "_" + safeName);
         try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
             fos.write(bytes);
         }
         return outFile;
+    }
+
+    private static boolean isSameOrigin(@NonNull java.net.URL a, @NonNull java.net.URL b) {
+        String sa = a.getProtocol() != null ? a.getProtocol().toLowerCase(java.util.Locale.US) : "";
+        String sb = b.getProtocol() != null ? b.getProtocol().toLowerCase(java.util.Locale.US) : "";
+        if (!sa.equals(sb)) return false;
+        String ha = a.getHost() != null ? a.getHost().toLowerCase(java.util.Locale.US) : "";
+        String hb = b.getHost() != null ? b.getHost().toLowerCase(java.util.Locale.US) : "";
+        if (!ha.equals(hb)) return false;
+        int pa = a.getPort() != -1 ? a.getPort() : a.getDefaultPort();
+        int pb = b.getPort() != -1 ? b.getPort() : b.getDefaultPort();
+        return pa == pb;
+    }
+
+    private static String sha256HexLower(byte[] bytes) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(bytes);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : digest) {
+            sb.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
     }
 
     /** Pack 8B: Preview official syllabus fetch (search | url | pdf). Never mutates `exams`. */

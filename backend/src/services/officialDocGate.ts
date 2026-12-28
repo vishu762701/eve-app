@@ -311,7 +311,7 @@ const DISTINCT_POST_TOKENS: ReadonlyArray<[string, RegExp]> = [
   ["ldc", /\b(ldc|lower division clerk|junior assistant)\b/i],
   ["po", /\b(po\b|probationary officer)\b/i],
   ["clerk", /\b(clerk|clerical|junior associate)\b/i],
-  ["ras", /\b(ras|rts|state and subordinate services)\b/i],
+  ["ras", /\b(ras|rts|state and sub\.?(?:ordinate)? services)\b/i],
   ["ias", /\b(ias|civil services examination|cse\b)\b/i],
   ["nda", /\b(nda|national defence academy)\b/i],
   ["cds", /\b(cds|combined defence services)\b/i],
@@ -598,9 +598,14 @@ export function evaluateOfficialDocGate(
   }
 
   // 5. Level / Tier / Qualification mismatch check (Level 1 vs 2, Graduation vs 12th/Senior Secondary)
+  // Do NOT treat exam stage "Tier I" (mapped to level_1 by extractLevelNumber) as a conflict against
+  // a qualification level like "graduation" in "Combined Graduate Level Examination" notices.
   const targetLevel = extractQualificationLevel(targetExam?.level) || extractQualificationLevel(targetName);
   const docLevel = extractQualificationLevel(c.level) || extractQualificationLevel(`${c.post} ${c.page1_heading}`);
-  if (targetLevel && docLevel && targetLevel !== docLevel) {
+  const isTierVsQualConflict =
+    (targetLevel.startsWith("level_") && !docLevel.startsWith("level_") && /\btier\b/i.test(`${targetExam?.level || ""} ${targetName}`)) ||
+    (docLevel.startsWith("level_") && !targetLevel.startsWith("level_") && /\btier\b/i.test(`${c.level || ""} ${c.post} ${c.page1_heading}`));
+  if (targetLevel && docLevel && targetLevel !== docLevel && !isTierVsQualConflict) {
     return rejectResult(
       `Level mismatch: PDF is for ${humanizeToken(docLevel)}, not ${humanizeToken(targetLevel)}.`,
       sourceUrl,
@@ -1077,7 +1082,7 @@ async function deleteGeminiUploadedFile(
 const PRE_AI_DENY_RULES: ReadonlyArray<{ id: string; re: RegExp; reason: string }> = [
   {
     id: "press_note",
-    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:press[\s_-]*notes?|प्रेस[\s_-]*नोट)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:press[\s_-]*notes?|press[\s_-]*releases?|प्रेस[\s_-]*नोट)(?:$|[^a-z0-9\u0900-\u097f])/i,
     reason: "This URL or link appears to be a press note, not a syllabus.",
   },
   {

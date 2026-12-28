@@ -82,6 +82,8 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
     @Nullable private final String remoteExamId;
     @Nullable private final String remoteExamName;
     @Nullable private final String remoteSyllabusUrl;
+    @Nullable private final String expectedSha256;
+    @Nullable private final String ownerScope;
     private final String displayTitle;
     private final String suggestedFileName;
 
@@ -151,9 +153,19 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             @Nullable String examName,
             @Nullable String syllabusUrl,
             @Nullable String syllabusFileName) {
+        return forRemoteSyllabus(examId, examName, syllabusUrl, syllabusFileName, null, null);
+    }
+
+    public static EveInAppPdfViewerFragment forRemoteSyllabus(
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String syllabusUrl,
+            @Nullable String syllabusFileName,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope) {
         String safeTitle = !TextUtils.isEmpty(examName) ? (examName.trim() + " Syllabus") : "Syllabus PDF";
         String safeName = EvePdfHelper.resolveSyllabusDownloadFileName(examName, syllabusFileName);
-        return new EveInAppPdfViewerFragment(null, examId, examName, syllabusUrl, safeTitle, safeName);
+        return new EveInAppPdfViewerFragment(null, examId, examName, syllabusUrl, expectedSha256, ownerScope, safeTitle, safeName);
     }
 
     private EveInAppPdfViewerFragment(
@@ -163,10 +175,24 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             @Nullable String remoteSyllabusUrl,
             @NonNull String displayTitle,
             @NonNull String suggestedFileName) {
+        this(localPdfFile, remoteExamId, remoteExamName, remoteSyllabusUrl, null, null, displayTitle, suggestedFileName);
+    }
+
+    private EveInAppPdfViewerFragment(
+            @Nullable File localPdfFile,
+            @Nullable String remoteExamId,
+            @Nullable String remoteExamName,
+            @Nullable String remoteSyllabusUrl,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope,
+            @NonNull String displayTitle,
+            @NonNull String suggestedFileName) {
         this.localPdfFile = localPdfFile;
         this.remoteExamId = remoteExamId;
         this.remoteExamName = remoteExamName;
         this.remoteSyllabusUrl = remoteSyllabusUrl;
+        this.expectedSha256 = expectedSha256;
+        this.ownerScope = ownerScope;
         this.displayTitle = displayTitle;
         this.suggestedFileName = suggestedFileName;
     }
@@ -848,7 +874,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             String error = null;
             try {
                 file = EvePdfHelper.fetchAndValidateSyllabusToCache(
-                        appCtx, remoteExamId, remoteExamName, remoteSyllabusUrl, suggestedFileName);
+                        appCtx, remoteExamId, remoteExamName, remoteSyllabusUrl, suggestedFileName, expectedSha256, ownerScope);
             } catch (Throwable t) {
                 error = t.getMessage() != null && !t.getMessage().trim().isEmpty()
                         ? t.getMessage().trim()
@@ -898,6 +924,10 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             try {
                 if (!EvePdfHelper.isValidPdfFile(file)) {
                     throw new IllegalStateException("This file is not a valid PDF document.");
+                }
+                String expSha = expectedSha256 != null ? expectedSha256.trim().toLowerCase(java.util.Locale.US) : "";
+                if (expSha.length() == 64 && !EvePdfHelper.matchesFileSha256(file, expSha)) {
+                    throw new IllegalStateException("Syllabus PDF integrity check failed (SHA-256 mismatch).");
                 }
                 pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
                 renderer = new PdfRenderer(pfd);

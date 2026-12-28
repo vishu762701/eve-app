@@ -2028,9 +2028,14 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 .create();
 
         if (hasSyllabus) {
-            addSyllabusSheetRow(act, rp, container, sheet, "Open / Preview PDF", R.drawable.msg_openin, false, () ->
-                    org.telegram.ui.eve.exams.EvePdfHelper.openSyllabusPdfDirectly(
-                            this, exam.id, plainExamName, exam.syllabusUrl, exam.syllabusFileName));
+            addSyllabusSheetRow(act, rp, container, sheet, "Open / Preview PDF", R.drawable.msg_openin, false, () -> {
+                org.telegram.ui.eve.auth.EveUserProfile p = org.telegram.ui.eve.auth.EveAuthManager.getInstance().getCachedProfile();
+                String ownerUid = (p != null && p.uid != null) ? p.uid : "";
+                String ownerScope = ownerUid + ":" + org.telegram.messenger.UserConfig.selectedAccount;
+                org.telegram.ui.eve.exams.EvePdfHelper.openSyllabusPdfDirectly(
+                        this, exam.id, plainExamName, exam.syllabusUrl, exam.syllabusFileName,
+                        exam.syllabusHash, ownerScope);
+            });
             if (hasSyllabusPdfRight()) {
                 addSyllabusSheetRow(act, rp, container, sheet, "Replace PDF", R.drawable.msg_folders, false,
                         this::launchSyllabusPdfPicker);
@@ -2056,10 +2061,12 @@ public class EveAdminExamDetailFragment extends BaseFragment {
 
     public static String formatOfficialSyllabusSubtitle(@Nullable EveAdminModels.AdminExamItem item) {
         if (item == null) {
-            return EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle("", "", 0L);
+            return EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle("", "", 0L, false, false);
         }
+        boolean hasPdf = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(item.syllabusUrl);
+        boolean serverVerified = item.markingRules != null && item.markingRules.officialVerified;
         return EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle(
-                item.officialSyllabusUrl, item.syllabusHash, item.syllabusCheckedAtMs);
+                item.officialSyllabusUrl, item.syllabusHash, item.syllabusCheckedAtMs, hasPdf, serverVerified);
     }
 
     private void showEditSyllabusOutlineDialog() {

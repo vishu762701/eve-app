@@ -1264,13 +1264,29 @@ export async function fetchOfficialUrlSafe(
     }
 
     const rawText = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(bytes);
-    const cleaned = contentType.includes("html") || /<html|<body|<div/i.test(rawText)
-      ? stripHtmlToText(rawText)
+    const isHtmlLike = contentType.includes("html") || /<html|<body|<div/i.test(rawText.slice(0, 8192));
+    // Bound stripHtmlToText input to avoid 15 MB regex CPU spikes (MAX_HTML_TEXT_CHARS is 60K).
+    const cleaned = isHtmlLike
+      ? stripHtmlToText(rawText.slice(0, 500_000))
       : rawText.replace(/\s+/g, " ").trim().slice(0, MAX_HTML_TEXT_CHARS);
 
     if (!cleaned) {
       throw new CopilotError(502, "EMPTY_OFFICIAL_DOCUMENT", "Official page returned no readable text.");
     }
+
+    // Compact large official listing pages (e.g. ASP.NET __VIEWSTATE/comments/styles/non-PDF scripts)
+    // while PRESERVING inline <script> hydration payloads that contain .pdf URLs (e.g. UPSC Next.js RSC).
+    const compactedHtml =
+      rawText.length > 250_000
+        ? rawText
+            .replace(/<!--[\s\S]*?-->/g, "")
+            .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (full, body) =>
+              /\.pdf\b/i.test(String(body || "")) ? full : ""
+            )
+            .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+            .replace(/<input\b[^>]*name="(?:__VIEWSTATE|__VIEWSTATEGENERATOR|__EVENTVALIDATION)"[^>]*>/gi, "")
+            .slice(0, 2_000_000)
+        : rawText;
 
     return {
       kind: "html",
@@ -1278,7 +1294,7 @@ export async function fetchOfficialUrlSafe(
       sha256,
       contentType: contentType || "text/html",
       text: cleaned,
-      rawHtml: rawText.slice(0, 250_000),
+      rawHtml: compactedHtml,
     };
   } finally {
     clearTimeout(timer);
@@ -2329,7 +2345,7 @@ interface SearchIdentityScope {
   officialYear?: number | null;
 }
 
-async function runGeminiSearchWithGrounding(
+export async function runGeminiSearchWithGrounding(
   env: Env,
   nowMs: number,
   query: string,
@@ -2709,10 +2725,14 @@ export async function verifyCandidateOfficialUrlsLive(
     uniqueAllowlisted.map(async (url) => {
       const doc = await fetchOfficialUrlSafe(url, fetchImpl, timeoutMs);
       if (doc.kind === "pdf" && doc.pdfBase64) {
-        return { url: doc.finalUrl, kind: "pdf" as const, rawHtml: "" };
+        return { url: doc.finalUrl, kind: "pdf" as const, pdfLinks: [] as string[] };
       }
       if (doc.kind === "html" && doc.text && doc.text.trim().length >= 20) {
-        return { url: doc.finalUrl, kind: "html" as const, rawHtml: doc.rawHtml || "" };
+        // Extract candidate links immediately and release rawHtml so parallel fetches do not stack multi-MB strings.
+        const pdfLinks = doc.rawHtml
+          ? extractCandidatePdfUrlsFromHtml(doc.rawHtml, doc.finalUrl).slice(0, 4)
+          : [];
+        return { url: doc.finalUrl, kind: "html" as const, pdfLinks };
       }
       throw new CopilotError(502, "EMPTY_OFFICIAL_DOCUMENT", "Insufficient official document body", {
         extra: { failureReason: "non_pdf_html" },
@@ -2722,7 +2742,7 @@ export async function verifyCandidateOfficialUrlsLive(
 
   const verifiedUrls: string[] = [];
   let discoveredPdfUrl = "";
-  const htmlCandidates: { url: string; rawHtml: string }[] = [];
+  const htmlCandidates: { url: string; pdfLinks: string[] }[] = [];
   for (const res of settled) {
     if (res.status === "fulfilled" && res.value.url && isAllowlistedOfficialUrl(res.value.url)) {
       if (!verifiedUrls.includes(res.value.url)) {
@@ -2730,8 +2750,8 @@ export async function verifyCandidateOfficialUrlsLive(
       }
       if (res.value.kind === "pdf" && !discoveredPdfUrl) {
         discoveredPdfUrl = res.value.url;
-      } else if (res.value.kind === "html" && res.value.rawHtml) {
-        htmlCandidates.push({ url: res.value.url, rawHtml: res.value.rawHtml });
+      } else if (res.value.kind === "html" && res.value.pdfLinks.length > 0) {
+        htmlCandidates.push({ url: res.value.url, pdfLinks: res.value.pdfLinks });
       }
     } else if (res.status === "rejected") {
       hadTimeoutOrError = true;
@@ -2740,7 +2760,7 @@ export async function verifyCandidateOfficialUrlsLive(
   }
   if (!discoveredPdfUrl && htmlCandidates.length > 0) {
     for (const htmlDoc of htmlCandidates) {
-      const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.url).slice(0, 4);
+      const pdfLinks = htmlDoc.pdfLinks;
       for (const pdfLink of pdfLinks) {
         try {
           const pdfDoc = await fetchOfficialUrlSafe(pdfLink, fetchImpl, timeoutMs);

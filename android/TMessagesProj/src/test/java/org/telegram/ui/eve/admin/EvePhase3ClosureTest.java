@@ -2,6 +2,7 @@ package org.telegram.ui.eve.admin;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -885,5 +886,181 @@ public class EvePhase3ClosureTest {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
         assertNull("Pre-cancelled handle must never return a fetched PDF", res);
         assertTrue("Pre-cancelled handle must abort immediately (elapsed=" + elapsedMs + "ms)", elapsedMs < 200L);
+    }
+
+    @Test
+    public void p3_4a_r3_filterEligibleFallbackUrlsExcludesPressNotesResultsAndHttp() {
+        java.util.List<String> raw = java.util.Arrays.asList(
+                "https://rpsc.rajasthan.gov.in/Static/PressNotes/notice_2026.pdf",
+                "https://rpsc.rajasthan.gov.in/Static/PressNotes_2026.pdf",
+                "https://rpsc.rajasthan.gov.in/Static/Result/12345.pdf",
+                "https://ssc.gov.in/answer-key/cgl_2026.pdf",
+                "https://tnpsc.gov.in/press%20release/exam_notice.pdf",
+                "http://tnpsc.gov.in/syllabus/g2.pdf",
+                "https://tnpsc.gov.in/syllabus/g2.pdf",
+                "https://rpsc.rajasthan.gov.in/Static/Syllabus/ras_2026.pdf",
+                "https://tnpsc.gov.in/syllabus/g2.pdf"
+        );
+        java.util.List<String> filtered = EveExamDiscoveryCoordinator.filterEligibleFallbackUrls(raw);
+        assertEquals(2, filtered.size());
+        assertEquals("https://tnpsc.gov.in/syllabus/g2.pdf", filtered.get(0));
+        assertEquals("https://rpsc.rajasthan.gov.in/Static/Syllabus/ras_2026.pdf", filtered.get(1));
+    }
+
+    @Test
+    public void p3_4a_r1_catalogBadgeAndOfflineFallbackPolicyStayHonest() {
+        assertEquals("Verified Vault", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("vault_verified"));
+        assertEquals("Catalog", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("admin_curated"));
+        assertEquals("Official Portal", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("adapter_listing"));
+        assertEquals("Board Seed", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("directory_seed"));
+        assertTrue(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(0));
+        assertTrue(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(503));
+        assertTrue(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(429));
+        assertFalse(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(401));
+        assertFalse(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(403));
+    }
+
+    @Test
+    public void p3_4a_r3_officialUrlBadgeNeverInfersSyncedFromOutlineHashAlone() {
+        String validSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        EveAdminModels.MarkingRules verifiedRules = new EveAdminModels.MarkingRules(
+                100.0, 100, 1, 1, 1, 4, "0.25", false, 0, 1, "0", 0, 1, "0", 10.0, 0,
+                "Test Exam", "TEST", true, true);
+        EveAdminModels.MarkingRules unverifiedRules = new EveAdminModels.MarkingRules(
+                100.0, 100, 1, 1, 1, 4, "0.25", false, 0, 1, "0", 0, 1, "0", 10.0, 0,
+                "Test Exam", "TEST", true, false);
+        EveAdminModels.AdminExamItem outlineOnly = new EveAdminModels.AdminExamItem(
+                "ex1", "Test", "Cat", 60, 100, "T1", "0.25", "draft", "", "",
+                "", "", "", "", "", -1, "", "english", "mixed",
+                java.util.Collections.emptyMap(), false, "00:00", "", "idle", "", 0L, 0L, 0L,
+                0, 1, null, 0, 0, "outline text", 0, false, 20, 3, 1, 0, 0, "", "", 0L,
+                "https://tnpsc.gov.in/syllabus/g2.pdf", validSha, 1000L, 0, 0, 0, "free", 0, "",
+                true, true, true, true, "off", 0, java.util.Collections.emptyMap(), 30, 0L,
+                verifiedRules, java.util.Collections.emptyList(), "");
+        assertEquals("URL Set", EveAdminExamDetailSyllabusTabHelper.resolveOfficialUrlBadge(outlineOnly));
+
+        EveAdminModels.AdminExamItem unverifiedPdf = new EveAdminModels.AdminExamItem(
+                "ex2", "Test", "Cat", 60, 100, "T1", "0.25", "draft", "", "",
+                "syl.pdf", "/api/exams/ex2/syllabus?k=tg:1", "", "", "", -1, "", "english", "mixed",
+                java.util.Collections.emptyMap(), false, "00:00", "", "idle", "", 0L, 100L, 1000L,
+                0, 1, null, 0, 0, "", 0, false, 20, 3, 1, 0, 0, "", "", 0L,
+                "https://tnpsc.gov.in/syllabus/g2.pdf", validSha, 1000L, 0, 0, 0, "free", 0, "",
+                true, true, true, true, "off", 0, java.util.Collections.emptyMap(), 30, 0L,
+                unverifiedRules, java.util.Collections.emptyList(), "");
+        assertEquals("Unverified", EveAdminExamDetailSyllabusTabHelper.resolveOfficialUrlBadge(unverifiedPdf));
+
+        EveAdminModels.AdminExamItem verifiedPdf = new EveAdminModels.AdminExamItem(
+                "ex3", "Test", "Cat", 60, 100, "T1", "0.25", "draft", "", "",
+                "syl.pdf", "/api/exams/ex3/syllabus?k=tg:2", "", "", "", -1, "", "english", "mixed",
+                java.util.Collections.emptyMap(), false, "00:00", "", "idle", "", 0L, 100L, 1000L,
+                0, 1, null, 0, 0, "", 0, false, 20, 3, 1, 0, 0, "", "", 0L,
+                "https://tnpsc.gov.in/syllabus/g2.pdf", validSha, 1000L, 0, 0, 0, "free", 0, "",
+                true, true, true, true, "off", 0, java.util.Collections.emptyMap(), 30, 0L,
+                verifiedRules, java.util.Collections.emptyList(), "");
+        assertEquals("Verified", EveAdminExamDetailSyllabusTabHelper.resolveOfficialUrlBadge(verifiedPdf));
+    }
+
+    @Test
+    public void p3_4a_r1_directorySeedRetainsFullTypedQueryAndAuthorityContext() throws Exception {
+        org.json.JSONObject root = new org.json.JSONObject(
+                "{\"success\":true,\"data\":{\"matches\":[{"
+                        + "\"id\":\"dir_tnpsc\","
+                        + "\"displayName\":\"Tamil Nadu Public Service Commission (TNPSC)\","
+                        + "\"boardKey\":\"tnpsc\","
+                        + "\"boardName\":\"Tamil Nadu Public Service Commission (TNPSC)\","
+                        + "\"stateCode\":\"TN\","
+                        + "\"portalSeedUrl\":\"https://www.tnpsc.gov.in/English/Syllabus.html\","
+                        + "\"sourceCategory\":\"directory_seed\","
+                        + "\"requiresScopeSelection\":true"
+                        + "}],\"authorities\":[]}}");
+        EveAdminModels.CatalogSearchResult res = EveAdminModels.CatalogSearchResult.fromJson("TNPSC Group 2", root);
+        EveAdminModels.AiExamSuggestResult suggest = res.toSuggestResult();
+        assertEquals(1, suggest.suggestions.size());
+        EveAdminModels.AiExamSuggestionItem item = suggest.suggestions.get(0);
+        assertEquals("TNPSC Group 2", item.officialName);
+        assertEquals("Tamil Nadu Public Service Commission (TNPSC)", item.conductingBoard);
+        assertFalse(item.isBundle);
+        assertFalse(item.isVerified);
+        assertEquals("https://www.tnpsc.gov.in/English/Syllabus.html", item.officialWebsiteUrl);
+    }
+
+    @Test
+    public void p3_4a_r4_cacheIdentityKeyIsolatesAccountAndDigestReplacement() {
+        String shaA = "1111111111111111111111111111111111111111111111111111111111111111";
+        String shaB = "2222222222222222222222222222222222222222222222222222222222222222";
+        String url = "/api/exams/ex1/syllabus?k=tg:same";
+        String keyA = org.telegram.ui.eve.exams.EvePdfHelper.buildSyllabusCacheIdentityKey("uid1:0", "ex1", url, shaA);
+        String keyB = org.telegram.ui.eve.exams.EvePdfHelper.buildSyllabusCacheIdentityKey("uid1:0", "ex1", url, shaB);
+        String keyOtherUser = org.telegram.ui.eve.exams.EvePdfHelper.buildSyllabusCacheIdentityKey("uid2:1", "ex1", url, shaA);
+        assertNotEquals(keyA, keyB);
+        assertNotEquals(keyA, keyOtherUser);
+    }
+
+    @Test
+    public void p3_4a_r3_formatOfficialSyllabusSubtitleDistinguishesPdfShaFromOutlineHash() {
+        String realSha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        String outlineOnly = EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle(
+                "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL", realSha, 0L, false, false);
+        assertTrue(outlineOnly.contains("Outline hash"));
+        assertFalse(outlineOnly.contains("PDF SHA"));
+        assertFalse(outlineOnly.contains("Verified"));
+
+        String unverifiedPdf = EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle(
+                "https://rpsc.rajasthan.gov.in/Static/Syllabus/x.pdf", realSha, 0L, true, false);
+        assertTrue(unverifiedPdf.contains("PDF SHA abcdef01"));
+        assertTrue(unverifiedPdf.contains("Unverified"));
+        assertFalse(unverifiedPdf.contains("Verified"));
+
+        String verifiedPdf = EveAdminExamPromptFragment.formatOfficialSyllabusSubtitle(
+                "https://rpsc.rajasthan.gov.in/Static/Syllabus/x.pdf", realSha, 0L, true, true);
+        assertTrue(verifiedPdf.contains("PDF SHA abcdef01"));
+        assertTrue(verifiedPdf.contains("Verified"));
+    }
+
+    @Test
+    public void p3_4a_r3_matchesFileSha256RejectsTamperedBytesAndAuthErrorsStayDistinct() throws Exception {
+        java.io.File tmp = java.io.File.createTempFile("eve_sha_test", ".pdf");
+        tmp.deleteOnExit();
+        byte[] content = "%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n".getBytes("UTF-8");
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+            fos.write(content);
+        }
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(content);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : digest) {
+            sb.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        }
+        String goodSha = sb.toString();
+        String badSha = "0000000000000000000000000000000000000000000000000000000000000000";
+        assertTrue(org.telegram.ui.eve.exams.EvePdfHelper.matchesFileSha256(tmp, goodSha));
+        assertFalse(org.telegram.ui.eve.exams.EvePdfHelper.matchesFileSha256(tmp, badSha));
+        assertFalse(org.telegram.ui.eve.exams.EvePdfHelper.matchesFileSha256(tmp, "short"));
+        tmp.delete();
+
+        String err401 = EveExamDiscoveryCoordinator.classifyHonestError(401, "Unauthorized");
+        String err403 = EveExamDiscoveryCoordinator.classifyHonestError(403, "Forbidden");
+        assertTrue(err401.toLowerCase(java.util.Locale.US).contains("authentication"));
+        assertTrue(err403.toLowerCase(java.util.Locale.US).contains("unavailable"));
+    }
+
+    @Test
+    public void p3_4a_r5_parseExamListPreservesCanonicalSyllabusMetadataAndVerifiedFlag() throws Exception {
+        String validSha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        org.json.JSONArray arr = new org.json.JSONArray(
+                "[{\"id\":\"ex_rt\",\"examName\":\"TNPSC Group 2\",\"category\":\"State PSC\","
+                        + "\"timeLimitMinutes\":180,\"questionCount\":200,"
+                        + "\"syllabusUrl\":\"/api/exams/ex_rt/syllabus?k=tg:100:abc\","
+                        + "\"syllabusFileName\":\"495_Group II and IIA prelims.pdf\","
+                        + "\"officialSyllabusUrl\":\"https://tnpsc.gov.in/static_pdf/syllabus/495_Group%20II%20and%20IIA%20prelims.pdf\","
+                        + "\"syllabusHash\":\"" + validSha + "\","
+                        + "\"markingRules\":{\"totalMarks\":300,\"questionCount\":200,\"officialVerified\":true}}]");
+        java.util.List<EveAdminModels.AdminExamItem> list = EveAdminExamModels.parseExamList(arr);
+        assertEquals(1, list.size());
+        EveAdminModels.AdminExamItem ex = list.get(0);
+        assertEquals(validSha, ex.syllabusHash);
+        assertEquals("https://tnpsc.gov.in/static_pdf/syllabus/495_Group%20II%20and%20IIA%20prelims.pdf", ex.officialSyllabusUrl);
+        assertTrue(ex.markingRules != null && ex.markingRules.officialVerified);
+        assertEquals("Verified", EveAdminExamDetailSyllabusTabHelper.resolveOfficialUrlBadge(ex));
     }
 }

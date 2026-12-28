@@ -306,8 +306,10 @@ public class EveAdminExamPromptFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Exam Context (Read-Only)"));
         boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
-        boolean hasPdf = !TextUtils.isEmpty(exam.syllabusFileName);
-        String officialUrlSub = formatOfficialSyllabusSubtitle(exam.officialSyllabusUrl, exam.syllabusHash, exam.syllabusCheckedAtMs);
+        boolean hasPdf = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
+        boolean serverVerified = exam.markingRules != null && exam.markingRules.officialVerified;
+        String officialUrlSub = formatOfficialSyllabusSubtitle(
+                exam.officialSyllabusUrl, exam.syllabusHash, exam.syllabusCheckedAtMs, hasPdf, serverVerified);
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_JUMP_SYLLABUS,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
@@ -477,15 +479,30 @@ public class EveAdminExamPromptFragment extends BaseFragment {
     }
 
     public static String formatOfficialSyllabusSubtitle(@Nullable String url, @Nullable String hash, long checkedAtMs) {
+        return formatOfficialSyllabusSubtitle(url, hash, checkedAtMs, false, false);
+    }
+
+    public static String formatOfficialSyllabusSubtitle(
+            @Nullable String url,
+            @Nullable String hash,
+            long checkedAtMs,
+            boolean hasPdf,
+            boolean officialVerified) {
         String cleanUrl = url != null ? url.trim() : "";
         if (cleanUrl.isEmpty()) {
             return "Not configured \u2014 tap to set official PDF or webpage URL";
         }
         String displayUrl = cleanUrl.length() > 48 ? cleanUrl.substring(0, 45) + "..." : cleanUrl;
         String cleanHash = hash != null ? hash.trim() : "";
+        boolean isSha256Hex = cleanHash.matches("^[0-9a-fA-F]{64}$");
         StringBuilder sb = new StringBuilder(displayUrl);
-        if (cleanHash.length() >= 8) {
-            sb.append(" \u2022 SHA ").append(cleanHash.substring(0, 8));
+        if (hasPdf && isSha256Hex) {
+            sb.append(" \u2022 PDF SHA ").append(cleanHash.substring(0, 8));
+            sb.append(officialVerified ? " \u2022 Verified" : " \u2022 Unverified");
+        } else if (hasPdf) {
+            sb.append(" \u2022 PDF attached (no SHA-256)");
+        } else if (!cleanHash.isEmpty()) {
+            sb.append(" \u2022 Outline hash ").append(cleanHash.substring(0, Math.min(8, cleanHash.length())));
         } else {
             sb.append(" \u2022 Not hashed yet");
         }

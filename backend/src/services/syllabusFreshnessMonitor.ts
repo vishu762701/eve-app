@@ -37,6 +37,7 @@ import {
   OFFICIAL_BOARD_ADAPTERS,
   OfficialBoardAdapter,
 } from "./officialBoardAdapters";
+import { syncCatalogEligibilityForDocument } from "./officialExamCatalog";
 import {
   canonicalBoard,
   checkPreAiDenyList,
@@ -1059,6 +1060,17 @@ export async function decidePendingSyllabusUpdate(
   stmts.push(auditStmt);
 
   await runBatch(db, stmts);
+
+  if (docRow?.id) {
+    try {
+      await syncCatalogEligibilityForDocument(db, docRow.id, nowMs);
+    } catch (err) {
+      console.warn("Catalog eligibility sync failed after freshness approval", {
+        docId: docRow.id,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 
   const refreshed = await db
     .prepare("SELECT * FROM syllabus_pending_updates WHERE id = ? LIMIT 1")

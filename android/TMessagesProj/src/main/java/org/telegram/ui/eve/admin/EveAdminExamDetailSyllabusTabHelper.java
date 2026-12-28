@@ -21,6 +21,28 @@ final class EveAdminExamDetailSyllabusTabHelper {
     private EveAdminExamDetailSyllabusTabHelper() {
     }
 
+    /**
+     * EVE-P3-4A R3: Never infer "Synced" from URL + non-empty hash alone (e.g. outline hash,
+     * unverified upload, or stale metadata). Require server-verified flag + real PDF ref + 64-hex SHA-256.
+     */
+    @NonNull
+    static String resolveOfficialUrlBadge(@NonNull EveAdminModels.AdminExamItem exam) {
+        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
+        if (!hasOfficialUrl) {
+            return "Set URL";
+        }
+        boolean hasPdfFile = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
+        boolean hasSha256 = !TextUtils.isEmpty(exam.syllabusHash) && exam.syllabusHash.trim().length() == 64;
+        boolean serverVerified = exam.markingRules != null && exam.markingRules.officialVerified;
+        if (hasPdfFile && hasSha256 && serverVerified) {
+            return "Verified";
+        }
+        if (hasPdfFile) {
+            return "Unverified";
+        }
+        return "URL Set";
+    }
+
     static void fill(
             @NonNull ArrayList<UItem> items,
             @NonNull EveAdminModels.AdminExamItem exam,
@@ -56,7 +78,7 @@ final class EveAdminExamDetailSyllabusTabHelper {
                     R.drawable.msg_link,
                     "Official Syllabus URL",
                     EveAdminExamDetailFragment.formatOfficialSyllabusSubtitle(exam),
-                    hasOfficialUrl ? (!TextUtils.isEmpty(exam.syllabusHash) ? "Synced" : "URL Set") : "Set URL"));
+                    resolveOfficialUrlBadge(exam)));
         }
         if (canSyllabusPdf) {
             String syllabusSub;

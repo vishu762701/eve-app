@@ -3831,6 +3831,244 @@ public final class EveAdminModels {
         }
     }
 
+    /** EVE-P3-4A R1: Typed match row from GET /api/admin/ai/catalog-search data.matches. */
+    public static final class CatalogSearchMatch {
+        public final String id;
+        public final String displayName;
+        public final String boardKey;
+        public final String boardName;
+        public final String stateCode;
+        public final String category;
+        public final int officialYear;
+        public final String portalSeedUrl;
+        public final String sourceCategory;
+        public final int score;
+        public final boolean requiresScopeSelection;
+
+        public CatalogSearchMatch(
+                String id,
+                String displayName,
+                String boardKey,
+                String boardName,
+                String stateCode,
+                String category,
+                int officialYear,
+                String portalSeedUrl,
+                String sourceCategory,
+                int score,
+                boolean requiresScopeSelection) {
+            this.id = id != null ? id.trim() : "";
+            this.displayName = displayName != null ? displayName.trim() : "";
+            this.boardKey = boardKey != null ? boardKey.trim() : "";
+            this.boardName = boardName != null ? boardName.trim() : "";
+            this.stateCode = stateCode != null ? stateCode.trim() : "IN";
+            this.category = category != null ? category.trim() : "";
+            this.officialYear = Math.max(0, officialYear);
+            this.portalSeedUrl = portalSeedUrl != null ? portalSeedUrl.trim() : "";
+            this.sourceCategory = sourceCategory != null ? sourceCategory.trim() : "directory_seed";
+            this.score = score;
+            this.requiresScopeSelection = requiresScopeSelection;
+        }
+
+        public static CatalogSearchMatch fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new CatalogSearchMatch("", "", "", "", "IN", "", 0, "", "directory_seed", 0, true);
+            }
+            int yr = o.isNull("officialYear") ? 0 : Math.max(0, o.optInt("officialYear", 0));
+            return new CatalogSearchMatch(
+                    EveAdminSystemModels.clean(o, "id", ""),
+                    EveAdminSystemModels.clean(o, "displayName", ""),
+                    EveAdminSystemModels.clean(o, "boardKey", ""),
+                    EveAdminSystemModels.clean(o, "boardName", ""),
+                    EveAdminSystemModels.clean(o, "stateCode", "IN"),
+                    EveAdminSystemModels.clean(o, "category", ""),
+                    yr,
+                    EveAdminSystemModels.clean(o, "portalSeedUrl", ""),
+                    EveAdminSystemModels.clean(o, "sourceCategory", "directory_seed"),
+                    o.optInt("score", 0),
+                    o.optBoolean("requiresScopeSelection", true));
+        }
+    }
+
+    /** EVE-P3-4A R1: Authority entry from GET /api/admin/ai/catalog-search data.authorities. */
+    public static final class CatalogAuthorityEntry {
+        public final String boardKey;
+        public final String displayName;
+        public final String stateCode;
+        public final List<String> officialHosts;
+
+        public CatalogAuthorityEntry(
+                String boardKey,
+                String displayName,
+                String stateCode,
+                @Nullable List<String> officialHosts) {
+            this.boardKey = boardKey != null ? boardKey.trim() : "";
+            this.displayName = displayName != null ? displayName.trim() : "";
+            this.stateCode = stateCode != null ? stateCode.trim() : "IN";
+            this.officialHosts = officialHosts != null
+                    ? Collections.unmodifiableList(new ArrayList<>(officialHosts))
+                    : Collections.emptyList();
+        }
+
+        public static CatalogAuthorityEntry fromJson(@Nullable JSONObject o) {
+            if (o == null) {
+                return new CatalogAuthorityEntry("", "", "IN", null);
+            }
+            List<String> hosts = new ArrayList<>();
+            JSONArray arr = o.optJSONArray("officialHosts");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String h = arr.optString(i, "").trim();
+                    if (!h.isEmpty()) hosts.add(h);
+                }
+            }
+            return new CatalogAuthorityEntry(
+                    EveAdminSystemModels.clean(o, "boardKey", ""),
+                    EveAdminSystemModels.clean(o, "displayName", ""),
+                    EveAdminSystemModels.clean(o, "stateCode", "IN"),
+                    hosts);
+        }
+    }
+
+    /** EVE-P3-4A R1: Response envelope for GET /api/admin/ai/catalog-search. */
+    public static final class CatalogSearchResult {
+        public final String query;
+        public final List<CatalogSearchMatch> matches;
+        public final List<CatalogAuthorityEntry> authorities;
+        public final long elapsedMs;
+
+        public CatalogSearchResult(
+                String query,
+                @Nullable List<CatalogSearchMatch> matches,
+                @Nullable List<CatalogAuthorityEntry> authorities,
+                long elapsedMs) {
+            this.query = query != null ? query.trim() : "";
+            this.matches = matches != null
+                    ? Collections.unmodifiableList(new ArrayList<>(matches))
+                    : Collections.emptyList();
+            this.authorities = authorities != null
+                    ? Collections.unmodifiableList(new ArrayList<>(authorities))
+                    : Collections.emptyList();
+            this.elapsedMs = Math.max(0L, elapsedMs);
+        }
+
+        public static CatalogSearchResult fromJson(@Nullable String query, @Nullable JSONObject root) {
+            if (root == null) {
+                return new CatalogSearchResult(query, null, null, 0L);
+            }
+            JSONObject data = root.optJSONObject("data");
+            JSONObject envelope = data != null ? data : root;
+            List<CatalogSearchMatch> matchList = new ArrayList<>();
+            JSONArray mArr = envelope.optJSONArray("matches");
+            if (mArr != null) {
+                for (int i = 0; i < mArr.length(); i++) {
+                    CatalogSearchMatch m = CatalogSearchMatch.fromJson(mArr.optJSONObject(i));
+                    if (!m.displayName.isEmpty()) {
+                        matchList.add(m);
+                    }
+                }
+            }
+            List<CatalogAuthorityEntry> authList = new ArrayList<>();
+            JSONArray aArr = envelope.optJSONArray("authorities");
+            if (aArr != null) {
+                for (int i = 0; i < aArr.length(); i++) {
+                    CatalogAuthorityEntry a = CatalogAuthorityEntry.fromJson(aArr.optJSONObject(i));
+                    if (!a.displayName.isEmpty()) {
+                        authList.add(a);
+                    }
+                }
+            }
+            JSONObject trace = envelope.optJSONObject("trace");
+            long elapsed = trace != null ? Math.max(0L, trace.optLong("elapsedMs", 0L)) : 0L;
+            return new CatalogSearchResult(query, matchList, authList, elapsed);
+        }
+
+        /**
+         * Convert catalog/authority matches into editor suggestion items without
+         * minting authoritative `verified_official` status from a search read alone.
+         */
+        @NonNull
+        public AiExamSuggestResult toSuggestResult() {
+            List<AiExamSuggestionItem> items = new ArrayList<>();
+            java.util.Set<String> seenNames = new java.util.HashSet<>();
+            for (CatalogSearchMatch m : matches) {
+                if (m.displayName.isEmpty()) continue;
+                String dedupeKey = m.displayName.toLowerCase(java.util.Locale.US) + "|" + m.boardKey;
+                if (!seenNames.add(dedupeKey)) continue;
+                boolean isDirectorySeed = "directory_seed".equals(m.sourceCategory);
+                String boardLabel = !m.boardName.isEmpty() ? m.boardName : m.boardKey.toUpperCase(java.util.Locale.US);
+                // R1: Selecting a directory lead retains the complete typed query and adds only authority context.
+                String effectiveOfficialName = (isDirectorySeed && !query.isEmpty() && query.length() >= 2)
+                        ? query
+                        : m.displayName;
+                String badge = EveExamDiscoveryCoordinator.honestCatalogSourceBadge(m.sourceCategory);
+                String meta = badge
+                        + (isDirectorySeed && !boardLabel.isEmpty() ? (" \u2022 " + boardLabel) : "")
+                        + (m.officialYear >= 1990 ? (" \u2022 " + m.officialYear) : "")
+                        + (m.requiresScopeSelection ? " \u2022 Select scope" : "");
+                List<String> seeds = new ArrayList<>();
+                if (!m.portalSeedUrl.isEmpty()) {
+                    seeds.add(m.portalSeedUrl);
+                }
+                items.add(new AiExamSuggestionItem(
+                        effectiveOfficialName,
+                        boardLabel,
+                        !m.category.isEmpty() ? m.category : "General",
+                        0,
+                        0.0,
+                        0,
+                        "",
+                        "",
+                        m.portalSeedUrl,
+                        m.officialYear,
+                        false,
+                        meta,
+                        "unverified",
+                        false,
+                        "",
+                        seeds));
+            }
+            for (CatalogAuthorityEntry a : authorities) {
+                if (a.displayName.isEmpty()) continue;
+                String dedupeKey = a.displayName.toLowerCase(java.util.Locale.US) + "|" + a.boardKey;
+                if (!seenNames.add(dedupeKey)) continue;
+                String seed = !a.officialHosts.isEmpty() ? ("https://" + a.officialHosts.get(0) + "/") : "";
+                List<String> seeds = !seed.isEmpty() ? Collections.singletonList(seed) : Collections.emptyList();
+                String effectiveOfficialName = (!query.isEmpty() && query.length() >= 2) ? query : a.displayName;
+                items.add(new AiExamSuggestionItem(
+                        effectiveOfficialName,
+                        a.displayName,
+                        "General",
+                        0,
+                        0.0,
+                        0,
+                        "",
+                        "",
+                        seed,
+                        0,
+                        false,
+                        "Board Seed \u2022 " + a.displayName + " \u2022 Select scope",
+                        "unverified",
+                        false,
+                        "",
+                        seeds));
+            }
+            return new AiExamSuggestResult(
+                    query,
+                    items,
+                    false,
+                    "local_catalog",
+                    "",
+                    false,
+                    System.currentTimeMillis(),
+                    false,
+                    "catalog_local",
+                    false,
+                    200,
+                    0L);
+        }
+    }
+
     /** Pack 8C: Response envelope for /api/admin/ai/exam-suggest. */
     public static final class AiExamSuggestResult {
         public final String query;

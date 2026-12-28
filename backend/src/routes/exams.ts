@@ -46,6 +46,7 @@ import {
   checkScopedDocumentCompatibility,
   deleteCachedVaultSyllabusByHash,
   isApprovedOfficialDocument,
+  linkOfficialDocumentToTargets,
   lookupOfficialDocumentByStorageRef,
   lookupOfficialDocumentsForExam,
   normalizePaperRole,
@@ -55,6 +56,7 @@ import {
 } from "../services/adminSyllabusCopilot";
 import { invalidateBlueprintsForExam } from "../services/examGenerationBlueprint";
 import { runOfficialDocGate } from "../services/officialDocGate";
+import { syncCatalogEligibilityForDocument } from "../services/officialExamCatalog";
 import {
   AccessRule,
   CanonicalMarkingRules,
@@ -870,8 +872,9 @@ export function mapExamRow(
 
 // GET /api/exams - List all exams with SQL grouped test & sub-exam counts
 examRoutes.get("/", async (c) => {
-  const db = getReadDb(c.env.DB);
   const isStaff = Boolean(c.get("user")?.isAdmin);
+  // R5: Staff/admin list read uses primary DB so edit/create/reopen never sees a stale replica.
+  const db = isStaff ? c.env.DB : getReadDb(c.env.DB);
   const includeDeleted = isStaff && c.req.query("includeDeleted") === "1";
   const includeAdminPrompts = await canViewExamPrompts(db, c.get("user"), c.env);
   if (!isStaff) {
@@ -924,8 +927,9 @@ examRoutes.get("/", async (c) => {
 // GET /api/exams/:id - Single exam details
 examRoutes.get("/:id", async (c) => {
   const id = c.req.param("id") || "";
-  const db = getReadDb(c.env.DB);
   const isStaff = Boolean(c.get("user")?.isAdmin);
+  // R5: Admin/staff read-after-write uses primary DB so edit/reopen never reads a stale replica.
+  const db = isStaff ? c.env.DB : getReadDb(c.env.DB);
   const row = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
 
   if (!row || (!isStaff && Number(row.deleted_at || 0) > 0)) {
@@ -1583,8 +1587,18 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         : sDirectRef;
       const sFinalFileName = sRef ? (sFileName || sVaultDoc?.fileName || "syllabus.pdf") : "";
       const sFinalSizeBytes = sRef ? (sVaultDoc && sVaultDoc.fileSizeBytes > 0 ? sVaultDoc.fileSizeBytes : sSizeCheck.value) : 0;
-      const sFinalOffUrl = sOffUrlCheck.url || (sVaultDoc?.sourceUrl || "");
-      const sHash = sVaultDoc?.sha256 || sHashCheck.value || await computeStoredSyllabusHash(sSyl, sOut);
+      if (sVaultDoc && sOffUrlCheck.url && sVaultDoc.sourceUrl && sOffUrlCheck.url !== sVaultDoc.sourceUrl) {
+        return c.json(
+          {
+            success: false,
+            code: "OFFICIAL_SOURCE_MISMATCH",
+            error: `Sub-exam '${sName}': officialSyllabusUrl conflicts with verified document source.`,
+          },
+          400
+        );
+      }
+      const sFinalOffUrl = sVaultDoc ? (sVaultDoc.sourceUrl || "") : sOffUrlCheck.url;
+      const sHash = sVaultDoc?.sha256 || (sRef ? sHashCheck.value : await computeStoredSyllabusHash(sSyl, sOut));
       preparedSubExams.push({
         id: sId,
         name: sName,
@@ -1727,8 +1741,18 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const resolvedParentSizeBytes = parentRef
     ? (parentVaultDoc && parentVaultDoc.fileSizeBytes > 0 ? parentVaultDoc.fileSizeBytes : syllabusSizeBytesInput)
     : syllabusSizeBytesInput;
-  const resolvedParentOfficialUrl = officialSyllabusUrl || (parentVaultDoc?.sourceUrl || "");
-  const effectiveSyllabusHash = parentVaultDoc?.sha256 || stagedSyllabusShaInput || initialSyllabusHash;
+  if (parentVaultDoc && officialSyllabusUrl && parentVaultDoc.sourceUrl && officialSyllabusUrl !== parentVaultDoc.sourceUrl) {
+    return c.json(
+      {
+        success: false,
+        code: "OFFICIAL_SOURCE_MISMATCH",
+        error: "officialSyllabusUrl conflicts with verified document source.",
+      },
+      400
+    );
+  }
+  const resolvedParentOfficialUrl = parentVaultDoc ? (parentVaultDoc.sourceUrl || "") : officialSyllabusUrl;
+  const effectiveSyllabusHash = parentVaultDoc?.sha256 || (parentRef ? stagedSyllabusShaInput : initialSyllabusHash);
   const parentOfficialSyllabusMeta = parentVaultDoc
     ? buildOfficialSyllabusMeta(parentVaultDoc, {
         boardName: parentBoardInput || parentVaultDoc.boardName,
@@ -2479,7 +2503,8 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const officialUrlChanged =
     hasOfficialUrlUpdate && officialSyllabusUrl !== String(existing.official_syllabus_url || "");
   const syllabusContentUpdated = hasSyllabusOutlineUpdate || hasSyllabusTextUpdate;
-  const syllabusHash = syllabusContentUpdated
+  const hasExistingPdfAttachment = Boolean(String(existing.syllabus_url || "").trim());
+  const syllabusHash = syllabusContentUpdated && !hasExistingPdfAttachment
     ? await computeStoredSyllabusHash(syllabusText, syllabusOutline)
     : String(existing.syllabus_hash || "");
   const syllabusCheckedAt = officialUrlChanged && !syllabusContentUpdated
@@ -2646,21 +2671,39 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
         : (existing.syllabus_url || "");
   const syllabusFileName = putSyllabusIsClear
     ? ""
-    : body.syllabusFileName !== undefined
-      ? String(body.syllabusFileName).trim()
-      : (putVaultDoc?.fileName || existing.syllabus_file_name || "");
+    : putVaultDoc
+      ? (body.syllabusFileName !== undefined && String(body.syllabusFileName).trim()
+          ? String(body.syllabusFileName).trim()
+          : (putVaultDoc.fileName || "syllabus.pdf"))
+      : (body.syllabusFileName !== undefined
+          ? String(body.syllabusFileName).trim()
+          : (existing.syllabus_file_name || ""));
   const nextSyllabusSizeBytes = putSyllabusIsClear
     ? 0
     : putVaultDoc && putVaultDoc.fileSizeBytes > 0
       ? putVaultDoc.fileSizeBytes
       : putSizeCheck.value;
   const nextSyllabusUploadedAt = putSyllabusIsClear ? 0 : (putStagedRef ? putNowMs : Number(existing.syllabus_uploaded_at || 0));
-  const nextPutSyllabusHash = putVaultDoc?.sha256
-    ? putVaultDoc.sha256
-    : (hasPutHash && putHashCheck.value ? putHashCheck.value : syllabusHash);
-  const nextPutOfficialUrl = hasOfficialUrlUpdate
-    ? officialSyllabusUrl
-    : (putSyllabusIsClear ? "" : (putVaultDoc?.sourceUrl || officialSyllabusUrl));
+  const nextPutSyllabusHash = putSyllabusIsClear
+    ? (syllabusContentUpdated ? await computeStoredSyllabusHash(syllabusText, syllabusOutline) : "")
+    : putVaultDoc?.sha256
+      ? putVaultDoc.sha256
+      : (hasPutHash && putHashCheck.value ? putHashCheck.value : syllabusHash);
+  if (putVaultDoc && hasOfficialUrlUpdate && officialSyllabusUrl && putVaultDoc.sourceUrl && officialSyllabusUrl !== putVaultDoc.sourceUrl) {
+    return c.json(
+      {
+        success: false,
+        code: "OFFICIAL_SOURCE_MISMATCH",
+        error: "officialSyllabusUrl conflicts with verified document source.",
+      },
+      400
+    );
+  }
+  const nextPutOfficialUrl = putSyllabusIsClear
+    ? ""
+    : putVaultDoc
+      ? (putVaultDoc.sourceUrl || "")
+      : (hasOfficialUrlUpdate ? officialSyllabusUrl : String(existing.official_syllabus_url || ""));
   const hasPromptUpdate = body.generationPrompt !== undefined || body.aiPrompt !== undefined;
   let generationPrompt = String(existing.generation_prompt || "");
   let aiPrompt = String(existing.ai_prompt ?? existing.generation_prompt ?? "");
@@ -2804,15 +2847,15 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   add("easy_every_n_tests", easyEveryNTests, parsedEasyCycle.provided && examCols.has("easy_every_n_tests"));
   add("syllabus_outline", syllabusOutline, hasSyllabusOutlineUpdate && examCols.has("syllabus_outline"));
   add("syllabus", syllabusText, hasSyllabusTextUpdate && examCols.has("syllabus"));
-  add("official_syllabus_url", nextPutOfficialUrl, (hasOfficialUrlUpdate || putSyllabusIsClear || Boolean(putVaultDoc?.sourceUrl && !existing.official_syllabus_url)) && examCols.has("official_syllabus_url"));
+  add("official_syllabus_url", nextPutOfficialUrl, (hasOfficialUrlUpdate || putSyllabusIsClear || Boolean(putVaultDoc)) && examCols.has("official_syllabus_url"));
   add(
     "syllabus_hash",
     nextPutSyllabusHash,
-    (syllabusContentUpdated || officialUrlChanged || putSyllabusIsClear || Boolean(putVaultDoc) || hasPutHash) && examCols.has("syllabus_hash")
+    ((syllabusContentUpdated && !hasExistingPdfAttachment) || officialUrlChanged || putSyllabusIsClear || Boolean(putVaultDoc) || hasPutHash) && examCols.has("syllabus_hash")
   );
   add("syllabus_checked_at", syllabusCheckedAt, officialUrlChanged && examCols.has("syllabus_checked_at"));
   add("syllabus_url", syllabusUrl, shouldWriteSyllabusUrl);
-  add("syllabus_file_name", syllabusFileName, body.syllabusFileName !== undefined || putSyllabusIsClear || Boolean(putVaultDoc && !existing.syllabus_file_name));
+  add("syllabus_file_name", syllabusFileName, (body.syllabusFileName !== undefined || putSyllabusIsClear || Boolean(putVaultDoc)) && examCols.has("syllabus_file_name"));
   add("syllabus_size_bytes", nextSyllabusSizeBytes, (shouldWriteSyllabusUrl || hasPutSize) && examCols.has("syllabus_size_bytes"));
   add("syllabus_uploaded_at", nextSyllabusUploadedAt, shouldWriteSyllabusUrl && examCols.has("syllabus_uploaded_at"));
   add("generation_prompt", generationPrompt, hasPromptUpdate);
@@ -2893,14 +2936,87 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   }
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) throw new Error("Exam update confirmation unavailable");
   if (putSyllabusIsClear) {
-    const linkCols = await getTableColumns(db, "official_document_links").catch(() => new Set<string>());
+    let linkCols = new Set<string>();
+    try {
+      linkCols = await getTableColumns(db, "official_document_links");
+    } catch (err) {
+      if (!/no such table:\s*official_document_links\b/i.test(String((err as any)?.message || err || ""))) {
+        throw err;
+      }
+    }
     if (linkCols.has("is_latest") && linkCols.has("superseded_at")) {
+      const affectedRes = await db
+        .prepare("SELECT DISTINCT document_id FROM official_document_links WHERE exam_id = ? AND is_latest = 1")
+        .bind(id)
+        .all<{ document_id: string }>();
+      const affectedDocIds = Array.from(
+        new Set((affectedRes.results || []).map((r) => String(r.document_id || "")).filter(Boolean))
+      );
       await db
         .prepare("UPDATE official_document_links SET is_latest = 0, superseded_at = ?, updated_at = ? WHERE exam_id = ? AND is_latest = 1")
         .bind(putNowMs, putNowMs, id)
-        .run()
-        .catch(() => {});
+        .run();
+      for (const oldDocId of affectedDocIds) {
+        let remCnt: number | null = null;
+        try {
+          const rem = await db
+            .prepare("SELECT COUNT(*) AS cnt FROM official_document_links WHERE document_id = ? AND is_latest = 1")
+            .bind(oldDocId)
+            .first<{ cnt: number }>();
+          if (rem !== null && rem !== undefined && Number.isFinite(Number(rem.cnt))) {
+            remCnt = Number(rem.cnt);
+          }
+        } catch (err) {
+          console.warn("Remaining active link count failed after exam syllabus clear (fail-closed)", {
+            examId: id,
+            oldDocId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (remCnt === 0) {
+          await db
+            .prepare("UPDATE official_documents SET is_latest = 0, superseded_at = ?, updated_at = ? WHERE id = ?")
+            .bind(putNowMs, putNowMs, oldDocId)
+            .run();
+          try {
+            await syncCatalogEligibilityForDocument(db, oldDocId, putNowMs);
+          } catch (err) {
+            console.warn("Catalog eligibility sync failed after exam syllabus clear", {
+              examId: id,
+              oldDocId,
+              err: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+      }
     }
+  } else if (putSyllabusIsValidVault && putVaultDoc) {
+    await linkOfficialDocumentToTargets(db, {
+      documentId: putVaultDoc.id,
+      targets: [
+        {
+          examId: id,
+          examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
+          boardName: putBoardInput || putVaultDoc.boardName,
+          post: putPostInput,
+          department: putDeptInput || putVaultDoc.department,
+          subject: putSubjectInput || putVaultDoc.subject,
+          paper: putPaperInput || putVaultDoc.paper,
+          paperRole: putPaperRoleInput || putVaultDoc.paperRole,
+          stage: putStageInput || putVaultDoc.stageKey,
+          level: putLevelInput,
+          syllabusPageRange: putPageRangeInput || putVaultDoc.syllabusPageRange,
+          sectionLabel: putSectionLabelInput || putVaultDoc.sectionLabel,
+          verificationStatus: putVaultDoc.verificationStatus,
+          captureMethod: putVaultDoc.captureMethod,
+          sourceUrl: nextPutOfficialUrl,
+          fileName: syllabusFileName,
+        },
+      ],
+      officialYear: putYearInput ?? putVaultDoc.officialYear,
+      approvedAt: putVaultDoc.approvedAt,
+      nowMs: putNowMs,
+    });
   }
   const schemeOrScopeChanged =
     putSyllabusIsClear ||
@@ -2929,8 +3045,12 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   return c.json({
     success: true,
     data: {
-      officialSyllabusUrl,
-      syllabusHash,
+      officialSyllabusUrl: nextPutOfficialUrl,
+      syllabusUrl,
+      syllabusFileName,
+      syllabusSizeBytes: nextSyllabusSizeBytes,
+      syllabusUploadedAt: nextSyllabusUploadedAt,
+      syllabusHash: nextPutSyllabusHash,
       syllabusCheckedAt,
       ...(putMarkingRulesObj ? { markingRules: putMarkingRulesObj } : {}),
       ...(putOfficialSyllabusMeta ? { officialSyllabusMeta: putOfficialSyllabusMeta } : {}),

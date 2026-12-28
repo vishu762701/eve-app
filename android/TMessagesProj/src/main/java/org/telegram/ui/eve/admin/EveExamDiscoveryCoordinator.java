@@ -3,6 +3,8 @@ package org.telegram.ui.eve.admin;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -378,6 +380,66 @@ public final class EveExamDiscoveryCoordinator {
      * auth expiry (401), quota/rate limits (429), invalid requests (400), oversized PDFs (413),
      * AI unavailable (503), budget exhaustion, or verification rejections.
      */
+    /**
+     * EVE-P3-4A R3: Exclude denied press-note, result, answer-key, admit-card, cutoff,
+     * interview, physical/medical/DV, and withdrawn/superseded/revoked URLs before
+     * device-side portal fallback consumes fetch budget.
+     * Decodes percent-encoded characters safely and matches `_`-delimited filenames.
+     */
+    private static final java.util.regex.Pattern FALLBACK_DENY_PATH_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?:^|[^a-z0-9\\u0900-\\u097f])(?:press[\\s_%-]*notes?|press[\\s_%-]*releases?|प्रेस[\\s_%-]*नोट|results?|परिणाम|admit[\\s_%-]*cards?|hall[\\s_%-]*tickets?|प्रवेश[\\s_%-]*पत्र|answer[\\s_%-]*keys?|उत्तर[\\s_%-]*कुंजी|cut[\\s_%-]*offs?|merit[\\s_%-]*lists?|score[\\s_%-]*cards?|interviews?|साक्षात्कार|physical[\\s_%-]*(?:efficiency|standard|measurement|endurance|test)|pet[\\s_%-]*\\/?[\\s_%-]*pst|doc(?:ument)?[\\s_%-]*verif(?:ication)?|medical[\\s_%-]*(?:exam(?:ination)?|test)|withdrawn|cancell?ed|superseded|revoked|निरस्त|रद्द)(?:$|[^a-z0-9\\u0900-\\u097f])",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    @NonNull
+    private static String safeDecodeForDenyCheck(@NonNull String rawUrl) {
+        try {
+            return java.net.URLDecoder.decode(rawUrl, "UTF-8");
+        } catch (Throwable ignored) {
+            return rawUrl;
+        }
+    }
+
+    @NonNull
+    public static List<String> filterEligibleFallbackUrls(@Nullable List<String> urls) {
+        if (urls == null || urls.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> out = new ArrayList<>();
+        for (String raw : urls) {
+            if (raw == null) continue;
+            String u = raw.trim();
+            if (u.isEmpty() || !u.toLowerCase(Locale.US).startsWith("https://")) continue;
+            String decoded = safeDecodeForDenyCheck(u);
+            if (FALLBACK_DENY_PATH_PATTERN.matcher(decoded).find()) continue;
+            if (!out.contains(u)) {
+                out.add(u);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * EVE-P3-4A R1: Honest label for catalog-search result sourceCategory.
+     * Directory seeds and curated rows NEVER claim authoritative verified status.
+     */
+    @NonNull
+    public static String honestCatalogSourceBadge(@Nullable String sourceCategory) {
+        String s = sourceCategory != null ? sourceCategory.trim().toLowerCase(Locale.US) : "";
+        if ("vault_verified".equals(s)) return "Verified Vault";
+        if ("admin_curated".equals(s)) return "Catalog";
+        if ("adapter_listing".equals(s)) return "Official Portal";
+        return "Board Seed";
+    }
+
+    /**
+     * EVE-P3-4A R1: Keep account-scoped offline catalog fallback strictly on transient
+     * network/server failures — never hide auth/permission denials (401/403).
+     */
+    public static boolean shouldKeepOfflineCatalogFallback(int httpStatus) {
+        return httpStatus != 401 && httpStatus != 403;
+    }
+
     public static boolean isEligibleForDevicePortalFallback(
             @Nullable String serverFailureReason,
             int apiHttpStatus) {

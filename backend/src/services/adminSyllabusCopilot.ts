@@ -8,6 +8,11 @@
 import { z } from "zod";
 import { AssetStorage } from "../storage";
 import { MIN_HTTP_FETCH_BUDGET_MS, STAGE_OPERATION_BUDGET_MS } from "./examDiscoveryBudget";
+import {
+  resolveAuthoritySeedUrls,
+  searchOfficialExamCatalogLocal,
+  syncCatalogEligibilityForDocument,
+} from "./officialExamCatalog";
 import { AuthUser, Env, ExamRow, ExamTopicRow } from "../types";
 import { prepareAdminAuditLog, recordAdminAction, runBatch } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
@@ -45,6 +50,7 @@ import {
   recordUsageRow,
   resolveGeminiKeys,
   resolveModelName,
+  runGeminiSearchWithGrounding,
   sanitizeDisplayUrl,
   sha256Hex,
   stripDepartmentMentions,
@@ -1480,27 +1486,30 @@ export async function linkOfficialDocumentToTargets(
            AND d.revoked_at IS NULL`
       )
       .bind(...sameScopeBinds)
-      .all<{ id: string; document_id: string; edition_rank: number; eff_approved_at: number }>()
-      .catch(() => ({ results: [] as any[] }));
+      .all<{ id: string; document_id: string; edition_rank: number; eff_approved_at: number }>();
 
     let incomingIsLatest = true;
     let incomingSupersededAt: number | null = null;
     let incomingSupersededBy = "";
     const supersededOldDocIds = new Set<string>();
+    const atomicBatchStmts: D1PreparedStatement[] = [];
 
     for (const oldLink of existingLatestRes.results || []) {
       const oldRank = Number(oldLink.edition_rank || 0);
       const oldApproved = Number(oldLink.eff_approved_at || 0);
       const incomingWins = rank > oldRank || (rank === oldRank && Number(approvedAt) >= oldApproved);
       if (incomingWins) {
-        await db
-          .prepare(
-            `UPDATE official_document_links
-             SET is_latest = 0, superseded_at = ?, superseded_by_doc_id = ?, updated_at = ?
-             WHERE id = ?`
-          )
-          .bind(params.nowMs, doc.id, params.nowMs, oldLink.id)
-          .run();
+        // EVE-P3-4A R4: Queue old-link retirement into the SAME atomic batch as the new link INSERT
+        // so an insert failure can NEVER leave prior active links prematurely retired.
+        atomicBatchStmts.push(
+          db
+            .prepare(
+              `UPDATE official_document_links
+               SET is_latest = 0, superseded_at = ?, superseded_by_doc_id = ?, updated_at = ?
+               WHERE id = ? AND is_latest = 1`
+            )
+            .bind(params.nowMs, doc.id, params.nowMs, oldLink.id)
+        );
         if (String(oldLink.document_id) !== doc.id) {
           supersededOldDocIds.add(String(oldLink.document_id));
         }
@@ -1511,24 +1520,8 @@ export async function linkOfficialDocumentToTargets(
       }
     }
 
-    // Mark old official_documents row is_latest=0 ONLY if it has no remaining active is_latest=1 links
-    for (const oldDocId of supersededOldDocIds) {
-      const rem = await db
-        .prepare("SELECT COUNT(*) AS cnt FROM official_document_links WHERE document_id = ? AND is_latest = 1")
-        .bind(oldDocId)
-        .first<{ cnt: number }>()
-        .catch(() => ({ cnt: 0 }));
-      if (Number(rem?.cnt ?? 0) === 0) {
-        await db
-          .prepare(
-            `UPDATE official_documents
-             SET is_latest = 0, superseded_at = ?, superseded_by_doc_id = ?, updated_at = ?
-             WHERE id = ?`
-          )
-          .bind(params.nowMs, doc.id, params.nowMs, oldDocId)
-          .run();
-      }
-    }
+    // EVE-P3-4A R5: Defer oldDocId supersession check until AFTER the new link row succeeds,
+    // and fail closed if the remaining-link COUNT(*) query errors (never treat DB error as 0!).
 
     const linkPageRange = sanitizePageRange(target.syllabusPageRange || "");
     const linkSectionLabel = String(target.sectionLabel || "").trim().slice(0, 160);
@@ -1548,177 +1541,195 @@ export async function linkOfficialDocumentToTargets(
 
     const linkId = `odlnk_${doc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
     if (hasS2aCols && hasV2Unique) {
-      await db
-        .prepare(
-          `INSERT INTO official_document_links (
-             id, document_id, exam_id, exam_key, board_key, post_key,
-             department_key, subject_key, paper_key, level_key,
-             stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
-             verify_json, verification_status, capture_method, source_url, file_name,
-             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
-             syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
-             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
-             verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_document_links.verify_json END,
-             verification_status = CASE WHEN excluded.verification_status = 'admin_uploaded' THEN official_document_links.verification_status WHEN excluded.verification_status = 'verified_official' THEN 'verified_official' ELSE official_document_links.verification_status END,
-             capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method WHEN excluded.capture_method != '' THEN excluded.capture_method ELSE official_document_links.capture_method END,
-             source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
-             file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
-             official_year = COALESCE(excluded.official_year, official_document_links.official_year),
-             edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
-             is_latest = excluded.is_latest,
-             superseded_at = excluded.superseded_at,
-             superseded_by_doc_id = excluded.superseded_by_doc_id,
-             updated_at = excluded.updated_at`
-        )
-        .bind(
-          linkId,
-          doc.id,
-          scope.examId,
-          scope.examKey,
-          scope.boardKey,
-          scope.postKey,
-          scope.departmentKey,
-          scope.subjectKey,
-          scope.paperKey,
-          scope.levelKey,
-          scope.stageKey,
-          scope.paperRole,
-          cycleYearKey,
-          linkPageRange,
-          linkSectionLabel,
-          linkVerifyJson,
-          linkVerStatus,
-          linkCapture,
-          linkSourceUrl,
-          linkFileName,
-          effYear,
-          rank,
-          incomingIsLatest ? 1 : 0,
-          incomingSupersededAt,
-          incomingSupersededBy,
-          params.nowMs,
-          params.nowMs
-        )
-        .run();
+      atomicBatchStmts.push(
+        db
+          .prepare(
+            `INSERT INTO official_document_links (
+               id, document_id, exam_id, exam_key, board_key, post_key,
+               department_key, subject_key, paper_key, level_key,
+               stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
+               verify_json, verification_status, capture_method, source_url, file_name,
+               official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+               created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
+               syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
+               section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+               verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_document_links.verify_json END,
+               verification_status = CASE WHEN excluded.verification_status = 'admin_uploaded' THEN official_document_links.verification_status WHEN excluded.verification_status = 'verified_official' THEN 'verified_official' ELSE official_document_links.verification_status END,
+               capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method WHEN excluded.capture_method != '' THEN excluded.capture_method ELSE official_document_links.capture_method END,
+               source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
+               file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
+               official_year = COALESCE(excluded.official_year, official_document_links.official_year),
+               edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
+               is_latest = excluded.is_latest,
+               superseded_at = excluded.superseded_at,
+               superseded_by_doc_id = excluded.superseded_by_doc_id,
+               updated_at = excluded.updated_at`
+          )
+          .bind(
+            linkId,
+            doc.id,
+            scope.examId,
+            scope.examKey,
+            scope.boardKey,
+            scope.postKey,
+            scope.departmentKey,
+            scope.subjectKey,
+            scope.paperKey,
+            scope.levelKey,
+            scope.stageKey,
+            scope.paperRole,
+            cycleYearKey,
+            linkPageRange,
+            linkSectionLabel,
+            linkVerifyJson,
+            linkVerStatus,
+            linkCapture,
+            linkSourceUrl,
+            linkFileName,
+            effYear,
+            rank,
+            incomingIsLatest ? 1 : 0,
+            incomingSupersededAt,
+            incomingSupersededBy,
+            params.nowMs,
+            params.nowMs
+          )
+      );
     } else if (hasS2aCols) {
-      await db
-        .prepare(
-          `INSERT INTO official_document_links (
-             id, document_id, exam_id, exam_key, board_key, post_key,
-             department_key, subject_key, paper_key, level_key,
-             stage_key, paper_role, syllabus_page_range, section_label,
-             verify_json, verification_status, capture_method, source_url, file_name,
-             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
-             board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
-             post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
-             stage_key = CASE WHEN excluded.stage_key != '' THEN excluded.stage_key ELSE official_document_links.stage_key END,
-             paper_role = CASE WHEN excluded.paper_role != '' THEN excluded.paper_role ELSE official_document_links.paper_role END,
-             syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
-             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
-             verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_document_links.verify_json END,
-             verification_status = CASE WHEN official_document_links.verification_status = 'verified_official' THEN 'verified_official' WHEN excluded.verification_status != '' THEN excluded.verification_status ELSE official_document_links.verification_status END,
-             capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method WHEN excluded.capture_method != '' THEN excluded.capture_method ELSE official_document_links.capture_method END,
-             source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
-             file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
-             official_year = COALESCE(excluded.official_year, official_document_links.official_year),
-             edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
-             is_latest = excluded.is_latest,
-             superseded_at = excluded.superseded_at,
-             superseded_by_doc_id = excluded.superseded_by_doc_id,
-             updated_at = excluded.updated_at`
-        )
-        .bind(
-          linkId,
-          doc.id,
-          scope.examId,
-          scope.examKey,
-          scope.boardKey,
-          scope.postKey,
-          scope.departmentKey,
-          scope.subjectKey,
-          scope.paperKey,
-          scope.levelKey,
-          scope.stageKey,
-          scope.paperRole,
-          linkPageRange,
-          linkSectionLabel,
-          linkVerifyJson,
-          linkVerStatus,
-          linkCapture,
-          linkSourceUrl,
-          linkFileName,
-          effYear,
-          rank,
-          incomingIsLatest ? 1 : 0,
-          incomingSupersededAt,
-          incomingSupersededBy,
-          params.nowMs,
-          params.nowMs
-        )
-        .run();
+      atomicBatchStmts.push(
+        db
+          .prepare(
+            `INSERT INTO official_document_links (
+               id, document_id, exam_id, exam_key, board_key, post_key,
+               department_key, subject_key, paper_key, level_key,
+               stage_key, paper_role, syllabus_page_range, section_label,
+               verify_json, verification_status, capture_method, source_url, file_name,
+               official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+               created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+               board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
+               post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
+               stage_key = CASE WHEN excluded.stage_key != '' THEN excluded.stage_key ELSE official_document_links.stage_key END,
+               paper_role = CASE WHEN excluded.paper_role != '' THEN excluded.paper_role ELSE official_document_links.paper_role END,
+               syllabus_page_range = CASE WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_document_links.syllabus_page_range END,
+               section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+               verify_json = CASE WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_document_links.verify_json END,
+               verification_status = CASE WHEN official_document_links.verification_status = 'verified_official' THEN 'verified_official' WHEN excluded.verification_status != '' THEN excluded.verification_status ELSE official_document_links.verification_status END,
+               capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method WHEN excluded.capture_method != '' THEN excluded.capture_method ELSE official_document_links.capture_method END,
+               source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
+               file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
+               official_year = COALESCE(excluded.official_year, official_document_links.official_year),
+               edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
+               is_latest = excluded.is_latest,
+               superseded_at = excluded.superseded_at,
+               superseded_by_doc_id = excluded.superseded_by_doc_id,
+               updated_at = excluded.updated_at`
+          )
+          .bind(
+            linkId,
+            doc.id,
+            scope.examId,
+            scope.examKey,
+            scope.boardKey,
+            scope.postKey,
+            scope.departmentKey,
+            scope.subjectKey,
+            scope.paperKey,
+            scope.levelKey,
+            scope.stageKey,
+            scope.paperRole,
+            linkPageRange,
+            linkSectionLabel,
+            linkVerifyJson,
+            linkVerStatus,
+            linkCapture,
+            linkSourceUrl,
+            linkFileName,
+            effYear,
+            rank,
+            incomingIsLatest ? 1 : 0,
+            incomingSupersededAt,
+            incomingSupersededBy,
+            params.nowMs,
+            params.nowMs
+          )
+      );
     } else {
-      await db
-        .prepare(
-          `INSERT INTO official_document_links (
-             id, document_id, exam_id, exam_key, board_key, post_key,
-             department_key, subject_key, paper_key, level_key,
-             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
-             board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
-             post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
-             official_year = COALESCE(excluded.official_year, official_document_links.official_year),
-             edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
-             is_latest = excluded.is_latest,
-             superseded_at = excluded.superseded_at,
-             superseded_by_doc_id = excluded.superseded_by_doc_id,
-             updated_at = excluded.updated_at`
-        )
-        .bind(
-          linkId,
-          doc.id,
-          scope.examId,
-          scope.examKey,
-          scope.boardKey,
-          scope.postKey,
-          scope.departmentKey,
-          scope.subjectKey,
-          scope.paperKey,
-          scope.levelKey,
-          effYear,
-          rank,
-          incomingIsLatest ? 1 : 0,
-          incomingSupersededAt,
-          incomingSupersededBy,
-          params.nowMs,
-          params.nowMs
-        )
-        .run();
+      atomicBatchStmts.push(
+        db
+          .prepare(
+            `INSERT INTO official_document_links (
+               id, document_id, exam_id, exam_key, board_key, post_key,
+               department_key, subject_key, paper_key, level_key,
+               official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+               created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
+               board_key = CASE WHEN excluded.board_key != '' THEN excluded.board_key ELSE official_document_links.board_key END,
+               post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE official_document_links.post_key END,
+               official_year = COALESCE(excluded.official_year, official_document_links.official_year),
+               edition_rank = CASE WHEN excluded.edition_rank > official_document_links.edition_rank THEN excluded.edition_rank ELSE official_document_links.edition_rank END,
+               is_latest = excluded.is_latest,
+               superseded_at = excluded.superseded_at,
+               superseded_by_doc_id = excluded.superseded_by_doc_id,
+               updated_at = excluded.updated_at`
+          )
+          .bind(
+            linkId,
+            doc.id,
+            scope.examId,
+            scope.examKey,
+            scope.boardKey,
+            scope.postKey,
+            scope.departmentKey,
+            scope.subjectKey,
+            scope.paperKey,
+            scope.levelKey,
+            effYear,
+            rank,
+            incomingIsLatest ? 1 : 0,
+            incomingSupersededAt,
+            incomingSupersededBy,
+            params.nowMs,
+            params.nowMs
+          )
+      );
     }
 
     if (incomingIsLatest) {
-      await db
-        .prepare(
-          `UPDATE official_documents
-           SET is_latest = 1, superseded_at = NULL, superseded_by_doc_id = ''
-           WHERE id = ? AND revoked_at IS NULL`
-        )
-        .bind(doc.id)
-        .run();
-    } else if (incomingSupersededAt !== null) {
-      const activeCnt = await db
-        .prepare("SELECT COUNT(*) AS cnt FROM official_document_links WHERE document_id = ? AND is_latest = 1")
-        .bind(doc.id)
-        .first<{ cnt: number }>()
-        .catch(() => ({ cnt: 0 }));
-      if (Number(activeCnt?.cnt ?? 0) === 0) {
+      atomicBatchStmts.push(
+        db
+          .prepare(
+            `UPDATE official_documents
+             SET is_latest = 1, superseded_at = NULL, superseded_by_doc_id = ''
+             WHERE id = ? AND revoked_at IS NULL`
+          )
+          .bind(doc.id)
+      );
+    }
+
+    // Execute old-link retirements + new-link upsert + doc latest flag as ONE atomic transaction.
+    await runBatch(db, atomicBatchStmts);
+
+    if (!incomingIsLatest && incomingSupersededAt !== null) {
+      let activeCnt: { cnt: number } | null = null;
+      let countFailed = false;
+      try {
+        activeCnt = await db
+          .prepare("SELECT COUNT(*) AS cnt FROM official_document_links WHERE document_id = ? AND is_latest = 1")
+          .bind(doc.id)
+          .first<{ cnt: number }>();
+      } catch (err) {
+        countFailed = true;
+        console.warn("Remaining active link count failed (fail-closed)", {
+          docId: doc.id,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+      if (!countFailed && activeCnt !== null && activeCnt !== undefined && Number.isFinite(Number(activeCnt.cnt)) && Number(activeCnt.cnt) === 0) {
         await db
           .prepare(
             `UPDATE official_documents
@@ -1728,6 +1739,50 @@ export async function linkOfficialDocumentToTargets(
           .bind(incomingSupersededAt, incomingSupersededBy, doc.id)
           .run();
       }
+    }
+    // Now that the new link row is durably committed, mark superseded old official_documents rows
+    // is_latest=0 ONLY when a verified remaining-link COUNT(*) strictly returns 0.
+    for (const oldDocId of supersededOldDocIds) {
+      let rem: { cnt: number } | null = null;
+      let countFailed = false;
+      try {
+        rem = await db
+          .prepare("SELECT COUNT(*) AS cnt FROM official_document_links WHERE document_id = ? AND is_latest = 1")
+          .bind(oldDocId)
+          .first<{ cnt: number }>();
+      } catch (err) {
+        countFailed = true;
+        console.warn("Remaining active link count failed for old doc (fail-closed)", {
+          oldDocId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+      if (!countFailed && rem !== null && rem !== undefined && Number.isFinite(Number(rem.cnt)) && Number(rem.cnt) === 0) {
+        await db
+          .prepare(
+            `UPDATE official_documents
+             SET is_latest = 0, superseded_at = ?, superseded_by_doc_id = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(params.nowMs, doc.id, params.nowMs, oldDocId)
+          .run();
+        try {
+          await syncCatalogEligibilityForDocument(db, oldDocId, params.nowMs);
+        } catch (err) {
+          console.warn("Catalog eligibility sync failed after supersession", {
+            oldDocId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+    try {
+      await syncCatalogEligibilityForDocument(db, doc.id, params.nowMs);
+    } catch (err) {
+      console.warn("Catalog eligibility sync failed after link", {
+        docId: doc.id,
+        err: err instanceof Error ? err.message : String(err),
+      });
     }
 
     out.push({
@@ -2005,6 +2060,14 @@ export async function upsertOfficialDocument(
       }
     }
 
+    try {
+      await syncCatalogEligibilityForDocument(db, id, nowMs);
+    } catch (err) {
+      console.warn("Catalog eligibility sync failed after upsertOfficialDocument", {
+        docId: id,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
     return await lookupOfficialDocumentByHash(db, hash);
   } catch (err) {
     // Do NOT swallow link/document persistence failures into fake success responses (R6).
@@ -2709,6 +2772,36 @@ export async function runSyllabusFetchPreview(
       });
       matchedAdapterId = boardRes.adapterId;
       recommendedPortalUrl = boardRes.recommendedPortalUrl;
+
+      if (boardRes.candidateMatches && boardRes.candidateMatches.length >= 2) {
+        auditStatus = "multiple_editions";
+        await recordUsageRow(db, adminEmail, endpoint, req.mode, auditStatus, auditModel, nowMs);
+        return {
+          examId: exam.id,
+          officialSyllabusUrl: recommendedPortalUrl || "",
+          fileName: "",
+          fileSizeBytes: 0,
+          contentKind: "pdf",
+          syllabusHash: "",
+          alreadyAttached: false,
+          statusMessage: "Select edition language",
+          syllabusOutline: "",
+          units: [],
+          officialYear: null,
+          scannedOrGarbled: false,
+          verificationStatus: "unverified",
+          failureReason: "non_pdf_html",
+          adapterId: matchedAdapterId,
+          recommendedPortalUrl,
+          verificationWarning: boardRes.lastRejectReason || "Both Hindi and English official editions match. Select a preferred language.",
+          sourceUrls: boardRes.candidateMatches.map((m) => m.url),
+          modelUsed: auditModel,
+          keySlot: auditKeySlot || undefined,
+          promptVersion: SYLLABUS_PROMPT_VERSION,
+          cached: false,
+          fetchedAt: nowMs,
+        };
+      }
 
       if (boardRes.needsPaperResult) {
         auditStatus = "needs_paper";
@@ -4745,6 +4838,7 @@ export async function stageOfficialSyllabusPdf(
 
   let bestReason = "";
   let bestFailureReason: FetchFailureReason | undefined;
+  let lastPreAiDenyReason = "";
   let lastRejectedGateRes: StageSyllabusResult | null = null;
   const recordStageFailure = (nextReason: FetchFailureReason, message: string) => {
     const prev = bestFailureReason;
@@ -4759,10 +4853,9 @@ export async function stageOfficialSyllabusPdf(
   const tryDirectOfficialCandidate = async (candidateUrl: string): Promise<StageSyllabusResult | null> => {
     const preDeny = checkPreAiDenyList({ url: candidateUrl });
     if (preDeny.denied) {
-      recordStageFailure(
-        "doc_gate_rejected",
-        preDeny.reason || "Official URL is not a syllabus document."
-      );
+      // R3: Record pre-AI URL deny separately so one press-note/result link NEVER masks
+      // a recoverable portal failure (403/404/5xx/SSL/timeout/network) on another candidate!
+      lastPreAiDenyReason = preDeny.reason || "Official URL is not a syllabus document.";
       return null;
     }
 
@@ -4854,10 +4947,7 @@ export async function stageOfficialSyllabusPdf(
 
     const finalDeny = checkPreAiDenyList({ url: fetched.finalUrl });
     if (finalDeny.denied) {
-      recordStageFailure(
-        "doc_gate_rejected",
-        finalDeny.reason || "Fetched official URL is not a syllabus document."
-      );
+      lastPreAiDenyReason = finalDeny.reason || "Fetched official URL is not a syllabus document.";
       return null;
     }
 
@@ -4954,6 +5044,18 @@ export async function stageOfficialSyllabusPdf(
     for (const u of boardRes.attemptedUrls) boardAttempted.add(u);
     if (boardRes.recommendedPortalUrl) boardRecommendedUrl = boardRes.recommendedPortalUrl;
 
+    if (boardRes.candidateMatches && boardRes.candidateMatches.length >= 2) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        discoveryStatus: "multiple_exams_found",
+        adapterId: boardRes.adapterId,
+        recommendedPortalUrl: boardRecommendedUrl,
+        candidateMatches: boardRes.candidateMatches,
+        budgetStats: boardRes.budgetStats || discoveryBudget.stats(),
+        reason: boardRes.lastRejectReason || "Multiple official editions matched. Select a preferred option.",
+      });
+    }
+
     if (boardRes.needsPaperResult) {
       return finalizeDiscoveryResult({
         staged: false,
@@ -5048,8 +5150,138 @@ export async function stageOfficialSyllabusPdf(
     if (res) return res;
   }
 
-  if (lastRejectedGateRes && (bestFailureReason === "needs_subject" || bestFailureReason === "doc_gate_rejected")) {
-    return lastRejectedGateRes;
+  // Tier 2D: Zero-URL & fallback nationwide lead bridge — runs whenever earlier tiers have not
+  // staged a verified PDF and budget remains (including after 404/empty listing or irrelevant URL).
+  // Reuses BOTH eligible catalog/Vault seeds AND trusted authority directory listing/homepage seeds.
+  if (!budgetExhausted && !discoveryBudget.isExhausted() && (parsed.data.examName || parsed.data.boardName)) {
+    const leadUrls: string[] = [];
+    const seenLead = new Set<string>();
+    const addLead = (raw: string) => {
+      const clean = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(raw));
+      if (!clean || seenLead.has(clean) || boardAttempted.has(clean)) return;
+      if (isGoogleGroundingRedirectUrl(clean) || !isAllowlistedOfficialUrl(clean)) return;
+      if (checkPreAiDenyList({ url: clean }).denied) return;
+      seenLead.add(clean);
+      leadUrls.push(clean);
+    };
+
+    if (env.DB && parsed.data.examName) {
+      try {
+        const catLeadRes = await searchOfficialExamCatalogLocal(env.DB, parsed.data.examName, 5);
+        for (const m of catLeadRes.matches || []) {
+          if (m.portalSeedUrl) addLead(m.portalSeedUrl);
+        }
+      } catch (err) {
+        console.warn("Tier 2D catalog lead lookup failed", {
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    for (const seed of resolveAuthoritySeedUrls(parsed.data.examName || "", parsed.data.boardName || "")) {
+      // Do not retry a bare homepage after an adapter listing already fetched & rejected official PDFs.
+      if (isBareHomepageUrl(seed) && boardAttempted.size > 0 && bestFailureReason === "doc_gate_rejected") {
+        continue;
+      }
+      addLead(seed);
+    }
+    for (const leadUrl of leadUrls.slice(0, 4)) {
+      if (budgetExhausted || discoveryBudget.isExhausted()) break;
+      const leadStage = await tryDirectOfficialCandidate(leadUrl);
+      if (leadStage) {
+        if (leadStage.failureReason === "budget_exhausted" && bestFailureReason) {
+          break;
+        }
+        return leadStage;
+      }
+    }
+  }
+
+  // Tier 2E: Bounded grounded official search bridge (reuses runGeminiSearchWithGrounding when no
+  // DB/Vault/adapter/directory seed produced a verified PDF; NEVER trusts search snippets as proof).
+  if (
+    !budgetExhausted &&
+    !discoveryBudget.isExhausted() &&
+    discoveryBudget.aiCalls + 1 < discoveryBudget.maxAiCalls &&
+    parsed.data.examName &&
+    parsed.data.examName.trim().length >= 2 &&
+    resolveGeminiKeys(env).length > 0
+  ) {
+    try {
+      discoveryBudget.aiCalls++;
+      const grounded = await runGeminiSearchWithGrounding(
+        env,
+        nowMs,
+        `${parsed.data.examName} ${parsed.data.boardName || ""} official syllabus pdf`.trim(),
+        fetchImpl,
+        {
+          boardName: parsed.data.boardName,
+          department: parsed.data.department,
+          post: parsed.data.post,
+          stage: parsed.data.stage,
+          level: parsed.data.level,
+          paper: parsed.data.paper,
+          paperRole: parsed.data.paperRole,
+          subject: parsed.data.subject,
+          officialYear: parsed.data.officialYear ?? null,
+        }
+      );
+      if (!("groundingUnavailable" in grounded) && Array.isArray(grounded.groundingUrls)) {
+        const groundedCandidates = Array.from(
+          new Set(
+            grounded.groundingUrls
+              .map((u) => sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(u)))
+              .filter(
+                (u) =>
+                  u &&
+                  !boardAttempted.has(u) &&
+                  !isGoogleGroundingRedirectUrl(u) &&
+                  isAllowlistedOfficialUrl(u) &&
+                  !checkPreAiDenyList({ url: u }).denied
+              )
+          )
+        ).slice(0, 3);
+        for (const gUrl of groundedCandidates) {
+          if (budgetExhausted || discoveryBudget.isExhausted()) break;
+          const gStage = await tryDirectOfficialCandidate(gUrl);
+          if (gStage) return gStage;
+        }
+      }
+    } catch (err: any) {
+      const code = String(err?.code || "");
+      if (code === "AI_RATE_LIMIT" || err?.status === 429) {
+        recordStageFailure("timeout", "Search provider rate limit reached; retry shortly.");
+      } else {
+        console.warn("Tier 2E grounded official search bridge failed", {
+          code: code || "UNKNOWN",
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
+  const isRecoverablePortalFailure =
+    bestFailureReason === "http_403_waf" ||
+    bestFailureReason === "http_404" ||
+    bestFailureReason === "http_5xx" ||
+    bestFailureReason === "ssl_error" ||
+    bestFailureReason === "timeout" ||
+    bestFailureReason === "network_error";
+
+  const rejectedGateRes = lastRejectedGateRes as StageSyllabusResult | null;
+  if (rejectedGateRes?.discoveryStatus === "retryable_provider_failure") {
+    return rejectedGateRes;
+  }
+  if (rejectedGateRes && (bestFailureReason === "needs_subject" || bestFailureReason === "doc_gate_rejected")) {
+    return rejectedGateRes;
+  }
+  if (!isRecoverablePortalFailure && !bestFailureReason && lastPreAiDenyReason) {
+    return finalizeDiscoveryResult({
+      staged: false,
+      recommendedPortalUrl: boardRecommendedUrl || defaultPortalUrl || undefined,
+      budgetStats: discoveryBudget.stats(),
+      failureReason: "doc_gate_rejected",
+      reason: lastPreAiDenyReason,
+    });
   }
 
   // Tier 3: Trusted official-mirror fallback when direct .gov.in / board listing is blocked/unreachable
@@ -5409,6 +5641,14 @@ export async function recheckExamAttachedSyllabus(
     });
 
     await runBatch(db, [examUpdate, revokeDocStmt, revokeLinksStmt, ...revokeBlueprintsStmts, auditStmt]);
+    try {
+      await syncCatalogEligibilityForDocument(db, storageRef, nowMs);
+    } catch (err) {
+      console.warn("Catalog eligibility sync failed after recheck revoke", {
+        storageRef,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
   } else {
     const approveDocStmt = db
       .prepare(
@@ -5439,6 +5679,14 @@ export async function recheckExamAttachedSyllabus(
     });
 
     await runBatch(db, [approveDocStmt, auditStmt]);
+    try {
+      await syncCatalogEligibilityForDocument(db, storageRef, nowMs);
+    } catch (err) {
+      console.warn("Catalog eligibility sync failed after recheck pass", {
+        storageRef,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   return {

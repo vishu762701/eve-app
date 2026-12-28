@@ -74,6 +74,7 @@ export interface BoardPdfLinkCandidate {
   isRevised: boolean;
   detectedSubjects: string[];
   detectedPaper: string;
+  detectedLanguage?: "hindi" | "english" | "";
   score: number;
 }
 
@@ -189,6 +190,7 @@ export interface BoardAdapterDiscoveryResult {
   needsPaperResult?: OfficialDocGateResult;
   availableSubjects?: string[];
   availablePapers?: string[];
+  candidateMatches?: Array<{ url: string; fileName?: string; reason?: string }>;
   budgetStats?: DiscoveryBudgetStats;
   failureReason?: FetchFailureReason;
   lastRejectReason?: string;
@@ -210,7 +212,7 @@ const REVISED_EDITION_RE =
 // (never Rajasthan-only). Pre-AI deny rules (admit card, result, answer key, cutoff, press note,
 // interview, physical/PET/PST, medical, DV, withdrawn/cancelled, training) still strictly block traps.
 const SYLLABUS_CONTEXT_RE =
-  /(?:^|[^a-z0-9\u0900-\u097f])(?:syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content|written[\s_-]*exam|standing[\s_-]*order|recruitment|bharti|vigyapti|advertisement|advt|notification|information[\s_-]*bulletin|brochure|pathyakram|पाठ्यक्रम|सिलेबस|परीक्षा[\s_-]*योजना|विज्ञप्ति|अधिसूचना|भर्ती)(?:$|[^a-z0-9\u0900-\u097f])/i;
+  /(?:^|[^a-z0-9\u0900-\u097f])(?:syllabus|syllabi|syallbus|curriculum|scheme|exam[\s_-]*pattern|detailed[\s_-]*syllabus|course[\s_-]*content|written[\s_-]*exam|standing[\s_-]*order|recruitment|bharti|vigyapti|advertisement|advt|notification|exam(?:ination)?[\s_-]*notice|notice[\s_-]*[eh]\.pdf|information[\s_-]*bulletin|brochure|pathyakram|पाठ्यक्रम|सिलेबस|परीक्षा[\s_-]*योजना|विज्ञप्ति|अधिसूचना|भर्ती)(?:$|[^a-z0-9\u0900-\u097f])/i;
 
 const SUBPAGE_LINK_RE =
   /\b(syllabus|syllabi|curriculum|scheme|recruitment|notification|advt|advertisement|vigyapti|active[\s_-]*exam|examination|medical[\s_-]*ug|career|current[\s_-]*openings|vacancy|vacancies|download|downloads|circular|cet|reet|constable|cgl|ntpc)\b|पाठ्यक्रम|विज्ञप्ति/i;
@@ -254,6 +256,7 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     canonicalBoardId: "rpsc",
     officialHosts: ["rpsc.rajasthan.gov.in"],
     listingUrls: [
+      "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
       "https://rpsc.rajasthan.gov.in/syllabus",
       "https://rpsc.rajasthan.gov.in/Static/Syllabus/",
     ],
@@ -331,11 +334,11 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     id: "upsc",
     displayName: "UPSC (Union Public Service Commission)",
     canonicalBoardId: "upsc",
-    officialHosts: ["upsc.gov.in"],
+    officialHosts: ["upsc.gov.in", "www.upsc.gov.in"],
     listingUrls: [
+      "https://www.upsc.gov.in/previous-exam-details/",
+      "https://www.upsc.gov.in/active-examinations/",
       "https://upsc.gov.in/examinations/active-exams",
-      "https://upsc.gov.in/syllabus",
-      "https://upsc.gov.in/",
     ],
     matchKeywords: [
       /\b(upsc|union public service commission|civil services examination|upsc cse|ias|cds|nda|capf)\b/i,
@@ -354,7 +357,7 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     canonicalBoardId: "ssc",
     officialHosts: ["ssc.gov.in", "ssc.nic.in"],
     listingUrls: [
-      "https://ssc.gov.in/",
+      "https://ssc.gov.in/api/general-website/portal/notice-boards?page=1&limit=100&contentType=notice-boards&key=createdAt&order=DESC&isAttachment=true&language=english&attributes=id,headline,examId,startDate",
       "https://ssc.gov.in/home/syllabus",
       "https://ssc.gov.in/portal/notices",
     ],
@@ -489,8 +492,12 @@ export function resolveBoardAdaptersForExam(
     }
   }
 
+  const isSpecificStateSsc =
+    /\b(hssc|jssc|bssc|ossc|uksssc|upsssc|haryana staff selection|jharkhand staff selection)\b/i.test(combinedText) ||
+    /(हरियाणा|झारखंड|बिहार|उत्तराखंड|उत्तर प्रदेश)\s*कर्मचारी\s*चयन/i.test(combinedText);
   const scored: Array<{ adapter: OfficialBoardAdapter; score: number }> = [];
   for (const adapter of OFFICIAL_BOARD_ADAPTERS) {
+    if (adapter.canonicalBoardId === "ssc" && isSpecificStateSsc) continue;
     let score = 0;
     if (normBoard && adapter.canonicalBoardId === normBoard) {
       score += 200;
@@ -592,12 +599,58 @@ function tokenizeTarget(raw: string): string[] {
   const norm = String(raw || "")
     .normalize("NFC")
     .toLowerCase()
+    .replace(/\b(group|paper|part|tier|stage|grade)\s+ii\s*a\b/g, "$1 2a")
+    .replace(/\b(group|paper|part|tier|stage|grade)\s+iia\b/g, "$1 2a")
+    .replace(/\b(group|paper|part|tier|stage|grade)\s+iv\b/g, "$1 4")
+    .replace(/\b(group|paper|part|tier|stage|grade)\s+iii\b/g, "$1 3")
+    .replace(/\b(group|paper|part|tier|stage|grade)\s+ii\b/g, "$1 2")
+    .replace(/\b(group|paper|part|tier|stage|grade)\s+i\b/g, "$1 1")
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
   if (!norm) return [];
   return Array.from(
-    new Set(norm.split(/\s+/).filter((t) => t.length >= 2 && !STOP_WORDS.has(t)))
+    new Set(norm.split(/\s+/).filter((t) => (t.length >= 2 || /^\d$/.test(t)) && !STOP_WORDS.has(t)))
   );
+}
+
+function tokenMatchesWholeWord(lowerText: string, token: string): boolean {
+  if (!token) return false;
+  if (token.length <= 4 || /^\d+[a-z]?$/.test(token)) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, "iu").test(lowerText);
+  }
+  return lowerText.includes(token);
+}
+
+function detectExplicitEditionLanguage(urlOrPrimary: string, fallbackContext = ""): "hindi" | "english" | "" {
+  const check = (text: string): "hindi" | "english" | "" => {
+    const s = String(text || "").toLowerCase();
+    const isHindi =
+      /\b(hindi\s*version|in\s*hindi|notice[\s_-]*h\.pdf|[\s_-]h\.pdf|[\s_-]hindi[\s_-]|[\s_-]hin[\s_-]|\(hindi\))\b/i.test(s) ||
+      /हिन्दी|हिंदी/.test(text);
+    const isEnglish =
+      /\b(english\s*version|in\s*english|notice[\s_-]*e\.pdf|[\s_-]e\.pdf|[\s_-]english[\s_-]|[\s_-]engl?[\s_-]|\(english\))\b/i.test(s);
+    if (isHindi && !isEnglish) return "hindi";
+    if (isEnglish && !isHindi) return "english";
+    return "";
+  };
+  const fromPrimary = check(urlOrPrimary);
+  if (fromPrimary) return fromPrimary;
+  return fallbackContext ? check(fallbackContext) : "";
+}
+
+const NON_SYLLABUS_NOTICE_PENALTY_RE =
+  /(?:^|[^a-z0-9])(?:scribe|corrigendum|addendum|errata|e-?summon|time[\s_-]*table|windowcaf|name[\s_-]*list|roll[\s_-]*list)(?:$|[^a-z0-9])/i;
+
+function normalizeGroupOrdinals(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/(^|[^a-z0-9])(group|paper|part|tier|stage|grade)[\s\-_]+ii[\s\-_]*a\b/g, "$1$2 2a")
+    .replace(/(^|[^a-z0-9])(group|paper|part|tier|stage|grade)[\s\-_]+iia\b/g, "$1$2 2a")
+    .replace(/(^|[^a-z0-9])(group|paper|part|tier|stage|grade)[\s\-_]+iv\b/g, "$1$2 4")
+    .replace(/(^|[^a-z0-9])(group|paper|part|tier|stage|grade)[\s\-_]+iii\b/g, "$1$2 3")
+    .replace(/(^|[^a-z0-9])(group|paper|part|tier|stage|grade)[\s\-_]+ii\b/g, "$1$2 2")
+    .replace(/(^|[^a-z0-9])(group|paper|part|tier|stage|grade)[\s\-_]+i\b/g, "$1$2 1");
 }
 
 function resolveOfficialUrl(rawHref: string, baseUrl: string): URL | null {
@@ -639,13 +692,30 @@ function extractAnchorContext(html: string, startIdx: number, endIdx: number, an
     if (openIdx >= 0 && openIdx > closeBefore && startIdx - openIdx < 1600) {
       const closeAfter = lower.indexOf(`</${tag}>`, endIdx);
       if (closeAfter > endIdx && closeAfter - openIdx < 2400) {
-        return stripTags(html.slice(openIdx, closeAfter + tag.length + 3)).slice(0, 420);
+        return stripTags(html.slice(openIdx, closeAfter + tag.length + 3)).slice(0, 520);
       }
     }
   }
-  const winStart = Math.max(0, startIdx - 140);
-  const winEnd = Math.min(html.length, endIdx + 100);
-  return `${anchorText} ${stripTags(html.slice(winStart, winEnd))}`.trim().slice(0, 420);
+  // Support modern card/row layouts (e.g. RPSC <div class='release-row'> where title precedes download icon anchor).
+  const rowMarkerIdx = lower.lastIndexOf("release-row", startIdx);
+  if (rowMarkerIdx >= 0 && startIdx - rowMarkerIdx < 1400) {
+    const divStart = lower.lastIndexOf("<div", rowMarkerIdx);
+    const nextRowIdx = lower.indexOf("release-row", endIdx);
+    const sliceStart = divStart >= 0 ? divStart : rowMarkerIdx;
+    const sliceEnd = nextRowIdx > endIdx ? Math.min(html.length, nextRowIdx) : Math.min(html.length, endIdx + 120);
+    if (sliceEnd > sliceStart && sliceEnd - sliceStart < 2400) {
+      const cardText = stripTags(html.slice(sliceStart, sliceEnd)).slice(0, 520);
+      if (cardText) return `${anchorText} ${cardText}`.trim().slice(0, 520);
+    }
+  }
+  // Fallback when anchor is not inside <tr>, <li>, or <div class='release-row'>:
+  // clamp strictly between neighboring sibling </a> and <a tags so words like "Withdrawn"
+  // on an adjacent link NEVER bleed into this candidate's context!
+  const prevAnchorClose = lower.lastIndexOf("</a>", startIdx);
+  const nextAnchorOpen = lower.indexOf("<a", endIdx);
+  const winStart = Math.max(prevAnchorClose >= 0 ? prevAnchorClose + 4 : 0, Math.max(0, startIdx - 140));
+  const winEnd = Math.min(nextAnchorOpen >= 0 ? nextAnchorOpen : html.length, Math.min(html.length, endIdx + 100));
+  return `${anchorText} ${stripTags(html.slice(winStart, winEnd))}`.trim().slice(0, 520);
 }
 
 const WITHDRAWN_TRAP_RE =
@@ -666,7 +736,12 @@ function isConflictingLinkForTarget(
 
   const targetLevel = extractQualificationLevel(target.level) || extractQualificationLevel(targetName);
   const candLevel = extractQualificationLevel(combinedSignal);
-  if (targetLevel && candLevel && targetLevel !== candLevel) {
+  // Do NOT confuse exam stage "Tier I" (mapped to level_1 by extractLevelNumber) with a qualification
+  // level like "graduation" in "Combined Graduate Level Examination" notices.
+  const isTierVsQualConflict =
+    (targetLevel.startsWith("level_") && !candLevel.startsWith("level_") && /\btier\b/i.test(`${target.level || ""} ${targetName}`)) ||
+    (candLevel.startsWith("level_") && !targetLevel.startsWith("level_") && /\btier\b/i.test(combinedSignal));
+  if (targetLevel && candLevel && targetLevel !== candLevel && !isTierVsQualConflict) {
     return true;
   }
 
@@ -689,6 +764,24 @@ function isConflictingLinkForTarget(
     (targetPaperNums.length > 1 ? "" : extractPaperToken(targetName));
   const candPaperNums = extractPaperNumbers(candStripped || combinedSignal);
   if (targetPaper && candPaperNums.length > 0 && !candPaperNums.includes(targetPaper)) {
+    return true;
+  }
+
+  // Discriminate Group C vs D, Group 2 vs 2A vs 20, Group I vs II vs IV (never collapse distinct groups).
+  const normGroupToken = (raw: string): string => {
+    const m = raw.toLowerCase().match(/\bgroup[\s\-_]*(iv|iii|ii[\s\-]*a|iia|ii|i|\d+a|[a-f]|\d+)\b/i);
+    if (!m) return "";
+    const tok = m[1].toLowerCase().replace(/[\s\-_]+/g, "");
+    if (tok === "i") return "1";
+    if (tok === "ii") return "2";
+    if (tok === "iia") return "2a";
+    if (tok === "iii") return "3";
+    if (tok === "iv") return "4";
+    return tok;
+  };
+  const targetGroup = normGroupToken(targetName);
+  const candGroup = normGroupToken(candStripped || combinedSignal);
+  if (targetGroup && candGroup && targetGroup !== candGroup) {
     return true;
   }
 
@@ -769,25 +862,36 @@ export function extractBoardCandidateLinksFromHtml(
     const hasSyllabusSignal = SYLLABUS_CONTEXT_RE.test(combined) || isPrioritizedOfficialSyllabusUrl(urlStr);
     if (!hasSyllabusSignal) return;
 
-    const lowerCombined = combined.toLowerCase();
+    const lowerCombined = normalizeGroupOrdinals(combined);
     const cycleYear = extractCycleYear(combined);
     const isRevised = REVISED_EDITION_RE.test(combined);
     const candPaper = extractPaperToken(combined);
+    const candPosts = detectPosts(combined);
+    const candLang = detectExplicitEditionLanguage(decodedPath, `${anchorText || ""} ${contextText}`);
+    const targetLang = detectExplicitEditionLanguage(target.examName || "");
+    const targetGroupMatch = normalizeGroupOrdinals(target.examName || "").match(/\bgroup\s+(\d+a?|[a-f])\b/i);
+    const targetGroupTok = targetGroupMatch ? targetGroupMatch[1].toLowerCase() : "";
 
     let score = 40;
     if (isPrioritizedOfficialSyllabusUrl(urlStr)) score += 60;
     if (SYLLABUS_CONTEXT_RE.test(anchorText || decodedPath)) score += 45;
-    if (isRevised) score += 45;
+    if (isRevised) score += 20;
+    if (NON_SYLLABUS_NOTICE_PENALTY_RE.test(combined)) score -= 220;
+    if (targetLang && candLang === targetLang) score += 60;
     if (cycleYear >= 2020) {
-      score += (cycleYear - 2019) * 12;
-      if (target.officialYear && cycleYear === target.officialYear) score += 30;
+      score += (cycleYear - 2019) * 6;
+      if (target.officialYear && cycleYear === target.officialYear) score += 20;
     }
 
     for (const tok of targetTokens) {
-      if (lowerCombined.includes(tok)) score += 25;
+      if (tokenMatchesWholeWord(lowerCombined, tok)) score += 35;
     }
     for (const p of targetPosts) {
-      if (detectPosts(combined).includes(p)) score += 35;
+      if (candPosts.includes(p)) score += 160;
+    }
+    if (targetGroupTok) {
+      const grpRe = new RegExp(`(?:^|[^a-z0-9])group[\\s\\-_]+${targetGroupTok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9])`, "i");
+      if (grpRe.test(lowerCombined)) score += 180;
     }
     if (targetLevel && extractQualificationLevel(combined) === targetLevel) score += 40;
     if (targetDept && extractDepartmentToken(combined) === targetDept) score += 40;
@@ -809,6 +913,7 @@ export function extractBoardCandidateLinksFromHtml(
         isRevised,
         detectedSubjects: candSubjects,
         detectedPaper: candPaper,
+        detectedLanguage: candLang,
         score,
       });
     }
@@ -817,7 +922,9 @@ export function extractBoardCandidateLinksFromHtml(
   const considerSubPage = (rawHref: string, contextText: string, anchorText: string) => {
     const resolved = resolveOfficialUrl(rawHref, pageUrl);
     if (!resolved) return;
-    if (resolved.hostname.toLowerCase() !== parsedBase.hostname.toLowerCase()) return;
+    const baseApex = parsedBase.hostname.toLowerCase().replace(/^www\./, "");
+    const candApex = resolved.hostname.toLowerCase().replace(/^www\./, "");
+    if (candApex !== baseApex) return;
     if (IGNORED_EXT_RE.test(resolved.pathname + resolved.search)) return;
     if (/\.pdf(\?|$)/i.test(resolved.pathname)) return;
     const urlStr = resolved.toString();
@@ -866,6 +973,52 @@ export function extractBoardCandidateLinksFromHtml(
   while ((match = embedRe.exec(rawHtml)) !== null) {
     const href = match[1] ?? match[2] ?? match[3] ?? "";
     considerPdf(href, "", "");
+  }
+
+  // Extract PDF links embedded in SSR hydration JSON (e.g. UPSC Next.js RSC payloads)
+  // and official JSON notice feeds (e.g. SSC portal notice-boards API).
+  const jsonUrlRe = /\\?"(?:url|urlHindi|pdfUrl|link|href)\\?"\s*:\s*\\?"(https?:\/\/[^"\\]+?\.pdf(?:\?[^"\\]*)?)\\?"/gi;
+  while ((match = jsonUrlRe.exec(rawHtml)) !== null) {
+    const rawUrl = String(match[1] || "").replace(/\\\//g, "/");
+    const mIdx = match.index ?? 0;
+    const objOpen = rawHtml.lastIndexOf("{", mIdx);
+    const sectionHintStart = rawHtml.lastIndexOf("examination-notice", mIdx);
+    const sliceStart =
+      sectionHintStart >= 0 && mIdx - sectionHintStart < 600
+        ? Math.max(0, sectionHintStart - 40)
+        : objOpen >= 0 && mIdx - objOpen < 400
+          ? objOpen
+          : Math.max(0, mIdx - 220);
+    const objClose = rawHtml.indexOf("}", mIdx + match[0].length);
+    const sliceEnd =
+      objClose > mIdx && objClose - mIdx < 400
+        ? objClose + 1
+        : Math.min(rawHtml.length, mIdx + match[0].length + 40);
+    const ctxSlice = rawHtml
+      .slice(sliceStart, sliceEnd)
+      .replace(/\\"/g, '"')
+      .replace(/\b(?:url|urlHindi|pdfUrl|link|href)"\s*:\s*"[^"]*"/gi, "")
+      .replace(/\s+/g, " ");
+    considerPdf(rawUrl, ctxSlice, "");
+  }
+
+  if (parsedBase.hostname.toLowerCase().endsWith("ssc.gov.in") && rawHtml.trimStart().startsWith("{")) {
+    try {
+      const parsedJson = JSON.parse(rawHtml);
+      const rows = Array.isArray(parsedJson?.data) ? parsedJson.data : [];
+      for (const row of rows.slice(0, 120)) {
+        const headline = String(row?.headline || "").replace(/<[^>]+>/g, " ").trim();
+        const atts = Array.isArray(row?.attachments) ? row.attachments : [];
+        for (const att of atts) {
+          const rawPath = String(att?.path || "").replace(/\\+/g, "/").replace(/^\/+/, "");
+          if (!rawPath || !rawPath.toLowerCase().endsWith(".pdf")) continue;
+          const fullUrl = `https://ssc.gov.in/api/attachment/${rawPath}`;
+          considerPdf(fullUrl, `${headline} ${String(att?.fileName || "")}`, headline);
+        }
+      }
+    } catch {
+      // Malformed JSON response — ignore cleanly without crashing HTML extraction.
+    }
   }
 
   const pdfCandidates = Array.from(pdfByUrl.values()).sort(
@@ -977,7 +1130,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       new Set(
         (params.explicitUrls || [])
           .map((u) => sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(u)))
-          .filter((u) => u && isAllowlistedOfficialUrl(u))
+          .filter((u) => u && isAllowlistedOfficialUrl(u) && !checkPreAiDenyList({ url: u }).denied)
       )
     ).slice(0, maxListingPages);
     if (validExplicit.length === 0) {
@@ -1018,6 +1171,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
         if (/\bneet\b/.test(targetLower) && url.includes("jeemain.nta.nic.in")) continue;
         if (/\bjee\b/.test(targetLower) && url.includes("neet.nta.nic.in")) continue;
       }
+      if (checkPreAiDenyList({ url }).denied) continue;
       const key = normalizeDiscoveryUrlKey(url);
       if (!seenListing.has(key)) {
         seenListing.add(key);
@@ -1153,23 +1307,40 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   };
 
   // Bounded concurrent fetch for primary listing pages (concurrency = 2) to prevent sequential timeout multiplication.
+  // Extract candidate links immediately inside each task and drop rawHtml so multi-MB HTML never stacks in memory.
   const primaryBatch = listingCandidates.slice(0, maxListingPages);
   const fetchedListings: Array<{
     adapter: OfficialBoardAdapter;
-    doc: Awaited<ReturnType<typeof fetchOfficialUrlSafe>>;
+    kind: "pdf" | "html";
+    pdfDoc?: Awaited<ReturnType<typeof fetchOfficialUrlSafe>>;
+    extracted?: ReturnType<typeof extractBoardCandidateLinksFromHtml>;
   }> = [];
   for (let i = 0; i < primaryBatch.length; i += 2) {
     if (!budget.canFetchListing()) break;
-    const chunk = primaryBatch.slice(i, i + 2).filter((item) => budget.markVisited(item.url));
-    if (chunk.length === 0) continue;
+    const rawChunk = primaryBatch.slice(i, i + 2).filter((item) => budget.markVisited(item.url));
+    if (rawChunk.length === 0) continue;
+    const remainingSlots = Math.max(0, budget.maxListingFetches - budget.listingFetches);
+    if (remainingSlots <= 0) break;
+    const chunk = rawChunk.slice(0, remainingSlots);
+    budget.listingFetches += chunk.length;
     const settled = await Promise.all(
       chunk.map(async (item) => {
-        if (!budget.canFetchListing()) return null;
-        budget.listingFetches++;
         attemptedUrls.push(item.url);
         try {
           const doc = await fetchOfficialUrlSafe(item.url, fetchImpl, perRequestTimeout());
-          return { adapter: item.adapter, doc };
+          if (doc.kind === "pdf" && doc.pdfBase64) {
+            return { adapter: item.adapter, kind: "pdf" as const, pdfDoc: doc };
+          }
+          if (doc.kind === "html" && doc.rawHtml) {
+            const extracted = extractBoardCandidateLinksFromHtml(
+              doc.rawHtml,
+              doc.finalUrl,
+              params.targetExam,
+              item.adapter
+            );
+            return { adapter: item.adapter, kind: "html" as const, extracted };
+          }
+          return { adapter: item.adapter, kind: "html" as const };
         } catch (err: any) {
           bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
           return null;
@@ -1181,13 +1352,14 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     }
   }
 
-  for (const { doc, adapter } of fetchedListings) {
+  for (const entry of fetchedListings) {
     if (!budget.canCallAi()) break;
+    const { adapter } = entry;
 
-    if (doc.kind === "pdf" && doc.pdfBase64) {
+    if (entry.kind === "pdf" && entry.pdfDoc?.pdfBase64) {
       // R9: Reuse the already-retrieved PDF bytes directly instead of re-fetching or dropping on markVisited!
       try {
-        const hit = await evaluatePrefetchedPdf(doc, adapter);
+        const hit = await evaluatePrefetchedPdf(entry.pdfDoc, adapter);
         if (hit) return hit;
       } catch (err: any) {
         bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
@@ -1197,18 +1369,43 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       }
       continue;
     }
-    if (doc.kind !== "html" || !doc.rawHtml) {
+    if (!entry.extracted) {
       bestFailure = pickMoreSpecificFailureReason(bestFailure, "non_pdf_html");
       continue;
     }
 
-    const extracted = extractBoardCandidateLinksFromHtml(
-      doc.rawHtml,
-      doc.finalUrl,
-      params.targetExam,
-      adapter
-    );
+    const extracted = entry.extracted;
     for (const s of extracted.discoveredSubjects) discoveredSubjects.add(s);
+
+    // R2: Preserve explicit Hindi/English official edition ties instead of picking arbitrarily by DOM order.
+    const targetRequestedLang = detectExplicitEditionLanguage(params.targetExam.examName || "");
+    if (!targetRequestedLang && extracted.pdfCandidates.length >= 2) {
+      const c0 = extracted.pdfCandidates[0];
+      const c1 = extracted.pdfCandidates[1];
+      if (
+        c0.score === c1.score &&
+        c0.detectedLanguage &&
+        c1.detectedLanguage &&
+        c0.detectedLanguage !== c1.detectedLanguage
+      ) {
+        return {
+          found: false,
+          adapterId: adapter.id,
+          adapterName: adapter.displayName,
+          recommendedPortalUrl,
+          candidateMatches: [
+            { url: c0.url, fileName: c0.fileName, reason: `Official ${c0.detectedLanguage} edition` },
+            { url: c1.url, fileName: c1.fileName, reason: `Official ${c1.detectedLanguage} edition` },
+          ],
+          availableSubjects: Array.from(discoveredSubjects),
+          availablePapers: Array.from(discoveredPapers),
+          budgetStats: budget.stats(),
+          failureReason: "non_pdf_html",
+          lastRejectReason: "Both Hindi and English official editions match. Select a preferred language.",
+          attemptedUrls,
+        };
+      }
+    }
 
     for (const cand of extracted.pdfCandidates.slice(0, maxCandidatePdfs)) {
       if (!budget.canFetchDoc()) break;

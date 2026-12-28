@@ -1239,7 +1239,18 @@ public final class EvePdfHelper {
             String examName,
             String syllabusUrl,
             String syllabusFileName) {
-        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName);
+        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName, null, null);
+    }
+
+    public static void downloadSyllabusPdf(
+            BaseFragment fragment,
+            String examId,
+            String examName,
+            String syllabusUrl,
+            String syllabusFileName,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope) {
+        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName, expectedSha256, ownerScope);
     }
 
     /**
@@ -1252,7 +1263,18 @@ public final class EvePdfHelper {
             String examName,
             String syllabusUrl,
             String syllabusFileName) {
-        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName);
+        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName, null, null);
+    }
+
+    public static void openSyllabusPdfDirectly(
+            BaseFragment fragment,
+            String examId,
+            String examName,
+            String syllabusUrl,
+            String syllabusFileName,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope) {
+        openSyllabusInAppViewer(fragment, examId, examName, syllabusUrl, syllabusFileName, expectedSha256, ownerScope);
     }
 
     private static void openSyllabusInAppViewer(
@@ -1260,18 +1282,21 @@ public final class EvePdfHelper {
             @Nullable String examId,
             @Nullable String examName,
             @Nullable String syllabusUrl,
-            @Nullable String syllabusFileName) {
+            @Nullable String syllabusFileName,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope) {
         if (fragment == null || fragment.getParentActivity() == null) {
             return;
         }
         EveInAppPdfViewerFragment viewer = EveInAppPdfViewerFragment.forRemoteSyllabus(
-                examId, examName, syllabusUrl, syllabusFileName);
+                examId, examName, syllabusUrl, syllabusFileName, expectedSha256, ownerScope);
         EveAdminUiChrome.safePresentFragment(fragment, viewer);
     }
 
     /**
      * Downloads a remote syllabus PDF strictly into {@link Context#getCacheDir()} on a background thread.
-     * Validates HTTP 200, non-empty body, and {@code %PDF-} magic bytes before keeping the file.
+     * Validates HTTP 200, safe redirects, non-empty body, {@code %PDF-} magic bytes, and optional
+     * expected SHA-256 digest before storing in an account/document-isolated cache file.
      */
     @NonNull
     static File fetchAndValidateSyllabusToCache(
@@ -1280,6 +1305,18 @@ public final class EvePdfHelper {
             @Nullable String examName,
             @Nullable String syllabusUrl,
             @Nullable String syllabusFileName) throws Exception {
+        return fetchAndValidateSyllabusToCache(context, examId, examName, syllabusUrl, syllabusFileName, null, null);
+    }
+
+    @NonNull
+    static File fetchAndValidateSyllabusToCache(
+            @NonNull Context context,
+            @Nullable String examId,
+            @Nullable String examName,
+            @Nullable String syllabusUrl,
+            @Nullable String syllabusFileName,
+            @Nullable String expectedSha256,
+            @Nullable String ownerScope) throws Exception {
         if (!TextUtils.isEmpty(syllabusUrl) && !isValidStoredSyllabusPdfRef(syllabusUrl)) {
             throw new IllegalStateException("No valid syllabus PDF is attached to this exam.");
         }
@@ -1296,22 +1333,52 @@ public final class EvePdfHelper {
                         ? syllabusFileName
                         : ((!TextUtils.isEmpty(examName) ? examName.trim() : "exam") + "_syllabus"),
                 "exam_syllabus");
+        String expSha = expectedSha256 != null ? expectedSha256.trim().toLowerCase(Locale.US) : "";
+        String identityKey = buildSyllabusCacheIdentityKey(ownerScope, examId, pathOrUrl, expSha);
+        String identityPrefix = sha256HexLower(identityKey.getBytes("UTF-8")).substring(0, 12);
         File cacheDir = getPdfExportDir(context);
-        File tempFile = new File(cacheDir, safeName + ".tmp." + System.currentTimeMillis());
-        File finalFile = new File(cacheDir, safeName);
+        File tempFile = new File(cacheDir, identityPrefix + "_" + safeName + ".tmp." + System.currentTimeMillis());
+        File finalFile = new File(cacheDir, identityPrefix + "_" + safeName);
 
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(resolvedUrl).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("Accept", "application/pdf,*/*");
-            conn.setRequestProperty(EveBackendClient.HEADER_EVE_CLIENT, EveBackendClient.EVE_CLIENT_VERSION);
-
-            int status = conn.getResponseCode();
-            if (status != HttpURLConnection.HTTP_OK) {
+            URL currentUrl = new URL(resolvedUrl);
+            int status = 0;
+            for (int hop = 0; hop <= 3; hop++) {
+                String scheme = currentUrl.getProtocol() != null ? currentUrl.getProtocol().toLowerCase(Locale.US) : "";
+                if (!"https".equals(scheme) && !"http".equals(scheme)) {
+                    throw new IllegalStateException("Unsupported syllabus PDF URL scheme.");
+                }
+                conn = (HttpURLConnection) currentUrl.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setRequestProperty("Accept", "application/pdf,*/*");
+                conn.setRequestProperty(EveBackendClient.HEADER_EVE_CLIENT, EveBackendClient.EVE_CLIENT_VERSION);
+                status = conn.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (TextUtils.isEmpty(loc) || hop == 3) {
+                        throw new IllegalStateException("Syllabus PDF redirect could not be followed safely.");
+                    }
+                    URL nextUrl = new URL(currentUrl, loc.trim());
+                    String nextScheme = nextUrl.getProtocol() != null ? nextUrl.getProtocol().toLowerCase(Locale.US) : "";
+                    String nextHost = nextUrl.getHost() != null ? nextUrl.getHost().toLowerCase(Locale.US) : "";
+                    if (!"https".equals(nextScheme) || nextHost.isEmpty()
+                            || "localhost".equals(nextHost)
+                            || nextHost.endsWith(".localhost")
+                            || nextHost.endsWith(".local")
+                            || nextHost.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+                        throw new IllegalStateException("Refusing unsafe redirect for syllabus PDF.");
+                    }
+                    currentUrl = nextUrl;
+                    continue;
+                }
+                break;
+            }
+            if (conn == null || status != HttpURLConnection.HTTP_OK) {
                 throw new IllegalStateException(
                         status == HttpURLConnection.HTTP_NOT_FOUND
                                 ? "Syllabus PDF was not found on the server (HTTP 404)."
@@ -1337,6 +1404,12 @@ public final class EvePdfHelper {
             }
             if (!hasPdfMagicBytes(bytes)) {
                 throw new IllegalStateException("Server returned invalid or corrupt PDF data (not a valid PDF document).");
+            }
+            if (expSha.length() == 64) {
+                String actualSha = sha256HexLower(bytes);
+                if (!expSha.equals(actualSha)) {
+                    throw new IllegalStateException("Syllabus PDF integrity check failed (SHA-256 mismatch).");
+                }
             }
 
             try (FileOutputStream fos = new FileOutputStream(tempFile)) {
@@ -1364,6 +1437,54 @@ public final class EvePdfHelper {
                 conn.disconnect();
             }
         }
+    }
+
+    /**
+     * R4: Build account-, exam-, URL-, and digest-isolated cache key so same-filename /
+     * same-URL replacement (A -> B) and account A/B/A switches never collide in cache.
+     */
+    @NonNull
+    public static String buildSyllabusCacheIdentityKey(
+            @Nullable String ownerScope,
+            @Nullable String examId,
+            @Nullable String pathOrUrl,
+            @Nullable String expectedSha256) {
+        String safeOwner = ownerScope != null ? ownerScope.trim() : "";
+        String safeExam = examId != null ? examId.trim() : "";
+        String safeUrl = pathOrUrl != null ? pathOrUrl.trim() : "";
+        String safeSha = expectedSha256 != null ? expectedSha256.trim().toLowerCase(Locale.US) : "";
+        return safeOwner + "|" + safeExam + "|" + safeUrl + "|" + safeSha;
+    }
+
+    public static boolean matchesFileSha256(@NonNull File file, @NonNull String expectedSha256Lower) {
+        String exp = expectedSha256Lower.trim().toLowerCase(Locale.US);
+        if (exp.length() != 64 || !file.isFile()) return false;
+        try (InputStream is = new java.io.FileInputStream(file)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            }
+            return exp.equals(sb.toString());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static String sha256HexLower(byte[] bytes) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(bytes);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
     }
 
     /**
