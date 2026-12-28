@@ -30,10 +30,12 @@ public class EvePack19OfficialCaptureTest {
                 EveOfficialBoardRegistry.resolveUrl("Rajasthan Police Constable", ""));
         assertEquals("https://police.rajasthan.gov.in/",
                 EveOfficialBoardRegistry.resolveUrl("राजस्थान पुलिस कांस्टेबल 2025", ""));
-        assertEquals("https://rpsc.rajasthan.gov.in/syllabus",
+        assertEquals("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
                 EveOfficialBoardRegistry.resolveUrl("RPSC RAS Prelims", "RPSC"));
-        assertEquals("https://rpsc.rajasthan.gov.in/syllabus",
+        assertEquals("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
                 EveOfficialBoardRegistry.resolveUrl("2nd Grade Teacher", ""));
+        assertEquals("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
+                EveOfficialBoardRegistry.resolveUrl("Rpsc si", "RPSC"));
         assertEquals("https://rssb.rajasthan.gov.in/",
                 EveOfficialBoardRegistry.resolveUrl("Rajasthan Patwari", "RSMSSB"));
         assertEquals("https://rssb.rajasthan.gov.in/",
@@ -76,6 +78,7 @@ public class EvePack19OfficialCaptureTest {
                         "Unknown State Exam", "Unknown Board"));
         assertTrue(EveOfficialBoardRegistry.isPdfUrl("https://police.rajasthan.gov.in/a.PDF?dl=1#top"));
         assertFalse(EveOfficialBoardRegistry.isPdfUrl("https://rpsc.rajasthan.gov.in/syllabus"));
+        assertFalse(EveOfficialBoardRegistry.isPdfUrl("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL"));
         assertNotNull(EveOfficialBoardRegistry.findBoard("Constable", "Rajasthan Police"));
     }
 
