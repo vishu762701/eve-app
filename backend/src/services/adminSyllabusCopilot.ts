@@ -5382,6 +5382,12 @@ export async function stageOfficialSyllabusPdf(
         );
         return null;
       }
+      if (stagedRes.gateResult?.errorCode === "LISTING_EVIDENCE_REQUIRED") {
+        // EVE-4B R1: A direct official PDF without listingEvidence must not poison Tier 2B or final status
+        // if a board listing can establish authoritative listingEvidence for the exact same URL.
+        lastVerifierFailureRes = lastVerifierFailureRes || stagedRes;
+        return null;
+      }
       lastRejectedGateRes = stagedRes;
       if (stagedRes.gateDecision === "NEEDS_PAPER") {
         recordStageFailure("doc_gate_rejected", stagedRes.reason || "Paper selection required.");
@@ -5405,12 +5411,17 @@ export async function stageOfficialSyllabusPdf(
     }
   };
 
-  // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages)
-  // EVE-4B R1: Keep direct official PDFs entering authoritative v5 verification even in deterministic mode.
+  // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages).
+  // Under deterministic v5 without an injected classifier, defer bare direct PDFs until after
+  // Tier 2B board listings so authoritative listingEvidence is attached first (never stripping them!).
+  const deferredDirectPdfs: string[] = [];
   for (const candidateUrl of specificCandidates) {
     // Known listings need the adapter's scope-aware ranking, not first-link HTML discovery.
     if ((boardListings.includes(candidateUrl) || directoryListings.includes(candidateUrl)) && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
-    if (localOnly && !deps?.classifyOfficialPdf && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
+    if (localOnly && !deps?.classifyOfficialPdf) {
+      if (/\.pdf(?:$|[?#])/i.test(candidateUrl)) deferredDirectPdfs.push(candidateUrl);
+      continue;
+    }
     if (budgetExhausted || discoveryBudget.isExhausted()) {
       return finalizeDiscoveryResult({
         staged: false,
@@ -5644,6 +5655,14 @@ export async function stageOfficialSyllabusPdf(
         return leadStage;
       }
     }
+  }
+
+  // Tier 2D-Direct (EVE-4B R1): Explicit direct official PDFs deferred until after Tier 2B listings.
+  for (const directPdfUrl of deferredDirectPdfs) {
+    if (boardAttempted.has(directPdfUrl)) continue;
+    if (budgetExhausted || discoveryBudget.isExhausted()) break;
+    const dStage = await tryDirectOfficialCandidate(directPdfUrl);
+    if (dStage) return dStage;
   }
 
   // Tier 2D-Tavily (EVE-4B R1): Explicit plugin-free Tavily official discovery inside deterministic v5 mode.
