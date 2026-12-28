@@ -333,8 +333,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String initialSyllabusUrl = "";
     private String initialSyllabusFileName = "";
     private String initialSyllabusOutline = "";
-    @Nullable private byte[] pendingSyllabusBytes;
-    private String pendingSyllabusFileName = "";
     private boolean clearPendingSyllabus = false;
 
     // Pack 10A: Locked official identity (separated from editable short display name)
@@ -1104,6 +1102,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         });
     }
 
+    private String resolveInAppPortal(String examName) {
+        String typed = textOr(syllabusUrlInput, "");
+        if (EvePdfHelper.isAllowlistedOfficialUrl(typed)) return typed;
+        if (EvePdfHelper.isAllowlistedOfficialUrl(stagedRecommendedPortalUrl) && stagedSyllabusUrl.isEmpty()) {
+            return stagedRecommendedPortalUrl;
+        }
+        String url = EveOfficialBoardRegistry.resolveUrlOrFallback(
+                EvePdfHelper.isAllowlistedOfficialUrl(stagedOfficialSyllabusUrl) ? stagedOfficialSyllabusUrl : "",
+                examName, linkedConductingBoard);
+        return EvePdfHelper.isAllowlistedOfficialUrl(url) ? url : "";
+    }
+
     private void launchOfficialPortalWebView() {
         if (destroyed || saving) return;
         String currentExamName = nameInput != null && nameInput.getText() != null
@@ -1112,12 +1122,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (currentExamName.isEmpty()) {
             currentExamName = linkedOfficialName;
         }
-        String typedUrl = textOr(syllabusUrlInput, "");
-        String preferredUrl = EveOfficialBoardRegistry.isHttpsUrl(typedUrl)
-                ? typedUrl
-                : stagedOfficialSyllabusUrl;
-        String portalUrl = EveOfficialBoardRegistry.resolveUrlOrFallback(
-                preferredUrl, currentExamName, linkedConductingBoard);
+        String portalUrl = resolveInAppPortal(currentExamName);
+        final EveAdminExamEditorHelper.CallbackSnapshot portalSnap = captureCallbackSnapshot(stagedPdfSeq);
         if (portalUrl.isEmpty()) {
             expandSyllabus = true;
             updateList();
@@ -1139,15 +1145,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             @NonNull String fileName,
                             @NonNull String sourceUrl,
                             @NonNull String captureMethod) {
-                        if (destroyed) return;
+                        if (destroyed || saving || isCallbackSnapshotStale(portalSnap, stagedPdfSeq)) return;
                         openConfirmOfficialPdfSheet(pdfBytes, fileName, sourceUrl, captureMethod);
                     }
 
                     @Override
                     public void onCaptureError(@NonNull String failureReason, @NonNull String message) {
-                        if (destroyed) return;
+                        if (destroyed || saving || isCallbackSnapshotStale(portalSnap, stagedPdfSeq)) return;
                         stagedFailureReason = failureReason;
-                        stagedSyllabusStatusNote = EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(failureReason);
+                        stagedSyllabusStatusNote = message;
                         expandSyllabus = true;
                         updateStagedPdfBarUi();
                         updateList();
@@ -1227,14 +1233,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         cachedStagedPdfFile = null;
                         clearPendingSyllabus = false;
                         expandSyllabus = true;
-                        if (mode == MODE_CREATE_EXAM) {
-                            // Already uploaded via binary multipart to /syllabus-stage — avoid re-uploading on Create.
-                            pendingSyllabusBytes = null;
-                            pendingSyllabusFileName = "";
-                        } else {
-                            pendingSyllabusBytes = confirmedBytes;
-                            pendingSyllabusFileName = stagedSyllabusFileName;
-                        }
+                        // The confirmation sheet already staged this exact digest. All modes use
+                        // the same staged reference and stale-attachment guard on save.
+                        stagedRecommendedPortalUrl = "";
                         if (!confirmedSourceUrl.isEmpty() && syllabusUrlInput != null) {
                             syllabusUrlInput.setText(confirmedSourceUrl);
                         }
@@ -3427,7 +3428,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 EditTextBoldCursor et = nameInput.getEditText();
                 if (et != null) et.setSelection(et.length());
             }
-            if (!isFieldProtectedFromAi("category") && !item.category.isEmpty()) {
+            if (!isFieldProtectedFromAi("category") && !item.category.isEmpty() && !"General".equalsIgnoreCase(item.category)) {
                 if (categoryInput != null) {
                     categoryInput.setText(item.category);
                 } else {
@@ -3526,15 +3527,17 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         persistDraftSafely();
 
         if (BulletinFactory.canShowBulletin(this)) {
-            String msg = "Filled " + item.officialName + " \u2014 review & tap Create";
+            String msg = "Checking official syllabus for " + item.officialName;
             if (item.advisoryFifthOptionSuggested) {
                 msg += " (Option E kept OFF)";
             }
             BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, msg).show();
         }
 
-        // Show immediate dismissible banner while fetching complete official pattern / bundle details
-        showAiFillBanner(item.conductingBoard, false, null, item.advisoryFifthOptionSuggested);
+        // A search lead has no verified fill to announce.
+        if (item.questionCount > 0 || item.timeLimitMinutes > 0) {
+            showAiFillBanner(item.conductingBoard, false, null, item.advisoryFifthOptionSuggested);
+        }
         // R34/R5: For unambiguous non-bundle exams, overlap independent official PDF discovery alongside
         // AI credential enrichment across create, edit, and sub-exam flows (never on reopen automatically).
         if (EveExamDiscoveryCoordinator.shouldStartParallelDiscoveryOnSuggestion(
@@ -4523,7 +4526,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         stagedDocType = result != null ? result.docType : "";
                         stagedPage1Heading = result != null ? result.page1Heading : "";
                         stagedMirrorSourceUrl = result != null ? result.mirrorSourceUrl : "";
-                        stagedGateRejectReason = isGateReject ? gateDetail : "";
+                        stagedGateRejectReason = isGateReject && !"device_capture_required".equals(discStatus) ? gateDetail : "";
                         if ("paper_selection_required".equals(discStatus) && !availableDiscoveryPapers.isEmpty()) {
                             lastMultiPaperLookupResult = null;
                             availablePaperCandidates.clear();
@@ -4534,7 +4537,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 selectedOfficialYear = result.officialYear;
                             }
                         }
-                        stagedSyllabusStatusNote = !serverFailReason.isEmpty()
+                        stagedSyllabusStatusNote = "device_capture_required".equals(discStatus) && result != null && !result.reason.isEmpty()
+                                ? result.reason : !serverFailReason.isEmpty()
                                 ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(serverFailReason, gateDetail)
                                 : (!gateDetail.isEmpty()
                                         ? gateDetail
@@ -4943,6 +4947,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         String effName = currentTargetExamName();
                         startStageOfficialSyllabusPdf(stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
                     });
+                } else if (!resolveInAppPortal(currentTargetExamName()).isEmpty()
+                        && !"unauthorized".equals(stagedFailureReason) && !"forbidden".equals(stagedFailureReason)
+                        && !"admin_forbidden".equals(stagedFailureReason) && !"auth_expired".equals(stagedFailureReason)) {
+                    stagedPdfViewBtn.setVisibility(View.VISIBLE);
+                    stagedPdfViewBtn.setText("Open here");
+                    stagedPdfViewBtn.setOnClickListener(v -> launchOfficialPortalWebView());
                 } else {
                     stagedPdfViewBtn.setVisibility(View.GONE);
                 }
@@ -5847,7 +5857,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 || !TextUtils.equals(curOutline, initialSyllabusOutline)
                 || pendingAvatarBytes != null
                 || pendingAvatarRemoved
-                || pendingSyllabusBytes != null
+                || !stagedSyllabusUrl.isEmpty()
                 || clearPendingSyllabus
                 || !activeBundleSubExams.isEmpty()
                 || !curPrompt.isEmpty();
@@ -5942,13 +5952,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             String sizePart = stagedSyllabusSizeBytes > 0L
                     ? (" (" + AndroidUtilities.formatFileSize(stagedSyllabusSizeBytes) + ")")
                     : "";
-            stagedLabel = "Official PDF ready: " + namePart + sizePart;
+            stagedLabel = ("verified_official".equals(stagedVerificationStatus) && "worker_fetch".equals(stagedCaptureMethod)
+                    ? "Official PDF ready: " : "PDF ready for review: ") + namePart + sizePart;
         }
-        String sylStatus = !pendingSyllabusFileName.isEmpty()
-                ? ("Queued: " + pendingSyllabusFileName)
-                : (!stagedLabel.isEmpty()
-                        ? stagedLabel
-                        : (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus ? initialSyllabusFileName : "No PDF attached"));
+        String sylStatus = !stagedLabel.isEmpty() ? stagedLabel
+                : (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus ? initialSyllabusFileName : "No PDF attached");
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_SYLLABUS_TOGGLE,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
@@ -5962,18 +5970,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 R.drawable.msg_link,
                 "Upload Syllabus PDF",
                 sylStatus,
-                !pendingSyllabusFileName.isEmpty() || !stagedSyllabusUrl.isEmpty() || !initialSyllabusFileName.isEmpty() ? "Replace" : "Pick PDF"));
+                !stagedSyllabusUrl.isEmpty() || !initialSyllabusFileName.isEmpty() ? "Replace" : "Pick PDF"));
         String currentEditorName = !linkedOfficialName.isEmpty()
                 ? linkedOfficialName
                 : (nameInput != null && nameInput.getText() != null
                         ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
                         : "");
-        String resolvedPortalUrl = EveOfficialBoardRegistry.resolveUrlOrFallback(
-                EveOfficialBoardRegistry.isHttpsUrl(textOr(syllabusUrlInput, ""))
-                        ? textOr(syllabusUrlInput, "")
-                        : stagedOfficialSyllabusUrl,
-                currentEditorName,
-                linkedConductingBoard);
+        String resolvedPortalUrl = resolveInAppPortal(currentEditorName);
         String portalSub = !resolvedPortalUrl.isEmpty()
                 ? resolvedPortalUrl
                 : "Browse official .gov.in portal & auto-catch PDF";
@@ -6858,8 +6861,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
         // Option A Soft Publish Readiness Warning before saving Live without syllabus/live tests
         int existingLiveCount = (mode == MODE_EDIT_EXAM && existing != null) ? Math.max(0, existing.liveTestCount) : 0;
-        boolean hasPendingPdf = pendingSyllabusBytes != null
-                || !stagedSyllabusUrl.isEmpty()
+        boolean hasPendingPdf = !stagedSyllabusUrl.isEmpty()
                 || (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus);
         String softWarning = EveAdminExamEditorHelper.buildSoftPublishWarning(
                 selectedPublishMode,
@@ -6945,7 +6947,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
                 cutoffMode, manualCutoffs, officialYear, officialCutoffs, minSample,
                 sections, activeBundleSubExams);
-        if (!stagedSyllabusUrl.isEmpty() && pendingSyllabusBytes == null && !clearPendingSyllabus) {
+        if (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus) {
             EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
                     payload,
                     stagedSyllabusUrl,
@@ -6990,8 +6992,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         final String avatarMimeSnapshot = pendingAvatarMime;
         final String avatarEmojiDescSnapshot = pendingAvatarEmojiDescriptor;
         final boolean avatarRemovedSnapshot = pendingAvatarRemoved;
-        final byte[] syllabusBytesSnapshot = pendingSyllabusBytes;
-        final String syllabusFileNameSnapshot = pendingSyllabusFileName;
+        final String syllabusFileNameSnapshot = clearPendingSyllabus ? ""
+                : (!stagedSyllabusUrl.isEmpty() ? stagedSyllabusFileName : initialSyllabusFileName);
         final boolean clearSyllabusSnapshot = clearPendingSyllabus;
 
         cancelSaveTimeout();
@@ -7090,12 +7092,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 }
                 if (clearSyllabusSnapshot) {
                     repo.exams.removeSyllabus(token, targetId);
-                } else if (syllabusBytesSnapshot != null && syllabusBytesSnapshot.length > 0) {
-                    repo.exams.uploadExamSyllabusPdf(
-                            token,
-                            targetId,
-                            !syllabusFileNameSnapshot.isEmpty() ? syllabusFileNameSnapshot : "syllabus.pdf",
-                            syllabusBytesSnapshot);
                 }
             }
             EveAdminModels.AdminExamItem item = !targetId.isEmpty()

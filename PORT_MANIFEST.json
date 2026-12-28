@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "8496ea818c47b81c4e9bf6c36a8c2429e707dfe3fba62dc313bfe9cf0291c34f"
+      "eve_sha256": "e12a7e2915409cfcb18b95347efe5ccdb1d1731b2dfbc524c840e43f4dc40e1b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -25014,7 +25014,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "116b4c8a0d110255877aba99e347479ca366ec8411cc5139ca933042cfde0339"
+      "eve_sha256": "51942d99ddc26513df41d6db814d2369e6806fa37643c30a6556927b4141ebb3"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
@@ -25254,7 +25254,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 Telegram-native BottomSheet confirming official PDF metadata before binary multipart upload",
-      "eve_sha256": "3c81c6cdb236ec846d1a48015616b11d2afe883da05743a5275c3e1d761ad155"
+      "eve_sha256": "5617a203621b7203e65d0ce34c7b3bc66e5e1830bf02452463161bb2259c94f7"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveErrorReporter.java",
@@ -25310,7 +25310,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 Telegram-native BottomSheet hosting in-app WebView PDF auto-catcher with strict SSL cancel",
-      "eve_sha256": "a37e245a95f798fbef8ad09cd4c5a65d28378c3569d9ae1916a3a0edecedd878"
+      "eve_sha256": "d23290a8587e097fd65613e1b3645028d0fe842308b246e6c2d997542985e692"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveTelegramAvatarPicker.java",

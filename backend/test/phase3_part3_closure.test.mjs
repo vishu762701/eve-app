@@ -1315,3 +1315,44 @@ test("A same-board unrelated syllabus or wrong cycle cannot verify an unfamiliar
     { examName: "Kerala PSC High School Teacher English", boardName: "Kerala PSC", officialYear: 2024, requireExactExamIdentity: true },
     { sourceUrl: "https://keralapsc.gov.in/teacher-fixture.pdf" }).errorCode, "CYCLE_MISMATCH");
 });
+
+test("Hybrid: broad department resolves to scope choices before the editor applies defaults", async () => {
+  const { d1 } = isolatedD1();
+  const result = await searchOfficialExamCatalogLocal(d1, "Rajasthan police");
+  assert.deepEqual(result.authorities, []);
+  assert.equal(result.matches.length, 4);
+  assert.ok(result.matches.every(m => m.sourceCategory === "scope_option" && m.category === "Police & Defence"));
+  assert.equal(result.matches.find(m => /Inspector/.test(m.displayName)).boardName, "RPSC");
+  const narrowed = await searchOfficialExamCatalogLocal(d1, "Rajasthan police constable driver");
+  assert.ok(!narrowed.matches.some(m => m.sourceCategory === "scope_option"));
+});
+
+test("Hybrid: no-key text verification binds issuer, year, paper and post and refuses scans and mirrors", async () => {
+  const { runOfficialDocGate } = await import("../src/services/officialDocGate.ts");
+  const { resolveMatchingAuthorities } = await import("../src/services/officialExamCatalog.ts");
+  const targetExam = { examName: "RPSC SI 2025", boardName: "RPSC", paper: "Paper 2" };
+  const lines = ["Rajasthan Public Service Commission, Ajmer", "Syllabus for Sub Inspector Examination 202", "5", "PAPER II",
+    "History and Geography of Rajasthan", "Indian Constitution and Public Administration",
+    "Medieval History and Freedom Movement", "Geography of India and major rivers",
+    "Political institutions and civil liberties", "Science and technology in everyday life",
+    "Local government and village councils", "Art and culture of Rajasthan",
+    "History of major dynasties and forts", "Natural resources of the Aravali region"];
+  const pdfBytes = makeDigitalPdf(lines.join("\n"));
+  const check = overrides => runOfficialDocGate({
+    env: {}, targetExam, pdfBytes, sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/exam.pdf",
+    localIssuers: resolveMatchingAuthorities(targetExam.examName), ...overrides
+  });
+  const good = await check({});
+  assert.equal(good.decision, "NEEDS_CONFIRM", JSON.stringify(good));
+  assert.equal(good.modelUsed, "local-page-text-v1");
+  const fromPicker = await check({ targetExam: { ...targetExam, examName: "Rajasthan Police Sub Inspector (SI)" } });
+  assert.equal(fromPicker.decision, "NEEDS_CONFIRM", fromPicker.reason);
+  for (const wrong of [
+    { targetExam: { ...targetExam, paper: "Paper I" } },
+    { targetExam: { ...targetExam, officialYear: 2024 } },
+    { targetExam: { ...targetExam, examName: "RPSC SI Telecom" } },
+    { sourceUrl: "https://ssc.gov.in/syllabus.pdf" },
+    { sourceUrl: "https://rpsc.rajasthan.gov.in/PressNotes/xyz.pdf" },
+    { sourceIsMirror: true }, { pdfBytes: makePortableScannedPdf() }, { localIssuers: [] },
+  ]) assert.notEqual((await check(wrong)).decision, "NEEDS_CONFIRM");
+});

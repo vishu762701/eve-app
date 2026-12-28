@@ -4001,7 +4001,8 @@ public final class EveAdminModels {
                 String effectiveOfficialName = (isDirectorySeed && !query.isEmpty() && query.length() >= 2)
                         ? query
                         : m.displayName;
-                String badge = EveExamDiscoveryCoordinator.honestCatalogSourceBadge(m.sourceCategory);
+                String badge = "scope_option".equals(m.sourceCategory) ? "Search official site"
+                        : EveExamDiscoveryCoordinator.honestCatalogSourceBadge(m.sourceCategory);
                 String meta = badge
                         + (isDirectorySeed && !boardLabel.isEmpty() ? (" \u2022 " + boardLabel) : "")
                         + (m.officialYear >= 1990 ? (" \u2022 " + m.officialYear) : "")

@@ -15,6 +15,7 @@
 // ============================================================================
 
 import { isAllowlistedOfficialHost, isAllowlistedOfficialUrl } from "./adminAiCopilot";
+import { OFFICIAL_EXAM_REGISTRY_HINTS } from "./examDiscoveryBudget";
 import { OFFICIAL_BOARD_ADAPTERS } from "./officialBoardAdapters";
 import { canonicalBoard, checkPreAiDenyList } from "./officialDocGate";
 
@@ -53,7 +54,7 @@ export interface CatalogSearchMatch {
   category: string;
   officialYear: number | null;
   portalSeedUrl: string;
-  sourceCategory: "directory_seed" | "vault_verified" | "adapter_listing" | "admin_curated";
+  sourceCategory: "scope_option" | "directory_seed" | "vault_verified" | "adapter_listing" | "admin_curated";
   score: number;
   requiresScopeSelection: boolean;
 }
@@ -685,6 +686,25 @@ export async function searchOfficialExamCatalogLocal(
   const authorities = resolveMatchingAuthorities(rawQuery);
   if (!norm || norm.length < 2) {
     return { matches: [], authorities, elapsedMs: Date.now() - started };
+  }
+  // A department name is a scope picker, never a fillable exam. Reuse registry families
+  // only on exact broad queries; qualified queries keep every user-specified token.
+  const family = OFFICIAL_EXAM_REGISTRY_HINTS.find(h => h.selectionDimension === "post" &&
+    h.keywords.some(k => normalizeCatalogQuery(k) === norm));
+  if (family) {
+    const prefix = normalizeCatalogQuery(family.conductingBoard) + " ";
+    const options = OFFICIAL_EXAM_REGISTRY_HINTS.filter(h => h !== family && h.post &&
+      normalizeCatalogQuery(h.officialName).startsWith(prefix) && isAllowlistedOfficialUrl(h.officialWebsiteUrl));
+    if (options.length > 1) {
+      const matches = options.slice(0, boundedLimit).map(h => ({
+        id: "scope_" + normalizeCatalogQuery(h.officialName).replace(/ /g, "_"),
+        displayName: h.officialName, boardKey: canonicalBoard(h.conductingBoard),
+        boardName: h.conductingBoard, category: h.category, stateCode: authorities[0]?.stateCode || "IN",
+        officialYear: null, portalSeedUrl: h.officialWebsiteUrl, sourceCategory: "scope_option" as const,
+        score: 40, requiresScopeSelection: false,
+      }));
+      return { matches, authorities: [], elapsedMs: Date.now() - started };
+    }
   }
   // Preserve ALL decisive query tokens (do NOT drop short words like c, d, 2, 2a, 1, 2026 beyond 4 longest!).
   const queryTokens = extractSearchTokens([norm], MAX_QUERY_TOKENS);

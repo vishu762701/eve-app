@@ -5,6 +5,7 @@
 // target exam name so the classifier cannot hallucinate agreement.
 // ============================================================================
 
+import { extractPagesFromPdfBytes } from "../util/pdfText";
 import { z } from "zod";
 import { Env } from "../types";
 import { MIN_HTTP_FETCH_BUDGET_MS, OperationDeadline } from "./examDiscoveryBudget";
@@ -15,6 +16,7 @@ import {
   extractPaperNumbers,
   extractStageToken,
   GEMINI_FETCH_TIMEOUT_MS,
+  isAllowlistedOfficialUrl,
   isKeyModelCoolingDown,
   isModelUnavailableResponse,
   markKeyModelCooldown,
@@ -128,6 +130,7 @@ export type OfficialPdfClassifierFn = (params: {
 }) => Promise<{ classification: unknown; modelUsed?: string }>;
 
 export interface RunOfficialDocGateParams {
+  localIssuers?: ReadonlyArray<{ boardKey: string; officialHosts: readonly string[] }>;
   env: Env;
   pdfBytes: Uint8Array;
   targetExam: OfficialDocTargetExam;
@@ -1270,6 +1273,66 @@ export function isPrioritizedOfficialSyllabusUrl(rawUrl: string): boolean {
   }
 }
 
+// Issuers come from server configuration only. Never infer authority from a URL supplied by a client.
+// The local path only handles standalone, text-readable syllabi. Notices and scans need further evidence.
+async function inspectStandaloneSyllabus(params: RunOfficialDocGateParams, sourceUrl: string) {
+  if (!params.localIssuers?.length || params.sourceIsMirror || !isAllowlistedOfficialUrl(sourceUrl)
+      || params.pdfBytes.length > 5 * 1024 * 1024) return;
+  const host = new URL(sourceUrl).hostname.toLowerCase().replace(/^www\./, "");
+  const issuer = params.localIssuers.find(a => a.officialHosts.some(h => h.toLowerCase().replace(/^www\./, "") === host));
+  if (!issuer) return;
+  const extracted = await extractPagesFromPdfBytes(params.pdfBytes);
+  if (!extracted.pageAssociationVerified || extracted.qualityStatus !== "ok" ||
+      !extracted.totalPages || extracted.readablePageCount !== extracted.totalPages) return;
+  const first = extracted.pages[0].text.trim();
+  const heading = first.slice(0, 300).replace(/\b(20\d)\s+(\d)\b/g, "$1$2").replace(/\s+/g, " ");
+  const board = canonicalBoard(heading);
+  if (!board || board !== issuer.boardKey || !/\bsyllabus\b|पाठ्यक्रम/i.test(heading)) return;
+  if (/advertisement|notification|press note|answer key|\bresults?\b|admit card|corrigendum|withdrawn|रद्द|परिणाम/i.test(heading)
+      || extracted.pages.some(p => /coaching|test series|join our|t\.me\/|whatsapp|subscribe|prepared by|कोचिंग/i.test(p.text))) return;
+  const target = params.targetExam;
+  const request = [target.examName, target.post, target.subject, target.paper, target.stage, target.department, target.level].filter(Boolean).join(" ");
+  const posts = detectPosts(request);
+  const found = detectPosts(heading);
+  if (posts.some(p => !found.includes(p)) || found.some(p => !posts.includes(p))) return;
+  const normalizeTitle = (text: string) => text.toLowerCase().replace(/\bsi\b/g, "sub inspector")
+    .replace(/\b(?:paper|part)\s*(?:i{1,3}|iv|v|\d+)\b/g, " ").split(/[^\p{L}\p{M}\d]+/u).filter(Boolean);
+  const title = new Set(normalizeTitle(heading));
+  const exclusions = new Set([board, "exam", "syllabus", "recruitment", "examination", "test", "of", "and", "the", "for",
+    "prelims", "preliminary", "mains", "main"]);
+  // The department is part of the search label, while the conducting authority publishes the paper.
+  const examTitle = board === "rpsc" && posts.includes("sub_inspector")
+    ? target.examName.replace(/^rajasthan police\s+/i, "") : target.examName;
+  const qualifiers = normalizeTitle(examTitle).filter(w => !exclusions.has(w) && !/^20\d\d$/.test(w));
+  if (!posts.length && (qualifiers.length < 2 || !normalizeTitle(target.boardName || "").length ||
+      qualifiers.every(w => normalizeTitle(target.boardName || "").includes(w)))) return;
+  if (qualifiers.some(w => !title.has(w) && !detectPosts(w).some(p => found.includes(p)))) return;
+  const years = Array.from(new Set(heading.match(/\b20\d{2}\b/g) || []));
+  const year = Number(years[0]);
+  const requestedYears = request.match(/\b20\d{2}\b/g) || [];
+  if (years.length !== 1 || requestedYears.some(y => Number(y) !== year) || (target.officialYear && year !== target.officialYear)) return;
+  const papers = extractPaperNumbers(heading);
+  const requested = extractPaperNumbers(request);
+  if (papers.length > 1 || requested.length !== papers.length || requested[0] !== papers[0]) return;
+  if (extractStageToken(request) !== extractStageToken(heading)) return;
+  for (const qualifier of [/\btelecom(?:munications?)?\b|दूरसंचार/i, /\bdriver\b|चालक/i, /\bband\b|बैंड/i, /\btechnical\b/i]) {
+    if (qualifier.test(request) !== qualifier.test(heading)) return;
+  }
+  const words = new Set(heading.toLowerCase().split(/[^\p{L}\p{M}\d]+/u));
+  for (const detail of [target.subject, target.department, target.level]) {
+    if (detail && detail.toLowerCase().split(/[^\p{L}\p{M}\d]+/u).some(w => w && !words.has(w))) return;
+  }
+  const topics = Array.from(new Set(first.slice(300).split(/\n/).map(t => t.trim())
+    .filter(t => t.length >= 20 && t.length <= 200 && t.split(/\s+/).length >= 4 && /[\p{L}]/u.test(t))));
+  if (topics.length < 3) return;
+  return evaluateOfficialDocGate({
+    doc_type: "syllabus", page1_heading: heading, board, cycle_year: year,
+    paper: papers.length ? "Paper " + papers[0] : "",
+    syllabus_pages: [1, extracted.totalPages],
+    topic_samples: topics.slice(0, 5).map(text => ({ page: 1, text })),
+  }, { ...target, requireExactExamIdentity: true }, { sourceUrl, modelUsed: "local-page-text-v1" });
+}
+
 /**
  * Classifies raw PDF bytes BLIND via Gemini Files API (no base64 inflation,
  * no target exam name in prompt) and runs the deterministic gatekeeper.
@@ -1342,6 +1405,12 @@ export async function runOfficialDocGate(
       );
     }
   }
+
+  const local = await inspectStandaloneSyllabus(params, sourceUrl).catch(() => {
+    console.warn("Official syllabus text unavailable for local verification");
+    return undefined;
+  });
+  if (local) return local;
 
   const keys = resolveGeminiKeys(params.env);
   if (keys.length === 0) {

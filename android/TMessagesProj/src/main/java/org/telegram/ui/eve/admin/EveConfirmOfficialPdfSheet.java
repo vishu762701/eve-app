@@ -22,6 +22,12 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
@@ -87,7 +93,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
     private String extractedOutline = "";
     @Nullable private EveAdminModels.SyllabusIdentityRequest canonicalIdentity;
     private boolean uploading = false;
-    private boolean sheetDismissed = false;
+    private volatile boolean sheetDismissed = false;
 
     public void setCanonicalIdentity(@Nullable EveAdminModels.SyllabusIdentityRequest identity) {
         this.canonicalIdentity = identity;
@@ -455,7 +461,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                             pageRangeHintView.setText("Highlighted because this PDF contains a full notification/vigyapti.");
                         }
                         if (meta.scannedOrGarbled) {
-                            metaStatusText.setText("Scanned PDF detected \u2014 review detected fields carefully before uploading.");
+                            inspectScanOnDevice();
                         } else {
                             metaStatusText.setText("Metadata read from attached PDF bytes \u2014 review & confirm.");
                         }
@@ -465,13 +471,95 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                     public void onError(String message, int httpStatus) {
                         if (isCallbackStale()) return;
                         metaSpinner.setVisibility(View.GONE);
-                        metaStatusText.setText("Could not auto-read PDF metadata \u2014 review fields manually & upload.");
+                        if (httpStatus == 401 || httpStatus == 403) {
+                            metaStatusText.setText("Admin access required.");
+                            return;
+                        }
+                        inspectScanOnDevice();
                     }
                 };
         repo.runWithAdminToken(cb, token -> {
             EveAdminModels.PdfMetadataResult res = repo.exams.inspectPdfMetadataMultipart(token, pdfBytes, fileName);
             repo.postSuccess(cb, res);
         });
+    }
+
+    // Review-only evidence. Never send OCR output as a verification decision or a saved outline.
+    private void inspectScanOnDevice() {
+        if (isCallbackStale()) return;
+        metaSpinner.setVisibility(View.VISIBLE);
+        metaStatusText.setText("Reading scanned pages on this device…");
+        final Context appContext = getContext().getApplicationContext();
+        EvePdfHelper.runOnPdfIoExecutor(() -> {
+            java.io.File temp = null;
+            StringBuilder preview = new StringBuilder();
+            int total = 0;
+            int processed = 0;
+            final long end = android.os.SystemClock.elapsedRealtime() + 45000L;
+            try {
+                temp = java.io.File.createTempFile("eve_scan_", ".pdf", appContext.getCacheDir());
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
+                    out.write(pdfBytes);
+                }
+                try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(
+                            temp, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                     android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(fd);
+                     TextRecognizer hindi = TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
+                     TextRecognizer latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)) {
+                    total = renderer.getPageCount();
+                    for (int i = 0; i < Math.min(total, 20) && !sheetDismissed; i++) {
+                        if (android.os.SystemClock.elapsedRealtime() >= end) break;
+                        try (android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(i)) {
+                            float scale = 1440f / Math.max(1, Math.max(page.getWidth(), page.getHeight()));
+                            android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(
+                                    Math.max(1, Math.round(page.getWidth() * scale)),
+                                    Math.max(1, Math.round(page.getHeight() * scale)), android.graphics.Bitmap.Config.ARGB_8888);
+                            image.eraseColor(android.graphics.Color.WHITE);
+                            page.render(image, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                            InputImage input = InputImage.fromBitmap(image, 0);
+                            String text = readPage(hindi, input, end);
+                            if (!sheetDismissed && !text.matches("(?s).*[\u0900-\u097f].*")) {
+                                String english = readPage(latin, input, end);
+                                if (english.length() > text.length()) text = english;
+                            }
+                            image.recycle();
+                            processed++;
+                            if (!text.trim().isEmpty()) {
+                                preview.append("Page ").append(i + 1).append("\n")
+                                        .append(text, 0, Math.min(text.length(), 600)).append("\n\n");
+                            }
+                        }
+                    }
+                }
+            } catch (Exception | OutOfMemoryError ignored) {
+                // Keep partial results. A timed-out recognizer may still own its bitmap.
+            } finally {
+                if (temp != null) temp.delete();
+            }
+            String status = preview.length() == 0 ? "No readable text. Review the original PDF."
+                    : "Device OCR • " + processed + "/" + total + " pages • Check against the original PDF";
+            String body = preview.toString();
+            AndroidUtilities.runOnUIThread(() -> {
+                if (isCallbackStale()) return;
+                metaSpinner.setVisibility(View.GONE);
+                metaStatusText.setText(status);
+                if (!body.isEmpty()) {
+                    outlineTextView.setText(body);
+                    outlineContainer.setVisibility(View.VISIBLE);
+                }
+            });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            if (isCallbackStale()) return;
+            metaSpinner.setVisibility(View.GONE);
+            metaStatusText.setText("PDF reader busy. Reopen to retry.");
+        }));
+    }
+
+    private static String readPage(TextRecognizer recognizer, InputImage image, long end) throws Exception {
+        long remaining = end - android.os.SystemClock.elapsedRealtime();
+        if (remaining <= 0) throw new java.util.concurrent.TimeoutException();
+        return com.google.android.gms.tasks.Tasks.await(recognizer.process(image), remaining,
+                java.util.concurrent.TimeUnit.MILLISECONDS).getText().trim();
     }
 
     private void performMultipartUpload() {

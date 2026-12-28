@@ -10,6 +10,7 @@ import { AssetStorage } from "../storage";
 import { MIN_HTTP_FETCH_BUDGET_MS, STAGE_OPERATION_BUDGET_MS } from "./examDiscoveryBudget";
 import {
   resolveAuthoritySeedUrls,
+  resolveMatchingAuthorities,
   searchOfficialExamCatalogLocal,
   syncCatalogEligibilityForDocument,
 } from "./officialExamCatalog";
@@ -4108,6 +4109,15 @@ export function classifyStageDiscoveryStatus(res: Partial<StageSyllabusResult>):
 }
 
 function finalizeDiscoveryResult(res: StageSyllabusResult): StageSyllabusResult {
+  // Keep the fetched document address separate from the verified source URL.
+  // Missing provider credentials must not send the admin back to a bare homepage.
+  const candidate = res.gateResult?.sourceUrl || "";
+  if (!res.staged && res.gateResult?.errorCode === "AI_NOT_CONFIGURED"
+      && !res.gateResult.sourceIsMirror && isAllowlistedOfficialUrl(candidate)
+      && !checkPreAiDenyList({ url: candidate }).denied) {
+    return { ...res, discoveryStatus: "device_capture_required", recommendedPortalUrl: candidate,
+      reason: "PDF needs review. Open it in EVE to inspect its contents." };
+  }
   if (res.discoveryStatus) return res;
   return { ...res, discoveryStatus: classifyStageDiscoveryStatus(res) };
 }
@@ -4359,6 +4369,7 @@ export async function stageOfficialSyllabusPdf(
     officialYear: parsed.data.officialYear ?? null,
     requireExactExamIdentity: !parsed.data.pdfBase64 && !parsed.data.officialSyllabusUrl,
   };
+  const localIssuers = resolveMatchingAuthorities(targetExamMeta.boardName + " " + targetExamMeta.examName);
   // S2B R8: HTTP route explicitly forces allowMirrorFallback=false (official-only automatic staging).
   // Legacy direct helper calls (without flag) remain compatible until pack20b test suite migrates.
   const allowMirrorFallback = parsed.data.allowMirrorFallback ?? true;
@@ -4419,6 +4430,7 @@ export async function stageOfficialSyllabusPdf(
       opts?.preVerifiedGateResult && opts.preVerifiedGateResult.decision === "NEEDS_CONFIRM"
         ? opts.preVerifiedGateResult
         : await runOfficialDocGate({
+            localIssuers,
             env,
             pdfBytes,
             targetExam: targetExamMeta,
@@ -5044,6 +5056,7 @@ export async function stageOfficialSyllabusPdf(
       targetExam: targetExamMeta,
       explicitUrls: adapterSeeds,
       interactiveStage: true,
+      localIssuers,
       fetchImpl,
       nowMs,
       classifier: deps?.classifyOfficialPdf,
@@ -5388,6 +5401,7 @@ export async function stageBinaryOfficialSyllabusPdf(
   // Pack 20A R1/R3: Run BLIND official syllabus gate BEFORE storing in Media Vault!
   const fetchImpl = deps?.fetchImpl ?? fetch;
   const gateRes = await runOfficialDocGate({
+    localIssuers: resolveMatchingAuthorities([params.boardName, params.examName].join(" ")),
     env,
     pdfBytes: validated.bytes,
     targetExam: {

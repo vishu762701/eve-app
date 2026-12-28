@@ -1063,4 +1063,23 @@ public class EvePhase3ClosureTest {
         assertTrue(ex.markingRules != null && ex.markingRules.officialVerified);
         assertEquals("Verified", EveAdminExamDetailSyllabusTabHelper.resolveOfficialUrlBadge(ex));
     }
+
+    @Test
+    public void hybridScopeOptionDoesNotReapplyDepartmentOrInventPattern() throws Exception {
+        org.json.JSONObject row = new org.json.JSONObject()
+                .put("id", "scope_si").put("displayName", "Rajasthan Police Sub Inspector (SI)")
+                .put("boardName", "RPSC").put("boardKey", "rpsc").put("category", "Police & Defence")
+                .put("sourceCategory", "scope_option").put("requiresScopeSelection", false)
+                .put("portalSeedUrl", "https://rpsc.rajasthan.gov.in/");
+        org.json.JSONObject root = new org.json.JSONObject().put("data",
+                new org.json.JSONObject().put("matches", new org.json.JSONArray().put(row)));
+        EveAdminModels.AiExamSuggestionItem item = EveAdminModels.CatalogSearchResult
+                .fromJson("Rajasthan police", root).toSuggestResult().suggestions.get(0);
+        assertEquals("Rajasthan Police Sub Inspector (SI)", item.officialName);
+        assertEquals("Police & Defence", item.category);
+        assertEquals("RPSC", item.conductingBoard);
+        assertFalse(item.isVerified);
+        assertEquals(0, item.timeLimitMinutes);
+        assertEquals(0, item.questionCount);
+    }
 }

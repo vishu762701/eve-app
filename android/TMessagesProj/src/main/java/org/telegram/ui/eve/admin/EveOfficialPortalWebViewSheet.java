@@ -9,15 +9,12 @@
 package org.telegram.ui.eve.admin;
 
 import android.annotation.SuppressLint;
-import android.content.ActivityNotFoundException;
 import android.content.Context;
-import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.net.Uri;
 import android.net.http.SslError;
-import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -100,7 +97,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
     private LinearLayout bannerLayout;
     private RadialProgressView bannerSpinner;
     private TextView bannerTextView;
-    private TextView bannerChromeBtn;
+    private TextView bannerRetryBtn;
 
     private String currentUrl;
     private String initialTitle;
@@ -185,21 +182,10 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
         reloadBtn.setOnClickListener(v -> {
             if (webView != null) {
                 hideBanner();
-                webView.reload();
+                if (!handleNavigationUrl(currentUrl)) webView.reload();
             }
         });
         header.addView(reloadBtn, LayoutHelper.createLinear(36, 36, 0, 0, 4, 0));
-
-        TextView chromeBtn = new TextView(context);
-        chromeBtn.setText("Open in Chrome");
-        chromeBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-        chromeBtn.setTypeface(AndroidUtilities.bold());
-        chromeBtn.setTextColor(blue);
-        chromeBtn.setPadding(dp(9), dp(6), dp(9), dp(6));
-        chromeBtn.setBackground(Theme.createSimpleSelectorRoundRectDrawable(
-                dp(8), Theme.multAlpha(blue, 0.12f), Theme.multAlpha(blue, 0.22f)));
-        chromeBtn.setOnClickListener(v -> openCurrentUrlInBrowser());
-        header.addView(chromeBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 4, 0));
 
         ImageView closeBtn = new ImageView(context);
         closeBtn.setScaleType(ImageView.ScaleType.CENTER);
@@ -232,15 +218,15 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
         bannerTextView.setTextColor(black);
         bannerLayout.addView(bannerTextView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
 
-        bannerChromeBtn = new TextView(context);
-        bannerChromeBtn.setText("Chrome");
-        bannerChromeBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-        bannerChromeBtn.setTypeface(AndroidUtilities.bold());
-        bannerChromeBtn.setTextColor(blue);
-        bannerChromeBtn.setPadding(dp(8), dp(4), dp(4), dp(4));
-        bannerChromeBtn.setVisibility(View.GONE);
-        bannerChromeBtn.setOnClickListener(v -> openCurrentUrlInBrowser());
-        bannerLayout.addView(bannerChromeBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        bannerRetryBtn = new TextView(context);
+        bannerRetryBtn.setText("Retry");
+        bannerRetryBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        bannerRetryBtn.setTypeface(AndroidUtilities.bold());
+        bannerRetryBtn.setTextColor(blue);
+        bannerRetryBtn.setPadding(dp(8), dp(4), dp(4), dp(4));
+        bannerRetryBtn.setVisibility(View.GONE);
+        bannerRetryBtn.setOnClickListener(v -> reloadBtn.performClick());
+        bannerLayout.addView(bannerRetryBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
         root.addView(bannerLayout, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         FrameLayout webContainer = new FrameLayout(context);
@@ -268,17 +254,20 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             settings.setUserAgentString(CHROME_USER_AGENT);
 
-            CookieManager cookieManager = CookieManager.getInstance();
-            cookieManager.setAcceptCookie(true);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                cookieManager.setAcceptThirdPartyCookies(webView, true);
-            }
-
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
             webView.setWebViewClient(new WebViewClient() {
+                private boolean failed;
                 @Override
                 public void onPageStarted(WebView view, String url, Bitmap favicon) {
                     if (sheetDismissed) return;
-                    currentUrl = url != null ? url : currentUrl;
+                    if (!EvePdfHelper.isAllowlistedOfficialUrl(url)) {
+                        failed = true;
+                        view.stopLoading();
+                        showWarningBanner("Only official HTTPS portals can open here.", false);
+                        return;
+                    }
+                    failed = false;
+                    currentUrl = url;
                     updateHeaderUrl(currentUrl);
                     if (!fetchingPdf.get()) {
                         showLoadingBanner("Loading official portal...");
@@ -288,11 +277,11 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 @Override
                 public void onPageFinished(WebView view, String url) {
                     if (sheetDismissed) return;
-                    if (url != null && !url.isEmpty()) {
+                    if (EvePdfHelper.isAllowlistedOfficialUrl(url)) {
                         currentUrl = url;
                     }
                     updateHeaderUrl(currentUrl);
-                    if (!fetchingPdf.get()) {
+                    if (!failed && !fetchingPdf.get()) {
                         hideBanner();
                     }
                 }
@@ -301,9 +290,10 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                     // Play Store security rule: strictly cancel SSL errors and never bypass.
                     handler.cancel();
+                    failed = true;
                     if (sheetDismissed) return;
                     showWarningBanner(
-                            "Portal SSL certificate error \u2014 open in Chrome & upload manually.",
+                            "Portal SSL certificate error.",
                             true);
                 }
 
@@ -312,8 +302,9 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                     if (sheetDismissed || request == null || !request.isForMainFrame()) {
                         return;
                     }
+                    failed = true;
                     showWarningBanner(
-                            "Could not load this page inside app \u2014 tap Open in Chrome or reload.",
+                            "Could not load this page inside app.",
                             true);
                 }
 
@@ -322,7 +313,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                     if (request == null || request.getUrl() == null) {
                         return false;
                     }
-                    return handleNavigationUrl(request.getUrl().toString());
+                    return request.isForMainFrame() && handleNavigationUrl(request.getUrl().toString());
                 }
 
                 @Override
@@ -341,14 +332,14 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                         long contentLength) {
                     if (sheetDismissed) return;
                     if (url == null || url.trim().isEmpty()) {
-                        showWarningBanner("Download link could not be read \u2014 tap Open in Chrome.", true);
+                        showWarningBanner("Download link could not be read.", true);
                         return;
                     }
                     String trimmed = url.trim();
                     String lower = trimmed.toLowerCase(Locale.US);
                     if (lower.startsWith("blob:") || lower.startsWith("data:")) {
                         showWarningBanner(
-                                "This portal used a browser-only blob download \u2014 tap Open in Chrome & pick the downloaded PDF.",
+                                "This portal used a browser-only blob download.",
                                 true);
                         return;
                     }
@@ -366,13 +357,13 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
             webContainer.addView(webView, new FrameLayout.LayoutParams(
                     LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
-            if (isHttpOrHttps(currentUrl)) {
-                webView.loadUrl(currentUrl);
-            } else {
+            if (!EvePdfHelper.isAllowlistedOfficialUrl(currentUrl)) {
                 showWarningBanner("No valid official portal URL available \u2014 paste URL or pick PDF manually.", false);
+            } else if (!handleNavigationUrl(currentUrl)) {
+                webView.loadUrl(currentUrl);
             }
         } catch (Throwable t) {
-            showWarningBanner("Android WebView is unavailable on this device \u2014 tap Open in Chrome.", true);
+            showWarningBanner("Android WebView is unavailable on this device.", true);
         }
     }
 
@@ -381,7 +372,8 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
             return false;
         }
         String trimmed = rawUrl.trim();
-        if (!isHttpOrHttps(trimmed)) {
+        if (!EvePdfHelper.isAllowlistedOfficialUrl(trimmed)) {
+            showWarningBanner("Only official HTTPS portals can open here.", false);
             return true;
         }
         if (looksLikeDirectPdfUrl(trimmed)) {
@@ -441,8 +433,9 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
         String activeReferer = refererUrl != null ? refererUrl : "";
         String disposition = initialContentDisposition;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!isHttpOrHttps(activeUrl)) {
-                return FetchOutcome.fail("non_pdf_html", "Portal redirected to an unsupported link \u2014 open in Chrome.");
+            if (!EvePdfHelper.isAllowlistedOfficialUrl(activeUrl)
+                    || EveExamDiscoveryCoordinator.filterEligibleFallbackUrls(java.util.Collections.singletonList(activeUrl)).isEmpty()) {
+                return FetchOutcome.fail("non_pdf_html", "Portal redirected to an unsupported link.");
             }
             HttpURLConnection conn = null;
             try {
@@ -453,7 +446,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 conn.setReadTimeout(READ_TIMEOUT_MS);
                 conn.setRequestProperty("User-Agent", userAgent);
                 conn.setRequestProperty("Accept", "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8");
-                if (!activeReferer.isEmpty()) {
+                if (EvePdfHelper.isAllowlistedOfficialUrl(activeReferer) && new URL(activeUrl).getHost().equalsIgnoreCase(new URL(activeReferer).getHost())) {
                     conn.setRequestProperty("Referer", activeReferer);
                 }
                 String cookies = null;
@@ -477,7 +470,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 }
                 if (code == 401 || code == 403 || code == 406 || code == 429) {
                     return FetchOutcome.fail("http_403_waf",
-                            "Official portal blocked fetch (" + code + ") \u2014 open in Chrome & pick PDF manually.");
+                            "Official portal blocked fetch (" + code + ").");
                 }
                 if (code == 404 || code == 410) {
                     return FetchOutcome.fail("http_404",
@@ -485,7 +478,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 }
                 if (code >= 500) {
                     return FetchOutcome.fail("http_5xx",
-                            "Official portal returned server error HTTP " + code + " \u2014 retry or open in Chrome.");
+                            "Official portal returned server error HTTP " + code + ".");
                 }
                 if (code < 200 || code >= 300) {
                     return FetchOutcome.fail("network_error",
@@ -519,7 +512,7 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 if (!EvePdfHelper.hasPdfMagicBytes(bytes)) {
                     if (contentType.contains("html")) {
                         return FetchOutcome.fail("non_pdf_html",
-                                "Link opened a web page instead of a PDF \u2014 tap Open in Chrome if needed.");
+                                "Link opened a web page instead of a PDF.");
                     }
                     return FetchOutcome.fail("invalid_pdf_magic",
                             "Downloaded file is not a valid PDF (%PDF- header missing).");
@@ -528,13 +521,13 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
                 return FetchOutcome.success(bytes, fileName, activeUrl);
             } catch (SSLException e) {
                 return FetchOutcome.fail("ssl_error",
-                        "Portal SSL certificate error \u2014 open in Chrome & upload manually.");
+                        "Portal SSL certificate error.");
             } catch (SocketTimeoutException e) {
                 return FetchOutcome.fail("timeout",
-                        "Portal timed out while fetching PDF \u2014 retry or open in Chrome.");
+                        "Portal timed out while fetching PDF.");
             } catch (IOException e) {
                 return FetchOutcome.fail("network_error",
-                        "Network error while downloading PDF \u2014 retry or open in Chrome.");
+                        "Network error while downloading PDF.");
             } finally {
                 if (conn != null) {
                     conn.disconnect();
@@ -570,19 +563,19 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
         bannerLayout.setBackgroundColor(Theme.multAlpha(accent, 0.10f));
         if (bannerSpinner != null) bannerSpinner.setVisibility(View.VISIBLE);
-        if (bannerChromeBtn != null) bannerChromeBtn.setVisibility(View.GONE);
+        if (bannerRetryBtn != null) bannerRetryBtn.setVisibility(View.GONE);
         bannerTextView.setText(message);
         bannerTextView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
         bannerLayout.setVisibility(View.VISIBLE);
     }
 
-    private void showWarningBanner(@NonNull String message, boolean showChromeButton) {
+    private void showWarningBanner(@NonNull String message, boolean showRetryButton) {
         if (bannerLayout == null || bannerTextView == null) return;
         int warn = Theme.getColor(Theme.key_color_orange, rp);
         bannerLayout.setBackgroundColor(Theme.multAlpha(warn, 0.14f));
         if (bannerSpinner != null) bannerSpinner.setVisibility(View.GONE);
-        if (bannerChromeBtn != null) {
-            bannerChromeBtn.setVisibility(showChromeButton ? View.VISIBLE : View.GONE);
+        if (bannerRetryBtn != null) {
+            bannerRetryBtn.setVisibility(showRetryButton ? View.VISIBLE : View.GONE);
         }
         bannerTextView.setText(message);
         bannerTextView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
@@ -592,19 +585,6 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
     private void hideBanner() {
         if (bannerLayout != null) {
             bannerLayout.setVisibility(View.GONE);
-        }
-    }
-
-    private void openCurrentUrlInBrowser() {
-        if (!isHttpOrHttps(currentUrl)) {
-            return;
-        }
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-        } catch (ActivityNotFoundException ignored) {
-            showWarningBanner("No external browser found on this device.", false);
         }
     }
 
@@ -635,12 +615,6 @@ public class EveOfficialPortalWebViewSheet extends BottomSheet {
         } catch (Throwable ignored) {
         }
         webView = null;
-    }
-
-    private static boolean isHttpOrHttps(@Nullable String rawUrl) {
-        if (rawUrl == null) return false;
-        String lower = rawUrl.trim().toLowerCase(Locale.US);
-        return lower.startsWith("https://") || lower.startsWith("http://");
     }
 
     static boolean looksLikeDirectPdfUrl(@Nullable String rawUrl) {

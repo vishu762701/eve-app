@@ -304,8 +304,8 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     canonicalBoardId: "raj_police",
     officialHosts: ["police.rajasthan.gov.in"],
     listingUrls: [
+      "https://police.rajasthan.gov.in/portal/RecruitmentsResults",
       "https://police.rajasthan.gov.in/",
-      "https://police.rajasthan.gov.in/Recruitment",
     ],
     matchKeywords: [
       /\b(rajasthan police|raj police|rprpb)\b/i,
@@ -1137,6 +1137,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
   targetExam: OfficialDocTargetExam;
   explicitUrls?: string[];
   interactiveStage?: boolean;
+  localIssuers?: import("./officialDocGate").RunOfficialDocGateParams["localIssuers"];
   fetchImpl?: typeof fetch;
   nowMs?: number;
   classifier?: OfficialPdfClassifierFn;
@@ -1266,6 +1267,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     const fName = fileNameHint || fileNameFromUrl(fetchedPdf.finalUrl);
     budget.aiCalls++;
     const gateRes = await runOfficialDocGate({
+      localIssuers: params.localIssuers,
       env: params.env,
       pdfBytes: validated.bytes,
       targetExam: params.interactiveStage
