@@ -100,7 +100,7 @@ import {
 import { unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
 import { LOCAL_VERIFIER_VERSION, postScopeVariants, hasEligibleLocalProof, verifyOfficialSyllabusText } from "./officialSyllabusVerification";
 import { discoverSyllabusFromTrustedMirror } from "./officialMirrorDiscovery";
-import { discoverAuthorityExamChoices, discoverDirectoryAuthority, isAuthorityOnlyQuery } from "./officialExamDiscovery";
+import { discoverAuthorityExamChoices, discoverDirectoryAuthority, isAuthorityOnlyQuery, searchOfficialExamSources } from "./officialExamDiscovery";
 import {
   ExtractedWrittenExamCredentials,
   extractPagesFromPdfBytes,
@@ -4083,9 +4083,54 @@ export type DiscoveryStatus =
   | "invalid_or_mismatched_document"
   | "retryable_provider_failure";
 
+export type ExamIdentityStatus = "resolved" | "ambiguous" | "unavailable";
+export type DocumentStatus = "verified_attached" | "review_required" | "unavailable" | "rejected";
+export type MetadataStatus = "verified" | "partial" | "review_required" | "unavailable";
+export type MetadataFieldState = "verified" | "review_required" | "unavailable";
+
+export interface MetadataFieldProvenance {
+  status: MetadataFieldState;
+  source: "pdf_extracted" | "official_api" | "manual" | "none";
+  value: number | string | null;
+  reason?: string;
+}
+
+export interface MetadataFieldStatusMap {
+  questionCount: MetadataFieldProvenance;
+  totalMarks: MetadataFieldProvenance;
+  timeLimitMinutes: MetadataFieldProvenance;
+  negativeMarkFraction: MetadataFieldProvenance;
+}
+
+export type ActionableAdminState =
+  | "SEARCHING_OFFICIAL"
+  | "EXAM_SELECTION_REQUIRED"
+  | "PAPER_SELECTION_REQUIRED"
+  | "FETCHING_DOCUMENT"
+  | "VERIFYING_SCAN"
+  | "VERIFIED_ATTACHED"
+  | "METADATA_REVIEW_REQUIRED"
+  | "SCAN_REVIEW_REQUIRED"
+  | "PORTAL_INTERACTION_REQUIRED"
+  | "HTML_ONLY"
+  | "OFFICIAL_SOURCE_UNAVAILABLE"
+  | "PROVIDER_LIMIT_REACHED"
+  | "AUTH_REQUIRED"
+  | "PERMISSION_DENIED"
+  | "DOCUMENT_REJECTED"
+  | "DOCUMENT_SUPERSEDED";
+
 export interface StageSyllabusResult {
   staged: boolean;
   discoveryStatus?: DiscoveryStatus;
+  examIdentityStatus?: ExamIdentityStatus;
+  documentStatus?: DocumentStatus;
+  metadataStatus?: MetadataStatus;
+  metadataFields?: MetadataFieldStatusMap;
+  actionableState?: ActionableAdminState;
+  officialSearchUsed?: boolean;
+  officialSearchCached?: boolean;
+  officialSearchStatus?: string;
   documentId?: string;
   syllabusUrl?: string;
   syllabusFileName?: string;
@@ -4186,6 +4231,178 @@ export function classifyStageDiscoveryStatus(res: Partial<StageSyllabusResult>):
   return "official_document_unavailable";
 }
 
+export function computeThreeWayStatus(res: StageSyllabusResult): {
+  examIdentityStatus: ExamIdentityStatus;
+  documentStatus: DocumentStatus;
+  metadataStatus: MetadataStatus;
+  metadataFields: MetadataFieldStatusMap;
+  actionableState: ActionableAdminState;
+} {
+  const discoveryStatus = res.discoveryStatus || classifyStageDiscoveryStatus(res);
+  const errCode = String(res.gateResult?.errorCode || "").toUpperCase();
+  const failure = String(res.failureReason || "").toLowerCase();
+
+  // 1. Exam Identity (independent from PDF attachment and numerical metadata)
+  let examIdentityStatus: ExamIdentityStatus = "unavailable";
+  if (
+    discoveryStatus === "multiple_exams_found" ||
+    discoveryStatus === "paper_selection_required" ||
+    discoveryStatus === "subject_selection_required"
+  ) {
+    examIdentityStatus = "ambiguous";
+  } else if (
+    res.staged ||
+    res.pendingReview ||
+    discoveryStatus === "verified_document" ||
+    discoveryStatus === "review_required" ||
+    (res.gateResult?.page1_heading && res.gateResult.decision === "NEEDS_CONFIRM")
+  ) {
+    examIdentityStatus = "resolved";
+  }
+
+  // 2. Official PDF Attachment (verified official PDF attaches even if numerical metadata is uncertain!)
+  let documentStatus: DocumentStatus = "unavailable";
+  const isVerifiedOfficialAttached =
+    res.staged &&
+    res.verificationStatus === "verified_official" &&
+    res.captureMethod === "worker_fetch" &&
+    !res.sourceMirrorHost &&
+    !res.mirrorSourceUrl;
+  if (isVerifiedOfficialAttached) {
+    documentStatus = "verified_attached";
+  } else if (
+    res.staged ||
+    res.pendingReview ||
+    discoveryStatus === "review_required" ||
+    errCode === "DOCUMENT_READABILITY_GAP" ||
+    errCode === "DOCUMENT_LIMIT_EXCEEDED" ||
+    errCode === "AI_INCOMPLETE_VISUAL" ||
+    errCode === "AI_CONTRADICTORY_VISUAL" ||
+    errCode === "AI_VISUAL_DISCLOSURE_BLOCKED"
+  ) {
+    documentStatus = "review_required";
+  } else if (
+    errCode === "PROVIDER_LIMIT_REACHED" ||
+    errCode === "AI_RATE_LIMIT" ||
+    errCode === "BUDGET_EXHAUSTED" ||
+    errCode === "AI_TIMEOUT" ||
+    errCode === "AI_VISUAL_COOLDOWN" ||
+    errCode === "DOCUMENT_LIMIT_EXCEEDED" ||
+    failure === "http_403_waf" ||
+    failure === "http_404" ||
+    failure === "http_5xx" ||
+    failure === "timeout" ||
+    failure === "network_error" ||
+    failure === "ssl_error" ||
+    failure === "non_pdf_html"
+  ) {
+    documentStatus = "unavailable";
+  } else if (res.gateDecision === "REJECT" && !isOfficialVerifierFailure(errCode)) {
+    documentStatus = "rejected";
+  }
+
+  // 3. Exam Numerical Metadata (per-field provenance so partial verified facts survive uncertain fields!)
+  const creds = res.extractedCredentials;
+  const credsReview = Boolean(creds?.reviewRequired || creds?.confidence === "review_required");
+  const warningText = (creds?.warnings || []).join(" ");
+  const mkField = (
+    rawVal: number | string | null | undefined,
+    uncertainHint: boolean
+  ): MetadataFieldProvenance => {
+    const hasVal =
+      typeof rawVal === "number"
+        ? Number.isFinite(rawVal) && rawVal > 0
+        : typeof rawVal === "string"
+          ? rawVal.trim().length > 0
+          : false;
+    if (hasVal && !uncertainHint) {
+      return { status: "verified", source: "pdf_extracted", value: rawVal ?? null };
+    }
+    if (hasVal && uncertainHint) {
+      return {
+        status: "review_required",
+        source: "pdf_extracted",
+        value: null,
+        reason: warningText || "Extracted value requires admin confirmation.",
+      };
+    }
+    if (credsReview || uncertainHint) {
+      return {
+        status: "review_required",
+        source: "none",
+        value: null,
+        reason: warningText || "Could not reliably extract this field from the PDF.",
+      };
+    }
+    return { status: "unavailable", source: "none", value: null };
+  };
+
+  const qUncertain = credsReview && !(typeof creds?.questionCount === "number" && creds.questionCount > 0) ||
+    /\bquestion(?:s|\s*count)?\b.*\b(uncertain|mismatch|conflict|review|ambiguous)\b/i.test(warningText);
+  const mUncertain = credsReview && !(typeof creds?.writtenMarks === "number" && creds.writtenMarks > 0) ||
+    /\bmarks?\b.*\b(uncertain|mismatch|conflict|review|ambiguous)\b/i.test(warningText);
+  const tUncertain = credsReview && !(typeof creds?.timeLimitMinutes === "number" && creds.timeLimitMinutes > 0) ||
+    /\b(duration|time|minutes?)\b.*\b(uncertain|mismatch|conflict|review|ambiguous)\b/i.test(warningText);
+  const nUncertain = credsReview && !(typeof creds?.negativeMarkFraction === "string" && creds.negativeMarkFraction.trim().length > 0) ||
+    /\bnegative\b.*\b(uncertain|mismatch|conflict|review|ambiguous)\b/i.test(warningText);
+
+  const metadataFields: MetadataFieldStatusMap = {
+    questionCount: mkField(creds?.questionCount ?? null, qUncertain),
+    totalMarks: mkField(creds?.writtenMarks ?? null, mUncertain),
+    timeLimitMinutes: mkField(creds?.timeLimitMinutes ?? null, tUncertain),
+    negativeMarkFraction: mkField(creds?.negativeMarkFraction ?? null, nUncertain),
+  };
+
+  const statuses = Object.values(metadataFields).map((f) => f.status);
+  const verifiedCount = statuses.filter((s) => s === "verified").length;
+  const reviewCount = statuses.filter((s) => s === "review_required").length;
+  let metadataStatus: MetadataStatus;
+  if (verifiedCount === 4) {
+    metadataStatus = "verified";
+  } else if (verifiedCount > 0) {
+    metadataStatus = "partial";
+  } else if (reviewCount > 0 || credsReview) {
+    metadataStatus = "review_required";
+  } else {
+    metadataStatus = "unavailable";
+  }
+
+  // 4. Canonical actionable UI state
+  let actionableState: ActionableAdminState;
+  if (documentStatus === "verified_attached") {
+    actionableState = metadataStatus === "verified" ? "VERIFIED_ATTACHED" : "METADATA_REVIEW_REQUIRED";
+  } else if (discoveryStatus === "multiple_exams_found" || discoveryStatus === "subject_selection_required") {
+    actionableState = "EXAM_SELECTION_REQUIRED";
+  } else if (discoveryStatus === "paper_selection_required") {
+    actionableState = "PAPER_SELECTION_REQUIRED";
+  } else if (errCode === "PROVIDER_LIMIT_REACHED" || errCode === "AI_RATE_LIMIT" || res.officialSearchStatus === "provider_limit_reached" || res.officialSearchStatus === "quota_exceeded") {
+    actionableState = "PROVIDER_LIMIT_REACHED";
+  } else if (errCode === "DOCUMENT_SUPERSEDED") {
+    actionableState = "DOCUMENT_SUPERSEDED";
+  } else if (
+    res.pendingReview ||
+    discoveryStatus === "review_required" ||
+    errCode === "DOCUMENT_READABILITY_GAP" ||
+    errCode === "DOCUMENT_LIMIT_EXCEEDED" ||
+    errCode === "AI_INCOMPLETE_VISUAL" ||
+    errCode === "AI_CONTRADICTORY_VISUAL" ||
+    errCode === "AI_VISUAL_DISCLOSURE_BLOCKED" ||
+    (res.staged && documentStatus === "review_required")
+  ) {
+    actionableState = "SCAN_REVIEW_REQUIRED";
+  } else if (failure === "http_403_waf" || discoveryStatus === "device_capture_required") {
+    actionableState = "PORTAL_INTERACTION_REQUIRED";
+  } else if (failure === "non_pdf_html") {
+    actionableState = "HTML_ONLY";
+  } else if (documentStatus === "rejected") {
+    actionableState = "DOCUMENT_REJECTED";
+  } else {
+    actionableState = "OFFICIAL_SOURCE_UNAVAILABLE";
+  }
+
+  return { examIdentityStatus, documentStatus, metadataStatus, metadataFields, actionableState };
+}
+
 function finalizeDiscoveryResult(res: StageSyllabusResult): StageSyllabusResult {
   // Keep the fetched document address separate from the verified source URL.
   // Missing provider credentials must not send the admin back to a bare homepage.
@@ -4193,11 +4410,18 @@ function finalizeDiscoveryResult(res: StageSyllabusResult): StageSyllabusResult 
   if (!res.staged && res.gateResult?.errorCode === "AI_NOT_CONFIGURED"
       && !res.gateResult.sourceIsMirror && isAllowlistedOfficialUrl(candidate)
       && !checkPreAiDenyList({ url: candidate }).denied) {
-    return { ...res, discoveryStatus: "device_capture_required", recommendedPortalUrl: candidate,
-      reason: "PDF needs review. Open it in EVE to inspect its contents." };
+    const base: StageSyllabusResult = {
+      ...res,
+      discoveryStatus: "device_capture_required",
+      recommendedPortalUrl: candidate,
+      reason: "PDF needs review. Open it in EVE to inspect its contents.",
+    };
+    return { ...base, ...computeThreeWayStatus(base) };
   }
-  if (res.discoveryStatus) return res;
-  return { ...res, discoveryStatus: classifyStageDiscoveryStatus(res) };
+  const withDiscovery: StageSyllabusResult = res.discoveryStatus
+    ? res
+    : { ...res, discoveryStatus: classifyStageDiscoveryStatus(res) };
+  return { ...withDiscovery, ...computeThreeWayStatus(withDiscovery) };
 }
 
 /**
@@ -4431,9 +4655,15 @@ export async function stageOfficialSyllabusPdf(
     return { staged: false, reason: "Invalid syllabus staging request." };
   }
   const localOnly = deps?.deterministicDiscovery === true;
+  const enforceDeterministicV5 = deps?.enforceDeterministicV5 ?? localOnly;
+  const allowOnlineDiscovery = deps?.allowOnlineDiscovery === true;
+  const allowVisualVerification = deps?.allowVisualVerification ?? (env.GEMINI_OFFICIAL_VISUAL_FREE_ENABLED === "true");
   const fetchImpl = deps?.fetchImpl ?? fetch;
   const nowMs = deps?.now ? deps.now() : Date.now();
   const examLabel = parsed.data.examName || parsed.data.fileName || "";
+  let officialSearchUsed = false;
+  let officialSearchCached = false;
+  let officialSearchStatus = "";
 
   const targetExamMeta = {
     examName: parsed.data.examName || "",
@@ -4454,11 +4684,11 @@ export async function stageOfficialSyllabusPdf(
 
   // S2B R8: HTTP route explicitly forces allowMirrorFallback=false (official-only automatic staging).
   // Legacy direct helper calls (without flag) remain compatible until pack20b test suite migrates.
-  const allowMirrorFallback = !localOnly && (parsed.data.allowMirrorFallback ?? true);
+  const allowMirrorFallback = deps?.allowMirrorFallback === false ? false : (!localOnly && (parsed.data.allowMirrorFallback ?? true));
   const discoveryBudget = new DiscoveryBudget({
     maxListingFetches: 5,
     maxDocFetches: 3,
-    maxAiCalls: localOnly ? (env.GEMINI_OFFICIAL_VISUAL_FREE_ENABLED==="true" ? 1 : 0) : 3,
+    maxAiCalls: localOnly ? (allowVisualVerification ? 1 : 0) : 3,
     totalBudgetMs: STAGE_OPERATION_BUDGET_MS,
     startedMs: Date.now(),
   });
@@ -4524,7 +4754,8 @@ export async function stageOfficialSyllabusPdf(
             nowMs,
             timeoutMs: Math.max(MIN_HTTP_FETCH_BUDGET_MS, Math.min(20_000, gateRemainingMs)),
             classifier: deps?.classifyOfficialPdf,
-            deterministic: localOnly,
+            deterministic: enforceDeterministicV5,
+            allowVisualVerification,
             manualEvidence: opts?.captureMethod !== "worker_fetch",
           });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
@@ -4823,8 +5054,11 @@ export async function stageOfficialSyllabusPdf(
     }
   }
 
-  // A board-only query is an explicit discovery intent, not a specific exam.
-  if (localOnly && isAuthorityOnlyQuery(targetExamMeta.examName, targetExamMeta.boardName)) {
+  // A board-only query without explicit candidate URLs is an explicit discovery intent, not a specific exam.
+  const hasExplicitCandidateUrl = Boolean(
+    parsed.data.officialSyllabusUrl || (parsed.data.sourceUrls && parsed.data.sourceUrls.length > 0)
+  );
+  if (localOnly && !hasExplicitCandidateUrl && isAuthorityOnlyQuery(targetExamMeta.examName, targetExamMeta.boardName)) {
     const choices = await discoverAuthorityExamChoices(targetExamMeta.examName, targetExamMeta.boardName, fetchImpl);
     return finalizeDiscoveryResult({
       staged: false,
@@ -4921,7 +5155,8 @@ export async function stageOfficialSyllabusPdf(
     ? await discoverDirectoryAuthority(targetExamMeta.boardName || targetExamMeta.examName, fetchImpl)
     : null;
   if (directoryAuthority) directoryListings.push(directoryAuthority.homepage);
-  const adapterSeeds = [...new Set(localOnly ? [...rawCandidates.filter(u => !/\.pdf(?:$|[?#])/i.test(u)), ...directoryListings] : [...rawCandidates, ...directoryListings])];
+  // EVE-4B R1: Preserve explicit/discovered direct PDFs under deterministic v5 mode instead of stripping them.
+  const adapterSeeds = [...new Set([...rawCandidates, ...directoryListings])];
   const defaultPortalUrl = [...boardListings, ...directoryListings].find(u => !isMachineListingUrl(u)) || "";
 
   const tryTier3MirrorFallback = async (
@@ -4988,6 +5223,7 @@ export async function stageOfficialSyllabusPdf(
   let bestFailureReason: FetchFailureReason | undefined;
   let lastPreAiDenyReason = "";
   let lastRejectedGateRes: StageSyllabusResult | null = null;
+  let lastVerifierFailureRes: StageSyllabusResult | null = null;
   const recordStageFailure = (nextReason: FetchFailureReason, message: string) => {
     const prev = bestFailureReason;
     const winner = pickMoreSpecificFailureReason(prev, nextReason);
@@ -5134,8 +5370,17 @@ export async function stageOfficialSyllabusPdf(
         verificationStatus: "verified_official",
         recommendedPortalUrl: defaultPortalUrl || undefined,
       });
-      if (stagedRes.staged || isOfficialVerifierFailure(stagedRes.gateResult?.errorCode)) {
+      if (stagedRes.staged) {
         return stagedRes;
+      }
+      if (isOfficialVerifierFailure(stagedRes.gateResult?.errorCode)) {
+        // EVE-4B R1: Do not stop prematurely on an unreadable/provider-failed candidate when more candidates remain.
+        lastVerifierFailureRes = stagedRes;
+        recordStageFailure(
+          stagedRes.gateResult?.errorCode === "PROVIDER_LIMIT_REACHED" ? "http_403_waf" : "timeout",
+          stagedRes.reason || "Official PDF verification could not complete."
+        );
+        return null;
       }
       lastRejectedGateRes = stagedRes;
       if (stagedRes.gateDecision === "NEEDS_PAPER") {
@@ -5161,9 +5406,11 @@ export async function stageOfficialSyllabusPdf(
   };
 
   // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages)
-  for (const candidateUrl of localOnly && !deps?.classifyOfficialPdf ? [] : specificCandidates) {
+  // EVE-4B R1: Keep direct official PDFs entering authoritative v5 verification even in deterministic mode.
+  for (const candidateUrl of specificCandidates) {
     // Known listings need the adapter's scope-aware ranking, not first-link HTML discovery.
     if ((boardListings.includes(candidateUrl) || directoryListings.includes(candidateUrl)) && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
+    if (localOnly && !deps?.classifyOfficialPdf && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
     if (budgetExhausted || discoveryBudget.isExhausted()) {
       return finalizeDiscoveryResult({
         staged: false,
@@ -5399,6 +5646,70 @@ export async function stageOfficialSyllabusPdf(
     }
   }
 
+  // Tier 2D-Tavily (EVE-4B R1): Explicit plugin-free Tavily official discovery inside deterministic v5 mode.
+  // Runs ONCE per stage operation only when no local/Vault/explicit/adapter candidate succeeded (zero double-billing!).
+  if (
+    allowOnlineDiscovery &&
+    !budgetExhausted &&
+    !discoveryBudget.isExhausted() &&
+    parsed.data.examName &&
+    parsed.data.examName.trim().length >= 2 &&
+    !officialSearchUsed
+  ) {
+    officialSearchUsed = true;
+    const onlineRes = await searchOfficialExamSources({
+      db: env.DB,
+      env,
+      user: _user,
+      request: {
+        query: parsed.data.examName,
+        boardName: parsed.data.boardName,
+        department: parsed.data.department,
+        post: parsed.data.post,
+        stage: parsed.data.stage,
+        level: parsed.data.level,
+        paper: parsed.data.paper,
+        subject: parsed.data.subject,
+        officialYear: parsed.data.officialYear ?? null,
+      },
+      fetchImpl,
+      nowMs,
+      timeoutMs: Math.min(8_000, Math.max(1_000, discoveryBudget.remainingMs() - 2_000)),
+    });
+    officialSearchCached = onlineRes.cached;
+    officialSearchStatus = onlineRes.status;
+    if (onlineRes.recommendedPortalUrl && !boardRecommendedUrl) {
+      boardRecommendedUrl = onlineRes.recommendedPortalUrl;
+    }
+    const tavilyCandidates = [...onlineRes.officialPdfUrls, ...onlineRes.officialPageUrls].filter(
+      (u) => !boardAttempted.has(u) && isAllowlistedOfficialUrl(u) && !checkPreAiDenyList({ url: u }).denied
+    );
+    for (const tUrl of tavilyCandidates.slice(0, 4)) {
+      if (budgetExhausted || discoveryBudget.isExhausted()) break;
+      const tStage = await tryDirectOfficialCandidate(tUrl);
+      if (tStage) {
+        return { ...tStage, officialSearchUsed, officialSearchCached, officialSearchStatus };
+      }
+    }
+    if (
+      (onlineRes.status === "provider_limit_reached" || onlineRes.status === "quota_exceeded") &&
+      !lastRejectedGateRes &&
+      !lastVerifierFailureRes
+    ) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        officialSearchUsed,
+        officialSearchCached,
+        officialSearchStatus,
+        recommendedPortalUrl: boardRecommendedUrl || defaultPortalUrl || undefined,
+        budgetStats: discoveryBudget.stats(),
+        discoveryStatus: "retryable_provider_failure",
+        failureReason: "http_403_waf",
+        reason: onlineRes.message,
+      });
+    }
+  }
+
   // Tier 2E: Bounded grounded official search bridge (reuses runGeminiSearchWithGrounding when no
   // DB/Vault/adapter/directory seed produced a verified PDF; NEVER trusts search snippets as proof).
   if (
@@ -5472,6 +5783,15 @@ export async function stageOfficialSyllabusPdf(
     bestFailureReason === "network_error";
 
   const rejectedGateRes = lastRejectedGateRes as StageSyllabusResult | null;
+  const verifierFailureRes = lastVerifierFailureRes as StageSyllabusResult | null;
+  if (verifierFailureRes && !rejectedGateRes) {
+    return {
+      ...verifierFailureRes,
+      officialSearchUsed,
+      officialSearchCached,
+      officialSearchStatus,
+    };
+  }
   if (rejectedGateRes?.discoveryStatus === "retryable_provider_failure") {
     return rejectedGateRes;
   }
@@ -5495,12 +5815,12 @@ export async function stageOfficialSyllabusPdf(
     boardRecommendedUrl || undefined
   );
   if (mirrorOutcome.staged) {
-    return mirrorOutcome;
+    return { ...mirrorOutcome, officialSearchUsed, officialSearchCached, officialSearchStatus };
   }
-  if (lastRejectedGateRes && bestFailureReason === "doc_gate_rejected") {
-    return lastRejectedGateRes;
+  if (rejectedGateRes && bestFailureReason === "doc_gate_rejected") {
+    return { ...rejectedGateRes, officialSearchUsed, officialSearchCached, officialSearchStatus };
   }
-  return mirrorOutcome;
+  return { ...mirrorOutcome, officialSearchUsed, officialSearchCached, officialSearchStatus };
 }
 
 /**

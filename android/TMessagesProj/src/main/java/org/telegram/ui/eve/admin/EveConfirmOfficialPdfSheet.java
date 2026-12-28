@@ -646,16 +646,26 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         boolean hasMirror = !result.mirrorSourceUrl.isEmpty();
         boolean hasCredReview = result.extractedCredentials != null
                 && (result.extractedCredentials.reviewRequired || !result.extractedCredentials.warnings.isEmpty());
-        if (!hasDocType && !hasHeading && !hasMirror && !hasCredReview) {
+        boolean hasThreeWay = !result.getExamIdentityStatus().isEmpty()
+                || !result.getDocumentStatus().isEmpty()
+                || !result.getMetadataStatus().isEmpty();
+        if (!hasDocType && !hasHeading && !hasMirror && !hasCredReview && !hasThreeWay) {
             gateInfoContainer.setVisibility(View.GONE);
             return;
         }
         if (gateDocTypeView != null) {
+            String threeWaySummary = "Identity: " + result.getExamIdentityStatus()
+                    + " \u00b7 Doc: " + result.getDocumentStatus()
+                    + " \u00b7 Metadata: " + result.getMetadataStatus();
             if (hasDocType) {
-                gateDocTypeView.setText("Detected Document: " + EveAdminExamEditorHelper.formatDocTypeLabel(result.docType));
+                gateDocTypeView.setText("Detected Document: " + EveAdminExamEditorHelper.formatDocTypeLabel(result.docType)
+                        + "\n" + threeWaySummary);
                 gateDocTypeView.setVisibility(View.VISIBLE);
             } else if (hasCredReview) {
-                gateDocTypeView.setText("Evidence Review Required");
+                gateDocTypeView.setText("Evidence Review Required\n" + threeWaySummary);
+                gateDocTypeView.setVisibility(View.VISIBLE);
+            } else if (hasThreeWay) {
+                gateDocTypeView.setText(threeWaySummary);
                 gateDocTypeView.setVisibility(View.VISIBLE);
             } else {
                 gateDocTypeView.setVisibility(View.GONE);

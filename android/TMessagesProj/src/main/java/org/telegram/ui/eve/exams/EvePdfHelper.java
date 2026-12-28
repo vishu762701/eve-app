@@ -140,9 +140,16 @@ public final class EvePdfHelper {
     private static final String BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
-    private static final String[] OFFICIAL_DOMAIN_SUFFIXES = new String[] { "gov.in", "nic.in", "ac.in", "edu.in" };
+    // Canonical parity with backend/src/services/adminAiCopilot.ts (EVE-4B R3)
+    private static final String[] OFFICIAL_DOMAIN_SUFFIXES = new String[] { "gov.in", "nic.in" };
+    private static final String[] DISCOVERY_LEAD_SUFFIXES = new String[] { "ac.in", "edu.in" };
     private static final String[] OFFICIAL_EXACT_HOSTS = new String[] {
-            "ibps.in", "sbi.co.in", "rbi.org.in", "cbse.gov.in", "nta.ac.in"
+            "ibps.in", "sbi.bank.in", "sbi.co.in", "rbi.org.in", "nmc.org.in",
+            "cbse.gov.in", "nta.ac.in", "jeeadv.ac.in", "iimcat.ac.in",
+            "consortiumofnlus.ac.in", "aiimsexams.ac.in",
+            "iitb.ac.in", "iitd.ac.in", "iitg.ac.in", "iitk.ac.in",
+            "iitkgp.ac.in", "iitm.ac.in", "iitr.ac.in", "iisc.ac.in",
+            "ignou.ac.in", "du.ac.in", "jnu.ac.in", "bhu.ac.in"
     };
     private static final Pattern ANCHOR_HREF_PATTERN = Pattern.compile(
             "<a\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))[^>]*>([\\s\\S]*?)</a>",
@@ -298,6 +305,56 @@ public final class EvePdfHelper {
             }
         }
         return false;
+    }
+
+    /**
+     * Academic hosts (.ac.in / .edu.in) not explicitly listed in OFFICIAL_EXACT_HOSTS
+     * are discovery leads only and require verified issuer match before auto-approval.
+     * Never blanket-allows arbitrary .org.in / .bank.in / .co.in domains.
+     */
+    public static boolean isDiscoveryLeadHost(@Nullable String rawHost) {
+        if (rawHost == null) {
+            return false;
+        }
+        String lower = rawHost.trim().toLowerCase(Locale.US);
+        if (lower.isEmpty() || lower.endsWith(".") || lower.contains("..")) {
+            return false;
+        }
+        if ("localhost".equals(lower) || lower.endsWith(".localhost") || lower.endsWith(".local")
+                || lower.contains(":") || lower.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+            return false;
+        }
+        if (isAllowlistedOfficialHost(lower)) {
+            return true;
+        }
+        for (String suffix : DISCOVERY_LEAD_SUFFIXES) {
+            if (lower.endsWith("." + suffix) && lower.length() > suffix.length() + 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isDiscoveryLeadUrl(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme())) {
+                return false;
+            }
+            if (uri.getRawUserInfo() != null && !uri.getRawUserInfo().isEmpty()) {
+                return false;
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                return false;
+            }
+            return isDiscoveryLeadHost(uri.getHost());
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**

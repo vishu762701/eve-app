@@ -41,6 +41,12 @@ export interface Env {
   GEMINI_EVIDENCE_MAX_PAGES?: string;    // Max pages per cold vision evidence extraction (default: 12)
   GEMINI_EVIDENCE_MAX_TOKENS?: string;   // Max output/input token budget per cold call (default: 8192)
   GEMINI_EVIDENCE_DAILY_SPEND_CAP_USD?: string; // Hard daily spend limit for evidence extraction (default: 0)
+  // Optional server-only Tavily official discovery keys (strictly ₹0 free-tier, never exposed to Android/logs)
+  TAVILY_API_KEY?: string;
+  TAVILY_API_KEY_1?: string;
+  TAVILY_API_KEY_2?: string;
+  TAVILY_MONTHLY_CAP?: string;           // Global monthly ceiling (default: 900)
+  TAVILY_DAILY_PER_ADMIN_CAP?: string;   // Per-admin daily ceiling (default: 50)
   CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string };
   APP_VERSION?: string;
 }

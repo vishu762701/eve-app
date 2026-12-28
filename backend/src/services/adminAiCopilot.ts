@@ -76,8 +76,9 @@ export const SUPPORTED_EXAM_CATEGORIES = [
 
 export type SupportedExamCategory = (typeof SUPPORTED_EXAM_CATEGORIES)[number];
 
-const OFFICIAL_DOMAIN_SUFFIXES = ["gov.in", "nic.in"] as const;
-const OFFICIAL_EXACT_HOSTS = [
+export const OFFICIAL_DOMAIN_SUFFIXES = ["gov.in", "nic.in"] as const;
+export const DISCOVERY_LEAD_SUFFIXES = ["ac.in", "edu.in"] as const;
+export const OFFICIAL_EXACT_HOSTS = [
   "ibps.in",
   "sbi.bank.in",
   "sbi.co.in",
@@ -379,6 +380,10 @@ export interface CopilotDeps {
   now?: () => number;
   classifyOfficialPdf?: OfficialPdfClassifierFn;
   deterministicDiscovery?: boolean;
+  allowOnlineDiscovery?: boolean;
+  allowVisualVerification?: boolean;
+  enforceDeterministicV5?: boolean;
+  allowMirrorFallback?: boolean;
 }
 
 // ---------- Request & AI Output Schemas ----------
@@ -685,6 +690,34 @@ export function isAllowlistedOfficialHost(rawHost: string): boolean {
     if (host.endsWith(`.${suffix}`) && host.length > suffix.length + 1) return true;
   }
   return false;
+}
+
+/**
+ * Academic domains (.ac.in / .edu.in) not explicitly listed in OFFICIAL_EXACT_HOSTS
+ * are discovery leads only and require verified issuer match before auto-approval.
+ * Never blanket-allows arbitrary .org.in / .bank.in / .co.in domains.
+ */
+export function isDiscoveryLeadHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase();
+  if (!host || host.endsWith(".") || host.includes("..")) return false;
+  if (isIpOrLocalHostname(host)) return false;
+  if (isAllowlistedOfficialHost(host)) return true;
+  for (const suffix of DISCOVERY_LEAD_SUFFIXES) {
+    if (host.endsWith(`.${suffix}`) && host.length > suffix.length + 1) return true;
+  }
+  return false;
+}
+
+export function isDiscoveryLeadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== "443") return false;
+    return isDiscoveryLeadHost(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function validateOfficialUrl(rawUrl: string): URL {

@@ -1,0 +1,104 @@
+package org.telegram.ui.eve.admin;
+
+import org.json.JSONObject;
+import org.junit.Test;
+import org.telegram.ui.eve.exams.EvePdfHelper;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * EVE-4B-BATCH-1 JVM unit tests: domain allowlist parity, actionable state mapping,
+ * 3-way StagedSyllabusResult parsing, and optional marking-rules builder (no silent fallback).
+ */
+public class EveBatch4B1Test {
+
+    @Test
+    public void domainAllowlistParityMatchesBackend() {
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("rpsc.rajasthan.gov.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("ssc.nic.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("sbi.bank.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("nmc.org.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("ibps.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("nta.ac.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("jeeadv.ac.in"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialHost("aiimsexams.ac.in"));
+
+        // Arbitrary .ac.in/.edu.in are discovery leads only, NOT auto-approved official
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("somecollege.ac.in"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("myuniversity.edu.in"));
+        assertTrue(EvePdfHelper.isDiscoveryLeadHost("somecollege.ac.in"));
+        assertTrue(EvePdfHelper.isDiscoveryLeadHost("myuniversity.edu.in"));
+        assertTrue(EvePdfHelper.isDiscoveryLeadUrl("https://somecollege.ac.in/syllabus.pdf"));
+
+        // Never blanket-allow arbitrary .org.in/.bank.in/.co.in or local hosts
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("evil.org.in"));
+        assertFalse(EvePdfHelper.isDiscoveryLeadHost("evil.org.in"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("fake.bank.in"));
+        assertFalse(EvePdfHelper.isDiscoveryLeadHost("fake.bank.in"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("coaching.co.in"));
+        assertFalse(EvePdfHelper.isDiscoveryLeadHost("coaching.co.in"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("localhost"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialHost("127.0.0.1"));
+    }
+
+    @Test
+    public void actionableStatesNeverTurnAuthErrorsIntoPortalErrors() {
+        assertEquals(EveExamDiscoveryCoordinator.STATE_AUTH_REQUIRED,
+                EveExamDiscoveryCoordinator.mapActionableState(401, "", "", "http_403_waf", "", ""));
+        assertEquals(EveExamDiscoveryCoordinator.STATE_PERMISSION_DENIED,
+                EveExamDiscoveryCoordinator.mapActionableState(403, "", "device_capture_required", "http_403_waf", "", ""));
+        assertFalse(EveExamDiscoveryCoordinator.classifyHonestError(403, "").toLowerCase().contains("official authority"));
+
+        assertEquals(EveExamDiscoveryCoordinator.STATE_PROVIDER_LIMIT_REACHED,
+                EveExamDiscoveryCoordinator.mapActionableState(429, "", "", "", "", ""));
+        assertEquals(EveExamDiscoveryCoordinator.STATE_PROVIDER_LIMIT_REACHED,
+                EveExamDiscoveryCoordinator.mapActionableState(432, "", "", "", "", ""));
+        assertEquals(EveExamDiscoveryCoordinator.STATE_HTML_ONLY,
+                EveExamDiscoveryCoordinator.mapActionableState(200, "", "", "non_pdf_html", "", ""));
+        assertEquals(EveExamDiscoveryCoordinator.STATE_METADATA_REVIEW_REQUIRED,
+                EveExamDiscoveryCoordinator.mapActionableState(200, "", "", "", "verified_attached", "partial"));
+        assertEquals(EveExamDiscoveryCoordinator.STATE_VERIFIED_ATTACHED,
+                EveExamDiscoveryCoordinator.mapActionableState(200, "", "", "", "verified_attached", "verified"));
+        assertEquals(EveExamDiscoveryCoordinator.STATE_PORTAL_INTERACTION_REQUIRED,
+                EveExamDiscoveryCoordinator.mapActionableState(200, "", "device_capture_required", "http_403_waf", "", ""));
+    }
+
+    @Test
+    public void stagedSyllabusResultParsesThreeWaySeparation() throws Exception {
+        JSONObject obj = new JSONObject();
+        obj.put("staged", true);
+        obj.put("verificationStatus", "verified_official");
+        obj.put("captureMethod", "worker_fetch");
+        obj.put("examIdentityStatus", "resolved");
+        obj.put("documentStatus", "verified_attached");
+        obj.put("metadataStatus", "partial");
+        obj.put("actionableState", "METADATA_REVIEW_REQUIRED");
+        obj.put("officialSearchUsed", true);
+        obj.put("officialSearchCached", true);
+        obj.put("officialSearchStatus", "ok");
+
+        EveAdminModels.StagedSyllabusResult parsed = EveAdminModels.StagedSyllabusResult.fromJson(obj);
+        assertTrue(parsed.staged);
+        assertEquals("resolved", parsed.getExamIdentityStatus());
+        assertEquals("verified_attached", parsed.getDocumentStatus());
+        assertEquals("partial", parsed.getMetadataStatus());
+        assertEquals("METADATA_REVIEW_REQUIRED", parsed.getActionableState());
+        assertTrue(parsed.isOfficialSearchUsed());
+        assertTrue(parsed.isOfficialSearchCached());
+        assertEquals("ok", parsed.getOfficialSearchStatus());
+    }
+
+    @Test
+    public void buildMarkingRulesOptionalAvoidsSilentTotalMarksFallback() {
+        assertNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
+                0, "", "1/3", false, "0", "0", "10", "0", true));
+        assertNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
+                150, "", "1/3", false, "0", "0", "10", "0", true));
+        assertNotNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
+                150, "200", "1/3", false, "0", "0", "10", "0", true));
+    }
+}

@@ -57,6 +57,7 @@ import {
   classifyDistinctDiscoveryFailure,
   searchOfficialExamCatalogLocal,
 } from "../../services/officialExamCatalog";
+import { searchOfficialExamSources } from "../../services/officialExamDiscovery";
 import { LOCAL_VERIFIER_VERSION, RETIRED_LOCAL_VERIFIER_VERSIONS, hasEligibleLocalProof } from "../../services/officialSyllabusVerification";
 import { AssetStorage } from "../../storage";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
@@ -315,7 +316,14 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
           ? { ...(parsed.body as Record<string, unknown>), allowMirrorFallback: false }
           : parsed.body;
-      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, { ...deps, deterministicDiscovery: true });
+      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, {
+        ...deps,
+        deterministicDiscovery: true,
+        enforceDeterministicV5: true,
+        allowOnlineDiscovery: deps?.allowOnlineDiscovery ?? true,
+        allowVisualVerification: deps?.allowVisualVerification,
+        allowMirrorFallback: false,
+      });
       c.header("Cache-Control", "no-store");
       return c.json({ success: true, data: result });
     } catch (err: any) {
@@ -623,6 +631,65 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: result });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus update decision");
+    }
+  });
+
+  // EVE-4B R1: POST /api/admin/ai/official-search (Explicit user-triggered Tavily official discovery; NEVER called on typing)
+  router.post("/official-search", requirePermission("manage_exams"), async (c) => {
+    const parsed = await readBoundedJsonBody(c);
+    if (!parsed.ok) return parsed.response;
+    const startedMs = Date.now();
+    try {
+      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
+      const query = String(body.query || body.examName || "").trim();
+      const result = await searchOfficialExamSources({
+        db: c.env.DB,
+        env: c.env,
+        user: c.get("user"),
+        request: {
+          query,
+          boardName: typeof body.boardName === "string" ? body.boardName : undefined,
+          department: typeof body.department === "string" ? body.department : undefined,
+          post: typeof body.post === "string" ? body.post : undefined,
+          stage: typeof body.stage === "string" ? body.stage : undefined,
+          level: typeof body.level === "string" ? body.level : undefined,
+          paper: typeof body.paper === "string" ? body.paper : undefined,
+          subject: typeof body.subject === "string" ? body.subject : undefined,
+          officialYear: parseOptionalYear(body.officialYear),
+          forceRefresh: body.forceRefresh === true,
+          maxResults: typeof body.maxResults === "number" ? body.maxResults : undefined,
+        },
+        fetchImpl: deps?.fetchImpl,
+        nowMs: deps?.now ? deps.now() : Date.now(),
+      });
+      const actionableState =
+        result.status === "provider_limit_reached" || result.status === "quota_exceeded"
+          ? "PROVIDER_LIMIT_REACHED"
+          : result.examIdentityStatus === "ambiguous" && result.leads.length > 0
+            ? "EXAM_SELECTION_REQUIRED"
+            : result.status === "ok"
+              ? "SEARCHING_OFFICIAL"
+              : "OFFICIAL_SOURCE_UNAVAILABLE";
+      const trace = buildSafeDiscoveryTrace({
+        stage: "official_search",
+        elapsedMs: Math.max(0, Date.now() - startedMs),
+        candidateCount: result.leads.length,
+        rejectedCount: 0,
+        sourceCategory: "official_search",
+        outcome: result.status,
+        workerVersion: c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "",
+      });
+      c.header("Cache-Control", "no-store");
+      return c.json({
+        success: true,
+        data: {
+          ...result,
+          actionableState,
+          trace,
+        },
+      });
+    } catch (err: any) {
+      return handleCopilotRouteError(c, err, "Official search");
     }
   });
 

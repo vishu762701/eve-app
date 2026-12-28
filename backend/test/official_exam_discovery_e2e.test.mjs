@@ -873,15 +873,26 @@ test("holdout: decisive suffix beyond extraction budget never becomes full text 
   assert.equal(h.writes(),0);
 });
 
-test("visual contract: disabled and unapproved private digest never send PDF to provider",async()=>{
+test("visual contract: disabled and manual/mirror/PII documents never send PDF to provider",async()=>{
   const bytes=pdf(["Rajasthan Police","Constable Recruitment 2025","Common written syllabus for Constable General and Driver",...substantiveTopics],false,true);
   const params={pdfBytes:bytes,sourceUrl:"https://police.rajasthan.gov.in/uploads/fixture.pdf",
     listingEvidence:{url:"https://police.rajasthan.gov.in/cms/recruitments",title:"Rajasthan Police Constable Recruitment 2025"},
     targetExam:{...policeTarget,examName:"Rajasthan Police Constable Driver 2025"},deterministic:true,reserveVisualCall:()=>true};
-  for(const env of [{GEMINI_API_KEY:"fixture-key"},{GEMINI_API_KEY:"fixture-key",GEMINI_OFFICIAL_VISUAL_FREE_ENABLED:"true"}]){
-    const r=await runOfficialDocGate({...params,env,fetchImpl:async()=>{throw Error("unexpected provider call");}});
-    assert.equal(r.errorCode,"DOCUMENT_READABILITY_GAP");
-  }
+  // Disabled flag never calls provider
+  const rDisabled=await runOfficialDocGate({...params,env:{GEMINI_API_KEY:"fixture-key"},fetchImpl:async()=>{throw Error("unexpected provider call");}});
+  assert.equal(rDisabled.errorCode,"DOCUMENT_READABILITY_GAP");
+  // Manual upload never calls provider even when enabled
+  const rManual=await runOfficialDocGate({...params,manualEvidence:true,env:{GEMINI_API_KEY:"fixture-key",GEMINI_OFFICIAL_VISUAL_FREE_ENABLED:"true"},fetchImpl:async()=>{throw Error("unexpected provider call");}});
+  assert.equal(rManual.errorCode,"DOCUMENT_READABILITY_GAP");
+  // Mirror PDF never calls provider even when enabled
+  const rMirror=await runOfficialDocGate({...params,sourceIsMirror:true,env:{GEMINI_API_KEY:"fixture-key",GEMINI_OFFICIAL_VISUAL_FREE_ENABLED:"true"},fetchImpl:async()=>{throw Error("unexpected provider call");}});
+  assert.equal(rMirror.errorCode,"DOCUMENT_READABILITY_GAP");
+  // Result/PII-labeled official URL blocked by pre-AI/disclosure gate before provider call
+  const rPii=await runOfficialDocGate({...params,sourceUrl:"https://police.rajasthan.gov.in/uploads/final_result_roll_no.pdf",env:{GEMINI_API_KEY:"fixture-key",GEMINI_OFFICIAL_VISUAL_FREE_ENABLED:"true"},fetchImpl:async()=>{throw Error("unexpected provider call");}});
+  assert.match(rPii.errorCode,/^(?:PRE_AI_DENY_|AI_VISUAL_DISCLOSURE_BLOCKED)/);
+  // Candidate-list/roll-number document specifically blocked by visual disclosure gate
+  const rCand=await runOfficialDocGate({...params,sourceUrl:"https://police.rajasthan.gov.in/uploads/candidate_list_2025.pdf",env:{GEMINI_API_KEY:"fixture-key",GEMINI_OFFICIAL_VISUAL_FREE_ENABLED:"true"},fetchImpl:async()=>{throw Error("unexpected provider call");}});
+  assert.equal(rCand.errorCode,"AI_VISUAL_DISCLOSURE_BLOCKED");
 });
 
 test("visual contract: mocked provider is consumed only on server-fetched exact bytes, then same stage route",async()=>{

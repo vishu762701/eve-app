@@ -1309,29 +1309,79 @@ examRoutes.get("/:id/tests", async (c) => {
 examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const name = String(body.examName || "").trim();
-  const minutes = body.timeLimitMinutes !== undefined ? Number(body.timeLimitMinutes) : 30;
-  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 600) {
+  const rawMetadataStatus = String(body.metadataStatus ?? body.metadata_status ?? "").trim().toLowerCase();
+  const metadataUnresolved =
+    body.metadataReviewRequired === true ||
+    body.metadata_review_required === true ||
+    rawMetadataStatus === "review_required" ||
+    rawMetadataStatus === "unavailable" ||
+    rawMetadataStatus === "partial";
+  const requestedPublishMode = String(body.publishMode ?? "").trim().toLowerCase();
+  const isDraftCreate = requestedPublishMode === "draft";
+  const metadataConfirmed = body.confirmMetadata === true || body.confirm_metadata === true;
+  const hasExplicitMinutes =
+    body.timeLimitMinutes !== undefined &&
+    body.timeLimitMinutes !== null &&
+    String(body.timeLimitMinutes).trim() !== "";
+  const hasExplicitQuestionCount =
+    body.questionCount !== undefined &&
+    body.questionCount !== null &&
+    String(body.questionCount).trim() !== "";
+
+  // EVE-4B R5: Never silently manufacture 20 questions / 30 min defaults when metadata is unresolved/review-required.
+  if (!isDraftCreate && metadataUnresolved && !metadataConfirmed && (!hasExplicitMinutes || !hasExplicitQuestionCount)) {
     return c.json(
       {
         success: false,
-        code: minutes === 0 ? "UNTIMED_NOT_SUPPORTED" : "INVALID_DURATION",
-        error: minutes === 0
-          ? "Untimed exams are not supported by server-authoritative timing. Enter a duration between 1 and 600 minutes."
-          : "Enter minutes between 1 and 600",
+        code: "METADATA_CONFIRMATION_REQUIRED",
+        error: "Metadata is incomplete or needs review. Save as Draft or explicitly confirm question count and duration before publishing live.",
       },
       400
     );
   }
+
+  let minutes: number;
+  if (hasExplicitMinutes) {
+    minutes = Number(body.timeLimitMinutes);
+    if (!Number.isFinite(minutes) || minutes < 0 || minutes > 600 || (minutes === 0 && !isDraftCreate)) {
+      return c.json(
+        {
+          success: false,
+          code: minutes === 0 ? "UNTIMED_NOT_SUPPORTED" : "INVALID_DURATION",
+          error: minutes === 0
+            ? "Untimed exams are not supported by server-authoritative timing. Enter a duration between 1 and 600 minutes."
+            : "Enter minutes between 1 and 600",
+        },
+        400
+      );
+    }
+  } else if (isDraftCreate || metadataUnresolved) {
+    minutes = 0;
+  } else {
+    minutes = 30;
+  }
   const category = String(body.category || "Other").trim();
   const testNumber = String(body.testNumber || "Test 1").trim();
-  const parsedQuestionCount = parseExplicitQuestionCount(body.questionCount, 20);
-  if (parsedQuestionCount === null) {
-    return c.json(
-      { success: false, error: `questionCount must be an integer between ${EXAM_MIN_QUESTIONS} and ${EXAM_MAX_QUESTIONS}` },
-      400
-    );
+  let questionCount: number;
+  if (hasExplicitQuestionCount) {
+    const rawQ = Number(body.questionCount);
+    if (isDraftCreate && Number.isInteger(rawQ) && rawQ === 0) {
+      questionCount = 0;
+    } else {
+      const parsedQuestionCount = parseExplicitQuestionCount(body.questionCount, 0);
+      if (parsedQuestionCount === null) {
+        return c.json(
+          { success: false, error: `questionCount must be an integer between ${EXAM_MIN_QUESTIONS} and ${EXAM_MAX_QUESTIONS}` },
+          400
+        );
+      }
+      questionCount = parsedQuestionCount;
+    }
+  } else if (isDraftCreate || metadataUnresolved) {
+    questionCount = 0;
+  } else {
+    questionCount = 20;
   }
-  const questionCount = parsedQuestionCount;
   const autoGenEnabled = body.autoGenEnabled !== false && body.autoGenerationEnabled !== false ? 1 : 0;
   const autoGenTime = String(body.autoGenTime || "00:00").trim();
   const parsedAutoGenCount = parseAutoGenCount(body.autoGenCount ?? body.auto_gen_count);
@@ -1503,11 +1553,11 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (!name) {
     return c.json({ success: false, error: "Exam name cannot be empty" }, 400);
   }
-  if (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 500) {
-    return c.json({ success: false, error: "questionCount must be an integer between 1 and 500" }, 400);
+  if (!isDraftCreate && (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 500)) {
+    return c.json({ success: false, code: metadataUnresolved ? "METADATA_CONFIRMATION_REQUIRED" : "INVALID_QUESTION_COUNT", error: "questionCount must be an integer between 1 and 500" }, 400);
   }
-  if (isNaN(minutes) || minutes < 1 || minutes > 600) {
-    return c.json({ success: false, error: "Enter minutes between 1 and 600" }, 400);
+  if (!isDraftCreate && (isNaN(minutes) || minutes < 1 || minutes > 600)) {
+    return c.json({ success: false, code: metadataUnresolved ? "METADATA_CONFIRMATION_REQUIRED" : "INVALID_DURATION", error: "Enter minutes between 1 and 600" }, 400);
   }
 
   let negText = "0";
@@ -1532,22 +1582,29 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const clientSentOfficialVerified = rawMarkingInput.officialVerified !== undefined || rawMarkingInput.official_verified !== undefined;
   delete rawMarkingInput.officialVerified;
   delete rawMarkingInput.official_verified;
-  const markingCheck = validateMarkingRulesInput(rawMarkingInput, questionCount);
-  if (!markingCheck.valid) {
-    return c.json({ success: false, error: markingCheck.error }, 400);
-  }
-  const markingRules = markingCheck.rules;
-  if (!hasExplicitNegText && (markingRules.wrongPenaltyNum > 0 || markingRules.wrongPenaltyText !== "0")) {
-    negText = markingRules.wrongPenaltyText;
-    negValue = markingRules.wrongPenaltyNum / markingRules.wrongPenaltyDen;
-  }
-  let markingRulesJson = JSON.stringify(markingRules);
+  let markingRules: ReturnType<typeof validateMarkingRulesInput> extends { valid: true; rules: infer R } ? R : any = null;
+  let markingRulesJson = "{}";
+  let sectionsList: ExamSectionRule[] = [];
+  let sectionsJson = "[]";
+  if (questionCount >= 1) {
+    const markingCheck = validateMarkingRulesInput(rawMarkingInput, questionCount);
+    if (!markingCheck.valid) {
+      return c.json({ success: false, error: markingCheck.error }, 400);
+    }
+    markingRules = markingCheck.rules;
+    if (!hasExplicitNegText && (markingRules.wrongPenaltyNum > 0 || markingRules.wrongPenaltyText !== "0")) {
+      negText = markingRules.wrongPenaltyText;
+      negValue = markingRules.wrongPenaltyNum / markingRules.wrongPenaltyDen;
+    }
+    markingRulesJson = JSON.stringify(markingRules);
 
-  const sectionsCheck = validateAndNormalizeSections(body.sections, questionCount);
-  if (!sectionsCheck.valid) {
-    return c.json({ success: false, error: sectionsCheck.error }, 400);
+    const sectionsCheck = validateAndNormalizeSections(body.sections, questionCount);
+    if (!sectionsCheck.valid) {
+      return c.json({ success: false, error: sectionsCheck.error }, 400);
+    }
+    sectionsList = sectionsCheck.sections;
+    sectionsJson = JSON.stringify(sectionsList);
   }
-  const sectionsJson = JSON.stringify(sectionsCheck.sections);
 
   const db = c.env.DB;
   const examCols = await getTableColumns(db, "exams");
@@ -1642,8 +1699,32 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       }
       seenSubNames.add(sName.toLowerCase());
       const sCat = String(sObj.category || category).trim() || category;
-      const sMins = sObj.timeLimitMinutes !== undefined ? Number(sObj.timeLimitMinutes) : minutes;
-      if (!Number.isInteger(sMins) || sMins < 1 || sMins > 600) {
+      const sMetaStatus = String(sObj.metadataStatus ?? sObj.metadata_status ?? "").trim().toLowerCase();
+      const sMetaUnresolved =
+        sObj.metadataReviewRequired === true ||
+        sObj.metadata_review_required === true ||
+        sMetaStatus === "review_required" ||
+        sMetaStatus === "unavailable" ||
+        sMetaStatus === "partial";
+      const sPublishDraft = String(sObj.publishMode || publishMode).trim().toLowerCase() === "draft";
+      const sHasMinutes =
+        sObj.timeLimitMinutes !== undefined && sObj.timeLimitMinutes !== null && String(sObj.timeLimitMinutes).trim() !== "";
+      const sHasQs =
+        sObj.questionCount !== undefined && sObj.questionCount !== null && String(sObj.questionCount).trim() !== "";
+      if (!sPublishDraft && sMetaUnresolved && (!sHasMinutes || !sHasQs)) {
+        return c.json(
+          {
+            success: false,
+            code: "METADATA_CONFIRMATION_REQUIRED",
+            error: `Sub-exam '${sName}' has unresolved metadata. Save as Draft or explicitly confirm question count and duration.`,
+          },
+          400
+        );
+      }
+      const sMins = sHasMinutes
+        ? Number(sObj.timeLimitMinutes)
+        : (sPublishDraft || sMetaUnresolved ? 0 : minutes);
+      if (!Number.isInteger(sMins) || sMins < 0 || sMins > 600 || (sMins === 0 && !sPublishDraft)) {
         return c.json(
           {
             success: false,
@@ -1655,7 +1736,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           400
         );
       }
-      const sQs = parseExplicitQuestionCount(sObj.questionCount, questionCount);
+      const sQs = sHasQs
+        ? (sPublishDraft && Number(sObj.questionCount) === 0 ? 0 : parseExplicitQuestionCount(sObj.questionCount, 0))
+        : (sPublishDraft || sMetaUnresolved ? 0 : questionCount);
       if (sQs === null) {
         return c.json(
           { success: false, error: `Sub-exam '${sName}' questionCount must be ${EXAM_MIN_QUESTIONS}..${EXAM_MAX_QUESTIONS}` },
@@ -1681,14 +1764,22 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       if (hasSubNeg && (sRulesInput as any).wrongPenalty === undefined && (sRulesInput as any).wrongPenaltyNum === undefined) {
         (sRulesInput as any).wrongPenalty = sNegText;
       }
-      const sMarkVal = validateMarkingRulesInput(sRulesInput, sQs);
-      if (!sMarkVal.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sMarkVal.error}` }, 400);
-      if (!hasSubNeg) {
-        sNegText = sMarkVal.rules.wrongPenaltyText;
-        sNegVal = sMarkVal.rules.wrongPenaltyNum / sMarkVal.rules.wrongPenaltyDen;
+      let sRulesObj: CanonicalMarkingRules | null = null;
+      let sSectionsList: ExamSectionRule[] = [];
+      let sMarkRulesJson = "{}";
+      if (sQs >= 1) {
+        const mv = validateMarkingRulesInput(sRulesInput, sQs);
+        if (!mv.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${mv.error}` }, 400);
+        if (!hasSubNeg) {
+          sNegText = mv.rules.wrongPenaltyText;
+          sNegVal = mv.rules.wrongPenaltyNum / mv.rules.wrongPenaltyDen;
+        }
+        sRulesObj = mv.rules;
+        sMarkRulesJson = JSON.stringify(mv.rules);
+        const sv = validateAndNormalizeSections(sObj.sections !== undefined ? sObj.sections : [], sQs);
+        if (!sv.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sv.error}` }, 400);
+        sSectionsList = sv.sections;
       }
-      const sSecVal = validateAndNormalizeSections(sObj.sections !== undefined ? sObj.sections : [], sQs);
-      if (!sSecVal.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sSecVal.error}` }, 400);
       const sPublish = sObj.publishMode !== undefined ? String(sObj.publishMode).trim().toLowerCase() : "inherit";
       if (!["inherit", "live", "paused", "draft", "archived"].includes(sPublish)) {
         return c.json({ success: false, error: `Sub-exam '${sName}' has invalid publishMode` }, 400);
@@ -1762,8 +1853,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         }
       }
       const sServerVerified = computeServerOfficialVerified(sVaultDoc, sCompat);
-      if (sVaultDoc || sClientSentOfficialVerified) {
-        sMarkVal.rules.officialVerified = sServerVerified;
+      if (sRulesObj && (sVaultDoc || sClientSentOfficialVerified)) {
+        sRulesObj.officialVerified = sServerVerified;
+        sMarkRulesJson = JSON.stringify(sRulesObj);
       }
       const sId = crypto.randomUUID();
       const sUploadedAt = sStagedRef ? Date.now() : (sDirectRef ? Number(sObj.syllabusUploadedAt ?? sObj.syllabus_uploaded_at ?? Date.now()) || Date.now() : 0);
@@ -1831,10 +1923,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         enableTopicTests: (sObj.enableTopicTests ?? (enableTopicTests === 1)) ? 1 : 0,
         enablePyqTests: (sObj.enablePyqTests ?? (enablePyqTests === 1)) ? 1 : 0,
         enableLeaderboard: (sObj.enableLeaderboard ?? (enableLeaderboard === 1)) ? 1 : 0,
-        markingRules: sMarkVal.rules,
-        markingRulesJson: JSON.stringify(sMarkVal.rules),
-        sections: sSecVal.sections,
-        sectionsJson: JSON.stringify(sSecVal.sections),
+        markingRules: sRulesObj as CanonicalMarkingRules,
+        markingRulesJson: sMarkRulesJson,
+        sections: sSectionsList,
+        sectionsJson: JSON.stringify(sSectionsList),
       });
     }
   }
@@ -1913,7 +2005,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     }
   }
   const serverParentVerified = computeServerOfficialVerified(parentVaultDoc, parentCompat);
-  if (parentVaultDoc || clientSentOfficialVerified) {
+  if (markingRules && (parentVaultDoc || clientSentOfficialVerified)) {
     markingRules.officialVerified = serverParentVerified;
     markingRulesJson = JSON.stringify(markingRules);
   }
@@ -2174,7 +2266,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       parentExamId,
       accessRule,
       cutoffMode,
-      omrFifthOptionEnabled: markingRules.omrFifthOptionEnabled,
+      omrFifthOptionEnabled: Boolean(markingRules?.omrFifthOptionEnabled),
       subExamCount: preparedSubExams.length,
     },
   });
@@ -2240,7 +2332,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         officialCutoffs: officialCutoffsObj,
         autoCutoffMinSample,
         markingRules,
-        sections: sectionsCheck.sections,
+        sections: sectionsList,
         cutoffs: cutoffsObj,
         subExamCount: preparedSubExams.length,
         liveTestCount: 0,

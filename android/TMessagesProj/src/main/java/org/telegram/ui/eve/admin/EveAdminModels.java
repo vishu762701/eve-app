@@ -3222,6 +3222,20 @@ public final class EveAdminModels {
         public boolean isPendingReview() { return pendingReview; }
         private List<String> availableExams = Collections.emptyList();
         public List<String> getAvailableExams() { return availableExams; }
+        private String examIdentityStatus = "unavailable";
+        private String documentStatus = "unavailable";
+        private String metadataStatus = "unavailable";
+        private String actionableState = "";
+        private boolean officialSearchUsed;
+        private boolean officialSearchCached;
+        private String officialSearchStatus = "";
+        public String getExamIdentityStatus() { return examIdentityStatus; }
+        public String getDocumentStatus() { return documentStatus; }
+        public String getMetadataStatus() { return metadataStatus; }
+        public String getActionableState() { return actionableState; }
+        public boolean isOfficialSearchUsed() { return officialSearchUsed; }
+        public boolean isOfficialSearchCached() { return officialSearchCached; }
+        public String getOfficialSearchStatus() { return officialSearchStatus; }
         @Nullable public final ExtractedWrittenCredentials extractedCredentials;
 
         public StagedSyllabusResult(
@@ -3586,6 +3600,20 @@ public final class EveAdminModels {
                     ExtractedWrittenCredentials.fromJson(o.optJSONObject("extractedCredentials")));
             parsedResult.availableExams = Collections.unmodifiableList(parseStringList(o.optJSONArray("availableExams")));
             parsedResult.pendingReview = o.optBoolean("pendingReview", false) && !parsedResult.staged;
+            parsedResult.examIdentityStatus = EveAdminSystemModels.clean(o, "examIdentityStatus",
+                    parsedResult.staged ? "resolved" : "unavailable");
+            String fallbackDocStatus = parsedResult.isAuthoritativelyVerified()
+                    ? "verified_attached"
+                    : (parsedResult.staged || parsedResult.pendingReview ? "review_required" : "unavailable");
+            parsedResult.documentStatus = EveAdminSystemModels.clean(o, "documentStatus", fallbackDocStatus);
+            String fallbackMetaStatus = parsedResult.extractedCredentials != null
+                    ? (parsedResult.extractedCredentials.reviewRequired ? "review_required" : "partial")
+                    : "unavailable";
+            parsedResult.metadataStatus = EveAdminSystemModels.clean(o, "metadataStatus", fallbackMetaStatus);
+            parsedResult.actionableState = EveAdminSystemModels.clean(o, "actionableState", "");
+            parsedResult.officialSearchUsed = o.optBoolean("officialSearchUsed", false);
+            parsedResult.officialSearchCached = o.optBoolean("officialSearchCached", false);
+            parsedResult.officialSearchStatus = EveAdminSystemModels.clean(o, "officialSearchStatus", "");
             return parsedResult;
         }
     }

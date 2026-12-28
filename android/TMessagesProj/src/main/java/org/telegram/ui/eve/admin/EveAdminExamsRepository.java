@@ -1708,6 +1708,32 @@ public final class EveAdminExamsRepository {
                 token);
     }
 
+    /** EVE-4B R1: Explicit user-triggered Tavily official search (NEVER called on typing/autocomplete). */
+    public JSONObject searchOfficialSources(
+            String token,
+            @NonNull String query,
+            @Nullable String boardName,
+            @Nullable EveAdminModels.SyllabusIdentityRequest identity,
+            boolean forceRefresh) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("query", query.trim());
+            if (boardName != null && !boardName.trim().isEmpty()) payload.put("boardName", boardName.trim());
+            if (identity != null) {
+                if (!identity.department.isEmpty()) payload.put("department", identity.department);
+                if (!identity.post.isEmpty()) payload.put("post", identity.post);
+                if (!identity.stage.isEmpty()) payload.put("stage", identity.stage);
+                if (!identity.level.isEmpty()) payload.put("level", identity.level);
+                if (!identity.paper.isEmpty()) payload.put("paper", identity.paper);
+                if (!identity.subject.isEmpty()) payload.put("subject", identity.subject);
+                if (identity.officialYear >= 1990) payload.put("officialYear", identity.officialYear);
+            }
+            payload.put("forceRefresh", forceRefresh);
+        } catch (JSONException ignored) {
+        }
+        return core.client.postJsonRoot("/api/admin/ai/official-search", token, payload);
+    }
+
     /** Part 3 R12/R15: Extract or reuse cached per-field evidence for a Vault/staged PDF reference. */
     public JSONObject extractOfficialExamEvidence(
             String token,

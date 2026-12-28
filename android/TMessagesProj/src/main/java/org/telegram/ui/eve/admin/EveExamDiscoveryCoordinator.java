@@ -15,6 +15,23 @@ import java.util.Locale;
  */
 public final class EveExamDiscoveryCoordinator {
 
+    public static final String STATE_SEARCHING_OFFICIAL = "SEARCHING_OFFICIAL";
+    public static final String STATE_EXAM_SELECTION_REQUIRED = "EXAM_SELECTION_REQUIRED";
+    public static final String STATE_PAPER_SELECTION_REQUIRED = "PAPER_SELECTION_REQUIRED";
+    public static final String STATE_FETCHING_DOCUMENT = "FETCHING_DOCUMENT";
+    public static final String STATE_VERIFYING_SCAN = "VERIFYING_SCAN";
+    public static final String STATE_VERIFIED_ATTACHED = "VERIFIED_ATTACHED";
+    public static final String STATE_METADATA_REVIEW_REQUIRED = "METADATA_REVIEW_REQUIRED";
+    public static final String STATE_SCAN_REVIEW_REQUIRED = "SCAN_REVIEW_REQUIRED";
+    public static final String STATE_PORTAL_INTERACTION_REQUIRED = "PORTAL_INTERACTION_REQUIRED";
+    public static final String STATE_HTML_ONLY = "HTML_ONLY";
+    public static final String STATE_OFFICIAL_SOURCE_UNAVAILABLE = "OFFICIAL_SOURCE_UNAVAILABLE";
+    public static final String STATE_PROVIDER_LIMIT_REACHED = "PROVIDER_LIMIT_REACHED";
+    public static final String STATE_AUTH_REQUIRED = "AUTH_REQUIRED";
+    public static final String STATE_PERMISSION_DENIED = "PERMISSION_DENIED";
+    public static final String STATE_DOCUMENT_REJECTED = "DOCUMENT_REJECTED";
+    public static final String STATE_DOCUMENT_SUPERSEDED = "DOCUMENT_SUPERSEDED";
+
     public static final long SUGGEST_CACHE_TTL_MS = 30_000L;
 
     public enum SaveDiscoveryDecision {
@@ -168,7 +185,7 @@ public final class EveExamDiscoveryCoordinator {
             return "Authentication expired \u2014 please sign in again.";
         }
         if (httpStatus == 403) {
-            return "Official authority or admin access unavailable right now.";
+            return "Permission denied \u2014 manage_exams access is required.";
         }
         if (httpStatus == 404) {
             return "Official document unavailable at the listed address.";
@@ -471,6 +488,136 @@ public final class EveExamDiscoveryCoordinator {
             return false;
         }
         return officialName != null && !officialName.trim().isEmpty();
+    }
+
+    /**
+     * EVE-4B R6: Canonical actionable state mapping.
+     * Strictly separates EVE auth/RBAC denials (401/403) from government portal errors.
+     */
+    @NonNull
+    public static String mapActionableState(
+            int apiHttpStatus,
+            @Nullable String serverActionableState,
+            @Nullable String discoveryStatus,
+            @Nullable String failureReason,
+            @Nullable String documentStatus,
+            @Nullable String metadataStatus) {
+        if (apiHttpStatus == 401) return STATE_AUTH_REQUIRED;
+        if (apiHttpStatus == 403) return STATE_PERMISSION_DENIED;
+        if (apiHttpStatus == 429 || apiHttpStatus == 432) return STATE_PROVIDER_LIMIT_REACHED;
+
+        String explicit = serverActionableState != null ? serverActionableState.trim().toUpperCase(Locale.US) : "";
+        if (STATE_SEARCHING_OFFICIAL.equals(explicit)
+                || STATE_EXAM_SELECTION_REQUIRED.equals(explicit)
+                || STATE_PAPER_SELECTION_REQUIRED.equals(explicit)
+                || STATE_FETCHING_DOCUMENT.equals(explicit)
+                || STATE_VERIFYING_SCAN.equals(explicit)
+                || STATE_VERIFIED_ATTACHED.equals(explicit)
+                || STATE_METADATA_REVIEW_REQUIRED.equals(explicit)
+                || STATE_SCAN_REVIEW_REQUIRED.equals(explicit)
+                || STATE_PORTAL_INTERACTION_REQUIRED.equals(explicit)
+                || STATE_HTML_ONLY.equals(explicit)
+                || STATE_OFFICIAL_SOURCE_UNAVAILABLE.equals(explicit)
+                || STATE_PROVIDER_LIMIT_REACHED.equals(explicit)
+                || STATE_AUTH_REQUIRED.equals(explicit)
+                || STATE_PERMISSION_DENIED.equals(explicit)
+                || STATE_DOCUMENT_REJECTED.equals(explicit)
+                || STATE_DOCUMENT_SUPERSEDED.equals(explicit)) {
+            return explicit;
+        }
+
+        String docSt = documentStatus != null ? documentStatus.trim().toLowerCase(Locale.US) : "";
+        String metaSt = metadataStatus != null ? metadataStatus.trim().toLowerCase(Locale.US) : "";
+        if ("verified_attached".equals(docSt)) {
+            return "verified".equals(metaSt) ? STATE_VERIFIED_ATTACHED : STATE_METADATA_REVIEW_REQUIRED;
+        }
+        if ("rejected".equals(docSt)) {
+            return STATE_DOCUMENT_REJECTED;
+        }
+
+        String disc = discoveryStatus != null ? discoveryStatus.trim().toLowerCase(Locale.US) : "";
+        String fail = failureReason != null ? failureReason.trim().toLowerCase(Locale.US) : "";
+        if ("multiple_exams_found".equals(disc) || "subject_selection_required".equals(disc)) {
+            return STATE_EXAM_SELECTION_REQUIRED;
+        }
+        if ("paper_selection_required".equals(disc) || "needs_paper".equals(fail)) {
+            return STATE_PAPER_SELECTION_REQUIRED;
+        }
+        if ("review_required".equals(disc) || "review_required".equals(docSt)) {
+            return STATE_SCAN_REVIEW_REQUIRED;
+        }
+        if ("device_capture_required".equals(disc) || "http_403_waf".equals(fail)) {
+            return STATE_PORTAL_INTERACTION_REQUIRED;
+        }
+        if ("non_pdf_html".equals(fail)) {
+            return STATE_HTML_ONLY;
+        }
+        if ("rate_limit".equals(fail) || "provider_limit_reached".equals(fail)) {
+            return STATE_PROVIDER_LIMIT_REACHED;
+        }
+        if ("document_superseded".equals(fail)) {
+            return STATE_DOCUMENT_SUPERSEDED;
+        }
+        if ("invalid_or_mismatched_document".equals(disc) || "doc_gate_rejected".equals(fail)) {
+            return STATE_DOCUMENT_REJECTED;
+        }
+        if ("auth_expired".equals(fail)) return STATE_AUTH_REQUIRED;
+        if ("admin_forbidden".equals(fail)) return STATE_PERMISSION_DENIED;
+        return STATE_OFFICIAL_SOURCE_UNAVAILABLE;
+    }
+
+    @NonNull
+    public static String describeActionableState(@Nullable String state, @Nullable String detail) {
+        String s = state != null ? state.trim().toUpperCase(Locale.US) : "";
+        String extra = detail != null ? detail.trim() : "";
+        if (STATE_SEARCHING_OFFICIAL.equals(s)) {
+            return "Searching official government sources\u2026";
+        }
+        if (STATE_EXAM_SELECTION_REQUIRED.equals(s)) {
+            return !extra.isEmpty() ? extra : "Multiple official notices matched \u2014 select the exact exam.";
+        }
+        if (STATE_PAPER_SELECTION_REQUIRED.equals(s)) {
+            return !extra.isEmpty() ? extra : "Select the exact paper before verifying the syllabus PDF.";
+        }
+        if (STATE_FETCHING_DOCUMENT.equals(s)) {
+            return "Downloading official PDF document\u2026";
+        }
+        if (STATE_VERIFYING_SCAN.equals(s)) {
+            return "Verifying scanned official PDF pages\u2026";
+        }
+        if (STATE_VERIFIED_ATTACHED.equals(s)) {
+            return "Official syllabus PDF verified and attached.";
+        }
+        if (STATE_METADATA_REVIEW_REQUIRED.equals(s)) {
+            return !extra.isEmpty()
+                    ? "Verified PDF attached \u2014 review metadata: " + extra
+                    : "Verified PDF attached \u2014 confirm uncertain question count/marks/duration before publishing live.";
+        }
+        if (STATE_SCAN_REVIEW_REQUIRED.equals(s)) {
+            return !extra.isEmpty() ? extra : "Scanned PDF needs manual review in the in-app viewer.";
+        }
+        if (STATE_PORTAL_INTERACTION_REQUIRED.equals(s)) {
+            return "Portal requires verification \u2014 tap Open Official Site to capture the PDF inside EVE.";
+        }
+        if (STATE_HTML_ONLY.equals(s)) {
+            return "Official link opened a web page without a direct PDF \u2014 open inside EVE to locate the PDF.";
+        }
+        if (STATE_PROVIDER_LIMIT_REACHED.equals(s)) {
+            return !extra.isEmpty() ? extra : "Search/verifier quota reached \u2014 open the official portal or attach PDF manually.";
+        }
+        if (STATE_AUTH_REQUIRED.equals(s)) {
+            return "Authentication expired \u2014 sign in again to continue.";
+        }
+        if (STATE_PERMISSION_DENIED.equals(s)) {
+            return "Permission denied \u2014 manage_exams access is required.";
+        }
+        if (STATE_DOCUMENT_SUPERSEDED.equals(s)) {
+            return "A newer official syllabus edition superseded this document \u2014 re-verify before publishing.";
+        }
+        if (STATE_DOCUMENT_REJECTED.equals(s)) {
+            return !extra.isEmpty() ? extra : "Document did not match this exam's official syllabus requirements.";
+        }
+        return !extra.isEmpty() ? extra : "No verified official PDF source found yet \u2014 open Official Site or upload manually.";
     }
 
     /**

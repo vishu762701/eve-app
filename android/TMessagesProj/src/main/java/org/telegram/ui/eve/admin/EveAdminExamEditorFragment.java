@@ -378,6 +378,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String stagedMirrorSourceUrl = "";
     private String stagedGateRejectReason = "";
     private String stagedDiscoveryStatus = "";
+    private String stagedExamIdentityStatus = "unavailable";
+    private String stagedDocumentStatus = "unavailable";
+    private String stagedMetadataStatus = "unavailable";
+    private String stagedActionableState = "";
     private String stagedDocumentId = "";
     private String stagedRecommendedPortalUrl = "";
     private String selectedDepartment = "";
@@ -3331,6 +3335,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, i == count - 1 ? 0 : 6));
         }
 
+        suggestionsContainer.addView(buildExplicitOfficialSearchRow(context, result.query, rp));
         String label = result.isFallback
                 ? EveExamDiscoveryCoordinator.honestFallbackBannerStatus(
                         count, result.httpStatus, result.aiEnrichmentStatus, result.retryAfterMs)
@@ -3344,6 +3349,123 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
                 dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
         suggestionsContainer.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * EVE-4B R1/R6: Explicit "Search Official Sources" row (triggers POST /api/admin/ai/official-search).
+     * Zero Tavily/Gemini calls are ever fired while typing / debouncing.
+     */
+    private View buildExplicitOfficialSearchRow(@NonNull Context context, @Nullable String rawQuery, @Nullable Theme.ResourcesProvider rp) {
+        final String cleanName = rawQuery != null ? rawQuery.trim() : "";
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+        int whiteBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(12), dp(9), dp(12), dp(9));
+        row.setBackground(Theme.createRoundRectDrawable(dp(9), whiteBg));
+        row.setClickable(true);
+        row.setFocusable(true);
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            row.setForeground(Theme.getSelectorDrawable(false));
+        }
+        TextView titleTv = new TextView(context);
+        titleTv.setText("Search Official Sources");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        titleTv.setTypeface(AndroidUtilities.bold());
+        titleTv.setTextColor(accent);
+        row.addView(titleTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        TextView subTv = new TextView(context);
+        subTv.setText("Explicitly search official portals & PDFs (0 calls while typing)");
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        subTv.setTextColor(gray);
+        row.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+        row.setOnClickListener(v -> {
+            String target = !cleanName.isEmpty() ? cleanName : currentTargetExamName();
+            if (target.length() >= SUGGEST_MIN_CHARS) {
+                executeExplicitOfficialSearch(target);
+            }
+        });
+        row.setLayoutParams(LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 6, 0, 0));
+        return row;
+    }
+
+    private void executeExplicitOfficialSearch(@NonNull String query) {
+        final String clean = query.trim();
+        if (clean.length() < SUGGEST_MIN_CHARS || destroyed) return;
+        cancelPendingSuggest();
+        setSuggestLoading(true);
+        stagedActionableState = EveExamDiscoveryCoordinator.STATE_SEARCHING_OFFICIAL;
+        showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), false);
+        final EveAdminModels.SyllabusIdentityRequest idReq = buildCurrentIdentityRequest();
+        final int seq = suggestRequestSeq;
+        final EveAdminExamEditorHelper.CallbackSnapshot snap = captureCallbackSnapshot(seq);
+        final EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
+            @Override
+            public void onSuccess(JSONObject root) {
+                if (isCallbackSnapshotStale(snap, suggestRequestSeq)) return;
+                setSuggestLoading(false);
+                JSONObject data = root != null ? root.optJSONObject("data") : null;
+                if (data == null) {
+                    stagedActionableState = EveExamDiscoveryCoordinator.STATE_OFFICIAL_SOURCE_UNAVAILABLE;
+                    showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), true);
+                    return;
+                }
+                String actionState = EveExamDiscoveryCoordinator.mapActionableState(
+                        200,
+                        data.optString("actionableState", ""),
+                        "",
+                        data.optString("status", ""),
+                        "",
+                        "");
+                stagedActionableState = actionState;
+                JSONArray leads = data.optJSONArray("leads");
+                if (leads == null || leads.length() == 0) {
+                    showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(actionState, data.optString("message", "")), true);
+                    renderEmptyCatalogConfirmAction(clean, false);
+                    return;
+                }
+                // Feed verified official PDF/page URLs straight into authoritative server-side staging.
+                java.util.List<String> officialUrls = new java.util.ArrayList<>();
+                JSONArray pdfs = data.optJSONArray("officialPdfUrls");
+                if (pdfs != null) {
+                    for (int i = 0; i < pdfs.length(); i++) {
+                        String u = pdfs.optString(i, "").trim();
+                        if (!u.isEmpty() && !officialUrls.contains(u)) officialUrls.add(u);
+                    }
+                }
+                JSONArray pages = data.optJSONArray("officialPageUrls");
+                if (pages != null) {
+                    for (int i = 0; i < pages.length(); i++) {
+                        String u = pages.optString(i, "").trim();
+                        if (!u.isEmpty() && !officialUrls.contains(u)) officialUrls.add(u);
+                    }
+                }
+                String portal = data.optString("recommendedPortalUrl", "");
+                String firstPdf = officialUrls.isEmpty() ? "" : officialUrls.get(0);
+                if (!firstPdf.isEmpty()) {
+                    stagedActionableState = EveExamDiscoveryCoordinator.STATE_FETCHING_DOCUMENT;
+                    showSuggestStatus("Found " + leads.length() + " official lead(s)" + (data.optBoolean("cached", false) ? " (cached)" : "") + " \u2014 verifying PDF\u2026", false);
+                    startStageOfficialSyllabusPdf(firstPdf, portal, clean, officialUrls, clean, null);
+                } else {
+                    showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(actionState, data.optString("message", "")), false);
+                    renderEmptyCatalogConfirmAction(clean, false);
+                }
+            }
+
+            @Override
+            public void onError(String message, int httpStatus) {
+                if (isCallbackSnapshotStale(snap, suggestRequestSeq)) return;
+                setSuggestLoading(false);
+                String actionState = EveExamDiscoveryCoordinator.mapActionableState(httpStatus, "", "", "", "", "");
+                stagedActionableState = actionState;
+                showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(actionState, message), true);
+            }
+        };
+        repo.runWithAdminToken(cb, token -> {
+            JSONObject root = repo.exams.searchOfficialSources(token, clean, linkedConductingBoard, idReq, false);
+            repo.postSuccess(cb, root);
+        });
     }
 
     /**
@@ -3426,6 +3548,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             }
         });
         suggestionsContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        suggestionsContainer.addView(buildExplicitOfficialSearchRow(context, cleanName, rp));
         suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
                 dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
         suggestionsContainer.setVisibility(View.VISIBLE);
@@ -4653,6 +4776,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         stagedInFlightKey = "";
                         stagedFailureReason = serverFailReason;
                         stagedDiscoveryStatus = discStatus;
+                        if (result != null) {
+                            stagedExamIdentityStatus = result.getExamIdentityStatus();
+                            stagedDocumentStatus = result.getDocumentStatus();
+                            stagedMetadataStatus = result.getMetadataStatus();
+                            stagedActionableState = EveExamDiscoveryCoordinator.mapActionableState(
+                                    200, result.getActionableState(), discStatus, serverFailReason,
+                                    stagedDocumentStatus, stagedMetadataStatus);
+                        }
                         stagedRecommendedPortalUrl = result != null ? result.recommendedPortalUrl : "";
                         stagedDocType = result != null ? result.docType : "";
                         stagedPage1Heading = result != null ? result.page1Heading : "";
@@ -4671,9 +4802,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         stagedSyllabusStatusNote = "device_capture_required".equals(discStatus) && result != null && !result.reason.isEmpty()
                                 ? result.reason : !serverFailReason.isEmpty()
                                 ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(serverFailReason, gateDetail)
-                                : (!gateDetail.isEmpty()
-                                        ? gateDetail
-                                        : EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(""));
+                                : EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, gateDetail);
                         updateStagedPdfBarUi();
                         updateList();
                         if ("paper_selection_required".equals(discStatus) && result != null
@@ -4706,11 +4835,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         stagedDiscoveryStatus = (httpStatus == 401 || httpStatus == 403)
                                 ? "auth_or_permission_denied"
                                 : "retryable_provider_failure";
-                        stagedSyllabusStatusNote = !TextUtils.isEmpty(message) && (httpStatus == 401 || httpStatus == 403 || httpStatus == 413 || httpStatus == 429)
-                                ? EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message)
-                                : (!inferredReason.isEmpty()
-                                        ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(inferredReason)
-                                        : "Could not auto-stage PDF — tap 'Open Official Site' to capture manually.");
+                        stagedActionableState = EveExamDiscoveryCoordinator.mapActionableState(
+                                httpStatus, "", stagedDiscoveryStatus, inferredReason, "", "");
+                        stagedSyllabusStatusNote = EveExamDiscoveryCoordinator.describeActionableState(
+                                stagedActionableState,
+                                (httpStatus == 401 || httpStatus == 403 || httpStatus == 413 || httpStatus == 429) ? message : "");
                         updateStagedPdfBarUi();
                     }
                 };
@@ -4864,10 +4993,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
                                 stagingSyllabusBusy = false;
                                 stagedInFlightKey = "";
-                                stagedDiscoveryStatus = "retryable_provider_failure";
+                                stagedDiscoveryStatus = httpStatus == 429 ? "retryable_provider_failure" : "retryable_provider_failure";
+                                stagedActionableState = EveExamDiscoveryCoordinator.mapActionableState(
+                                        httpStatus, "", stagedDiscoveryStatus, "", "", "");
                                 stagedSyllabusStatusNote = httpStatus == 413
                                         ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large")
-                                        : "Could not stage device-fetched PDF — tap 'Open Official Site' to capture manually.";
+                                        : EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, message);
                                 updateStagedPdfBarUi();
                             }
                         };

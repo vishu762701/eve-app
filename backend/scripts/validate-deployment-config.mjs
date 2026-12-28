@@ -63,6 +63,10 @@ export const WORKER_SECRET_KEYS = [
   'GEMINI_API_KEY_2',
   'GEMINI_API_KEY_3',
   'GEMINI_API_KEY_4',
+  // Optional Dashboard-owned Tavily search keys (omitted from secrets payload when unset)
+  'TAVILY_API_KEY',
+  'TAVILY_API_KEY_1',
+  'TAVILY_API_KEY_2',
 ];
 
 function trimString(value) {

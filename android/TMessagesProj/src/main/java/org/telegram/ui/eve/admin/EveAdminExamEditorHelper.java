@@ -93,6 +93,30 @@ public final class EveAdminExamEditorHelper {
         }
     }
 
+    /**
+     * EVE-4B R5: Build marking rules without silently manufacturing totalMarks from questionCount
+     * when metadata is unresolved/review-required or blank in draft mode.
+     */
+    @Nullable
+    public static EveAdminModels.MarkingRules buildMarkingRulesOptional(
+            int questionCount,
+            @Nullable String totalMarksRaw,
+            @Nullable String wrongPenaltyRaw,
+            boolean omrFifthOptionEnabled,
+            @Nullable String explicitEPenaltyRaw,
+            @Nullable String blankPenaltyRaw,
+            @Nullable String disqualifyBlankPctRaw,
+            @Nullable String extraMinutesForERaw,
+            boolean metadataReviewRequired) {
+        String trimmedMarks = totalMarksRaw != null ? totalMarksRaw.trim() : "";
+        if (questionCount <= 0 || (metadataReviewRequired && trimmedMarks.isEmpty())) {
+            return null;
+        }
+        return buildMarkingRules(
+                questionCount, totalMarksRaw, wrongPenaltyRaw, omrFifthOptionEnabled,
+                explicitEPenaltyRaw, blankPenaltyRaw, disqualifyBlankPctRaw, extraMinutesForERaw);
+    }
+
     @NonNull
     public static EveAdminModels.MarkingRules buildMarkingRules(
             int questionCount,
