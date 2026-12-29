@@ -225,8 +225,9 @@ public class EvePack10ANewExamOverhaulTest {
             EditText syllabusOutlineEt = getField(frag, "syllabusOutlineInput");
             List<?> subExams = getField(frag, "activeBundleSubExams");
 
-            // R1: Multi-paper lookup MUST NOT auto-apply parent aggregate credentials before paper selection.
-            assertEquals("25", countEt.getText().toString());
+            // R1/R9: Multi-paper lookup MUST NOT auto-apply parent aggregate credentials before paper selection;
+            // fresh MODE_CREATE_EXAM starts with neutral empty fields.
+            assertEquals("", countEt.getText().toString());
             assertTrue("Single-paper selection must create zero unintended subExams", subExams.isEmpty());
             assertFalse("Lookup alone must not mint verified_official badge",
                     getBooleanField(frag, "linkedOfficialVerified"));

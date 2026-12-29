@@ -472,6 +472,13 @@ public class EveAdminMission5FragmentsSmokeTest {
                 (org.telegram.ui.Components.EditTextEmoji) nameField.get(createFrag);
         assertNotNull(nameEmoji);
         nameEmoji.setText("UPSC CSE Prelims");
+        assertFalse("Fresh create form with empty duration/count/marking must fail strict validation",
+                createFrag.saveExam());
+        setEditTextField(createFrag, "minutesInput", "120");
+        setEditTextField(createFrag, "countInput", "100");
+        setEditTextField(createFrag, "totalMarksInput", "200");
+        setField(createFrag, "selectedNeg", "1/3");
+        setField(createFrag, "negativeMarkUnresolved", false);
         assertTrue("Valid exam form must pass validation and start save", createFrag.saveExam());
         createFrag.onFragmentDestroy();
 
@@ -504,5 +511,13 @@ public class EveAdminMission5FragmentsSmokeTest {
         Field f = target.getClass().getDeclaredField(fieldName);
         f.setAccessible(true);
         f.set(target, value);
+    }
+
+    private static void setEditTextField(Object target, String fieldName, String value) throws Exception {
+        Field f = target.getClass().getDeclaredField(fieldName);
+        f.setAccessible(true);
+        android.widget.EditText et = (android.widget.EditText) f.get(target);
+        assertNotNull(fieldName + " must not be null", et);
+        et.setText(value);
     }
 }
