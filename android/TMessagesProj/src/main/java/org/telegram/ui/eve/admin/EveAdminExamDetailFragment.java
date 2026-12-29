@@ -2237,7 +2237,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
         final String existingOutline = targetExam.syllabusOutline != null ? targetExam.syllabusOutline.trim() : "";
         final String existingSyllabusUrl = targetExam.syllabusUrl != null ? targetExam.syllabusUrl.trim() : "";
         final EveAdminModels.SyllabusIdentityRequest scopeIdentity = new EveAdminModels.SyllabusIdentityRequest(
-                targetBoard, "", "", "", "", "", "", "", "", targetYear, "", false);
+                targetBoard, "", "", "", "", "", "", "", "", targetYear, "", false, targetExam.id);
 
         // Mission 2 R3: Run ContentResolver size query and 15 MiB read strictly off the main thread.
         repo.runDownloadTask(() -> {
@@ -2278,6 +2278,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             final String safeName = TextUtils.isEmpty(fileName) ? "syllabus.pdf" : fileName;
             AndroidUtilities.runOnUIThread(() -> {
                 if (destroyed || getContext() == null) return;
+                final EveConfirmOfficialPdfSheet[] sheetRef = new EveConfirmOfficialPdfSheet[1];
                 EveConfirmOfficialPdfSheet sheet = new EveConfirmOfficialPdfSheet(
                         EveAdminExamDetailFragment.this,
                         repo,
@@ -2293,6 +2294,24 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                          confirmedCaptureMethod, confirmedBoard, confirmedExamName,
                          confirmedYear, confirmedPageRange, confirmedOutline) -> {
                             if (destroyed || exam == null) return;
+                            EveAdminModels.SyllabusIdentityRequest bound =
+                                    sheetRef[0] != null ? sheetRef[0].getLastBoundIdentity() : null;
+                            EveAdminModels.SyllabusIdentityRequest commitScope = bound != null
+                                    ? bound
+                                    : new EveAdminModels.SyllabusIdentityRequest(
+                                            confirmedBoard,
+                                            scopeIdentity.department,
+                                            scopeIdentity.post,
+                                            scopeIdentity.level,
+                                            scopeIdentity.stage,
+                                            scopeIdentity.paper,
+                                            scopeIdentity.paperRole,
+                                            scopeIdentity.subject,
+                                            scopeIdentity.sectionLabel,
+                                            confirmedYear >= 1990 && confirmedYear <= 2100 ? confirmedYear : 0,
+                                            confirmedPageRange,
+                                            false,
+                                            targetExam.id);
                             commitStagedManualPdfToExam(
                                     targetExam.id,
                                     existingSyllabusUrl,
@@ -2300,11 +2319,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                                     staged,
                                     confirmedFileName,
                                     confirmedPageRange,
-                                    new EveAdminModels.SyllabusIdentityRequest(
-                                            confirmedBoard, "", "", "", "", "", "", "", "",
-                                            confirmedYear, confirmedPageRange, false));
+                                    commitScope);
                         });
+                sheetRef[0] = sheet;
                 sheet.setCanonicalIdentity(scopeIdentity);
+                sheet.setExamNameLocked(true);
                 sheet.show();
             });
         }, () -> AndroidUtilities.runOnUIThread(() -> {
@@ -2327,19 +2346,8 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             if (!expectedSyllabusUrl.isEmpty()) {
                 payload.put("expectedSyllabusUrl", expectedSyllabusUrl);
             }
-            EveAdminModels.SyllabusIdentityRequest effScope = new EveAdminModels.SyllabusIdentityRequest(
-                    !staged.boardName.isEmpty() ? staged.boardName : scopeIdentity.boardName,
-                    staged.department,
-                    staged.post,
-                    staged.level,
-                    staged.subject,
-                    staged.paper,
-                    staged.stage,
-                    staged.paperRole,
-                    staged.sectionLabel,
-                    staged.officialYear >= 1990 ? staged.officialYear : scopeIdentity.officialYear,
-                    !staged.syllabusPageRange.isEmpty() ? staged.syllabusPageRange : pageRange,
-                    false);
+            // Forward strictly the bound scope sent to /syllabus-stage and signed into reviewToken
+            // (NEVER backend-inferred staged.post / staged.level).
             EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
                     payload,
                     staged.syllabusUrl,
@@ -2348,7 +2356,7 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                     staged.sha256,
                     "",
                     staged.getReviewToken(),
-                    effScope);
+                    scopeIdentity);
             if (!pageRange.isEmpty()) {
                 payload.put("syllabusPageRange", pageRange);
             }

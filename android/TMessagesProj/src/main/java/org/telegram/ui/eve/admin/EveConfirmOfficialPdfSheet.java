@@ -83,11 +83,33 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
 
     private final EveAdminExamEditorHelper.CallbackSnapshot callbackSnapshot;
     @Nullable private EveAdminModels.SyllabusIdentityRequest canonicalIdentity;
+    @Nullable private EveAdminModels.SyllabusIdentityRequest lastBoundIdentity;
+    private String lastBoundExamName = "";
+    private boolean examNameLocked = false;
     private boolean uploading = false;
     private volatile boolean sheetDismissed = false;
 
     public void setCanonicalIdentity(@Nullable EveAdminModels.SyllabusIdentityRequest identity) {
         this.canonicalIdentity = identity;
+    }
+
+    public void setExamNameLocked(boolean locked) {
+        this.examNameLocked = locked;
+        if (examInput != null) {
+            examInput.setEnabled(!locked);
+            examInput.setFocusable(!locked);
+            examInput.setFocusableInTouchMode(!locked);
+        }
+    }
+
+    @Nullable
+    public EveAdminModels.SyllabusIdentityRequest getLastBoundIdentity() {
+        return lastBoundIdentity;
+    }
+
+    @NonNull
+    public String getLastBoundExamName() {
+        return lastBoundExamName;
     }
 
     private EveAdminExamEditorHelper.CallbackSnapshot captureSnapshot() {
@@ -218,6 +240,11 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                 "e.g. Constable Recruitment 2025",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS,
                 false);
+        if (examNameLocked) {
+            examInput.setEnabled(false);
+            examInput.setFocusable(false);
+            examInput.setFocusableInTouchMode(false);
+        }
         yearInput = addLabeledField(
                 form,
                 "Year (Optional)",
@@ -406,6 +433,24 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         final String examName = readText(examInput);
         final int officialYear = parseYear(readText(yearInput));
         final String pageRange = readText(pageRangeInput);
+        final EveAdminModels.SyllabusIdentityRequest baseId = canonicalIdentity;
+        final int boundYear = officialYear >= 1990 && officialYear <= 2100 ? officialYear : 0;
+        final EveAdminModels.SyllabusIdentityRequest requestIdentity = new EveAdminModels.SyllabusIdentityRequest(
+                boardName,
+                baseId != null ? baseId.department : "",
+                baseId != null ? baseId.post : "",
+                baseId != null ? baseId.level : "",
+                baseId != null ? baseId.stage : "",
+                baseId != null ? baseId.paper : "",
+                baseId != null ? baseId.paperRole : "",
+                baseId != null ? baseId.subject : "",
+                baseId != null ? baseId.sectionLabel : "",
+                boundYear,
+                pageRange,
+                false,
+                !examId.isEmpty() ? examId : (baseId != null ? baseId.examId : ""));
+        this.lastBoundIdentity = requestIdentity;
+        this.lastBoundExamName = examName;
 
         uploading = true;
         errorView.setVisibility(View.GONE);
@@ -482,7 +527,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         repo.runWithAdminToken(cb, token -> {
             EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
                     token, pdfBytes, fileName, sourceUrl, captureMethod, boardName, examName,
-                    officialYear, pageRange, examId, canonicalIdentity);
+                    boundYear, pageRange, examId, requestIdentity);
             repo.postSuccess(cb, res);
         });
     }

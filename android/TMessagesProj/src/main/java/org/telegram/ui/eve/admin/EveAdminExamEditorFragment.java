@@ -1083,14 +1083,17 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @Nullable String sourceUrl,
             @NonNull String captureMethod) {
         if (destroyed) return;
-        String currentExamName = !linkedOfficialName.isEmpty()
-                ? linkedOfficialName
-                : (nameInput != null && nameInput.getText() != null
-                        ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
-                        : "");
-        int parsedYear = parseBoundedPositive(textOr(officialYearInput, ""), 0);
+        // Match saveExam()'s exact encoded examName so reviewToken scope checks never drift.
+        String currentExamName = nameInput != null && nameInput.getText() != null
+                ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                : "";
+        final EveAdminModels.SyllabusIdentityRequest preStageIdentity = buildCurrentIdentityRequest();
+        int parsedYear = preStageIdentity.officialYear >= 1990
+                ? preStageIdentity.officialYear
+                : parseBoundedPositive(textOr(officialYearInput, ""), 0);
         String editExamId = mode == MODE_EDIT_EXAM && existing != null ? existing.id : "";
         final EveAdminExamEditorHelper.CallbackSnapshot confirmSnap = captureCallbackSnapshot(stagedPdfSeq);
+        final EveConfirmOfficialPdfSheet[] sheetRef = new EveConfirmOfficialPdfSheet[1];
         EveConfirmOfficialPdfSheet sheet = new EveConfirmOfficialPdfSheet(
                 this,
                 repo,
@@ -1130,21 +1133,29 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         stagedReviewToken = staged.getReviewToken();
                         stagedSyllabusOutlineStatus = staged.getSyllabusOutlineStatus();
                         stagedSyllabusOutlinePages = staged.getSyllabusOutlinePages();
-                        String effBoard = !staged.boardName.isEmpty() ? staged.boardName : (!boardName.isEmpty() ? boardName : linkedConductingBoard);
-                        String effPost = !staged.post.isEmpty() ? staged.post : selectedPost;
-                        String effLevel = !staged.level.isEmpty() ? staged.level : selectedLevel;
-                        String effDept = !staged.department.isEmpty() ? staged.department : selectedDepartment;
-                        String effSubj = !staged.subject.isEmpty() ? staged.subject : selectedSubject;
-                        String effPaper = !staged.paper.isEmpty() ? staged.paper : selectedPaper;
-                        String effStage = !staged.stage.isEmpty() ? staged.stage : selectedStage;
-                        String effRole = !staged.paperRole.isEmpty() ? staged.paperRole : selectedPaperRole;
-                        String effSecLabel = !staged.sectionLabel.isEmpty() ? staged.sectionLabel : selectedSectionLabel;
-                        int effYear = staged.officialYear >= 1990 ? staged.officialYear : (officialYear >= 1990 ? officialYear : selectedOfficialYear);
-                        stagedScopeIdentity = new EveAdminModels.SyllabusIdentityRequest(
-                                effBoard, effDept, effPost, effLevel, effSubj, effPaper, effStage,
-                                effRole, effSecLabel, effYear,
-                                !staged.syllabusPageRange.isEmpty() ? staged.syllabusPageRange : syllabusPageRange,
-                                false);
+                        // Bind stagedScopeIdentity strictly to what was sent in the multipart request and
+                        // signed into reviewToken (NEVER backend-inferred staged.post / staged.level).
+                        EveAdminModels.SyllabusIdentityRequest bound =
+                                sheetRef[0] != null ? sheetRef[0].getLastBoundIdentity() : null;
+                        if (bound != null) {
+                            stagedScopeIdentity = bound;
+                        } else {
+                            int effYear = (officialYear >= 1990 && officialYear <= 2100) ? officialYear : 0;
+                            stagedScopeIdentity = new EveAdminModels.SyllabusIdentityRequest(
+                                    boardName,
+                                    preStageIdentity.department,
+                                    preStageIdentity.post,
+                                    preStageIdentity.level,
+                                    preStageIdentity.stage,
+                                    preStageIdentity.paper,
+                                    preStageIdentity.paperRole,
+                                    preStageIdentity.subject,
+                                    preStageIdentity.sectionLabel,
+                                    effYear,
+                                    syllabusPageRange,
+                                    false,
+                                    preStageIdentity.examId);
+                        }
                         applyStagedSyllabusSuccess(
                                 staged,
                                 confirmedFileName,
@@ -1160,7 +1171,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         }
                     }
                 });
-        sheet.setCanonicalIdentity(buildCurrentIdentityRequest());
+        sheetRef[0] = sheet;
+        sheet.setCanonicalIdentity(preStageIdentity);
+        sheet.setExamNameLocked(!currentExamName.isEmpty());
         sheet.show();
     }
 
@@ -2139,18 +2152,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedDocType = result.docType;
         stagedPage1Heading = result.page1Heading;
         stagedMirrorSourceUrl = result.mirrorSourceUrl;
-        if (!result.post.isEmpty() && selectedPost.isEmpty()) selectedPost = result.post;
-        if (!result.level.isEmpty() && selectedLevel.isEmpty()) selectedLevel = result.level;
-        if (!result.department.isEmpty() && selectedDepartment.isEmpty()) selectedDepartment = result.department;
-        if (!result.subject.isEmpty() && selectedSubject.isEmpty()) selectedSubject = result.subject;
-        if (!result.paper.isEmpty() && selectedPaper.isEmpty()) selectedPaper = result.paper;
-        if (!result.stage.isEmpty() && selectedStage.isEmpty()) selectedStage = result.stage;
-        if (!result.paperRole.isEmpty() && selectedPaperRole.isEmpty()) selectedPaperRole = result.paperRole;
-        if (!result.sectionLabel.isEmpty() && selectedSectionLabel.isEmpty()) selectedSectionLabel = result.sectionLabel;
-        if (result.officialYear >= 1990 && selectedOfficialYear <= 0) selectedOfficialYear = result.officialYear;
-        if (result.officialYear >= 1990 && officialYearInput != null && !isFieldManual("officialYear")) {
-            officialYearInput.setText(String.valueOf(result.officialYear));
-            markFieldOwner("officialYear", "pdf_verified");
+        // Do not overwrite selected scope from backend-inferred response fields when a signed
+        // reviewToken is active (stageBinaryOfficialSyllabusPdf signs the client-supplied post/level).
+        if (stagedReviewToken.isEmpty()) {
+            if (!result.post.isEmpty() && selectedPost.isEmpty()) selectedPost = result.post;
+            if (!result.level.isEmpty() && selectedLevel.isEmpty()) selectedLevel = result.level;
+            if (!result.department.isEmpty() && selectedDepartment.isEmpty()) selectedDepartment = result.department;
+            if (!result.subject.isEmpty() && selectedSubject.isEmpty()) selectedSubject = result.subject;
+            if (!result.paper.isEmpty() && selectedPaper.isEmpty()) selectedPaper = result.paper;
+            if (!result.stage.isEmpty() && selectedStage.isEmpty()) selectedStage = result.stage;
+            if (!result.paperRole.isEmpty() && selectedPaperRole.isEmpty()) selectedPaperRole = result.paperRole;
+            if (!result.sectionLabel.isEmpty() && selectedSectionLabel.isEmpty()) selectedSectionLabel = result.sectionLabel;
+            if (result.officialYear >= 1990 && selectedOfficialYear <= 0) selectedOfficialYear = result.officialYear;
+            if (result.officialYear >= 1990 && officialYearInput != null && !isFieldManual("officialYear")) {
+                officialYearInput.setText(String.valueOf(result.officialYear));
+                markFieldOwner("officialYear", "pdf_verified");
+            }
         }
         stagedGateRejectReason = "";
         stagedFailureReason = "";
@@ -4266,6 +4283,26 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 enableFullTests, enableTopicTests, enablePyqTests, enableLeaderboard,
                 cutoffMode, manualCutoffs, officialYear, officialCutoffs, minSample,
                 sections, activeBundleSubExams);
+        try {
+            if (!linkedConductingBoard.isEmpty()) payload.put("boardName", linkedConductingBoard);
+            if (!selectedDepartment.isEmpty()) payload.put("department", selectedDepartment);
+            if (!selectedPost.isEmpty()) payload.put("post", selectedPost);
+            if (!selectedLevel.isEmpty()) payload.put("level", selectedLevel);
+            if (!selectedSubject.isEmpty()) payload.put("subject", selectedSubject);
+            if (!selectedPaper.isEmpty()) payload.put("paper", selectedPaper);
+            if (!selectedStage.isEmpty()) payload.put("stage", selectedStage);
+            if (!selectedPaperRole.isEmpty()) payload.put("paperRole", selectedPaperRole);
+            if (!selectedSectionLabel.isEmpty()) payload.put("sectionLabel", selectedSectionLabel);
+            if (selectedOfficialYear >= 1990 && !isFieldManual("officialYear")) {
+                payload.put("officialYear", selectedOfficialYear);
+            }
+            if (!stagedSyllabusPageRange.isEmpty()) {
+                payload.put("syllabusPageRange", stagedSyllabusPageRange);
+            }
+        } catch (JSONException ignored) {
+        }
+        // Apply staged syllabus metadata & signed reviewToken scope LAST so mutable editor fields
+        // cannot drift away from the exact scope signed into reviewToken.
         if (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus) {
             EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
                     payload,
@@ -4286,24 +4323,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             EveAdminExamEditorHelper.applyClearSyllabusToPayload(
                     payload,
                     mode == MODE_EDIT_EXAM && existing != null ? existing.syllabusUrl : null);
-        }
-        try {
-            if (!linkedConductingBoard.isEmpty()) payload.put("boardName", linkedConductingBoard);
-            if (!selectedDepartment.isEmpty()) payload.put("department", selectedDepartment);
-            if (!selectedPost.isEmpty()) payload.put("post", selectedPost);
-            if (!selectedLevel.isEmpty()) payload.put("level", selectedLevel);
-            if (!selectedSubject.isEmpty()) payload.put("subject", selectedSubject);
-            if (!selectedPaper.isEmpty()) payload.put("paper", selectedPaper);
-            if (!selectedStage.isEmpty()) payload.put("stage", selectedStage);
-            if (!selectedPaperRole.isEmpty()) payload.put("paperRole", selectedPaperRole);
-            if (!selectedSectionLabel.isEmpty()) payload.put("sectionLabel", selectedSectionLabel);
-            if (selectedOfficialYear >= 1990 && !isFieldManual("officialYear")) {
-                payload.put("officialYear", selectedOfficialYear);
-            }
-            if (!stagedSyllabusPageRange.isEmpty()) {
-                payload.put("syllabusPageRange", stagedSyllabusPageRange);
-            }
-        } catch (JSONException ignored) {
         }
 
         saving = true;

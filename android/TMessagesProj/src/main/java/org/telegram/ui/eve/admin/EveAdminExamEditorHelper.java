@@ -666,20 +666,36 @@ public final class EveAdminExamEditorHelper {
                 payload.put("reviewToken", reviewToken.trim());
             }
             if (scopeIdentity != null) {
-                if (!scopeIdentity.boardName.isEmpty()) payload.put("boardName", scopeIdentity.boardName);
-                if (!scopeIdentity.department.isEmpty()) payload.put("department", scopeIdentity.department);
-                if (!scopeIdentity.post.isEmpty()) payload.put("post", scopeIdentity.post);
-                if (!scopeIdentity.level.isEmpty()) payload.put("level", scopeIdentity.level);
-                if (!scopeIdentity.subject.isEmpty()) payload.put("subject", scopeIdentity.subject);
-                if (!scopeIdentity.paper.isEmpty()) payload.put("paper", scopeIdentity.paper);
-                if (!scopeIdentity.stage.isEmpty()) payload.put("stage", scopeIdentity.stage);
-                if (!scopeIdentity.paperRole.isEmpty()) payload.put("paperRole", scopeIdentity.paperRole);
-                if (!scopeIdentity.sectionLabel.isEmpty()) payload.put("sectionLabel", scopeIdentity.sectionLabel);
+                boolean strictScope = reviewToken != null && !reviewToken.trim().isEmpty();
+                putOrRemoveScope(payload, "boardName", scopeIdentity.boardName, strictScope);
+                putOrRemoveScope(payload, "department", scopeIdentity.department, strictScope);
+                putOrRemoveScope(payload, "post", scopeIdentity.post, strictScope);
+                putOrRemoveScope(payload, "level", scopeIdentity.level, strictScope);
+                putOrRemoveScope(payload, "stage", scopeIdentity.stage, strictScope);
+                putOrRemoveScope(payload, "paper", scopeIdentity.paper, strictScope);
+                putOrRemoveScope(payload, "paperRole", scopeIdentity.paperRole, strictScope);
+                putOrRemoveScope(payload, "subject", scopeIdentity.subject, strictScope);
+                putOrRemoveScope(payload, "sectionLabel", scopeIdentity.sectionLabel, strictScope);
                 if (scopeIdentity.officialYear >= 1990 && scopeIdentity.officialYear <= 2100) {
                     payload.put("officialYear", scopeIdentity.officialYear);
+                } else if (strictScope) {
+                    payload.remove("officialYear");
                 }
             }
         } catch (JSONException ignored) {
+        }
+    }
+
+    private static void putOrRemoveScope(
+            @NonNull JSONObject payload,
+            @NonNull String key,
+            @Nullable String value,
+            boolean removeWhenEmpty) throws JSONException {
+        String clean = value != null ? value.trim() : "";
+        if (!clean.isEmpty()) {
+            payload.put(key, clean);
+        } else if (removeWhenEmpty) {
+            payload.remove(key);
         }
     }
 
@@ -1295,7 +1311,7 @@ public final class EveAdminExamEditorHelper {
             return "Verification service temporarily unavailable \u2014 retry available";
         }
         if ("document_unavailable".equals(code)) {
-            return "Official syllabus document not found yet \u2014 open official site or upload manually";
+            return "Official syllabus document not found yet \u2014 pick the syllabus PDF manually";
         }
         if ("timeout".equals(code)) {
             return "Portal timed out \u2014 pick the syllabus PDF manually";

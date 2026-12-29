@@ -123,8 +123,8 @@ public class EveExamDiscoveryFlowTest {
 
         JSONObject attachPayload = new JSONObject();
         EveAdminModels.SyllabusIdentityRequest scope = new EveAdminModels.SyllabusIdentityRequest(
-                "RPSC", "Education", "School Lecturer", "Level 2", "History", "Paper II",
-                "Mains", "subject_specific", "Section A", 2026, "1-4", false);
+                "RPSC", "Education", "School Lecturer", "Level 2", "Mains", "Paper II",
+                "subject_specific", "History", "Section A", 2026, "1-4", false);
         EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
                 attachPayload, longStagedUrl, "syllabus.pdf", 123456L,
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -133,6 +133,35 @@ public class EveExamDiscoveryFlowTest {
         assertEquals("signed-review-token-xyz", attachPayload.optString("reviewToken"));
         assertEquals("School Lecturer", attachPayload.optString("post"));
         assertEquals("Level 2", attachPayload.optString("level"));
+        assertEquals("Mains", attachPayload.optString("stage"));
+        assertEquals("Paper II", attachPayload.optString("paper"));
+        assertEquals("subject_specific", attachPayload.optString("paperRole"));
+        assertEquals("History", attachPayload.optString("subject"));
+        assertEquals("Section A", attachPayload.optString("sectionLabel"));
+
+        // 3b. Strict reviewToken scope reconciliation: stale inferred post/level/year MUST be removed
+        // when the signed reviewToken was minted with empty boundPost/boundLevel/null officialYear.
+        JSONObject driftedPayload = new JSONObject();
+        driftedPayload.put("boardName", "RPSC");
+        driftedPayload.put("post", "constable");
+        driftedPayload.put("level", "level_2");
+        driftedPayload.put("subject", "History");
+        driftedPayload.put("officialYear", 2026);
+        EveAdminModels.SyllabusIdentityRequest emptyBoundScope = new EveAdminModels.SyllabusIdentityRequest(
+                "RSSB", "", "", "", "", "", "", "", "", 0, "", false, "exam_1");
+        EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
+                driftedPayload, longStagedUrl, "syllabus.pdf", 123456L,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "", "signed-review-token-empty-bound", emptyBoundScope);
+        assertEquals("RSSB", driftedPayload.optString("boardName"));
+        assertFalse("Stale post must be removed when token bound post is empty", driftedPayload.has("post"));
+        assertFalse("Stale level must be removed when token bound level is empty", driftedPayload.has("level"));
+        assertFalse("Stale subject must be removed when token bound subject is empty", driftedPayload.has("subject"));
+        assertFalse("Stale officialYear must be removed when token bound year is null", driftedPayload.has("officialYear"));
+
+        // 3c. Failure messages no longer reference retired "open official site" UI
+        assertFalse(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("document_unavailable")
+                .toLowerCase(java.util.Locale.US).contains("open official site"));
 
         // 4. Outline auto-fill policy: never overwrite manual outline with empty or unavailable results
         assertTrue(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("", "none", "Unit 1: Polity", "extracted"));
