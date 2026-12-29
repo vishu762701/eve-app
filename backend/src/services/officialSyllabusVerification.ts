@@ -81,7 +81,7 @@ export function extractScopedSyllabusOutline(
   if (!scoped.length) return { outline: "", status: "unavailable", pages: "" };
 
   const SKIP_META_LINE = /^(?:note|notes|instruction|instructions|general instructions|eligibility|age limit|application fee|important dates?|how to apply|scheme of (?:the )?exam(?:ination)?|pattern of (?:question )?paper|exam(?:ination)? pattern|duration|maximum marks|total marks|negative marking|passing marks|minimum qualifying|page \d+|\d+\s*(?:of|\/)\s*\d+|copyright|all rights reserved|disclaimer|http)/iu;
-  const HEADING_OR_UNIT = /^(?:unit|module|section|part|chapter|paper|subject|इकाई|भाग|खंड)[\s:–—._-]*(?:[ivx]+|\d+|[a-z])?\b/iu;
+  const HEADING_OR_UNIT = /^(?:unit|module|section|part|chapter|paper|subject|इकाई|भाग|खंड|अध्याय|विषय)[\s:–—._-]*(?:[ivx]+|\d+|[a-z]|[\u0966-\u096f]+)?(?=$|[\s:–—._-])/iu;
 
   const seen = new Set<string>();
   const kept: string[] = [];

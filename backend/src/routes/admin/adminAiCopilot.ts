@@ -28,6 +28,7 @@ import {
   isApprovedOfficialDocument,
   isHistoricalAttachmentReadable,
   isPendingReviewStorageRef,
+  isStagedOrDraftStorageRef,
   isReadableSyllabusDocument,
   isReviewedUnverifiedForScope,
   OfficialCaptureMethod,
@@ -449,7 +450,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     );
     const nowMs = deps?.now ? deps.now() : Date.now();
 
-    if (reviewToken || isPendingReviewStorageRef(keyParam)) {
+    if (reviewToken || isStagedOrDraftStorageRef(keyParam)) {
       const check = await verifySyllabusReviewToken(c.env, reviewToken, {
         uid: String(user?.uid || ""),
         hasManageExamsPermission,
@@ -496,9 +497,9 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     if (!readable) {
       return adminError(c, 409, "PDF_REVERIFICATION_REQUIRED", "Stored syllabus is unavailable or revoked.");
     }
-    // Historical / reviewed preview is strictly read-only and digest-verified.
+    // Historical / reviewed preview is strictly read-only and digest-verified (no upload-size cap so legacy >15 MiB PDFs stay readable).
     const object = await new AssetStorage(c.env).getObjectBytes(keyParam).catch(() => null);
-    if (!object || object.body.byteLength > MAX_PDF_BYTES || (await sha256Hex(object.body)).toLowerCase() !== approved.sha256.toLowerCase()) {
+    if (!object || (await sha256Hex(object.body)).toLowerCase() !== approved.sha256.toLowerCase()) {
       return adminError(c, 409, "PDF_IDENTITY_MISMATCH", "Stored PDF bytes do not match their verified digest.");
     }
     return new Response(object.body.slice().buffer as ArrayBuffer, {
@@ -927,10 +928,10 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
               (doc as any).verify_json ?? (doc as any).verifyJson,resolvedSha,(doc as any).source_url ?? (doc as any).sourceUrl)
             ? "worker_verified_official"
             : "admin_uploaded_unverified";
-        if (c.env.EMOJI_BUCKET && storageRef) {
-          const obj = await c.env.EMOJI_BUCKET.get(storageRef).catch(() => null);
-          if (obj) {
-            binary = new Uint8Array(await obj.arrayBuffer());
+        if (storageRef) {
+          const obj = await new AssetStorage(c.env).getObjectBytes(storageRef).catch(() => null);
+          if (obj && obj.body) {
+            binary = obj.body;
           }
         }
         if (!binary) {

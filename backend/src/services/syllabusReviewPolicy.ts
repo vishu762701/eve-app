@@ -409,6 +409,8 @@ export interface PerLinkReviewMetadata {
   reviewedPdfSha256: string;
   boundExamId: string;
   boundScopeKey: string;
+  boundStorageRef?: string;
+  expiresAt?: number;
   sourceKind: "official_allowlisted" | "web_source";
   sourceUrl: string;
   reviewReason: string;
@@ -425,6 +427,8 @@ export function buildPerLinkReviewVerifyJson(params: {
   reviewedPdfSha256: string;
   boundExamId?: string | null;
   boundScopeKey: string;
+  boundStorageRef?: string | null;
+  expiresAt?: number | null;
   sourceKind: "official_allowlisted" | "web_source";
   sourceUrl: string;
   reviewReason: string;
@@ -442,6 +446,8 @@ export function buildPerLinkReviewVerifyJson(params: {
     reviewedPdfSha256: String(params.reviewedPdfSha256 || "").trim().toLowerCase(),
     boundExamId: String(params.boundExamId || "").trim(),
     boundScopeKey: String(params.boundScopeKey || "").trim(),
+    ...(params.boundStorageRef ? { boundStorageRef: String(params.boundStorageRef).trim() } : {}),
+    ...(typeof params.expiresAt === "number" && Number.isFinite(params.expiresAt) ? { expiresAt: params.expiresAt } : {}),
     sourceKind: params.sourceKind,
     sourceUrl: String(params.sourceUrl || "").trim(),
     reviewReason: String(params.reviewReason || "").trim().slice(0, 400),
@@ -483,6 +489,11 @@ export function isPerLinkReviewAuthorized(
     sha256: string;
     examId?: string | null;
     scopeKey?: string | null;
+    storageRef?: string | null;
+    uid?: string | null;
+    nowMs?: number | null;
+    enforceActorMatch?: boolean;
+    enforceExpiry?: boolean;
   }
 ): boolean {
   if (!linkVerifyJson) return false;
@@ -505,6 +516,26 @@ export function isPerLinkReviewAuthorized(
     }
     if (boundExamId && !expExamId) {
       return false;
+    }
+    // If storageRef is bound, require exact match.
+    const expRef = String(expected.storageRef || "").trim();
+    const boundRef = String(parsed.boundStorageRef || "").trim();
+    if (boundRef && expRef && boundRef !== expRef) {
+      return false;
+    }
+    // If actor UID enforcement is requested (staging/attach flows), require exact UID match.
+    if (expected.enforceActorMatch) {
+      const expUid = String(expected.uid || "").trim();
+      if (!expUid || parsed.reviewedByUid !== expUid) {
+        return false;
+      }
+    }
+    // If expiry enforcement is requested and expiresAt is recorded, require unexpired timestamp.
+    if (expected.enforceExpiry && parsed.expiresAt !== undefined) {
+      const nowMs = typeof expected.nowMs === "number" ? expected.nowMs : Date.now();
+      if (typeof parsed.expiresAt !== "number" || !Number.isFinite(parsed.expiresAt) || parsed.expiresAt <= nowMs) {
+        return false;
+      }
     }
     // If scopeKey is enforced, require exact match (when boundScopeKey is recorded).
     const expScope = String(expected.scopeKey || "").trim();

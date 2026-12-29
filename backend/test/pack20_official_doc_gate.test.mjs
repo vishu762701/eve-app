@@ -196,9 +196,18 @@ test("Pack20A_R1_R2_rpscInterviewPressNoteRejectedAcrossAllPathsAndExamUnchanged
   assert.equal(stagedB64Res.staged, false);
   assert.equal(stagedB64Res.gateDecision, "REJECT");
 
-  // 5. stageBinaryOfficialSyllabusPdf rejected by BLIND gate
+  // 5. Mission 1 R1: stageBinaryOfficialSyllabusPdf is decoupled from the retiring BLIND gate
+  //    so valid admin-selected PDFs stage safely as unverified admin_uploaded with deferred association.
+  const bucketStore = new Map();
+  const stageBinEnv = {
+    ...env,
+    EMOJI_BUCKET: {
+      async put(k, body) { bucketStore.set(k, new Uint8Array(body)); },
+      async get(k) { const b = bucketStore.get(k); return b ? { body: b, arrayBuffer: async () => b.slice().buffer } : null; },
+    },
+  };
   const stagedBinRes = await stageBinaryOfficialSyllabusPdf(
-    env,
+    stageBinEnv,
     { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
     {
       examId: "ex_press",
@@ -209,8 +218,10 @@ test("Pack20A_R1_R2_rpscInterviewPressNoteRejectedAcrossAllPathsAndExamUnchanged
     },
     deps
   );
-  assert.equal(stagedBinRes.staged, false);
-  assert.equal(stagedBinRes.gateDecision, "REJECT");
+  assert.equal(stagedBinRes.staged, true);
+  assert.equal(stagedBinRes.verificationStatus, "admin_uploaded");
+  assert.equal(stagedBinRes.officialVerified, false);
+  assert.equal(stagedBinRes.captureMethod, "admin_upload");
 
   // 6. runSyllabusFetchPreview rejected by BLIND gate
   const fetchPrev = await runSyllabusFetchPreview(
@@ -235,12 +246,14 @@ test("Pack20A_R1_R2_rpscInterviewPressNoteRejectedAcrossAllPathsAndExamUnchanged
   const jAttach = await rAttach.json();
   assert.equal(jAttach.code, "DOC_GATE_REJECTED");
 
-  // 8. Exam row remains completely unchanged and official_documents has 0 rows
+  // 8. Exam row remains completely unchanged; zero approved/verified official_documents and zero links attached to ex_press
   const examRow = sqlite.prepare("SELECT syllabus_url, syllabus_hash FROM exams WHERE id = ?").get("ex_press");
   assert.equal(examRow.syllabus_url || "", "");
   assert.equal(examRow.syllabus_hash || "", "");
-  const odocCount = sqlite.prepare("SELECT COUNT(*) AS cnt FROM official_documents").get().cnt;
-  assert.equal(odocCount, 0);
+  const approvedCount = sqlite.prepare("SELECT COUNT(*) AS cnt FROM official_documents WHERE verification_status = 'verified_official' OR (approved_at IS NOT NULL AND approved_at > 0)").get().cnt;
+  assert.equal(approvedCount, 0);
+  const attachedLinkCount = sqlite.prepare("SELECT COUNT(*) AS cnt FROM official_document_links WHERE exam_id = 'ex_press'").get().cnt;
+  assert.equal(attachedLinkCount, 0);
 });
 
 test("Pack20A_R1_historySyllabusForSanskritRejectedAndGenericExamReturnsNeedsSubject", () => {

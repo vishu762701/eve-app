@@ -4572,7 +4572,7 @@ export async function inspectOfficialPdfMetadata(
   if (params.localOnly) {
     // This is an inspection aid for the existing confirmation sheet, not approval.
     // Leave identity, page ranges and credentials unset until the gate establishes them.
-    const pages = pdfBytes.byteLength <= 5 * 1024 * 1024
+    const pages = pdfBytes.byteLength <= MAX_PDF_BYTES
       ? await extractPagesFromPdfBytes(pdfBytes).catch(() => null) : null;
     const heading = pages?.pages[0]?.text || "";
     return { boardName: "", examName: "", officialYear: null, syllabusPageRange: "",

@@ -301,14 +301,17 @@ test("device capture metadata and unreadable retry do not call a provider or min
   const r = await app.request("/api/admin/ai/syllabus-stage", { method: "POST", body: uploaded }, env);
   const dto = (await r.json()).data;
   assert.equal(r.status, 200);
-  assert.equal(dto.staged, false);
-  assert.equal(dto.pendingReview, false);
-  assert.equal(dto.reviewReasonCode, "UNSUPPORTED_OR_UNREADABLE_PDF");
-  assert.notEqual(dto.documentStatus, "review_required");
-  assert.equal(dto.syllabusUrl, undefined);
+  // Mission 1 (R1/R2): Valid scanned PDF stages cleanly via AssetStorage without calling external AI,
+  // stays admin_uploaded / officialVerified=false, and reports syllabusOutlineStatus='unavailable'.
+  assert.equal(dto.staged, true);
+  assert.equal(dto.verificationStatus, "admin_uploaded");
+  assert.equal(dto.officialVerified, false);
+  assert.equal(dto.captureMethod, "webview_capture");
+  assert.equal(dto.syllabusOutlineStatus, "unavailable");
+  assert.equal(dto.syllabusOutline, "");
   assert.notEqual(dto.verificationStatus, "verified_official");
   assert.equal(external, 0);
-  assert.equal(writes, 0);
+  assert.equal(writes, 1);
 });
 
 test("atomic attachment replacement and clear: database faults roll back exam, links, document flags and audit", async () => {

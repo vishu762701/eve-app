@@ -481,11 +481,13 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
       }),
     }
   );
-  // 1. EVE-4B Batch 2.1 (R1): Phone multipart upload with POST_MISMATCH is strictly HARD-BLOCKED (zero pendingReview popup!)
-  assert.equal(stageRes.staged, false);
-  assert.equal(stageRes.pendingReview, false);
-  assert.equal(stageRes.reviewToken, undefined);
-  assert.equal(stageRes.reviewReasonCode, "WRONG_EXAM_OR_POST");
+  // 1. Mission 1 (R1): Manual binary upload is decoupled from runOfficialDocGate/evaluateSyllabusReviewPolicy
+  //    so valid non-revoked PDFs stage safely as unverified admin_uploaded (never officialVerified=true).
+  assert.equal(stageRes.staged, true);
+  assert.equal(stageRes.verificationStatus, "admin_uploaded");
+  assert.equal(stageRes.officialVerified, false);
+  assert.equal(stageRes.captureMethod, "admin_upload");
+  assert.equal(stageRes.discoveryStatus, "unverified_manual_attachment");
 
   // 2. Explicit signed reviewToken confirmation flow (historical/manual path) stays isolated & idempotent!
   const explicitTokenA = await signSyllabusReviewToken(env, {
