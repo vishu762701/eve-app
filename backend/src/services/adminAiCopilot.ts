@@ -4013,6 +4013,9 @@ export async function runAdminExamSuggest(
         await recordUsageRow(db, adminEmail, endpoint, "search", "cache_hit", auditModel, nowMs);
         return {
           ...hit.result,
+          ...(hit.result.diagnostics
+            ? { diagnostics: { ...hit.result.diagnostics, cacheHit: true } }
+            : {}),
           query: normalizedQuery,
           cached: true,
           aiEnrichmentStatus: "cache_hit",

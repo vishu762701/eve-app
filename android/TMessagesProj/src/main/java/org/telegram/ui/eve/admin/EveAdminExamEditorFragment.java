@@ -3116,10 +3116,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 sched.shouldScheduleIdentity, isComposing,
                 hasWarmCatalog && lastCompletedSuggestResult != null ? lastCompletedSuggestResult.suggestions.size() : 0,
                 renderedExamCardCount, 0, isComposing ? "compose_scheduled" : "scheduled");
-        if (hasWarmCatalog && !onlineSearchHasRenderedResults) {
+        if (hasWarmCatalog && !onlineSearchHasRenderedResults && !normQuery.equals(lastRenderedOnlineQuery)) {
             setSuggestLoading(false);
             renderExamSuggestions(lastCompletedSuggestResult);
-        } else if (sched.shouldScheduleCatalog) {
+        } else if (sched.shouldScheduleCatalog && !normQuery.equals(lastRenderedOnlineQuery)) {
             // Stage 1: >=2 chars, 400ms idle (450ms bounded compose-settle) -> local catalog (0 external credits).
             pendingSuggestRunnable = () -> {
                 pendingSuggestRunnable = null;
@@ -3817,6 +3817,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
 
         suggestionsContainer.removeAllViews();
+        renderedExamCardCount = 0;
+        lastRenderedCatalogQuery = "";
         // R1: EXACTLY ONE clean "Search Official Sources" action (no duplicate buttons!).
         suggestionsContainer.addView(buildExplicitOfficialSearchRow(context, cleanName, rp));
         suggestionsContainer.setBackground(Theme.createRoundRectDrawable(

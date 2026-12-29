@@ -588,7 +588,8 @@ public final class EveExamDiscoveryCoordinator {
         String s = normalizeQuery(raw);
         if (s.isEmpty()) return "";
         if (s.matches(".*\\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|1st\\s*grade|2nd\\s*grade)\\b.*")
-                || (s.matches(".*\\b(rpsc|rajasthan|teacher|lecturer|school|adhyapak|shikshak)\\b.*") && s.matches(".*\\bgrade\\s*[12]\\b.*"))
+                || (s.matches(".*\\b(rpsc|rajasthan|teacher|lecturer|school|adhyapak|shikshak)\\b.*")
+                && s.matches(".*\\b(grade\\s*[12]|first\\s*grade|second\\s*grade)\\b.*"))
                 || s.contains("\u0935\u094d\u092f\u093e\u0916\u094d\u092f\u093e\u0924\u093e")
                 || s.contains("\u0905\u0927\u094d\u092f\u093e\u092a\u0915")) {
             return "Teaching";

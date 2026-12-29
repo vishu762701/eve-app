@@ -62,6 +62,7 @@ import {
   uploadOrReuseVaultSyllabusPdf,
 } from "../services/adminSyllabusCopilot";
 import { invalidateBlueprintsForExam } from "../services/examGenerationBlueprint";
+import { bindReviewVerifyJsonToExamId } from "../services/syllabusReviewPolicy";
 import { runOfficialDocGate } from "../services/officialDocGate";
 import { syncCatalogEligibilityForDocument } from "../services/officialExamCatalog";
 import {
@@ -467,8 +468,11 @@ function buildExamAttachmentLinkStmt(
     officialYear: target.officialYear,
     pageRange: target.pageRange,
   });
-  // S2C R2 + Batch 1.7 R2: Client-supplied custom page ranges and reviewed attachments never establish verified_official.
+  // S2C R2 + Batch 1.7 R2 + Batch 2.0 R8: Client-supplied custom page ranges and reviewed
+  // per-link attachments never establish verified_official (even when SHA-deduplicated with a
+  // verified_official document row from another exam).
   const linkVerStatus =
+    !target.reviewVerifyJson &&
     !isReviewedUnverifiedDocument(doc) &&
     isApprovedOfficialDocument(doc) &&
     compat.compatible &&
@@ -477,6 +481,10 @@ function buildExamAttachmentLinkStmt(
     doc.captureMethod === "worker_fetch"
       ? "verified_official"
       : "admin_uploaded";
+  const linkVerifyJson =
+    linkVerStatus === "verified_official"
+      ? doc.verifyJson
+      : bindReviewVerifyJsonToExamId(target.reviewVerifyJson || "", scope.examId);
   const linkPageRange = compat.hasCustomUnverifiedPageRange ? (target.pageRange || "") : (doc.syllabusPageRange || target.pageRange || "");
   const linkId = `odlnk_${doc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
   if (linkCols.has("cycle_year_key")) {
@@ -502,7 +510,7 @@ function buildExamAttachmentLinkStmt(
         linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
         scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
         scope.stageKey, scope.paperRole, effYear ?? 0, linkPageRange, target.sectionLabel || "",
-        linkVerStatus === "verified_official" ? doc.verifyJson : (target.reviewVerifyJson || ""), linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+        linkVerifyJson, linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
         effYear, rank, nowMs, nowMs, ...guardBinds
       );
   }
@@ -529,7 +537,7 @@ function buildExamAttachmentLinkStmt(
         linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
         scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
         scope.stageKey, scope.paperRole, linkPageRange, target.sectionLabel || "",
-        linkVerStatus === "verified_official" ? doc.verifyJson : (target.reviewVerifyJson || ""), linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+        linkVerifyJson, linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
         effYear, rank, nowMs, nowMs, ...guardBinds
       );
   }

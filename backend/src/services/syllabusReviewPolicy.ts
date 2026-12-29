@@ -432,6 +432,23 @@ export function buildPerLinkReviewVerifyJson(params: {
   return JSON.stringify(payload);
 }
 
+export function bindReviewVerifyJsonToExamId(
+  linkVerifyJson: string | null | undefined,
+  examId: string
+): string {
+  const cleanId = String(examId || "").trim();
+  if (!linkVerifyJson || !cleanId) return String(linkVerifyJson || "");
+  try {
+    const parsed = JSON.parse(linkVerifyJson);
+    if (!parsed || typeof parsed !== "object" || parsed.reviewedAttachment !== true) {
+      return String(linkVerifyJson);
+    }
+    return JSON.stringify({ ...parsed, boundExamId: cleanId });
+  } catch {
+    return String(linkVerifyJson);
+  }
+}
+
 /**
  * Strictly validate per-link review authorization metadata against document SHA,
  * target examId, and canonical scope key.

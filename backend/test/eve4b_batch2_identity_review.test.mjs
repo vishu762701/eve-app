@@ -32,6 +32,7 @@ import {
   selectMirrorIndexPages,
 } from "../src/services/officialMirrorDiscovery.ts";
 import {
+  bindReviewVerifyJsonToExamId,
   buildPerLinkReviewVerifyJson,
   computeCanonicalReviewScopeKey,
   evaluateSyllabusReviewPolicy,
@@ -492,14 +493,37 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
     boardName: "RPSC",
     officialYear: 2026,
   });
+  const authAIdOnly = await isReviewedUnverifiedForScope(d1, docRecord, { examId: "exam_A" });
   const authB = await isReviewedUnverifiedForScope(d1, docRecord, {
     examId: "exam_B",
     examName: "Unrelated Exam B",
     boardName: "Other Board",
     officialYear: 2026,
   });
+  const authBIdOnly = await isReviewedUnverifiedForScope(d1, docRecord, { examId: "exam_B" });
+  const authEmptyPreview = await isReviewedUnverifiedForScope(d1, docRecord, { examId: "" });
   assert.equal(authA.authorized, true);
+  assert.equal(authAIdOnly.authorized, true, "examId-only download/preview check must succeed for bound exam_A");
   assert.equal(authB.authorized, false, "Review for exam_A MUST NOT leak to exam_B sharing same SHA");
+  assert.equal(authBIdOnly.authorized, false, "examId-only check MUST deny unrelated exam_B");
+  assert.equal(authEmptyPreview.authorized, false, "Empty examId preview MUST NOT leak exam_A-bound link");
+
+  // bindReviewVerifyJsonToExamId stamps saved examId onto pre-create review JSON
+  const preCreateJson = buildPerLinkReviewVerifyJson({
+    reviewedByUid: OWNER.uid,
+    reviewedAt: now,
+    reviewOpId: "op-precreate-1",
+    reviewedPdfSha256: sha,
+    boundExamId: "",
+    boundScopeKey: "rpsc|2026",
+    sourceKind: "official_allowlisted",
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
+    reviewReason: "Pre-create review",
+  });
+  const promotedJson = bindReviewVerifyJsonToExamId(preCreateJson, "exam_promoted_99");
+  assert.equal(isPerLinkReviewAuthorized(promotedJson, { sha256: sha, examId: "exam_promoted_99", scopeKey: "rpsc|2026" }), true);
+  assert.equal(isPerLinkReviewAuthorized(promotedJson, { sha256: sha, examId: "exam_other", scopeKey: "rpsc|2026" }), false);
+  assert.equal(isPerLinkReviewAuthorized(promotedJson, { sha256: sha, examId: "", scopeKey: "rpsc|2026" }), false);
 
   // 4. Cross-admin & edit-mode examId mismatch denied
   const crossAdmin = await stageOfficialSyllabusPdf(
@@ -639,4 +663,118 @@ test("B2-9: Tier-2 vetted notice hosts stay blocked in direct trust, clones reje
   assert.ok(genericIdx.includes(MIRROR_INDEX_SYLLABUS));
   assert.ok(genericIdx.includes(FREEJOBALERT_INDEX_SYLLABUS));
   assert.ok(genericIdx.includes(MIRROR_INDEX_LATEST_JOB));
+});
+
+test("B2-10: device fallback blocks globally revoked PDFs & suggest cache hit reports cacheHit=true", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_780_400_000_000;
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run(OWNER.email, now);
+  const env = makeEnv(d1);
+
+  // 1. Device fallback (stageBinaryOfficialSyllabusPdf) MUST hard-block globally revoked PDFs
+  const revokedBytes = readableFixturePdf(["Rajasthan Police Constable Syllabus 2026", "Reasoning and Computer"]);
+  const revokedSha = await sha256Hex(revokedBytes);
+  await upsertOfficialDocument(d1, {
+    sha256: revokedSha,
+    storageRef: "syllabi/revoked_fixture.pdf",
+    fileName: "revoked.pdf",
+    fileSizeBytes: revokedBytes.byteLength,
+    boardName: "RPSC",
+    examName: "RPSC School Lecturer",
+    officialYear: 2026,
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/revoked.pdf",
+    captureMethod: "admin_upload",
+    verificationStatus: "admin_uploaded",
+    syllabusPageRange: "",
+    docType: "syllabus",
+    verifyJson: "{}",
+    verifierVersion: REVIEW_POLICY_VERSION,
+    approvedAt: null,
+    revokedAt: now,
+    revokeReason: "Revoked test fixture",
+    editionLabel: "",
+    department: "",
+    subject: "",
+    paper: "",
+    paperRole: "",
+    stage: "",
+    sectionLabel: "",
+    level: "",
+    post: "",
+    deferAssociation: true,
+    nowMs: now,
+  });
+
+  const binRes = await stageBinaryOfficialSyllabusPdf(
+    env,
+    OWNER,
+    {
+      bytes: revokedBytes,
+      fileName: "revoked.pdf",
+      sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/revoked.pdf",
+      captureMethod: "admin_upload",
+      examName: "RPSC School Lecturer 2026",
+      boardName: "RPSC",
+      officialYear: 2026,
+    },
+    {
+      now: () => now,
+      fetchImpl: async () => new Response("not found", { status: 404 }),
+      classifyOfficialPdf: async () => ({
+        modelUsed: "mock-gate",
+        classification: {
+          doc_type: "syllabus",
+          is_original_govt_document: true,
+          has_third_party_branding: false,
+          page1_heading: "RPSC Different Post Syllabus 2026",
+          board: "RPSC",
+          post: "Senior Teacher",
+          level: "",
+          subject: "",
+          paper: "",
+          advt_no: "",
+          issue_date: "",
+          cycle_year: 2026,
+          syllabus_pages: [1],
+          topic_samples: [],
+        },
+      }),
+    }
+  );
+  assert.equal(binRes.staged, false);
+  assert.equal(Boolean(binRes.pendingReview), false, "Globally revoked PDF MUST NOT mint pendingReview on device fallback");
+  assert.equal(binRes.reviewToken, undefined);
+  assert.equal(binRes.reviewReasonCode, "DOCUMENT_REVOKED");
+
+  // 2. D1 cache hit in runAdminExamSuggest sets diagnostics.cacheHit === true
+  const mockGeminiFetch = async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                suggestions: [{
+                  officialName: "SAT",
+                  conductingBoard: "College Board",
+                  category: "General",
+                  officialDomain: "satsuite.collegeboard.org",
+                }],
+              }),
+            }],
+          },
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  const first = await runAdminExamSuggest(d1, env, OWNER, { query: "SAT" }, { now: () => now, fetchImpl: mockGeminiFetch });
+  assert.equal(first.cached, false);
+  assert.equal(first.diagnostics?.cacheHit, false);
+
+  const second = await runAdminExamSuggest(d1, env, OWNER, { query: "SAT" }, {
+    now: () => now + 1000,
+    fetchImpl: async () => { throw new Error("should hit D1 cache"); },
+  });
+  assert.equal(second.cached, true);
+  assert.equal(second.diagnostics?.cacheHit, true);
 });

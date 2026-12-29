@@ -105,6 +105,8 @@ public class EveBatch4B1Test {
     @Test
     public void categoryInferenceAndNeutralUnknown() {
         assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rpsc grade 1"));
+        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC First Grade"));
+        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC Second Grade"));
         assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC School Lecturer"));
         assertEquals("", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("ABRSM Grade 1 Piano"));
         assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police"));

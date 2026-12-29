@@ -628,12 +628,26 @@ export async function isReviewedUnverifiedForScope(
     paperRole: builtScope.paperRole,
     officialYear: scope.officialYear ?? null,
   });
+  const hasScopeFields = Boolean(
+    String(scope.examName || "").trim() ||
+    String(scope.boardName || "").trim() ||
+    String(scope.post || "").trim() ||
+    String(scope.department || "").trim() ||
+    String(scope.subject || "").trim() ||
+    String(scope.paper || "").trim() ||
+    String(scope.stage || "").trim() ||
+    String(scope.level || "").trim() ||
+    String(scope.paperRole || "").trim() ||
+    (typeof scope.officialYear === "number" && scope.officialYear >= 1990)
+  );
 
   if (db) {
     try {
       const linkCols = await getTableColumns(db, "official_document_links");
       if (linkCols.has("verify_json") && linkCols.has("verification_status")) {
-        // 1. Exact exam_id link match (edit-mode / reopen / download)
+        // 1. Exact exam_id link match (edit-mode / reopen / preview / download).
+        // When read-only endpoints pass only examId (no scope fields), do not compare against
+        // an empty "|||||||||0" scopeKey — bind strictly to exam_id + SHA + review policy.
         if (builtScope.examId) {
           const rows = await db
             .prepare(
@@ -647,28 +661,31 @@ export async function isReviewedUnverifiedForScope(
             if (isPerLinkReviewAuthorized(row.verify_json, {
               sha256: doc.sha256,
               examId: builtScope.examId,
-              scopeKey: expectedScopeKey,
+              scopeKey: hasScopeFields ? expectedScopeKey : "",
             })) {
               return { authorized: true, linkVerifyJson: String(row.verify_json || "") };
             }
           }
         }
-        // 2. Pre-create pending link match (exam_id = '' AND exact boundScopeKey match)
-        const preRows = await db
-          .prepare(
-            `SELECT verify_json FROM official_document_links
-             WHERE document_id = ? AND exam_id = '' AND verification_status = 'admin_uploaded'
-             ORDER BY updated_at DESC LIMIT 20`
-          )
-          .bind(doc.id)
-          .all<{ verify_json?: string }>();
-        for (const row of preRows.results || []) {
-          if (isPerLinkReviewAuthorized(row.verify_json, {
-            sha256: doc.sha256,
-            examId: builtScope.examId || "",
-            scopeKey: expectedScopeKey,
-          })) {
-            return { authorized: true, linkVerifyJson: String(row.verify_json || "") };
+        // 2. Pre-create pending link match (exam_id = '' AND exact boundScopeKey match).
+        // Never allow an examId-only read/download lookup to fall back to an unattached pre-create row.
+        if (!builtScope.examId || hasScopeFields) {
+          const preRows = await db
+            .prepare(
+              `SELECT verify_json FROM official_document_links
+               WHERE document_id = ? AND exam_id = '' AND verification_status = 'admin_uploaded'
+               ORDER BY updated_at DESC LIMIT 20`
+            )
+            .bind(doc.id)
+            .all<{ verify_json?: string }>();
+          for (const row of preRows.results || []) {
+            if (isPerLinkReviewAuthorized(row.verify_json, {
+              sha256: doc.sha256,
+              examId: builtScope.examId || "",
+              scopeKey: hasScopeFields ? expectedScopeKey : "",
+            })) {
+              return { authorized: true, linkVerifyJson: String(row.verify_json || "") };
+            }
           }
         }
       }
@@ -7364,7 +7381,7 @@ export async function stageOfficialSyllabusPdf(
     bestReason || (rawCandidates.length === 0 ? "No allowlisted official URL available for automatic PDF staging." : ""),
     boardRecommendedUrl || undefined
   );
-  if (mirrorOutcome.staged) {
+  if (mirrorOutcome.staged || mirrorOutcome.pendingReview) {
     return { ...mirrorOutcome, officialSearchUsed, officialSearchCached, officialSearchStatus };
   }
   if (rejectedGateRes && bestFailureReason === "doc_gate_rejected") {
@@ -7480,23 +7497,34 @@ export async function stageBinaryOfficialSyllabusPdf(
   if (gateRes.decision !== "NEEDS_CONFIRM") {
     const channel: SyllabusSourceChannel =
       captureMethod === "webview_capture" ? "webview_capture" : "device_multipart";
+    const existingRevCheck = await lookupOfficialDocumentByHashStrict(env.DB, validated.sha256);
+    if (existingRevCheck.status === "error") {
+      return finalizeDiscoveryResult({
+        staged: false,
+        failureReason: "network_error",
+        reason: "Could not verify document revocation state. Retry shortly.",
+      });
+    }
+    const isGloballyRevoked = existingRevCheck.status === "found" && existingRevCheck.doc.revokedAt !== null;
     const policy = evaluateSyllabusReviewPolicy({
       channel,
       isValidPdf: true,
       sizeBytes: validated.bytes.byteLength,
-      isRevoked: false,
+      isRevoked: isGloballyRevoked,
       hasThirdPartyBranding: gateRes.has_third_party_branding === true,
       isCoachingOrSpamUrl: Boolean(normalizedSourceUrl && isSpamOrCoachingUrl(normalizedSourceUrl)),
       gateDecision: gateRes.decision,
       errorCode: gateRes.errorCode,
-      gateReason: gateRes.reason,
+      gateReason: isGloballyRevoked
+        ? (existingRevCheck.doc.revokeReason || "This document has been globally revoked and cannot be attached.")
+        : gateRes.reason,
       hasSelectablePapers: Boolean(gateRes.availablePapers && gateRes.availablePapers.length > 0),
       hasSelectableSubjects: gateRes.decision === "NEEDS_SUBJECT",
       detectedCycleYear: gateRes.cycle_year ?? null,
       targetCycleYear: params.officialYear ?? null,
     });
 
-    if (policy.tier === "REVIEWABLE" && policy.allowPendingReview && hasReviewSigningSecret(env)) {
+    if (!isGloballyRevoked && policy.tier === "REVIEWABLE" && policy.allowPendingReview && hasReviewSigningSecret(env)) {
       const userRecord = _user as unknown as { isAdmin?: boolean; isOwner?: boolean; rights?: string[] } | undefined;
       const hasManageExamsPermission = Boolean(
         userRecord?.isOwner ||
