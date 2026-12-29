@@ -92,7 +92,7 @@ export function extractScopedSyllabusOutline(
     // Stop before explicit exam pattern / marking scheme block if present.
     const patternIdx = rawLines.findIndex((line, i) =>
       /\b(?:pattern\s+of\s+(?:question\s+)?paper|marking\s+scheme|scheme\s+of\s+examination|negative\s+marking)\b/iu.test(
-        [line, rawLines[i + 1] || ""].join(" ")
+        /^pattern\b/iu.test(line) ? [line, rawLines[i + 1] || ""].join(" ") : line
       )
     );
     const bodyLines = patternIdx >= 0 ? rawLines.slice(0, patternIdx) : rawLines;
@@ -358,7 +358,7 @@ const SHARED_SCOPE = /\b(?:common|shared|for\s+both|applicable\s+to|for\s+all\s+
 // Positive curriculum vocabulary, not a document-name allowlist. Unknown subjects
 // and unsupported languages are review-only. A heading or generic exam scheme
 // on its own cannot establish educational content.
-const TOPIC_TERMS = /\b(?:history|historical|heritage|dynast(?:y|ies)|civilization|geograph(?:y|ical)|physiographic|rivers?|climate|agriculture|ecolog(?:y|ical)|biodiversity|natural resources|forests?|constitution(?:al)?|politic(?:al|s)|polity|governance|parliament|jurisprudence|legislation|civil liberties|fundamental rights|econom(?:y|ics|ic)|finance|banking|account(?:ing|ancy)|statistics|probability|algebra|arithmetic|geometry|trigonometry|calculus|ratio|percentage|mathematics|number system|reasoning|analogy|coding|syllogism|physics|chemistry|biology|botany|zoology|genetics|mechanics|thermodynamics|electricity|magnetism|optics|atomic|chemical|cell|physiology|anatomy|nutrition|microbiology|engineering|circuit|algorithm|database|computer|programming|networking|technology|scientific|science|literature|poetry|drama|linguistics|phonetics|grammar|syntax|morphology|vocabulary|synonyms|antonyms|tense|conjugation|punctuation|comprehension|translation|pedagogy|psychology|education|learning|curriculum|assessment|sociology|philosophy|culture|architecture|music|painting|current affairs|logical|mental ability|data interpretation)\b|इतिहास|भूगोल|संविधान|राजनीति|अर्थव्यवस्था|अर्थशास्त्र|गणित|बीजगणित|ज्यामिति|विज्ञान|भौतिकी|रसायन|जीवविज्ञान|पर्यावरण|वनस्पति|प्रौद्योगिकी|व्याकरण|संधि|समास|उपसर्ग|प्रत्यय|पर्यायवाची|विलोम|संज्ञा|सर्वनाम|विशेषण|क्रिया|वाक्य|मुहावरे|साहित्य|मनोविज्ञान|शिक्षण|तर्कशक्ति|सामयिक/giu;
+const TOPIC_TERMS = /\b(?:history|historical|heritage|dynast(?:y|ies)|civilization|geograph(?:y|ical)|physiographic|rivers?|climate|agriculture|ecolog(?:y|ical)|biodiversity|natural resources|forests?|constitution(?:al)?|politic(?:al|s)|polity|governance|parliament|jurisprudence|legislation|civil liberties|fundamental rights|econom(?:y|ics|ic)|finance|banking|account(?:ing|ancy)|statistics|probability|algebra|arithmetic|geometry|trigonometry|calculus|matrices|determinants|vectors|ratio|percentage|mathematics|number system|reasoning|analogy|coding|syllogism|physics|chemistry|biology|botany|zoology|genetics|mechanics|kinematics|gravitation|oscillations|thermodynamics|electricity|electrostatics|magnetism|electromagnetic|optics|semiconductor(?:s)?|atomic|chemical|equilibrium|electrochemistry|kinetics|hydrocarbons|biomolecules|cell|physiology|anatomy|nutrition|microbiology|engineering|circuit|algorithm|database|computer|programming|networking|technology|scientific|science|literature|poetry|drama|linguistics|phonetics|grammar|syntax|morphology|vocabulary|synonyms|antonyms|tense|conjugation|punctuation|comprehension|translation|pedagogy|psychology|education|learning|curriculum|assessment|sociology|philosophy|culture|architecture|music|painting|current affairs|logical|mental ability|data interpretation)\b|इतिहास|भूगोल|संविधान|राजनीति|अर्थव्यवस्था|अर्थशास्त्र|गणित|बीजगणित|ज्यामिति|विज्ञान|भौतिकी|रसायन|जीवविज्ञान|पर्यावरण|वनस्पति|प्रौद्योगिकी|व्याकरण|संधि|समास|उपसर्ग|प्रत्यय|पर्यायवाची|विलोम|संज्ञा|सर्वनाम|विशेषण|क्रिया|वाक्य|मुहावरे|साहित्य|मनोविज्ञान|शिक्षण|तर्कशक्ति|सामयिक/giu;
 const ADMIN_OR_SCHEME = /\b(?:apply|submit|submission|application|applicant|candidates?\s+(?:must|shall|should|may|are required)|payment|payable|fee|deadline|due date|last date|help\s*desk|contact|instructions?\s+(?:for|to)\s+candidates|eligibility criteria|educational qualifications?|minimum qualification|degree holders?|age limit|vacanc(?:y|ies)|admit card|document verification|selection process|maximum marks|duration of|negative marking|number of questions|multiple choice|equal marks|pattern of question paper)\b|आवेदन|शुल्क|अंतिम तिथि|अभ्यर्थी.*(?:करें|होगा)|प्रवेश पत्र|रिक्तियां|अधिकतम अंक|ऋणात्मक अंक/iu;
 const NOT_PRESENT_SYLLABUS = /\bsyllab(?:us|i)\b.{0,100}\b(?:will be|shall be|to be)\s+(?:published|notified|issued|released|uploaded)|\b(?:syllabus|syllabi)\b.{0,80}\b(?:separately|in due course|not yet available)\b|पाठ्यक्रम.{0,80}(?:बाद में|पृथक|अलग से).{0,30}(?:जारी|प्रकाशित)/iu;
 function topicTerms(line: string): string[] {
@@ -650,8 +650,23 @@ export async function verifyOfficialSyllabusText(params: {
     const listedPapers = extractPaperNumbers(listed);
     const listedApplicability = interpretPostApplicability(listed);
     const listedVariants = listedApplicability.variants;
+    let listingHostConfirmsExam = false;
+    try {
+      const lHost = new URL(listing.url).hostname.toLowerCase();
+      const tLower = targetLabel.toLowerCase();
+      const lLower = listed.toLowerCase();
+      if (SYLLABUS.test(listed)) {
+        if (lHost.includes("jeemain.nta.nic.in") && /\bjee\b/.test(tLower) && !/\bjee\s*adv/.test(tLower) && !/\bjee\s*adv/.test(lLower) && !/\bneet\b/.test(lLower)) {
+          listingHostConfirmsExam = true;
+        } else if (lHost.includes("jeeadv.ac.in") && /\bjee\s*adv/.test(tLower) && !/\bjee\s*main/.test(lLower) && !/\bneet\b/.test(lLower)) {
+          listingHostConfirmsExam = true;
+        } else if (lHost.includes("neet.nta.nic.in") && /\bneet\b/.test(tLower) && !/\bjee\b/.test(lLower)) {
+          listingHostConfirmsExam = true;
+        }
+      }
+    } catch {}
     if (listedApplicability.ambiguous || wantedVariants.some(v=>listedApplicability.excluded.includes(v)) ||
-        (targetPosts.length && !targetPosts.every(p => listedPosts.includes(p))) ||
+        (targetPosts.length && !targetPosts.every(p => listedPosts.includes(p)) && !listingHostConfirmsExam) ||
         (listedVariants.length > 0 && !wantedVariants.every(v => listedVariants.includes(v))) ||
         (wantedPaper.length && (paperPages ? !listedPapers.includes(wantedPaper[0]) : listedPapers.length !== 1 || listedPapers[0] !== wantedPaper[0])) ||
         (targetGroup && group(listed) !== targetGroup)) {

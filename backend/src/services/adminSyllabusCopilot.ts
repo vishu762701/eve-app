@@ -4885,14 +4885,15 @@ export function computeThreeWayStatus(res: StageSyllabusResult): {
   } else if (
     res.staged ||
     res.pendingReview ||
-    discoveryStatus === "review_required" ||
-    errCode === "DOCUMENT_READABILITY_GAP" ||
-    errCode === "DOCUMENT_LIMIT_EXCEEDED" ||
-    errCode === "AI_INCOMPLETE_VISUAL" ||
-    errCode === "AI_CONTRADICTORY_VISUAL" ||
-    errCode === "AI_VISUAL_DISCLOSURE_BLOCKED"
+    discoveryStatus === "review_required"
   ) {
     documentStatus = "review_required";
+  } else if (
+    errCode === "DOCUMENT_READABILITY_GAP" ||
+    errCode === "UNSUPPORTED_DOCUMENT" ||
+    errCode === "DOC_TYPE_TRAINING_COURSE"
+  ) {
+    documentStatus = "rejected";
   } else if (
     errCode === "PROVIDER_LIMIT_REACHED" ||
     errCode === "AI_RATE_LIMIT" ||
@@ -4994,11 +4995,6 @@ export function computeThreeWayStatus(res: StageSyllabusResult): {
   } else if (
     res.pendingReview ||
     discoveryStatus === "review_required" ||
-    errCode === "DOCUMENT_READABILITY_GAP" ||
-    errCode === "DOCUMENT_LIMIT_EXCEEDED" ||
-    errCode === "AI_INCOMPLETE_VISUAL" ||
-    errCode === "AI_CONTRADICTORY_VISUAL" ||
-    errCode === "AI_VISUAL_DISCLOSURE_BLOCKED" ||
     (res.staged && documentStatus === "review_required")
   ) {
     actionableState = "SCAN_REVIEW_REQUIRED";
@@ -6128,134 +6124,6 @@ export async function stageOfficialSyllabusPdf(
       ? userRecord.rights.includes("manage_exams")
       : userRecord?.isAdmin)
   );
-  const createPendingReviewArtifact = async (params: {
-    pdfBytes: Uint8Array;
-    sha256: string;
-    sourceUrl: string;
-    sourceKind: "official_allowlisted" | "web_source";
-    captureMethod: OfficialCaptureMethod;
-    fileName: string;
-    page1Heading: string;
-    docType: string;
-    reviewReason: string;
-    recommendedPortalUrl?: string;
-    extractedCredentials?: ExtractedWrittenExamCredentials;
-  }): Promise<StageSyllabusResult> => {
-    const cleanSource = sanitizeCanonicalUrl(params.sourceUrl, { httpsOnly: true });
-    if (cleanSource && isSpamOrCoachingUrl(cleanSource)) {
-      return finalizeDiscoveryResult({
-        staged: false,
-        sourceUrl: cleanSource,
-        sourceKind: params.sourceKind,
-        failureReason: "doc_gate_rejected",
-        reason: "Coaching, aggregator, or social-media PDFs cannot be attached.",
-        budgetStats: discoveryBudget.stats(),
-      });
-    }
-    const opId = (parsed.data.reviewOpId && /^[A-Za-z0-9_-]{8,96}$/.test(parsed.data.reviewOpId))
-      ? parsed.data.reviewOpId
-      : crypto.randomUUID();
-    const shortOp = opId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "rev00001";
-    const pendingKey = `${PENDING_REVIEW_KEY_PREFIX}${params.sha256.slice(0, 16)}_${shortOp}.pdf`;
-    const storage = new AssetStorage(env);
-    const buf = params.pdfBytes.buffer.slice(
-      params.pdfBytes.byteOffset,
-      params.pdfBytes.byteOffset + params.pdfBytes.byteLength
-    ) as ArrayBuffer;
-    const storedLocation = await storage.uploadFile(pendingKey, buf, "application/pdf").catch(() => "");
-    if (!storedLocation) {
-      return finalizeDiscoveryResult({
-        staged: false,
-        sourceUrl: cleanSource,
-        sourceKind: params.sourceKind,
-        failureReason: "network_error",
-        reason: "Failed to stage review PDF bytes in authorized storage.",
-        budgetStats: discoveryBudget.stats(),
-      });
-    }
-    const canonicalStoredRef = extractSyllabusStorageRef(storedLocation);
-    if (!canonicalStoredRef) {
-      return finalizeDiscoveryResult({
-        staged: false,
-        sourceUrl: cleanSource,
-        sourceKind: params.sourceKind,
-        failureReason: "network_error",
-        reason: "Storage returned an invalid reference for the review PDF.",
-        budgetStats: discoveryBudget.stats(),
-      });
-    }
-    const sourceHost = extractSourceHost(cleanSource);
-    const tokenPayload: SyllabusReviewTokenPayload = {
-      v: 1,
-      opId,
-      uid: String(_user?.uid || ""),
-      perm: "manage_exams",
-      sha256: params.sha256.toLowerCase(),
-      storageRef: canonicalStoredRef,
-      sourceUrl: cleanSource,
-      sourceHost,
-      sourceKind: params.sourceKind,
-      captureMethod: params.captureMethod,
-      fileName: safeSyllabusFileName(params.fileName || "review-syllabus.pdf"),
-      sizeBytes: params.pdfBytes.byteLength,
-      page1Heading: params.page1Heading.slice(0, 220),
-      docType: params.docType || "other",
-      reviewReason: params.reviewReason.slice(0, 260),
-      examId: parsed.data.examId || "",
-      examName: parsed.data.examName || "",
-      boardName: parsed.data.boardName || "",
-      post: parsed.data.post || "",
-      department: parsed.data.department || "",
-      subject: parsed.data.subject || "",
-      paper: parsed.data.paper || "",
-      stage: parsed.data.stage || "",
-      level: parsed.data.level || "",
-      paperRole: parsed.data.paperRole || "",
-      officialYear: parsed.data.officialYear ?? null,
-      iat: nowMs,
-      exp: nowMs + REVIEW_TOKEN_TTL_MS,
-    };
-    const reviewToken = await signSyllabusReviewToken(env, tokenPayload);
-    if (!reviewToken) {
-      return finalizeDiscoveryResult({
-        staged: false,
-        sourceUrl: cleanSource,
-        sourceKind: params.sourceKind,
-        failureReason: "doc_gate_rejected",
-        reason: "Review confirmation is unavailable because the server signing key is not configured.",
-        budgetStats: discoveryBudget.stats(),
-      });
-    }
-    const previewUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(canonicalStoredRef)}&name=${encodeURIComponent(tokenPayload.fileName)}&reviewToken=${encodeURIComponent(reviewToken)}`;
-    return finalizeDiscoveryResult({
-      staged: false,
-      pendingReview: true,
-      readabilityReviewOnly: false,
-      reviewToken,
-      reviewOpId: opId,
-      syllabusUrl: previewUrl,
-      syllabusFileName: tokenPayload.fileName,
-      sourceUrl: cleanSource,
-      sourceHost,
-      sourceKind: params.sourceKind,
-      officialSyllabusUrl: cleanSource,
-      recommendedPortalUrl: params.recommendedPortalUrl || cleanSource,
-      sha256: tokenPayload.sha256,
-      sizeBytes: tokenPayload.sizeBytes,
-      verificationStatus: "admin_uploaded",
-      officialVerified: false,
-      captureMethod: params.captureMethod,
-      page1_heading: tokenPayload.page1Heading,
-      page1Heading: tokenPayload.page1Heading,
-      doc_type: tokenPayload.docType,
-      docType: tokenPayload.docType,
-      discoveryStatus: "review_required",
-      reason: params.reviewReason,
-      ...(params.extractedCredentials ? { extractedCredentials: params.extractedCredentials } : {}),
-      budgetStats: discoveryBudget.stats(),
-    });
-  };
-
   if (parsed.data.reviewedConfirm) {
     const tokenCheck = await verifySyllabusReviewToken(env, parsed.data.reviewToken, {
       uid: String(_user?.uid || ""),
@@ -6589,6 +6457,7 @@ export async function stageOfficialSyllabusPdf(
     return finalizeDiscoveryResult({
       staged: false,
       pendingReview: false,
+      officialVerified: false,
       sourceUrl: fetchedWeb.finalUrl,
       officialSyllabusUrl: fetchedWeb.finalUrl,
       sourceHost: extractSourceHost(fetchedWeb.finalUrl),

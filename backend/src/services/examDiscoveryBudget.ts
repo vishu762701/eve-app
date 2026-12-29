@@ -759,7 +759,9 @@ export function matchOfficialRegistryHints(rawQuery: string, limit: number = 6):
   const expanded = expandExamSearchTokens(rawQuery);
   if (expanded.length === 0) return [];
   const primary = expanded[0];
-  const primaryTokens = primary.split(/\s+/).filter((t) => t.length >= 2 && !GENERIC_HINT_MATCH_TOKENS.has(t));
+  const primaryTokens = primary
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter((t) => t.length >= 2 && !GENERIC_HINT_MATCH_TOKENS.has(t));
   const decisiveTokens = primaryTokens.filter((t) => !BOARD_ONLY_HINT_TOKENS.has(t));
   const scored: Array<{ score: number; hint: OfficialRegistryHint }> = [];
 

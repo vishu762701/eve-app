@@ -183,9 +183,17 @@ public class EveBatch4B1Test {
         match.put("displayName", "NEET UG");
         match.put("boardKey", "nta");
         match.put("boardName", "NTA");
-        match.put("sourceCategory", "directory_seed");
+        match.put("sourceCategory", "scope_option");
         match.put("portalSeedUrl", "https://neet.nta.nic.in/");
         matches.put(match);
+
+        JSONObject seedEcho = new JSONObject();
+        seedEcho.put("displayName", "NEET");
+        seedEcho.put("boardKey", "nta");
+        seedEcho.put("boardName", "NTA");
+        seedEcho.put("sourceCategory", "directory_seed");
+        seedEcho.put("portalSeedUrl", "https://neet.nta.nic.in/");
+        matches.put(seedEcho);
 
         org.json.JSONArray leads = new org.json.JSONArray();
         JSONObject dupLead = new JSONObject();

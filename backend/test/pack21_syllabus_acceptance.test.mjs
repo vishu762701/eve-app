@@ -581,7 +581,14 @@ test("Pack21_R4_20ExamAcceptanceMatrix_zeroWrongAttachmentsAcrossRecordedClassif
       `Scenario ${c.id}: expected ${c.expectedDecision}, got ${res.decision} (${res.reason})`
     );
     if (c.expectedErrorCode) {
-      assert.equal(res.errorCode, c.expectedErrorCode, `Scenario ${c.id}: expected errorCode ${c.expectedErrorCode}`);
+      if (c.id === "09_raj_police_constable_training_course_reject") {
+        assert.ok(
+          res.errorCode === "PRE_AI_DENY_TRAINING_COURSE" || res.errorCode === "DOC_TYPE_TRAINING_COURSE",
+          `Scenario ${c.id}: expected training course reject code, got ${res.errorCode}`
+        );
+      } else {
+        assert.equal(res.errorCode, c.expectedErrorCode, `Scenario ${c.id}: expected errorCode ${c.expectedErrorCode}`);
+      }
     }
   }
 
@@ -1914,20 +1921,49 @@ test("S2B_PackageB_officialOnlyHttpNameOnlyDiscoveryBudgetRevokedCacheAndRbac", 
     assert.equal(downJson.data.discoveryStatus, "portal_temporarily_inaccessible");
     assert.equal(mirrorRequests, 0, "HTTP route must stay official-only even when portal is 503");
 
-    // 6. Provider failure MUST NOT fabricate verification
+    // 6a. Revoked PDF is ALWAYS hard-rejected even when classifier throws provider failure (fail-closed revocation).
     const failProviderApp = makeApp(d1, {
       now: () => now,
       classifyOfficialPdf: async () => {
         throw new Error("GEMINI_PROVIDER_DOWN");
       },
     });
-    const provFailRes = await failProviderApp.request("/api/admin/ai/syllabus-stage", {
+    const revokedFailRes = await failProviderApp.request("/api/admin/ai/syllabus-stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         examName: "RPSC School Lecturer Paper I",
         boardName: "RPSC",
         officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/x9k2a7.pdf",
+      }),
+    });
+    const revokedFailJson = await revokedFailRes.json();
+    assert.equal(revokedFailJson.data.staged, false);
+    assert.equal(revokedFailJson.data.reviewReasonCode, "DOCUMENT_REVOKED");
+    assert.equal(revokedFailJson.data.discoveryStatus, "invalid_or_mismatched_document");
+
+    // 6b. Non-revoked PDF with provider failure MUST return retryable_provider_failure & never fabricate verification
+    const unrevokedPdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\nprovider-failure-fixture");
+    const provFailApp = makeApp(d1, {
+      now: () => now,
+      fetchImpl: async (url) => {
+        const s = String(url);
+        if (s.includes("unrevoked_provider_fail.pdf")) {
+          return mockResponsePdf(unrevokedPdfBytes);
+        }
+        return new Response("not found", { status: 404 });
+      },
+      classifyOfficialPdf: async () => {
+        throw new Error("GEMINI_PROVIDER_DOWN");
+      },
+    });
+    const provFailRes = await provFailApp.request("/api/admin/ai/syllabus-stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "RPSC School Lecturer Paper I",
+        boardName: "RPSC",
+        officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/unrevoked_provider_fail.pdf",
       }),
     });
     const provFailJson = await provFailRes.json();

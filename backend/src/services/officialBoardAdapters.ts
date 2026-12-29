@@ -1334,8 +1334,10 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     }
   }
 
-  // Prioritize known exam-specific/syllabus listings ahead of generic homepages.
+  // Prioritize exam-specific NTA portals ahead of generic homepages without disturbing
+  // structured API/viewcommon-first ordering on RPSC/SSC/etc.
   listingCandidates.sort((a, b) => {
+    if (a.adapter.id !== "nta" || b.adapter.id !== "nta") return 0;
     const scoreA = a.adapter.boardPriorityScore ? a.adapter.boardPriorityScore(a.url, "", params.targetExam) : 0;
     const scoreB = b.adapter.boardPriorityScore ? b.adapter.boardPriorityScore(b.url, "", params.targetExam) : 0;
     return scoreB - scoreA;

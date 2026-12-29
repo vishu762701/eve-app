@@ -248,8 +248,10 @@ test("board-only Police public-feed choice does not attach a generic exam, scann
   assert(!options.availableExams.some(s => s.includes("परिणाम")));
   const candidate = await request("राजस्थान पुलिस कांस्टेबल भर्ती 2025");
   assert.equal(candidate.staged, false, JSON.stringify(candidate));
-  assert.equal(candidate.pendingReview, true, JSON.stringify(candidate));
-  assert.equal(candidate.sha256, digest(scanned));
+  assert.equal(candidate.pendingReview, false, JSON.stringify(candidate));
+  assert.equal(candidate.reviewReasonCode, "UNSUPPORTED_OR_UNREADABLE_PDF");
+  assert.notEqual(candidate.documentStatus, "review_required");
+  assert.notEqual(candidate.actionableState, "SCAN_REVIEW_REQUIRED");
   assert.equal(candidate.sourceUrl, "https://police.rajasthan.gov.in/uploads/base-fixture.pdf");
   assert.equal(candidate.budgetStats.aiCalls, 0);
   assert(!called.includes("/uploads/telecom-fixture.pdf"));
@@ -300,9 +302,9 @@ test("device capture metadata and unreadable retry do not call a provider or min
   const dto = (await r.json()).data;
   assert.equal(r.status, 200);
   assert.equal(dto.staged, false);
-  assert.equal(dto.pendingReview, true);
-  assert.equal(dto.discoveryStatus, "review_required");
-  assert.equal(dto.sha256, digest(scanned));
+  assert.equal(dto.pendingReview, false);
+  assert.equal(dto.reviewReasonCode, "UNSUPPORTED_OR_UNREADABLE_PDF");
+  assert.notEqual(dto.documentStatus, "review_required");
   assert.equal(dto.syllabusUrl, undefined);
   assert.notEqual(dto.verificationStatus, "verified_official");
   assert.equal(external, 0);
@@ -795,7 +797,8 @@ test("closure: mixed raster page never trusts a partial text layer or caller-sup
   const r=await h.stage({...policeTarget,examName:"Rajasthan Police Constable Driver 2025",
     ocrText:"verified shared syllabus",sha256:digest(bytes),verificationStatus:"verified_official"});
   assert.equal(r.staged,false,JSON.stringify(r));
-  assert.equal(r.pendingReview,true);
+  assert.equal(r.pendingReview,false);
+  assert.equal(r.reviewReasonCode,"UNSUPPORTED_OR_UNREADABLE_PDF");
   assert.equal(h.writes(),0);
   const mixedNegative=await policeStageHarness(pdf(["Rajasthan Police","Constable Recruitment 2025",
     "Common written syllabus for Constable General and Driver",...substantiveTopics,

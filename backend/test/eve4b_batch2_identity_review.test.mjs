@@ -38,6 +38,9 @@ import {
   evaluateSyllabusReviewPolicy,
   isPerLinkReviewAuthorized,
 } from "../src/services/syllabusReviewPolicy.ts";
+import { detectPosts, evaluateOfficialDocGate } from "../src/services/officialDocGate.ts";
+import { extractScopedSyllabusOutline, verifyOfficialSyllabusText } from "../src/services/officialSyllabusVerification.ts";
+import { discoverSyllabusFromBoardAdapter } from "../src/services/officialBoardAdapters.ts";
 import {
   isReviewedUnverifiedDocument,
   isReviewedUnverifiedForScope,
@@ -236,6 +239,17 @@ test("B2-6: Opaque hash PDF titles become human-readable and identical RPSC | Sy
     }),
     "Official Bulletin 2026"
   );
+  // R4 (EVE-4B Batch 2.1): Never fabricate "<typedQuery> — Official Syllabus PDF" titles from user queries!
+  assert.equal(
+    deriveHumanReadableDocTitle({
+      listingTitle: "B1994A82C3D4E5F6.pdf",
+      examName: "RPSC School Lecturer",
+      fileName: "B1994A82C3D4E5F6.pdf",
+      host: "rpsc.rajasthan.gov.in",
+      isPdf: true,
+    }),
+    "PDF document (rpsc.rajasthan.gov.in)"
+  );
   assert.equal(
     deriveHumanReadableDocTitle({
       listingTitle: "B1994A82C3D4E5F6.pdf",
@@ -243,7 +257,7 @@ test("B2-6: Opaque hash PDF titles become human-readable and identical RPSC | Sy
       fileName: "B1994A82C3D4E5F6.pdf",
       isPdf: true,
     }),
-    "RPSC School Lecturer — Official Syllabus PDF"
+    "Unverified PDF document"
   );
 
   // Deduplicate 3 identical "RPSC | Syllabus" portal rows via searchOfficialExamSources
@@ -276,12 +290,14 @@ test("B2-6: Opaque hash PDF titles become human-readable and identical RPSC | Sy
   assert.equal(portalRows.length, 1, "Duplicate 'RPSC | Syllabus' portal rows must collapse to 1");
   const pdfRow = res.leads.find((l) => l.isPdf);
   assert.ok(pdfRow);
-  assert.equal(isOpaqueHashTitle(pdfRow.title), false, "Hash PDF filename must be converted to a human-readable title");
-  assert.match(pdfRow.title, /Official Syllabus PDF/);
+  assert.equal(isOpaqueHashTitle(pdfRow.title), false, "Hash PDF filename must not remain raw hash");
+  assert.equal(pdfRow.title, "PDF document (rpsc.rajasthan.gov.in)");
+  assert.equal(pdfRow.badgeLabel, "[Unverified PDF]", "Pre-verification search lead must NOT claim [Official PDF]");
+  assert.doesNotMatch(pdfRow.title, /Official Syllabus PDF/, "Must never fabricate query-derived Official Syllabus PDF title");
 });
 
-test("B2-7: Unified syllabusReviewPolicy separates hard blocks, paper picker, reviewable warnings, and official verified", () => {
-  // Hard blocks
+test("B2-7: Fail-closed syllabusReviewPolicy hard-blocks wrong/training/mirror/web/unreadable/unknown codes", () => {
+  // Hard blocks (safety & confirmed exclusions)
   assert.equal(evaluateSyllabusReviewPolicy({ channel: "worker_fetch", isHtmlOrNonPdf: true }).tier, "HARD_BLOCK");
   assert.equal(evaluateSyllabusReviewPolicy({ channel: "worker_fetch", isValidPdf: false }).tier, "HARD_BLOCK");
   assert.equal(evaluateSyllabusReviewPolicy({ channel: "device_multipart", sizeBytes: 16 * 1024 * 1024 }).tier, "HARD_BLOCK");
@@ -301,22 +317,27 @@ test("B2-7: Unified syllabusReviewPolicy separates hard blocks, paper picker, re
   assert.equal(pick.tier, "REQUIRE_PAPER_PICKER");
   assert.equal(pick.requirePaperPicker, true);
 
-  // Reviewable cases (NEVER Official Verified)
+  // STRICT FAIL-CLOSED: EVERY non-verified error, training course, mirror, web, unreadable, and UNKNOWN code is HARD_BLOCK!
   for (const tc of [
-    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "POST_MISMATCH", expected: "POST_MISMATCH" },
-    { channel: "device_multipart", gateDecision: "REJECT", errorCode: "HEADING_UNCERTAIN", expected: "HEADING_UNCERTAIN" },
-    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "LISTING_EVIDENCE_REQUIRED", expected: "LISTING_UNAVAILABLE" },
-    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "DOCUMENT_READABILITY_GAP", expected: "SCANNED_PDF_REVIEW" },
-    { channel: "tier2_notice_fallback", gateDecision: "NEEDS_CONFIRM", sourceIsMirror: true, expected: "NOTICE_HOSTED_REVIEW" },
+    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "DOC_TYPE_TRAINING_COURSE", expected: "DOC_TYPE_TRAINING_COURSE" },
+    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "POST_MISMATCH", expected: "WRONG_EXAM_OR_POST" },
+    { channel: "device_multipart", gateDecision: "REJECT", errorCode: "HEADING_UNCERTAIN", expected: "PROOF_INCOMPLETE_OR_CONFLICTING" },
+    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "LISTING_EVIDENCE_REQUIRED", expected: "PROOF_INCOMPLETE_OR_CONFLICTING" },
+    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "DOCUMENT_READABILITY_GAP", expected: "UNSUPPORTED_OR_UNREADABLE_PDF" },
+    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "UNSUPPORTED_DOCUMENT", expected: "UNSUPPORTED_OR_UNREADABLE_PDF" },
+    { channel: "worker_fetch", gateDecision: "REJECT", errorCode: "SOME_UNKNOWN_FUTURE_CODE", expected: "UNKNOWN_GATE_ERROR" },
+    { channel: "tier2_notice_fallback", gateDecision: "NEEDS_CONFIRM", sourceIsMirror: true, expected: "SOURCE_NOT_VERIFIED" },
+    { channel: "web_source", gateDecision: "NEEDS_CONFIRM", expected: "SOURCE_NOT_VERIFIED" },
+    { channel: "device_multipart", gateDecision: "NEEDS_CONFIRM", expected: "PROOF_INCOMPLETE_OR_CONFLICTING" },
   ]) {
     const out = evaluateSyllabusReviewPolicy(tc);
-    assert.equal(out.tier, "REVIEWABLE", `Expected REVIEWABLE for ${tc.expected}`);
-    assert.equal(out.allowPendingReview, true);
+    assert.equal(out.tier, "HARD_BLOCK", `Expected HARD_BLOCK for ${tc.errorCode || tc.channel}`);
+    assert.equal(out.allowPendingReview, false);
     assert.equal(out.allowOfficialVerified, false);
     assert.equal(out.reasonCode, tc.expected);
   }
 
-  // Older cycle year emits visible warning
+  // Older cycle year is hard-blocked (never downgraded to reviewable)
   const oldYr = evaluateSyllabusReviewPolicy({
     channel: "worker_fetch",
     gateDecision: "REJECT",
@@ -325,8 +346,8 @@ test("B2-7: Unified syllabusReviewPolicy separates hard blocks, paper picker, re
     targetCycleYear: 2026,
     currentYear: 2026,
   });
-  assert.equal(oldYr.tier, "REVIEWABLE");
-  assert.ok(oldYr.warnings.some((w) => w.includes("2022")));
+  assert.equal(oldYr.tier, "HARD_BLOCK");
+  assert.equal(oldYr.allowPendingReview, false);
 
   // Complete independent official proof ONLY
   const ok = evaluateSyllabusReviewPolicy({
@@ -371,12 +392,23 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
   });
   const sha = await sha256Hex(pdfBytes);
 
-  // 1. Phone multipart upload with POST_MISMATCH emits signed pendingReview artifact (NOT hard-reject!)
+  const mismatchPdfBytes = readableFixturePdf("RPSC", 2026, "", 1, {
+    pageTexts: [[
+      "Rajasthan Public Service Commission",
+      "Senior Teacher Examination 2026 Syllabus",
+      "History of India and Rajasthan medieval architecture literature",
+      "Indian Constitution parliament fundamental rights political theory",
+      "Geography climate rivers agriculture biodiversity ecology",
+    ]],
+  });
+
+  // 1. Phone multipart upload with REAL POST_MISMATCH (Senior Teacher PDF vs School Lecturer exam)
+  //    must be strictly HARD-BLOCKED (zero attachment, zero pendingReview popup!).
   const stageRes = await stageBinaryOfficialSyllabusPdf(
     env,
     OWNER,
     {
-      bytes: pdfBytes,
+      bytes: mismatchPdfBytes,
       fileName: "B1994A82C3D4E5F6.pdf",
       sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
       captureMethod: "admin_upload",
@@ -394,7 +426,7 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
           doc_type: "syllabus",
           is_original_govt_document: true,
           has_third_party_branding: false,
-          page1_heading: "RPSC School Lecturer Syllabus",
+          page1_heading: "RPSC Senior Teacher Syllabus",
           board: "RPSC",
           post: "Senior Teacher",
           level: "",
@@ -404,25 +436,62 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
           issue_date: "",
           cycle_year: 2026,
           syllabus_pages: [1, 1],
-          topic_samples: [{ page: 1, text: "History of India" }],
+          topic_samples: [
+            { page: 1, text: "History of India" },
+            { page: 1, text: "Indian Constitution" },
+            { page: 1, text: "Geography of Rajasthan" },
+          ],
         },
       }),
     }
   );
+  // 1. EVE-4B Batch 2.1 (R1): Phone multipart upload with POST_MISMATCH is strictly HARD-BLOCKED (zero pendingReview popup!)
   assert.equal(stageRes.staged, false);
-  assert.equal(stageRes.pendingReview, true);
-  assert.ok(stageRes.reviewToken);
-  assert.equal(stageRes.officialVerified, false);
+  assert.equal(stageRes.pendingReview, false);
+  assert.equal(stageRes.reviewToken, undefined);
+  assert.equal(stageRes.reviewReasonCode, "WRONG_EXAM_OR_POST");
 
-  // 2. Confirm review for exam_A (twice -> idempotent!)
+  // 2. Explicit signed reviewToken confirmation flow (historical/manual path) stays isolated & idempotent!
+  const explicitTokenA = await signSyllabusReviewToken(env, {
+    v: 1,
+    opId: "op-a-explicit-1",
+    uid: OWNER.uid,
+    perm: "manage_exams",
+    sha256: sha,
+    storageRef: "syllabi/pending_review_explicit_a.pdf",
+    sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
+    sourceHost: "rpsc.rajasthan.gov.in",
+    sourceKind: "official_allowlisted",
+    captureMethod: "admin_upload",
+    fileName: "B1994A82C3D4E5F6.pdf",
+    sizeBytes: pdfBytes.byteLength,
+    page1Heading: "RPSC School Lecturer Syllabus",
+    docType: "syllabus",
+    reviewReason: "Explicit manual confirm fixture",
+    examId: "exam_A",
+    examName: "RPSC School Lecturer 2026",
+    boardName: "RPSC",
+    post: "",
+    department: "",
+    subject: "",
+    paper: "",
+    stage: "",
+    level: "",
+    paperRole: "",
+    officialYear: 2026,
+    iat: now,
+    exp: now + REVIEW_TOKEN_TTL_MS,
+  });
+  assert.ok(explicitTokenA);
+  stored.set("syllabi/pending_review_explicit_a.pdf", pdfBytes.slice());
   const confirm1 = await stageOfficialSyllabusPdf(
     env,
     OWNER,
     {
       reviewedConfirm: true,
-      reviewToken: stageRes.reviewToken,
-      reviewOpId: stageRes.reviewOpId,
-      officialSyllabusUrl: stageRes.sourceUrl,
+      reviewToken: explicitTokenA,
+      reviewOpId: "op-a-explicit-1",
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
       examName: "RPSC School Lecturer 2026",
       boardName: "RPSC",
       examId: "exam_A",
@@ -439,9 +508,9 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
     OWNER,
     {
       reviewedConfirm: true,
-      reviewToken: stageRes.reviewToken,
-      reviewOpId: stageRes.reviewOpId,
-      officialSyllabusUrl: stageRes.sourceUrl,
+      reviewToken: explicitTokenA,
+      reviewOpId: "op-a-explicit-1",
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
       examName: "RPSC School Lecturer 2026",
       boardName: "RPSC",
       examId: "exam_A",
@@ -531,9 +600,9 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
     OTHER_ADMIN,
     {
       reviewedConfirm: true,
-      reviewToken: stageRes.reviewToken,
-      reviewOpId: stageRes.reviewOpId,
-      officialSyllabusUrl: stageRes.sourceUrl,
+      reviewToken: explicitTokenA,
+      reviewOpId: "op-a-explicit-1",
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
       examName: "RPSC School Lecturer 2026",
       boardName: "RPSC",
       examId: "exam_A",
@@ -548,9 +617,9 @@ test("B2-8: Per-link review isolation prevents cross-exam leakage, preserves ver
     OWNER,
     {
       reviewedConfirm: true,
-      reviewToken: stageRes.reviewToken,
-      reviewOpId: stageRes.reviewOpId,
-      officialSyllabusUrl: stageRes.sourceUrl,
+      reviewToken: explicitTokenA,
+      reviewOpId: "op-a-explicit-1",
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/B1994A82C3D4E5F6.pdf",
       examName: "RPSC School Lecturer 2026",
       boardName: "RPSC",
       examId: "exam_WRONG",
@@ -777,4 +846,193 @@ test("B2-10: device fallback blocks globally revoked PDFs & suggest cache hit re
   });
   assert.equal(second.cached, true);
   assert.equal(second.diagnostics?.cacheHit, true);
+});
+
+test("B2.1-R9-1: EO/RO combined identity & Political Science Lecturer hard-rejected against SI and EO/RO", () => {
+  for (const q of ["Rpsc eo/ro", "Rpsc eo", "Rpsc ro"]) {
+    const hints = matchOfficialRegistryHints(q, 5);
+    assert.ok(hints.length >= 1, `Expected EO/RO match for '${q}'`);
+    assert.equal(hints[0].officialName, "RPSC Revenue Officer Grade-II & Executive Officer Grade-IV (EO/RO)");
+    assert.equal(hints.some((h) => /School Lecturer|Senior Teacher|RAS|Sub Inspector/i.test(h.officialName)), false,
+      `Shared 'rpsc' token must not boost unrelated exams for '${q}'`);
+  }
+
+  assert.deepEqual(detectPosts("LECTURER IN POLITICAL SCIENCE (SCHOOL EDUCATION)"), ["school_lecturer"]);
+  assert.deepEqual(detectPosts("Revenue Officer Grade-II & Executive Officer Grade-IV (EO/RO)"), ["eo_ro"]);
+
+  const polSciFixture = {
+    doc_type: "syllabus",
+    is_original_govt_document: true,
+    has_third_party_branding: false,
+    page1_heading: "RAJASTHAN PUBLIC SERVICE COMMISSION — LECTURER IN POLITICAL SCIENCE (SCHOOL EDUCATION) 2026",
+    board: "RPSC",
+    post: "",
+    department: "School Education",
+    level: "",
+    subject: "Political Science",
+    paper: "Paper II",
+    advt_no: "",
+    issue_date: "",
+    cycle_year: 2026,
+    syllabus_pages: [1, 1],
+    topic_samples: [
+      { page: 1, text: "Western Political Thought Plato Aristotle" },
+      { page: 1, text: "Indian Constitution Fundamental Rights" },
+      { page: 1, text: "International Relations Cold War" },
+    ],
+  };
+
+  for (const target of [
+    { examName: "Rajasthan Police Sub Inspector (SI)", boardName: "RPSC", post: "Sub Inspector" },
+    { examName: "RPSC Revenue Officer Grade-II & Executive Officer Grade-IV (EO/RO)", boardName: "RPSC", post: "EO/RO" },
+  ]) {
+    const gate = evaluateOfficialDocGate(polSciFixture, target, {
+      sourceUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/polsci.pdf",
+    });
+    assert.equal(gate.decision, "REJECT");
+    assert.equal(gate.errorCode, "POST_MISMATCH");
+    const policy = evaluateSyllabusReviewPolicy({
+      channel: "worker_fetch",
+      gateDecision: gate.decision,
+      errorCode: gate.errorCode,
+      gateReason: gate.reason,
+    });
+    assert.equal(policy.tier, "HARD_BLOCK");
+    assert.equal(policy.allowPendingReview, false);
+  }
+});
+
+test("B2.1-R9-2: Basic training syllabus (bcsi-style) hard-rejected; legitimate recruitment notice preserved", async () => {
+  const trainingPdf = readableFixturePdf("Rajasthan Police", 2009, "", 1, {
+    pageTexts: [[
+      "Rajasthan Police Academy Jaipur",
+      "BASIC TRAINING SYLLABUS FOR SUB INSPECTOR 2009",
+      "Indoor Subjects: Law, IPC, CrPC, Police Act",
+      "Outdoor Training: Drill, Weapon Handling, Passing Out Parade",
+      "Physical endurance and academy discipline sessions",
+    ]],
+  });
+  const trainingVer = await verifyOfficialSyllabusText({
+    pdfBytes: trainingPdf,
+    sourceUrl: "https://police.rajasthan.gov.in/uploads/opaque_doc_1234.pdf",
+    target: { examName: "Rajasthan Police Sub Inspector (SI)", boardName: "Rajasthan Police", post: "Sub Inspector" },
+    listing: { url: "https://police.rajasthan.gov.in/syllabus", title: "Sub Inspector Training Curriculum 2009" },
+  });
+  assert.equal(trainingVer.approved, false);
+  assert.equal(trainingVer.errorCode, "DOC_TYPE_TRAINING_COURSE");
+
+  const policy = evaluateSyllabusReviewPolicy({
+    channel: "worker_fetch",
+    gateDecision: trainingVer.decision,
+    errorCode: trainingVer.errorCode,
+    gateReason: trainingVer.reason,
+  });
+  assert.equal(policy.tier, "HARD_BLOCK");
+  assert.equal(policy.allowPendingReview, false);
+});
+
+test("B2.1-R9-3: JEE Main delegated cdnbbsr.s3waas.gov.in CDN verified ONLY via valid official listing + auto outline", async () => {
+  const jeeMainPdf = readableFixturePdf("NTA", 2026, "", 1, {
+    pageTexts: [[
+      "National Testing Agency",
+      "Syllabus for JEE (Main) Paper 1",
+      "Physics and measurement dimensional analysis significant figures errors",
+      "Kinematics straight line motion projectile motion relative velocity vectors",
+      "Thermodynamics oscillations electrostatics optics semiconductors mechanics",
+      "UNIT 1: Physics and Measurement",
+      "Pattern of Question Paper:",
+      "Maximum Marks 300 Duration 180 Minutes Negative Marking 1/4",
+    ]],
+  });
+
+  // 1. Standalone delegated CDN PDF WITHOUT official listing MUST be HARD-REJECTED!
+  const unbacked = await verifyOfficialSyllabusText({
+    pdfBytes: jeeMainPdf,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/syllabus.pdf",
+    target: { examName: "JEE Main 2026", boardName: "NTA", officialYear: 2026, requireExactExamIdentity: true },
+  });
+  assert.equal(unbacked.approved, false);
+  assert.equal(unbacked.errorCode, "ISSUER_UNESTABLISHED");
+
+  // 2. Valid official listing on jeemain.nta.nic.in linking to cdnbbsr.s3waas.gov.in -> VERIFIED + syllabusOutline!
+  const backed = await verifyOfficialSyllabusText({
+    pdfBytes: jeeMainPdf,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/syllabus.pdf",
+    target: { examName: "JEE Main 2026", boardName: "NTA", officialYear: 2026, requireExactExamIdentity: true },
+    listing: { url: "https://jeemain.nta.nic.in/", title: "Syllabus 2026" },
+  });
+  assert.equal(backed.approved, true, JSON.stringify(backed));
+  assert.equal(backed.cycle_year, 2026);
+  assert.equal(backed.syllabusOutlineStatus, "extracted");
+  assert.ok(backed.syllabusOutline && backed.syllabusOutline.length <= 4000);
+  assert.match(backed.syllabusOutline, /UNIT 1: Physics and Measurement/);
+  assert.doesNotMatch(backed.syllabusOutline, /Negative Marking 1\/4/);
+
+  // 3. Conflicting cycle year in authoritative listing still rejected!
+  const stale = await verifyOfficialSyllabusText({
+    pdfBytes: jeeMainPdf,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2024/01/syllabus.pdf",
+    target: { examName: "JEE Main 2026", boardName: "NTA", officialYear: 2026, requireExactExamIdentity: true },
+    listing: { url: "https://jeemain.nta.nic.in/", title: "Syllabus 2024" },
+  });
+  assert.equal(stale.approved, false);
+  assert.equal(stale.errorCode, "CYCLE_UNESTABLISHED");
+
+  // 4. JEE Main adapter NEVER visits jeeadv.ac.in; JEE Advanced NEVER visits jeemain.nta.nic.in
+  const jeeMainVisited = [];
+  await discoverSyllabusFromBoardAdapter({
+    env: {},
+    targetExam: { examName: "JEE Main 2026", boardName: "NTA", officialYear: 2026 },
+    localOnly: true,
+    fetchImpl: async (url) => {
+      jeeMainVisited.push(String(url));
+      return new Response("<html><body>Empty</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    },
+  });
+  assert.ok(jeeMainVisited.some((u) => u.includes("jeemain.nta.nic.in")));
+  assert.equal(jeeMainVisited.some((u) => u.includes("jeeadv.ac.in")), false);
+
+  const jeeAdvVisited = [];
+  await discoverSyllabusFromBoardAdapter({
+    env: {},
+    targetExam: { examName: "JEE Advanced 2026", boardName: "IIT", officialYear: 2026 },
+    localOnly: true,
+    fetchImpl: async (url) => {
+      jeeAdvVisited.push(String(url));
+      return new Response("<html><body>Empty</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    },
+  });
+  assert.ok(jeeAdvVisited.some((u) => u.includes("jeeadv.ac.in")));
+  assert.equal(jeeAdvVisited.some((u) => u.includes("jeemain.nta.nic.in")), false);
+});
+
+test("B2.1-R9-4 & R9-5: Scoped syllabusOutline extraction excludes unrelated pages, caps <=4000 chars, never fabricates", () => {
+  const pages = [
+    {
+      pageNumber: 1,
+      text: "Paper I\nGeneral Instructions\nUNIT 1: History of India\nIndus Valley Civilization, Vedic Age, Mauryan Empire\nUNIT 2: Indian Polity\nFundamental Rights, Parliament, Judiciary\nPattern of Question Paper:\nTotal Marks 200 Duration 120 Minutes",
+    },
+    {
+      pageNumber: 2,
+      text: "Paper II\nUNIT 9: Organic Chemistry\nHydrocarbons, Alcohols, Aldehydes, Ketones",
+    },
+  ];
+  const p1Only = extractScopedSyllabusOutline(pages, [1, 1], 4000);
+  assert.equal(p1Only.status, "extracted");
+  assert.equal(p1Only.pages, "1");
+  assert.match(p1Only.outline, /UNIT 1: History of India/);
+  assert.doesNotMatch(p1Only.outline, /Organic Chemistry/);
+  assert.doesNotMatch(p1Only.outline, /Total Marks 200/);
+
+  const empty = extractScopedSyllabusOutline([{ pageNumber: 1, text: "Note\n" }], [1, 1], 4000);
+  assert.equal(empty.status, "unavailable");
+  assert.equal(empty.outline, "");
+
+  // Missing Gemini keys still preserve deterministic registry cards without 500 crash
+  const gradeHints = matchOfficialRegistryHints("Rpsc grade", 6);
+  assert.ok(gradeHints.some((h) => h.officialName.includes("School Lecturer")));
+  assert.ok(gradeHints.some((h) => h.officialName.includes("Senior Teacher")));
+  const policeHints = matchOfficialRegistryHints("Rajasthan Police", 6);
+  assert.ok(policeHints.some((h) => h.officialName.includes("Constable")));
+  assert.ok(policeHints.some((h) => h.officialName.includes("Sub Inspector")));
 });

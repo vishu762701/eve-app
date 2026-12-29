@@ -231,11 +231,11 @@ test("R1/R2 catalog-search generates zero Tavily calls; explicit official-search
   assert.equal(j2.data.quota, undefined);
   assert.equal(j2.data.providerSlot, undefined);
 
-  // 4. Stage 1 catalog-search returns matching cached provider leads with 0 Tavily credits!
+  // 4. R4 (EVE-4B Batch 2.1): Stage 1 catalog-search skips scanning 20 cached JSON web leads (0 Tavily credits).
   const catWarm = await app.request("/api/admin/ai/catalog-search?q=RPSC+RAS", {}, env);
   const catWarmJson = await catWarm.json();
   assert.equal(tavilyCalls, 1);
-  assert.ok(catWarmJson.data.cachedLeads.length >= 1);
+  assert.deepEqual(catWarmJson.data.cachedLeads, []);
 });
 
 test("R2 Tavily 429 respects Retry-After failover and 432 triggers long cooldown without retry storm", async () => {
@@ -679,14 +679,14 @@ test("EVE-4B-1.6 R1/R4/R5/R6/R7: Worker redirect manual, Unicode cache keys, glo
       fetchImpl: async () => new Response(extlessPdf, { status: 200, headers: { "Content-Type": "application/pdf" } }),
     }
   );
+  // EVE-4B Batch 2.1 (R1): Strictly fail-closed — external web PDFs never auto-stage or emit pendingReview popups.
   assert.equal(webStage.staged, false);
-  assert.equal(webStage.pendingReview, true);
-  assert.equal(webStage.readabilityReviewOnly, false);
-  assert.ok(webStage.reviewToken && webStage.reviewToken.includes("."));
+  assert.equal(webStage.pendingReview, false);
+  assert.equal(webStage.reviewToken, undefined);
   assert.equal(webStage.officialVerified, false);
   assert.equal(webStage.sourceKind, "web_source");
-  assert.equal(webStage.verificationStatus, "admin_uploaded");
-  assert.equal(webStage.documentStatus, "review_required");
+  assert.equal(webStage.reviewReasonCode, "SOURCE_NOT_VERIFIED");
+  assert.equal(webStage.discoveryStatus, "official_document_unavailable");
 });
 
 test("R7 deployment validator preserves optional Tavily keys without empty overrides", () => {

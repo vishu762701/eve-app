@@ -11,17 +11,51 @@ import static org.junit.Assert.*;
 
 public class EveExamDiscoveryFlowTest {
     @Test
-    public void authoritySeedIsASelectionLeadNotVerifiedExam() throws Exception {
-        JSONObject data = new JSONObject("{\"data\":{\"matches\":[{\"id\":\"dir_raj_police\","
+    public void directorySeedNeverBecomesFakeSelectableExamWhileScopeOptionRemainsSelectable() throws Exception {
+        JSONObject dirData = new JSONObject("{\"data\":{\"matches\":[{\"id\":\"dir_raj_police\","
                 + "\"displayName\":\"Rajasthan Police\",\"boardKey\":\"raj_police\","
                 + "\"boardName\":\"Rajasthan Police\",\"sourceCategory\":\"directory_seed\","
-                + "\"requiresScopeSelection\":true,\"portalSeedUrl\":\"https://police.rajasthan.gov.in/portal/RecruitmentsResults\"}],\"authorities\":[]}}");
-        EveAdminModels.AiExamSuggestionItem lead = EveAdminModels.CatalogSearchResult.fromJson("Rajasthan police", data)
+                + "\"requiresScopeSelection\":true,\"portalSeedUrl\":\"https://police.rajasthan.gov.in/portal/RecruitmentsResults\"}],\"authorities\":[{\"boardKey\":\"raj_police\",\"displayName\":\"Rajasthan Police\",\"officialHosts\":[\"police.rajasthan.gov.in\"]}]}}");
+        EveAdminModels.AiExamSuggestResult dirResult = EveAdminModels.CatalogSearchResult.fromJson("Jee", dirData)
+                .toSuggestResult();
+        assertTrue("directory_seed and authorities must never emit fake 'Board Seed' cards echoing raw typed query",
+                dirResult.suggestions.isEmpty());
+
+        JSONObject scopeData = new JSONObject("{\"data\":{\"matches\":[{\"id\":\"scope_raj_si\","
+                + "\"displayName\":\"Rajasthan Police Sub Inspector (SI)\",\"boardKey\":\"rpsc\","
+                + "\"boardName\":\"RPSC\",\"sourceCategory\":\"scope_option\","
+                + "\"requiresScopeSelection\":true,\"portalSeedUrl\":\"https://rpsc.rajasthan.gov.in/\"}],\"authorities\":[]}}");
+        EveAdminModels.AiExamSuggestionItem scopeLead = EveAdminModels.CatalogSearchResult.fromJson("Rajasthan police", scopeData)
                 .toSuggestResult().suggestions.get(0);
-        assertTrue(lead.isCatalogLead());
-        assertTrue(lead.requiresScopeSelection());
-        assertFalse(lead.isVerified);
-        assertFalse(lead.hasCorePattern());
+        assertTrue(scopeLead.isCatalogLead());
+        assertTrue(scopeLead.requiresScopeSelection());
+        assertFalse(scopeLead.isVerified);
+        assertFalse(scopeLead.hasCorePattern());
+    }
+
+    @Test
+    public void verifiedOfficialBadgePaperVariantsAndSyllabusOutlineParseCleanly() throws Exception {
+        JSONObject cardsRoot = new JSONObject("{\"query\":\"jee\",\"identityCards\":[{"
+                + "\"officialName\":\"JEE Main\",\"conductingBoard\":\"NTA\",\"category\":\"Medical & Engineering\","
+                + "\"officialDomain\":\"jeemain.nta.nic.in\",\"officialDomainAllowlisted\":true,"
+                + "\"isBundle\":true,\"paperVariants\":[\"Paper 1 (B.E./B.Tech)\",\"Paper 2A (B.Arch)\"],"
+                + "\"verificationStatus\":\"verified_official\"}]}");
+        EveAdminModels.AiExamSuggestionItem card = EveAdminModels.AiExamSuggestResult.fromJson(cardsRoot)
+                .suggestions.get(0);
+        assertTrue(card.isVerified);
+        assertEquals("verified_official", card.verificationStatus);
+        assertTrue(card.requiresScopeSelection());
+        assertEquals(Arrays.asList("Paper 1 (B.E./B.Tech)", "Paper 2A (B.Arch)"), card.getPaperVariants());
+
+        EveAdminModels.StagedSyllabusResult staged = EveAdminModels.StagedSyllabusResult.fromJson(
+                new JSONObject("{\"staged\":true,\"syllabusUrl\":\"/api/exams/e1/syllabus?k=tg:1\","
+                        + "\"verificationStatus\":\"verified_official\",\"captureMethod\":\"worker_fetch\","
+                        + "\"syllabusOutline\":\"UNIT 1: Physics and Measurement\\nKinematics and Laws of Motion\","
+                        + "\"syllabusOutlineStatus\":\"extracted\",\"syllabusOutlinePages\":\"1-3\"}"));
+        assertTrue(staged.isAuthoritativelyVerified());
+        assertEquals("extracted", staged.getSyllabusOutlineStatus());
+        assertEquals("1-3", staged.getSyllabusOutlinePages());
+        assertTrue(staged.getSyllabusOutline().contains("UNIT 1: Physics and Measurement"));
     }
 
     @Test
