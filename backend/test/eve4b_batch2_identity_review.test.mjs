@@ -1485,4 +1485,49 @@ test("B2.2-R4/R5: 3-state verification model, raw-lead filtering, and latest-app
   );
   assert.equal(collapsed.length, 1);
   assert.equal(collapsed[0].officialYear, 2026);
+
+  // Parenthetical paper/stage qualifiers MUST NOT collapse distinct exams/papers
+  const distinctPapers = collapseLatestApplicableCycles(
+    [
+      { officialName: "CTET (Paper 1) 2026", conductingBoard: "CBSE", officialYear: 2026 },
+      { officialName: "CTET (Paper 2) 2026", conductingBoard: "CBSE", officialYear: 2026 },
+      { officialName: "CTET (Paper 1) 2025", conductingBoard: "CBSE", officialYear: 2025 },
+      { officialName: "UPSC CSE (Prelims) 2026", conductingBoard: "UPSC", officialYear: 2026 },
+      { officialName: "UPSC CSE (Mains) 2026", conductingBoard: "UPSC", officialYear: 2026 },
+    ],
+    { referenceYear: 2026 }
+  );
+  assert.equal(distinctPapers.length, 4);
+  assert.ok(distinctPapers.some((c) => c.officialName === "CTET (Paper 1) 2026"));
+  assert.ok(distinctPapers.some((c) => c.officialName === "CTET (Paper 2) 2026"));
+  assert.ok(!distinctPapers.some((c) => c.officialName === "CTET (Paper 1) 2025"));
+  assert.ok(distinctPapers.some((c) => c.officialName === "UPSC CSE (Prelims) 2026"));
+  assert.ok(distinctPapers.some((c) => c.officialName === "UPSC CSE (Mains) 2026"));
+
+  // Non-allowlisted Gemini domain MUST stay unverified (never "issuer_backed") & coaching host rejected for ALL sources
+  const adversarialMerge = mergeAndCapIdentityCards({
+    referenceYear: 2026,
+    vaultAndCatalog: [
+      {
+        officialName: "Coaching Catalog Row",
+        conductingBoard: "Blog",
+        officialDomain: "testbook.com",
+        source: "catalog",
+      },
+    ],
+    registry: [],
+    gemini: [
+      {
+        officialName: "Unverified Blog Exam",
+        conductingBoard: "Unknown Org",
+        officialDomain: "myrandomblog.example",
+      },
+    ],
+    maxCards: 5,
+  });
+  assert.equal(adversarialMerge.some((c) => /Coaching Catalog Row/i.test(c.officialName)), false);
+  const blogCard = adversarialMerge.find((c) => c.officialName === "Unverified Blog Exam");
+  assert.ok(blogCard);
+  assert.equal(blogCard.identityVerificationStatus, "unverified");
+  assert.equal(blogCard.documentVerificationStatus, "unverified");
 });

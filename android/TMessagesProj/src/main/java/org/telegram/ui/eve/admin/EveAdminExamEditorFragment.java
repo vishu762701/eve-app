@@ -3195,12 +3195,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             }
                             return;
                         }
+                        String fallbackErrCode = result != null
+                                ? (!result.diagErrorCode.isEmpty() ? result.diagErrorCode : result.aiEnrichmentStatus)
+                                : "";
                         String labelText = result != null && result.isFallback
                                 ? EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
                                         result.httpStatus,
                                         "",
                                         result.diagEndpoint,
-                                        result.diagErrorCode,
+                                        fallbackErrCode,
                                         result.diagRequestId,
                                         result.diagConfiguredKeyCount)
                                 : "";
@@ -3404,11 +3407,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         int orange = Theme.getColor(Theme.key_color_orange, rp);
 
         suggestionsContainer.removeAllViews();
-        int count = Math.min(EveAdminModels.AiExamSuggestResult.MAX_IDENTITY_CARDS, result.suggestions.size());
+        List<EveAdminModels.AiExamSuggestionItem> filteredSuggestions = new ArrayList<>();
+        for (EveAdminModels.AiExamSuggestionItem candidate : result.suggestions) {
+            if (candidate == null) continue;
+            if (EveAdminExamEditorHelper.isRawWebLeadForDropdown(
+                    "", candidate.officialName, candidate.officialWebsiteUrl)) {
+                continue;
+            }
+            filteredSuggestions.add(candidate);
+            if (filteredSuggestions.size() >= EveAdminModels.AiExamSuggestResult.MAX_IDENTITY_CARDS) {
+                break;
+            }
+        }
+        int count = filteredSuggestions.size();
         renderedExamCardCount = count;
         lastRenderedCatalogQuery = EveExamDiscoveryCoordinator.normalizeQuery(result.query);
         for (int i = 0; i < count; i++) {
-            final EveAdminModels.AiExamSuggestionItem item = result.suggestions.get(i);
+            final EveAdminModels.AiExamSuggestionItem item = filteredSuggestions.get(i);
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.VERTICAL);
             row.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -3479,16 +3494,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
 
         suggestionsContainer.addView(buildExplicitOfficialSearchRow(context, result.query, rp));
-        String label = result.isFallback
-                ? EveExamDiscoveryCoordinator.honestFallbackBannerStatus(
-                        count, result.httpStatus, result.aiEnrichmentStatus, result.retryAfterMs)
-                : ("local_catalog".equals(result.modelUsed)
-                        ? (count + (count == 1 ? " catalog match" : " catalog matches")
-                                + " \u00b7 Tap to discover syllabus")
-                        : (count + (count == 1 ? " official suggestion" : " official suggestions")
-                                + (result.cached ? " (cached)" : "")
-                                + " \u00b7 Tap to auto-fill"));
-        showSuggestStatus(label, false);
+        String label = count == 0 && !result.isFallback
+                ? "No official issuer matches found \u2014 web/coaching rows filtered."
+                : (result.isFallback
+                        ? EveExamDiscoveryCoordinator.honestFallbackBannerStatus(
+                                count, result.httpStatus, result.aiEnrichmentStatus, result.retryAfterMs)
+                        : ("local_catalog".equals(result.modelUsed)
+                                ? (count + (count == 1 ? " catalog match" : " catalog matches")
+                                        + " \u00b7 Tap to discover syllabus")
+                                : (count + (count == 1 ? " official suggestion" : " official suggestions")
+                                        + (result.cached ? " (cached)" : "")
+                                        + " \u00b7 Tap to auto-fill")));
+        showSuggestStatus(label, count == 0 && !result.isFallback);
         suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
                 dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
         suggestionsContainer.setVisibility(View.VISIBLE);
@@ -3800,7 +3817,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         suppressDraftSave = false;
                     }
                 }
-                if (cycleYear >= 1990) selectedOfficialYear = cycleYear;
+                selectedOfficialYear = cycleYear >= 1990 ? cycleYear : 0;
                 linkedConductingBoard = !boardHint.isEmpty() ? boardHint : linkedConductingBoard;
                 String typedIdentity = !cleanQuery.isEmpty() ? cleanQuery : currentTargetExamName();
                 linkedOfficialName = !typedIdentity.isEmpty() ? typedIdentity : title;
@@ -4406,6 +4423,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         selectedOfficialYear = 0;
         lastAutoFilledName = "";
         lastRenderedOnlineQuery = "";
+        lastRenderedCatalogQuery = "";
+        renderedExamCardCount = 0;
         onlineSearchHasRenderedResults = false;
         activeBundleSubExams.clear();
         selectedDepartment = "";
@@ -5814,9 +5833,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     ? Theme.key_color_orange
                     : (authVerified
                             ? Theme.key_windowBackgroundWhiteGreenText
-                            : ("admin_uploaded".equals(stagedVerificationStatus)
-                                    ? Theme.key_windowBackgroundWhiteBlueText
-                                    : Theme.key_color_orange));
+                            : Theme.key_text_RedBold);
             stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
                     dp(10), Theme.multAlpha(Theme.getColor(bgKey, rp), 0.12f)));
             return;

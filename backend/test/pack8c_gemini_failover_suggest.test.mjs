@@ -628,3 +628,44 @@ test("EVE-4B Batch 2.2: non-catalog universal query triggers independent officia
   assert.equal(json.data.identityCards.some((c) => /testbook/i.test(c.officialDomain)), false);
   assert.ok(!JSON.stringify(json).includes("tvly-fallback-test"));
 });
+
+test("EVE-4B Batch 2.2 review: non-allowlisted Gemini URL stays unverified (never issuer_backed)", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_700_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "o1", email: OWNER_EMAIL, isAdmin: true } };
+
+  const h = createHarness(
+    d1,
+    actor,
+    {
+      GEMINI_API_KEY_1: KEY_1,
+      GEMINI_MODEL: "gemini-3.8-flash",
+    },
+    {
+      now: () => now,
+      fetchImpl: async () =>
+        geminiJsonResponse({
+          suggestions: [
+            {
+              officialName: "Unofficial Blog Exam",
+              conductingBoard: "Blog",
+              category: "General",
+              officialWebsiteUrl: "https://myrandomblog.example/syllabus",
+            },
+          ],
+        }),
+    }
+  );
+
+  const res = await h.req(SUGGEST_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "Unofficial Blog Exam" }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.data.suggestions[0].identityVerificationStatus, "unverified");
+  assert.equal(json.data.suggestions[0].documentVerificationStatus, "unverified");
+});

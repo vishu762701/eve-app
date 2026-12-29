@@ -415,5 +415,53 @@ public class EveBatch4B1Test {
         assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Unverified PDF]", "Random PDF", "https://example.com/a.pdf"));
         assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Official Host]", "NEET", "https://testbook.com/neet"));
         assertFalse(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Official Host]", "NEET UG 2026 Syllabus", "https://neet.nta.nic.in/syllabus/"));
+
+        // 8) HTTP 200 fallback renders honest official-fallback message (never "Request could not complete")
+        String msg200Fallback = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
+                200, "", "/exam-suggest", "AI_NOT_CONFIGURED", "req987654321", 0);
+        assertFalse(msg200Fallback.contains("Request could not complete"));
+        assertTrue(msg200Fallback.contains("AI_NOT_CONFIGURED"));
+        assertTrue(msg200Fallback.contains("official matches"));
+
+        // 9) AiExamSuggestionItem.fromJson preserves 3-state verification fields
+        JSONObject sugItemJson = new JSONObject();
+        sugItemJson.put("officialName", "TNPSC Group 2");
+        sugItemJson.put("conductingBoard", "TNPSC");
+        sugItemJson.put("officialYear", 2026);
+        sugItemJson.put("identityVerificationStatus", "verified_official");
+        sugItemJson.put("documentVerificationStatus", "unverified");
+        sugItemJson.put("metadataVerificationStatus", "partial");
+        EveAdminModels.AiExamSuggestionItem parsedSug = EveAdminModels.AiExamSuggestionItem.fromJson(sugItemJson);
+        assertEquals(2026, parsedSug.officialYear);
+        assertEquals("verified_official", parsedSug.getIdentityVerificationStatus());
+        assertEquals("unverified", parsedSug.getDocumentVerificationStatus());
+        assertEquals("partial", parsedSug.getMetadataVerificationStatus());
+
+        // 10) CatalogSearchResult.toSuggestResult maps real backend sourceCategory values accurately
+        JSONObject catRoot = new JSONObject();
+        org.json.JSONArray catMatches = new org.json.JSONArray();
+        JSONObject m1 = new JSONObject();
+        m1.put("id", "m1");
+        m1.put("displayName", "RPSC School Lecturer 2026");
+        m1.put("boardKey", "rpsc");
+        m1.put("boardName", "RPSC");
+        m1.put("sourceCategory", "adapter_listing");
+        m1.put("officialYear", 2026);
+        m1.put("requiresScopeSelection", false);
+        catMatches.put(m1);
+        JSONObject m2 = new JSONObject();
+        m2.put("id", "m2");
+        m2.put("displayName", "Curated Exam 2026");
+        m2.put("boardKey", "upsc");
+        m2.put("boardName", "UPSC");
+        m2.put("sourceCategory", "admin_curated");
+        m2.put("officialYear", 2026);
+        m2.put("requiresScopeSelection", false);
+        catMatches.put(m2);
+        catRoot.put("matches", catMatches);
+        EveAdminModels.AiExamSuggestResult catRes = EveAdminModels.CatalogSearchResult.fromJson("RPSC", catRoot).toSuggestResult();
+        assertEquals(2, catRes.suggestions.size());
+        assertEquals("issuer_backed", catRes.suggestions.get(0).getIdentityVerificationStatus());
+        assertEquals("issuer_backed", catRes.suggestions.get(1).getIdentityVerificationStatus());
     }
 }

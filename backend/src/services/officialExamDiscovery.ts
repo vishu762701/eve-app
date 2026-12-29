@@ -767,6 +767,7 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
     const strippedTitle = normalizeUnicodeScopeToken(lead.title)
       .replace(/\b(?:199\d|20\d{2})\s*[-–/]\s*(?:\d{2}|(?:199\d|20\d{2}))\b/g, " ")
       .replace(/\b(?:199\d|20\d{2})\b/g, " ")
+      .replace(/\b(?:withdrawn|superseded|cancelled|canceled|archived|tentative|unconfirmed|upcoming|expected)\b/gi, " ")
       .replace(/\s+/g, " ")
       .trim();
     return `${lead.host}::${lead.isPdf ? "pdf" : "portal"}::${strippedTitle}::${(lead.scopeLabels || []).join("|")}`;
@@ -812,10 +813,12 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
       if (seenVisualKey.has(genericKey)) continue;
       seenVisualKey.add(genericKey);
     }
-    if (!hasSyntheticTitle && normTitle.length >= 6 && confirmedCycleYearOf(lead) > 0 && !isWithdrawnOrTentativeLead(lead)) {
+    if (!hasSyntheticTitle && normTitle.length >= 6 && confirmedCycleYearOf(lead) > 0) {
       const cycleKey = canonicalLeadCycleKey(lead);
       if (seenCycleKey.has(cycleKey)) continue;
-      seenCycleKey.add(cycleKey);
+      if (!isWithdrawnOrTentativeLead(lead)) {
+        seenCycleKey.add(cycleKey);
+      }
     }
     seenVisualKey.add(visualKey);
     const count = hostCounts.get(lead.host) || 0;

@@ -4046,7 +4046,11 @@ public final class EveAdminModels {
                     EveAdminSystemModels.clean(o, "verificationStatus", "unverified"),
                     advSuggested,
                     advReason,
-                    urls);
+                    urls)
+                    .withThreeWayVerification(
+                            EveAdminSystemModels.clean(o, "identityVerificationStatus", ""),
+                            EveAdminSystemModels.clean(o, "documentVerificationStatus", ""),
+                            EveAdminSystemModels.clean(o, "metadataVerificationStatus", ""));
         }
     }
 
@@ -4255,8 +4259,10 @@ public final class EveAdminModels {
                 String verStatus = "vault_verified".equals(m.sourceCategory) ? "verified_official" : "unverified";
                 String idVer = "vault_verified".equals(m.sourceCategory)
                         ? "verified_official"
-                        : ("catalog".equals(m.sourceCategory) || "scope_option".equals(m.sourceCategory)
-                                ? "issuer_backed" : "unverified");
+                        : ("adapter_listing".equals(m.sourceCategory)
+                                || "admin_curated".equals(m.sourceCategory)
+                                || "scope_option".equals(m.sourceCategory)
+                                        ? "issuer_backed" : "unverified");
                 String docVer = "vault_verified".equals(m.sourceCategory) ? "verified_official" : "unverified";
                 items.add(new AiExamSuggestionItem(
                         m.displayName,

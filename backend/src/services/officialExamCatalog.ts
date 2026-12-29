@@ -1040,29 +1040,38 @@ export async function searchOfficialExamCatalogLocal(
       .trim();
     return `${item.boardKey}|${stripped}`;
   };
-  results.sort((a, b) => {
+  const bestByCycle = new Map<string, CatalogSearchMatch>();
+  const unkeyedResults: CatalogSearchMatch[] = [];
+  const preferCandidate = (incumbent: CatalogSearchMatch, candidate: CatalogSearchMatch): boolean => {
+    const badInc = isWithdrawnOrTentative(incumbent.displayName) ? 1 : 0;
+    const badCand = isWithdrawnOrTentative(candidate.displayName) ? 1 : 0;
+    if (badCand !== badInc) return badCand < badInc;
+    const yrDiff = effectiveYearOf(candidate) - effectiveYearOf(incumbent);
+    if (yrDiff !== 0) return yrDiff > 0;
+    if (candidate.score !== incumbent.score) return candidate.score > incumbent.score;
+    return candidate.displayName.localeCompare(incumbent.displayName) < 0;
+  };
+  for (const item of results) {
+    const key = canonicalCycleKey(item);
+    if (!key || key.endsWith("|")) {
+      unkeyedResults.push(item);
+      continue;
+    }
+    const incumbent = bestByCycle.get(key);
+    if (!incumbent || preferCandidate(incumbent, item)) {
+      bestByCycle.set(key, item);
+    }
+  }
+  const collapsedResults: CatalogSearchMatch[] = [...bestByCycle.values(), ...unkeyedResults];
+  collapsedResults.sort((a, b) => {
     const badA = isWithdrawnOrTentative(a.displayName) ? 1 : 0;
     const badB = isWithdrawnOrTentative(b.displayName) ? 1 : 0;
     if (badA !== badB) return badA - badB;
-    const keyA = canonicalCycleKey(a);
-    const keyB = canonicalCycleKey(b);
-    if (keyA === keyB) {
-      const yrDiff = effectiveYearOf(b) - effectiveYearOf(a);
-      if (yrDiff !== 0) return yrDiff;
-    }
     if (b.score !== a.score) return b.score - a.score;
     const yrDiff = effectiveYearOf(b) - effectiveYearOf(a);
     if (yrDiff !== 0) return yrDiff;
     return a.displayName.localeCompare(b.displayName);
   });
-  const seenCanonicalCycles = new Set<string>();
-  const collapsedResults: CatalogSearchMatch[] = [];
-  for (const item of results) {
-    const key = canonicalCycleKey(item);
-    if (key && !key.endsWith("|") && seenCanonicalCycles.has(key)) continue;
-    if (key && !key.endsWith("|")) seenCanonicalCycles.add(key);
-    collapsedResults.push(item);
-  }
   return {
     matches: collapsedResults.slice(0, boundedLimit),
     authorities,

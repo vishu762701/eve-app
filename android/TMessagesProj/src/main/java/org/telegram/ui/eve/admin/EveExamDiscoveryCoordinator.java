@@ -364,6 +364,20 @@ public final class EveExamDiscoveryCoordinator {
         if (httpStatus == 504) {
             return "Examination lookup delayed \u2014 retry or continue with official discovery." + diagSuffix;
         }
+        if (httpStatus == 200 && !safeCode.isEmpty()) {
+            String upperCode = safeCode.toUpperCase(Locale.US);
+            String base;
+            if ("AI_NOT_CONFIGURED".equals(upperCode)) {
+                base = "AI enrichment not configured \u2014 showing official matches.";
+            } else if (upperCode.contains("TIMEOUT")) {
+                base = "AI enrichment timed out \u2014 showing official matches.";
+            } else if (upperCode.contains("RATE_LIMIT")) {
+                base = "AI rate limit reached \u2014 showing official matches.";
+            } else {
+                base = "Showing official matches (AI fallback).";
+            }
+            return base + diagSuffix;
+        }
         if (httpStatus == 502 || httpStatus == 503) {
             String base;
             if ("AI_NOT_CONFIGURED".equalsIgnoreCase(safeCode)) {

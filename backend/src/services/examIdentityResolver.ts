@@ -184,11 +184,13 @@ export function extractCycleYearFromLabel(raw: string | undefined | null): numbe
 }
 
 export function canonicalExamKeyWithoutYear(name: string, board = ""): string {
+  // Preserve parenthetical paper/stage/track qualifiers (e.g., "(Paper 1)", "(UG)", "(Prelims)")
+  // while stripping only year/cycle tokens so distinct exams/papers never collapse together.
   const n = normalizeExamSearchQuery(name)
     .replace(/\b(?:199\d|20\d{2})\s*[-–/]\s*(?:\d{2}|(?:199\d|20\d{2}))\b/g, " ")
     .replace(/\b(?:199\d|20\d{2})\b/g, " ")
     .replace(/\b(?:cycle|edition|session|notification|syllabus|official|latest)\b/gi, " ")
-    .replace(/\([^)]*\)/g, " ")
+    .replace(/[()]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const b = normalizeExamSearchQuery(board);
@@ -395,8 +397,8 @@ export function mergeAndCapIdentityCards(params: {
     if (!nameKey || seenExact.has(nameKey) || seenBroad.has(broadKey)) return;
 
     const domainCheck = validateCandidateOfficialDomain(candidate.officialDomain || candidate.portalSeedUrl);
-    // Reject explicit coaching/spam hosts from appearing as official Exam Identity Cards.
-    if ((candidate.officialDomain || candidate.portalSeedUrl) && !domainCheck.domain && candidate.source === "gemini") {
+    // Reject explicit coaching/spam hosts from appearing as official Exam Identity Cards across ALL sources.
+    if ((candidate.officialDomain || candidate.portalSeedUrl) && !domainCheck.domain) {
       if (isSpamOrCoachingHost(String(candidate.officialDomain || candidate.portalSeedUrl || ""))) return;
     }
     const safePortalUrl =
@@ -424,7 +426,7 @@ export function mergeAndCapIdentityCards(params: {
     const identityVerificationStatus: ExamIdentityCard["identityVerificationStatus"] =
       isVaultVerified || ((candidate.source === "catalog" || candidate.source === "registry" || candidate.source === "gemini") && domainCheck.allowlisted)
         ? "verified_official"
-        : (candidate.source === "catalog" || candidate.source === "registry" || Boolean(domainCheck.domain)
+        : (candidate.source === "catalog" || candidate.source === "registry"
             ? "issuer_backed"
             : "unverified");
     const documentVerificationStatus: ExamIdentityCard["documentVerificationStatus"] =
