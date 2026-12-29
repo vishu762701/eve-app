@@ -353,6 +353,21 @@ export interface OfficialRegistryHint {
  */
 export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
   {
+    officialName: "RPSC Revenue Officer Grade-II & Executive Officer Grade-IV (EO/RO)",
+    conductingBoard: "RPSC",
+    category: "Rajasthan Govt",
+    officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
+    isBundle: false,
+    selectionDimension: "none",
+    post: "EO/RO",
+    keywords: [
+      "rpsc eo ro", "rpsc eo/ro", "rpsc eo", "rpsc ro", "eo/ro", "eo ro", "ro/eo",
+      "revenue officer", "executive officer", "revenue officer grade ii", "executive officer grade iv",
+      "राजस्व अधिकारी", "अधिशासी अधिकारी",
+    ],
+    shortMeta: "RPSC • Local Self Govt • Combined EO/RO",
+  },
+  {
     officialName: "RPSC School Lecturer (First Grade)",
     conductingBoard: "RPSC",
     category: "Teaching",
@@ -734,22 +749,37 @@ const GENERIC_HINT_MATCH_TOKENS = new Set([
   "grade", "level", "paper", "part", "step", "tier", "stage", "test", "exam", "general", "group",
 ]);
 
+const BOARD_ONLY_HINT_TOKENS = new Set([
+  "rpsc", "upsc", "ssc", "nta", "rssb", "rsmssb", "rrb", "ibps", "sbi", "cbse", "rbse", "bser",
+  "rajasthan", "national", "india", "indian", "staff", "selection", "commission", "board",
+  "public", "service", "exam", "exams", "examination", "recruitment", "official",
+]);
+
 export function matchOfficialRegistryHints(rawQuery: string, limit: number = 6): OfficialRegistryHint[] {
   const expanded = expandExamSearchTokens(rawQuery);
   if (expanded.length === 0) return [];
   const primary = expanded[0];
   const primaryTokens = primary.split(/\s+/).filter((t) => t.length >= 2 && !GENERIC_HINT_MATCH_TOKENS.has(t));
+  const decisiveTokens = primaryTokens.filter((t) => !BOARD_ONLY_HINT_TOKENS.has(t));
   const scored: Array<{ score: number; hint: OfficialRegistryHint }> = [];
 
   const hasExplicitConstable = /\bconstable\b|कांस्टेबल/i.test(primary);
   const hasExplicitDriver = /\bdriver\b|चालक/i.test(primary);
   const hasExplicitBand = /\bband\b|बैंड/i.test(primary);
   const hasExplicitSi = /\b(si|sub\s*inspector)\b|उप\s*निरीक्षक|एसआई/i.test(primary);
+  const hasExplicitEoRo = /\b(eo|ro|revenue\s*officer|executive\s*officer)\b|राजस्व\s*अधिकारी|अधिशासी\s*अधिकारी/i.test(primary);
   const hasExplicitPo = /\bpo\b|probationary\s*officer/i.test(primary);
   const hasExplicitClerk = /\bclerk\b|csa|junior\s*associate/i.test(primary);
 
+  const tokenMatchesWord = (text: string, tok: string): boolean => {
+    const words = text.toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+    return words.some((w) => w === tok || (tok.length >= 4 && w.startsWith(tok)));
+  };
+
   for (const hint of OFFICIAL_EXAM_REGISTRY_HINTS) {
     const nameLower = hint.officialName.toLowerCase();
+    const hintHaystack = `${nameLower} ${hint.post || ""} ${hint.keywords.join(" ")}`.toLowerCase();
+
     // R7: Do not surface generic bundle/other-post hints ahead of an explicit post query.
     if (hasExplicitConstable && !hasExplicitSi && hint.selectionDimension === "post" && nameLower.includes("constable / si")) {
       continue;
@@ -763,25 +793,47 @@ export function matchOfficialRegistryHints(rawQuery: string, limit: number = 6):
     if (hasExplicitSi && !hasExplicitConstable && hint.selectionDimension === "post" && nameLower.includes("constable / si")) {
       continue;
     }
+    if (hasExplicitEoRo && !(hint.post === "EO/RO" || /\beo\s*\/\s*ro\b|\brevenue\s+officer\b|\bexecutive\s+officer\b/i.test(hintHaystack))) {
+      continue;
+    }
     if ((hasExplicitPo || hasExplicitClerk) && !(hasExplicitPo && hasExplicitClerk) && hint.selectionDimension === "post" && nameLower.includes("po / clerk")) {
       continue;
+    }
+
+    // When decisive non-board qualifiers are present (e.g. "eo", "ro", "si", "ras", "patwar"),
+    // NEVER boost unrelated exams solely because they share a board prefix like "rpsc".
+    if (decisiveTokens.length > 0) {
+      const matchedDecisive = decisiveTokens.some((tok) =>
+        tokenMatchesWord(nameLower, tok) ||
+        hint.keywords.some((kw) => tokenMatchesWord(kw, tok)) ||
+        (hint.post ? tokenMatchesWord(hint.post, tok) : false)
+      );
+      if (!matchedDecisive) {
+        continue;
+      }
     }
 
     let score = 0;
     for (const term of expanded) {
       if (nameLower.includes(term)) score += 6;
       for (const kw of hint.keywords) {
-        if (term === kw) score += 12;
-        else if (term.includes(kw)) score += 5;
-        else if (kw.includes(term)) score += 3;
+        const kwClean = kw.toLowerCase().trim();
+        if (BOARD_ONLY_HINT_TOKENS.has(kwClean) && decisiveTokens.length > 0) continue;
+        if (term === kwClean) score += 12;
+        else if (kwClean.length >= 3 && term.includes(kwClean)) score += 5;
+        else if (term.length >= 3 && kwClean.includes(term)) score += 3;
       }
     }
     for (const tok of primaryTokens) {
-      if (nameLower.includes(tok)) score += 2;
-      if (hint.keywords.some((kw) => kw.includes(tok))) score += 2;
+      if (BOARD_ONLY_HINT_TOKENS.has(tok) && decisiveTokens.length > 0) continue;
+      if (tokenMatchesWord(nameLower, tok)) score += 2;
+      if (hint.keywords.some((kw) => tokenMatchesWord(kw, tok))) score += 2;
     }
     if (hint.post && primary.includes(hint.post.toLowerCase())) {
       score += 10;
+    }
+    if (hasExplicitEoRo && hint.post === "EO/RO") {
+      score += 16;
     }
     if (score > 0) scored.push({ score, hint });
   }

@@ -1021,29 +1021,8 @@ export async function searchOfficialExamCatalogLocal(
     }
   }
 
-  // 3) Authority directory matches (leads only — NEVER claim verified_official provenance!)
-  for (const auth of authorities) {
-    const id = `dir_${auth.boardKey}`;
-    if (seenIds.has(id)) continue;
-    seenIds.add(id);
-    const seedUrl = (auth.listingUrls && auth.listingUrls.length > 0)
-      ? auth.listingUrls[0]
-      : (auth.officialHosts.length > 0 ? `https://${auth.officialHosts[0]}/` : "");
-    results.push({
-      id,
-      displayName: auth.displayName,
-      boardKey: auth.boardKey,
-      boardName: auth.displayName,
-      stateCode: auth.stateCode,
-      category: "",
-      officialYear: null,
-      portalSeedUrl: seedUrl,
-      sourceCategory: "directory_seed",
-      score: 40,
-      requiresScopeSelection: true,
-    });
-  }
-
+  // 3) Authority directory entries are returned separately via `authorities` for portal-seed metadata ONLY.
+  //    Never expose generic `directory_seed` entries as selectable exam items (EVE-4B Batch 2.1 R3).
   results.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     const yrDiff = (b.officialYear || 0) - (a.officialYear || 0);

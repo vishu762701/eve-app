@@ -3833,14 +3833,24 @@ public final class EveAdminModels {
         public final boolean isBundle;
         private boolean catalogLead;
         private boolean requiresScopeSelection;
+        private List<String> paperVariants = Collections.emptyList();
         public boolean isCatalogLead() { return catalogLead; }
         public boolean requiresScopeSelection() { return requiresScopeSelection; }
+        public List<String> getPaperVariants() { return paperVariants; }
         private AiExamSuggestionItem markAsCatalogLead(boolean lead) {
             catalogLead = lead;
             return this;
         }
         private AiExamSuggestionItem withScopeSelection(boolean required) {
             requiresScopeSelection = required;
+            return this;
+        }
+        private AiExamSuggestionItem withPaperVariants(@Nullable List<String> variants) {
+            if (variants == null || variants.isEmpty()) {
+                this.paperVariants = Collections.emptyList();
+            } else {
+                this.paperVariants = Collections.unmodifiableList(new ArrayList<>(variants));
+            }
             return this;
         }
         public final String shortMeta;
@@ -3900,8 +3910,9 @@ public final class EveAdminModels {
             this.isBundle = isBundle;
             this.shortMeta = shortMeta != null ? shortMeta.trim() : "";
             String ver = verificationStatus != null ? verificationStatus.trim().toLowerCase(Locale.US) : "unverified";
-            this.verificationStatus = "verified".equals(ver) ? "verified" : "unverified";
-            this.isVerified = "verified".equals(this.verificationStatus);
+            this.verificationStatus = ("verified".equals(ver) || "verified_official".equals(ver))
+                    ? "verified_official" : "unverified";
+            this.isVerified = "verified_official".equals(this.verificationStatus);
             this.questionCount = Math.max(0, questionCount);
             this.totalMarks = totalMarks > 0.0 ? totalMarks : 0.0;
             this.timeLimitMinutes = Math.max(0, timeLimitMinutes);
@@ -4178,26 +4189,24 @@ public final class EveAdminModels {
             java.util.Set<String> seenNames = new java.util.HashSet<>();
             for (CatalogSearchMatch m : matches) {
                 if (m.displayName.isEmpty()) continue;
+                // EVE-4B Batch 2.1 (R3): NEVER turn directory_seed entries or raw typed text into fake selectable exam cards.
+                if ("directory_seed".equals(m.sourceCategory)) continue;
                 String dedupeKey = m.displayName.toLowerCase(java.util.Locale.US) + "|" + m.boardKey;
                 if (!seenNames.add(dedupeKey)) continue;
-                boolean isDirectorySeed = "directory_seed".equals(m.sourceCategory);
                 String boardLabel = !m.boardName.isEmpty() ? m.boardName : m.boardKey.toUpperCase(java.util.Locale.US);
-                // R1: Selecting a directory lead retains the complete typed query and adds only authority context.
-                String effectiveOfficialName = (isDirectorySeed && !query.isEmpty() && query.length() >= 2)
-                        ? query
-                        : m.displayName;
                 String badge = "scope_option".equals(m.sourceCategory) ? "Search official site"
                         : EveExamDiscoveryCoordinator.honestCatalogSourceBadge(m.sourceCategory);
                 String meta = badge
-                        + (isDirectorySeed && !boardLabel.isEmpty() ? (" \u2022 " + boardLabel) : "")
+                        + (!boardLabel.isEmpty() ? (" \u2022 " + boardLabel) : "")
                         + (m.officialYear >= 1990 ? (" \u2022 " + m.officialYear) : "")
                         + (m.requiresScopeSelection ? " \u2022 Select scope" : "");
                 List<String> seeds = new ArrayList<>();
                 if (!m.portalSeedUrl.isEmpty()) {
                     seeds.add(m.portalSeedUrl);
                 }
+                String verStatus = "vault_verified".equals(m.sourceCategory) ? "verified_official" : "unverified";
                 items.add(new AiExamSuggestionItem(
-                        effectiveOfficialName,
+                        m.displayName,
                         boardLabel,
                         m.category != null ? m.category : "",
                         0,
@@ -4209,36 +4218,12 @@ public final class EveAdminModels {
                         m.officialYear,
                         false,
                         meta,
-                        "unverified",
+                        verStatus,
                         false,
                         "",
-                        seeds).markAsCatalogLead(true).withScopeSelection(m.requiresScopeSelection || isDirectorySeed));
+                        seeds).markAsCatalogLead(true).withScopeSelection(m.requiresScopeSelection));
             }
-            for (CatalogAuthorityEntry a : authorities) {
-                if (a.displayName.isEmpty()) continue;
-                String dedupeKey = a.displayName.toLowerCase(java.util.Locale.US) + "|" + a.boardKey;
-                if (!seenNames.add(dedupeKey)) continue;
-                String seed = !a.officialHosts.isEmpty() ? ("https://" + a.officialHosts.get(0) + "/") : "";
-                List<String> seeds = !seed.isEmpty() ? Collections.singletonList(seed) : Collections.emptyList();
-                String effectiveOfficialName = (!query.isEmpty() && query.length() >= 2) ? query : a.displayName;
-                items.add(new AiExamSuggestionItem(
-                        effectiveOfficialName,
-                        a.displayName,
-                        "General",
-                        0,
-                        0.0,
-                        0,
-                        "",
-                        "",
-                        seed,
-                        0,
-                        false,
-                        "Board Seed \u2022 " + a.displayName + " \u2022 Select scope",
-                        "unverified",
-                        false,
-                        "",
-                        seeds).markAsCatalogLead(true).withScopeSelection(true));
-            }
+            // EVE-4B Batch 2.1 (R3): Authority directory records NEVER become fake "Board Seed" cards echoing typed text.
             // EVE-4B Batch 2.0 (R2): Raw Tavily cached web URLs (cachedLeads) are NEVER rendered
             // as Exam Name dropdown suggestions. Only structured Exam Identity entries belong here.
             int cap = Math.min(5, items.size());
@@ -4409,6 +4394,16 @@ public final class EveAdminModels {
             JSONObject adv = card.optJSONObject("advisoryFifthOption");
             boolean advSug = adv != null && adv.optBoolean("suggested", false);
             String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
+            List<String> paperVariants = new ArrayList<>();
+            JSONArray pvArr = card.optJSONArray("paperVariants");
+            if (pvArr != null) {
+                for (int i = 0; i < pvArr.length(); i++) {
+                    String pv = pvArr.optString(i, "").trim();
+                    if (!pv.isEmpty() && !paperVariants.contains(pv)) {
+                        paperVariants.add(pv);
+                    }
+                }
+            }
             List<String> seeds = !portalSeed.isEmpty()
                     ? Collections.singletonList(portalSeed)
                     : Collections.emptyList();
@@ -4428,7 +4423,10 @@ public final class EveAdminModels {
                     verStatus,
                     advSug,
                     advReason,
-                    seeds).markAsCatalogLead(isCatalogLead);
+                    seeds)
+                    .markAsCatalogLead(isCatalogLead)
+                    .withPaperVariants(paperVariants)
+                    .withScopeSelection(isBundle || paperVariants.size() > 1);
         }
 
         public static AiExamSuggestResult fromJson(@Nullable JSONObject o) {

@@ -93,7 +93,7 @@ export interface OfficialSearchLead {
   isPdf: boolean;
   docKind: "pdf" | "portal";
   resultType: OfficialLeadResultType;
-  badgeLabel: "[Official PDF]" | "[Official Portal]" | "[Web PDF]" | "[Web Page]" | "[Verified Vault]";
+  badgeLabel: "[Official PDF]" | "[Official Portal]" | "[Unverified PDF]" | "[Official Host]" | "[Web PDF]" | "[Web Page]" | "[Verified Vault]";
   sourceKind: "official_allowlisted" | "web_source" | "verified_vault";
   verificationStatus: "unverified" | "verified_vault";
   inferredCategory: string;
@@ -562,56 +562,16 @@ async function writeCachedOfficialSearch(
 }
 
 /**
- * R2: Zero-credit Stage 1 lookup returning matching cached universal search leads
- * for GET /api/admin/ai/catalog-search without triggering Tavily or Gemini.
+ * EVE-4B Batch 2.1 (R4): Initial Exam Name dropdown no longer renders raw cached web leads,
+ * so skip scanning 20 cached JSON records in D1 on every keystroke.
  */
 export async function lookupCachedOfficialLeadsForCatalog(
-  db: D1Database | undefined,
-  rawQuery: string,
-  nowMs: number = Date.now(),
-  limit: number = 6
+  _db: D1Database | undefined,
+  _rawQuery: string,
+  _nowMs: number = Date.now(),
+  _limit: number = 6
 ): Promise<OfficialSearchLead[]> {
-  if (!db) return [];
-  const normQ = normalizeUnicodeScopeToken(rawQuery);
-  if (normQ.length < 2) return [];
-  try {
-    const rows = await db
-      .prepare(
-        `SELECT response_json FROM ai_copilot_cache
-         WHERE kind = ? AND prompt_version = ? AND expires_at > ?
-         ORDER BY created_at DESC LIMIT 20`
-      )
-      .bind(OFFICIAL_SEARCH_CACHE_KIND, OFFICIAL_SEARCH_POLICY_VERSION, nowMs)
-      .all<{ response_json?: string }>();
-    const hits: OfficialSearchLead[] = [];
-    const seenUrls = new Set<string>();
-    const qTokens = normQ.split(" ").filter((t) => t.length >= 2);
-    for (const row of rows.results || []) {
-      if (!row?.response_json) continue;
-      let parsed: Partial<OfficialSearchResult>;
-      try {
-        parsed = JSON.parse(row.response_json);
-      } catch {
-        continue;
-      }
-      if (parsed.status !== "ok" || !Array.isArray(parsed.leads)) continue;
-      const cachedQueryNorm = normalizeUnicodeScopeToken(parsed.query || "");
-      const queryMatches =
-        cachedQueryNorm.includes(normQ) ||
-        normQ.includes(cachedQueryNorm) ||
-        (qTokens.length > 0 && qTokens.every((t) => cachedQueryNorm.includes(t)));
-      if (!queryMatches) continue;
-      for (const lead of parsed.leads) {
-        if (!lead?.url || seenUrls.has(lead.url)) continue;
-        seenUrls.add(lead.url);
-        hits.push(lead);
-        if (hits.length >= limit) return hits;
-      }
-    }
-    return hits;
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 /**
@@ -634,12 +594,8 @@ export function isOpaqueHashTitle(raw: string | undefined | null): boolean {
 }
 
 /**
- * R5 (EVE-4B Batch 2.0): Derive a human-readable document title in strict priority order:
- *   1. Official listing row context
- *   2. Extracted page-1 heading
- *   3. Selected paper/section heading
- *   4. PDF metadata title
- *   5. Canonical exam name + clean label
+ * R4 (EVE-4B Batch 2.1): Derive a human-readable document title ONLY from document/listing evidence.
+ * NEVER fabricate "<typedQuery> — Official Syllabus PDF" titles from user search text!
  */
 export function deriveHumanReadableDocTitle(input: {
   listingTitle?: string | null;
@@ -669,12 +625,12 @@ export function deriveHumanReadableDocTitle(input: {
       .replace(/\.pdf$/i, "")
       .replace(/[_-]+/g, " ")
   );
-  const examClean = textOnly(String(input.examName || "")).replace(/\s+/g, " ").trim();
-  if (examClean.length >= 2) {
-    return `${examClean} — ${input.isPdf ? "Official Syllabus PDF" : "Official Portal"}`.slice(0, 180);
-  }
   if (fromFile) return fromFile;
-  return String(input.host || "").trim() || (input.isPdf ? "Official Syllabus PDF" : "Official Portal");
+  const hostClean = String(input.host || "").trim();
+  if (hostClean) {
+    return (input.isPdf ? `PDF document (${hostClean})` : `Page (${hostClean})`).slice(0, 180);
+  }
+  return input.isPdf ? "Unverified PDF document" : "External page";
 }
 
 function isGenericPortalTitle(title: string): boolean {
@@ -729,7 +685,6 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
     const rawFileName = parsed.pathname.split("/").filter(Boolean).pop() || "";
     const title = deriveHumanReadableDocTitle({
       listingTitle: rawTitle,
-      examName: fallbackQuery,
       fileName: rawFileName,
       host,
       isPdf,
@@ -739,13 +694,13 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
     // Trust tier: 3 = allowlisted official issuer, 2 = international gov/edu/ac, 1 = general web.
     const trustTier: 1 | 2 | 3 = isOfficialAllowlisted ? 3 : isGovOrEdu ? 2 : 1;
 
-    // R4: Never assign [Official PDF]/[Official Portal] solely from generic TLD without issuer allowlist!
+    // R4: Never inflate pre-verification search leads with [Official PDF] before PDF bytes are verified!
     const resultType: OfficialLeadResultType = isOfficialAllowlisted
       ? (isPdf ? "official_pdf" : "official_portal")
       : (isPdf ? "web_pdf" : "web_page");
     const badgeLabel: OfficialSearchLead["badgeLabel"] =
-      resultType === "official_pdf" ? "[Official PDF]"
-      : resultType === "official_portal" ? "[Official Portal]"
+      resultType === "official_pdf" ? "[Unverified PDF]"
+      : resultType === "official_portal" ? "[Official Host]"
       : resultType === "web_pdf" ? "[Web PDF]"
       : "[Web Page]";
 
@@ -756,7 +711,8 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
       (isPdf ? 3 : 0) +
       (/syllab|curriculum|specification|content outline|handbook|blueprint|पाठ्यक्रम/iu.test(`${upgraded} ${title}`) ? 1.5 : 0);
 
-    const combinedText = `${rawTitle} ${title} ${snippet} ${fallbackQuery}`;
+    // R4: NEVER mix user query tokens into candidate document scope/category/board inference!
+    const combinedText = `${rawTitle} ${title} ${snippet}`;
     const candidateId = (await sha256Hex(upgraded)).slice(0, 16);
 
     leads.push({

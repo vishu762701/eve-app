@@ -325,31 +325,9 @@ export function mergeAndCapIdentityCards(params: {
     out.push(parsed.data);
   };
 
-  // Priority: 1. Verified Vault -> 2. Gemini structured worldwide identity -> 3. Catalog -> 4. Registry hints
+  // Priority: 1. Verified Vault -> 2. Catalog (incl. real scope_option families) -> 3. Deterministic Registry -> 4. Gemini
   for (const v of params.vaultAndCatalog) {
     if (v.source === "vault_verified") tryPush(v);
-  }
-  for (const g of params.gemini) {
-    tryPush({
-      officialName: g.officialName,
-      conductingBoard: g.conductingBoard || "",
-      category: g.category || "General",
-      aliases: g.aliases || [],
-      paperVariants: g.paperVariants || [],
-      officialDomain: g.officialDomain || g.officialWebsiteUrl || "",
-      officialDomainAllowlisted: false,
-      portalSeedUrl: g.officialWebsiteUrl || "",
-      isBundle: Boolean(g.isBundle),
-      isCatalogLead: false,
-      timeLimitMinutes: g.timeLimitMinutes ?? null,
-      negativeMarkFraction: safeNegativeFraction(g.negativeMarkFraction),
-      shortMeta: g.shortMeta,
-      source: "gemini",
-      verificationStatus: "unverified",
-      advisoryFifthOption: g.advisoryFifthOption
-        ? { suggested: Boolean(g.advisoryFifthOption.suggested), reason: g.advisoryFifthOption.reason || "" }
-        : { suggested: false, reason: "" },
-    });
   }
   for (const c of params.vaultAndCatalog) {
     if (c.source === "catalog") tryPush(c);
@@ -374,6 +352,28 @@ export function mergeAndCapIdentityCards(params: {
       advisoryFifthOption: { suggested: false, reason: "" },
     });
   }
+  for (const g of params.gemini) {
+    tryPush({
+      officialName: g.officialName,
+      conductingBoard: g.conductingBoard || "",
+      category: g.category || "General",
+      aliases: g.aliases || [],
+      paperVariants: g.paperVariants || [],
+      officialDomain: g.officialDomain || g.officialWebsiteUrl || "",
+      officialDomainAllowlisted: false,
+      portalSeedUrl: g.officialWebsiteUrl || "",
+      isBundle: Boolean(g.isBundle),
+      isCatalogLead: false,
+      timeLimitMinutes: g.timeLimitMinutes ?? null,
+      negativeMarkFraction: safeNegativeFraction(g.negativeMarkFraction),
+      shortMeta: g.shortMeta,
+      source: "gemini",
+      verificationStatus: "unverified",
+      advisoryFifthOption: g.advisoryFifthOption
+        ? { suggested: Boolean(g.advisoryFifthOption.suggested), reason: g.advisoryFifthOption.reason || "" }
+        : { suggested: false, reason: "" },
+    });
+  }
 
   return out;
 }
@@ -388,7 +388,8 @@ export async function loadLocalIdentityCandidates(db: D1Database | undefined, ra
     try {
       const cat = await searchOfficialExamCatalogLocal(db, rawQuery, 8);
       for (const m of cat.matches || []) {
-        if (!m.displayName || m.sourceCategory === "scope_option") continue;
+        // Include real scope_option family entries; exclude generic directory_seed echoes.
+        if (!m.displayName || m.sourceCategory === "directory_seed") continue;
         vaultAndCatalog.push({
           officialName: m.displayName,
           conductingBoard: m.boardName || "",
