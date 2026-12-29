@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "d3acc6dc874ba211d3933bce4066ff29ae830e0b2ec129653b8a59a7112333cd"
+      "eve_sha256": "72d8e9b362246ecb66818aa889bb1b577adee9490616ce0cda9c1b3961ec4478"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -25270,7 +25270,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
-      "eve_sha256": "81b867b16c5621ea1b62e93756da76c56de3e32149b02a4e1595b9084e50938e"
+      "eve_sha256": "2e2c87c921451ab923f65a3a5c1545c1cad67c996916453e54961f254e77b44e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamEvidenceReviewSheet.java",

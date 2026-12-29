@@ -1,10 +1,10 @@
-// Public official authority bootstrap + explicit plugin-free Tavily official discovery.
-// Zero calls on autocomplete/typing. Strict allowlist + D1 cache + quota/deadline/cooldown safety.
+// Universal India + World plugin-free Tavily discovery + public authority bootstrap.
+// Zero calls on autocomplete/typing (Stage 1 catalog-search reads only cached leads).
+// Worker-safe redirect:"manual" + strict 3xx rejection + Unicode-safe cache keys + fail-closed quota.
 import {
   fetchOfficialUrlSafe,
   isAllowlistedOfficialUrl,
-  isDiscoveryLeadUrl,
-  sanitizeDisplayUrl,
+  sanitizePublicHttpsUrl,
   sha256Hex,
   upgradeAllowlistedHttpToHttps,
 } from "./adminAiCopilot";
@@ -30,14 +30,15 @@ export interface DirectoryAuthorityEvidence {
   homepage: string;
 }
 
-// Bumped in EVE-4B-BATCH-1.5 to invalidate pre-alias cached entries.
-export const OFFICIAL_SEARCH_POLICY_VERSION = "tavily-official-v2";
+// Bumped in EVE-4B-BATCH-1.6 to invalidate pre-universal cached entries.
+export const OFFICIAL_SEARCH_POLICY_VERSION = "tavily-universal-v3";
 export const OFFICIAL_SEARCH_CACHE_KIND = "official_search";
 export const OFFICIAL_SEARCH_ENDPOINT = "/api/admin/ai/official-search";
 
-export const OFFICIAL_SEARCH_POSITIVE_TTL_MS = 6 * 60 * 60 * 1000; // 6h
-export const OFFICIAL_SEARCH_NO_RESULT_TTL_MS = 15 * 60 * 1000;    // 15m
-export const OFFICIAL_SEARCH_TRANSIENT_TTL_MS = 60 * 1000;         // 60s (within 30-120s)
+// R5: 24-hour positive D1 cache TTL; empty/transient <= 60s.
+export const OFFICIAL_SEARCH_POSITIVE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
+export const OFFICIAL_SEARCH_NO_RESULT_TTL_MS = 60 * 1000;           // 60s
+export const OFFICIAL_SEARCH_TRANSIENT_TTL_MS = 60 * 1000;           // 60s
 
 export const DEFAULT_TAVILY_MONTHLY_CAP = 900;
 export const DEFAULT_TAVILY_DAILY_PER_ADMIN_CAP = 50;
@@ -49,21 +50,39 @@ export const TAVILY_COOLDOWN_429_DEFAULT_MS = 60 * 1000;   // 60s
 export const TAVILY_COOLDOWN_432_MS = 24 * 60 * 60 * 1000; // 24h plan/workspace exhaustion
 export const TAVILY_COOLDOWN_5XX_MS = 60 * 1000;           // 60s
 
-const DEFAULT_TAVILY_RESTRICT_DOMAINS = [
-  "gov.in",
-  "nic.in",
-  "ibps.in",
-  "sbi.bank.in",
-  "sbi.co.in",
-  "rbi.org.in",
-  "nmc.org.in",
-  "nta.ac.in",
-  "jeeadv.ac.in",
-  "iimcat.ac.in",
-  "consortiumofnlus.ac.in",
-  "aiimsexams.ac.in",
-  "ac.in",
-  "edu.in",
+const SPAM_OR_COACHING_HOSTS = [
+  "adda247.com",
+  "testbook.com",
+  "unacademy.com",
+  "byjus.com",
+  "oliveboard.in",
+  "gradeup.co",
+  "toppr.com",
+  "jagranjosh.com",
+  "shiksha.com",
+  "collegedunia.com",
+  "careers360.com",
+  "embibe.com",
+  "prepp.in",
+  "pw.live",
+  "utkarsh.com",
+  "sarkariresult.com",
+  "freejobalert.com",
+  "indiatoday.in",
+  "timesofindia.indiatimes.com",
+  "hindustantimes.com",
+  "youtube.com",
+  "youtu.be",
+  "facebook.com",
+  "instagram.com",
+  "linkedin.com",
+  "twitter.com",
+  "x.com",
+  "t.me",
+  "telegram.me",
+  "reddit.com",
+  "quora.com",
+  "pinterest.com",
 ] as const;
 
 export type TavilyKeySlot = "tavily_1" | "tavily_2" | "tavily_default";
@@ -88,12 +107,14 @@ export interface OfficialSearchRequest {
 }
 
 export type OfficialLeadResultType =
-  | "scope_option"
-  | "directory_lead"
   | "official_pdf"
+  | "official_portal"
+  | "web_pdf"
+  | "web_page"
   | "verified_vault";
 
 export interface OfficialSearchLead {
+  candidateId: string;
   url: string;
   title: string;
   snippet: string;
@@ -101,13 +122,15 @@ export interface OfficialSearchLead {
   isPdf: boolean;
   docKind: "pdf" | "portal";
   resultType: OfficialLeadResultType;
+  badgeLabel: "[Official PDF]" | "[Official Portal]" | "[Web PDF]" | "[Web Page]" | "[Verified Vault]";
+  sourceKind: "official_allowlisted" | "web_source" | "verified_vault";
   verificationStatus: "unverified" | "verified_vault";
   inferredCategory: string;
   cycleYear: number | null;
   scopeLabels: string[];
   boardName?: string;
   isOfficialAllowlisted: boolean;
-  isDiscoveryLead: boolean;
+  trustTier: 1 | 2 | 3;
   score: number;
 }
 
@@ -130,10 +153,10 @@ export interface OfficialSearchResult {
   cacheKey: string;
   cached: boolean;
   leads: OfficialSearchLead[];
-  scopeOptions: OfficialSearchLead[];
   officialPdfUrls: string[];
   officialPageUrls: string[];
-  discoveryLeadUrls: string[];
+  webPdfUrls: string[];
+  webPageUrls: string[];
   recommendedPortalUrl: string;
   examIdentityStatus: "resolved" | "ambiguous" | "unavailable";
   retryable: boolean;
@@ -201,25 +224,29 @@ function parseRetryAfterMs(headerVal: string | null, nowMs: number): number {
   return TAVILY_COOLDOWN_429_DEFAULT_MS;
 }
 
-function normalizeScopeToken(raw: string | undefined | null): string {
+/**
+ * R4: Unicode-safe normalization using \p{L}\p{N} so Japanese, Tamil, Bengali, Hindi,
+ * Arabic, and Latin queries NEVER collapse or collide.
+ */
+export function normalizeUnicodeScopeToken(raw: string | undefined | null): string {
   return String(raw || "")
     .normalize("NFC")
     .replace(/[०-९]/g, (d) => String("०१२३४५६७८९".indexOf(d)))
     .toLowerCase()
-    .replace(/\bpaper[\s._-]*iv\b/g, "paper 4")
-    .replace(/\bpaper[\s._-]*iii\b/g, "paper 3")
-    .replace(/\bpaper[\s._-]*ii\b/g, "paper 2")
-    .replace(/\bpaper[\s._-]*i\b/g, "paper 1")
-    .replace(/\bpaper[\s._-]*v\b/g, "paper 5")
-    .replace(/\bgroup[\s._-]*iia\b/g, "group 2a")
-    .replace(/\bgroup[\s._-]*ii\b/g, "group 2")
-    .replace(/\bgroup[\s._-]*i\b/g, "group 1")
-    .replace(/\bgrade[\s._-]*(1st|first|1)\b/g, "grade 1")
-    .replace(/\bgrade[\s._-]*(2nd|second|2)\b/g, "grade 2")
-    .replace(/\b(1st|first)[\s._-]*grade\b/g, "grade 1")
-    .replace(/\b(2nd|second)[\s._-]*grade\b/g, "grade 2")
-    .replace(/[^a-z0-9\u0900-\u097f]+/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/\bpaper[\s._-]*iv\b/gu, "paper 4")
+    .replace(/\bpaper[\s._-]*iii\b/gu, "paper 3")
+    .replace(/\bpaper[\s._-]*ii\b/gu, "paper 2")
+    .replace(/\bpaper[\s._-]*i\b/gu, "paper 1")
+    .replace(/\bpaper[\s._-]*v\b/gu, "paper 5")
+    .replace(/\bgroup[\s._-]*iia\b/gu, "group 2a")
+    .replace(/\bgroup[\s._-]*ii\b/gu, "group 2")
+    .replace(/\bgroup[\s._-]*i\b/gu, "group 1")
+    .replace(/\bgrade[\s._-]*(1st|first|1)\b/gu, "grade 1")
+    .replace(/\bgrade[\s._-]*(2nd|second|2)\b/gu, "grade 2")
+    .replace(/\b(1st|first)[\s._-]*grade\b/gu, "grade 1")
+    .replace(/\b(2nd|second)[\s._-]*grade\b/gu, "grade 2")
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
+    .replace(/\s+/gu, " ")
     .trim();
 }
 
@@ -233,114 +260,57 @@ function extractYearFromText(text: string): number | null {
 function extractScopeLabels(text: string): string[] {
   const labels = new Set<string>();
   const s = String(text || "");
-  if (/\b(?:school lecturer|1st grade|first grade|grade[\s_-]*1|pgt)\b|व्याख्याता/i.test(s)) labels.add("School Lecturer (Grade 1)");
-  if (/\b(?:senior teacher|2nd grade|second grade|grade[\s_-]*2|tgt)\b|वरिष्ठ अध्यापक/i.test(s)) labels.add("Senior Teacher (Grade 2)");
-  if (/\bconstable\s+driver\b|\bdriver\b|चालक/i.test(s)) labels.add("Constable Driver");
-  if (/\bconstable\s+general\b/i.test(s)) labels.add("Constable General");
-  if (/\b(?:sub[\s_-]*inspector|si\b)\s*(?:combined)\b/i.test(s)) labels.add("SI Combined");
-  if (/\b(?:sub[\s_-]*inspector|si\b)\s*(?:telecom)\b/i.test(s)) labels.add("SI Telecom");
-  else if (/\b(?:sub[\s_-]*inspector|si\b)\b|उप निरीक्षक/i.test(s)) labels.add("Sub Inspector (SI)");
-  if (/\bgroup[\s_-]*2a\b|\bgroup[\s_-]*iia\b/i.test(s)) labels.add("Group IIA");
-  else if (/\bgroup[\s_-]*2\b|\bgroup[\s_-]*ii\b/i.test(s)) labels.add("Group II");
-  if (/\bpaper[\s_-]*(?:ii|2)\b/i.test(s)) labels.add("Paper II");
-  else if (/\bpaper[\s_-]*(?:i|1)\b/i.test(s)) labels.add("Paper I");
-  if (/\bprelims?\b|preliminary|प्रारंभिक/i.test(s)) labels.add("Prelims");
-  if (/\bmains?\b|मुख्य/i.test(s)) labels.add("Mains");
+  if (/\b(?:school lecturer|1st grade|first grade|grade[\s_-]*1|pgt)\b|व्याख्याता/iu.test(s)) labels.add("School Lecturer (Grade 1)");
+  if (/\b(?:senior teacher|2nd grade|second grade|grade[\s_-]*2|tgt)\b|वरिष्ठ अध्यापक/iu.test(s)) labels.add("Senior Teacher (Grade 2)");
+  if (/\bconstable\s+driver\b|\bdriver\b|चालक/iu.test(s)) labels.add("Constable Driver");
+  if (/\bconstable\s+general\b/iu.test(s)) labels.add("Constable General");
+  if (/\b(?:sub[\s_-]*inspector|si\b)\s*(?:combined)\b/iu.test(s)) labels.add("SI Combined");
+  if (/\b(?:sub[\s_-]*inspector|si\b)\s*(?:telecom)\b/iu.test(s)) labels.add("SI Telecom");
+  else if (/\b(?:sub[\s_-]*inspector|si\b)\b|उप निरीक्षक/iu.test(s)) labels.add("Sub Inspector (SI)");
+  if (/\bgroup[\s_-]*2a\b|\bgroup[\s_-]*iia\b/iu.test(s)) labels.add("Group IIA");
+  else if (/\bgroup[\s._-]*2\b|\bgroup[\s._-]*ii\b/iu.test(s)) labels.add("Group II");
+  if (/\bstep[\s_-]*1\b/iu.test(s)) labels.add("Step 1");
+  if (/\bstep[\s_-]*2\b/iu.test(s)) labels.add("Step 2");
+  if (/\blevel[\s_-]*([1-3]|i{1,3})\b/iu.test(s)) {
+    const lv = s.match(/\blevel[\s_-]*([1-3]|i{1,3})\b/iu)?.[1];
+    if (lv) labels.add(`Level ${lv.toUpperCase()}`);
+  }
+  if (/\bpaper[\s_-]*(?:ii|2)\b/iu.test(s)) labels.add("Paper II");
+  else if (/\bpaper[\s_-]*(?:i|1)\b/iu.test(s)) labels.add("Paper I");
+  if (/\bprelims?\b|preliminary|प्रारंभिक/iu.test(s)) labels.add("Prelims");
+  if (/\bmains?\b|मुख्य/iu.test(s)) labels.add("Mains");
   return Array.from(labels);
 }
 
 /**
- * EVE-4B-1.5 R2: Broad authority scope options (e.g., Rajasthan Police -> Constable General,
- * Constable Driver, SI — conducted by RPSC!) surfaced BEFORE restricting issuer domains.
- */
-export function buildBroadAuthorityScopeOptions(req: OfficialSearchRequest): OfficialSearchLead[] {
-  const norm = normalizeScopeToken([req.query, req.boardName].filter(Boolean).join(" "));
-  const isRajPoliceFamily =
-    /\brajasthan police\b|राजस्थान पुलिस/i.test(norm) &&
-    !/\b(constable\s+(?:general|driver|band|rac|telecom)|si\s+(?:combined|telecom)|sub[\s_-]*inspector\s+(?:combined|telecom))\b/i.test(norm);
-  if (isRajPoliceFamily) {
-    return [
-      {
-        url: "https://police.rajasthan.gov.in/portal/RecruitmentsResults",
-        title: "Rajasthan Police Constable General",
-        snippet: "Conducted by Rajasthan Police — select to discover General Constable syllabus",
-        host: "police.rajasthan.gov.in",
-        isPdf: false,
-        docKind: "portal",
-        resultType: "scope_option",
-        verificationStatus: "unverified",
-        inferredCategory: "Police & Defence",
-        cycleYear: req.officialYear ?? null,
-        scopeLabels: ["Constable General"],
-        boardName: "Rajasthan Police",
-        isOfficialAllowlisted: true,
-        isDiscoveryLead: false,
-        score: 10,
-      },
-      {
-        url: "https://police.rajasthan.gov.in/portal/RecruitmentsResults",
-        title: "Rajasthan Police Constable Driver",
-        snippet: "Conducted by Rajasthan Police — select to discover Driver Constable syllabus",
-        host: "police.rajasthan.gov.in",
-        isPdf: false,
-        docKind: "portal",
-        resultType: "scope_option",
-        verificationStatus: "unverified",
-        inferredCategory: "Police & Defence",
-        cycleYear: req.officialYear ?? null,
-        scopeLabels: ["Constable Driver"],
-        boardName: "Rajasthan Police",
-        isOfficialAllowlisted: true,
-        isDiscoveryLead: false,
-        score: 9.8,
-      },
-      {
-        url: "https://rpsc.rajasthan.gov.in/syllabus",
-        title: "Rajasthan Police Sub Inspector (SI) — RPSC",
-        snippet: "Conducted by RPSC (rpsc.rajasthan.gov.in) — select for SI Combined/Telecom syllabus",
-        host: "rpsc.rajasthan.gov.in",
-        isPdf: false,
-        docKind: "portal",
-        resultType: "scope_option",
-        verificationStatus: "unverified",
-        inferredCategory: "Police & Defence",
-        cycleYear: req.officialYear ?? null,
-        scopeLabels: ["Sub Inspector (SI)", "RPSC"],
-        boardName: "RPSC",
-        isOfficialAllowlisted: true,
-        isDiscoveryLead: false,
-        score: 9.5,
-      },
-    ];
-  }
-  return [];
-}
-
-/**
- * Deterministic cache key preserving exact authority (HSSC vs SSC),
- * group (Group 2 vs 2A), grade (Grade 1 vs 2), paper (Paper I vs II), and post (SI Combined vs Telecom).
+ * Deterministic Unicode-safe cache key preserving exact authority, group, grade, paper, and post.
  */
 export async function buildOfficialSearchCacheKey(req: OfficialSearchRequest): Promise<string> {
-  const normQuery = normalizeScopeToken(req.query);
-  const authorityToken = canonicalBoard(req.boardName || req.query) || normalizeScopeToken(req.boardName);
+  const normQuery = normalizeUnicodeScopeToken(req.query);
+  const authorityToken = canonicalBoard(req.boardName || req.query) || normalizeUnicodeScopeToken(req.boardName);
   const tuple = [
     OFFICIAL_SEARCH_POLICY_VERSION,
     normQuery,
     authorityToken,
     req.officialYear && Number.isInteger(req.officialYear) ? String(req.officialYear) : "",
-    normalizeScopeToken(req.department),
-    normalizeScopeToken(req.post),
-    normalizeScopeToken(req.stage),
-    normalizeScopeToken(req.level),
-    normalizeScopeToken(req.paper),
-    normalizeScopeToken(req.subject),
+    normalizeUnicodeScopeToken(req.department),
+    normalizeUnicodeScopeToken(req.post),
+    normalizeUnicodeScopeToken(req.stage),
+    normalizeUnicodeScopeToken(req.level),
+    normalizeUnicodeScopeToken(req.paper),
+    normalizeUnicodeScopeToken(req.subject),
   ];
   const digest = await sha256Hex(JSON.stringify(tuple));
   return `${OFFICIAL_SEARCH_CACHE_KIND}:${OFFICIAL_SEARCH_POLICY_VERSION}:${digest}`;
 }
 
+/**
+ * R4: Concise, non-redundant Unicode-safe query builder.
+ * Fixes duplicate alias stacking ("Rpsc grade 1 rpsc school lecturer school lecturer...")
+ * and never injects irrelevant India-only qualifiers for global exams.
+ */
 export function buildTavilySearchQuery(req: OfficialSearchRequest): string {
-  const rawBase = [
+  const rawParts = [
     req.boardName,
     req.query,
     req.post,
@@ -353,41 +323,51 @@ export function buildTavilySearchQuery(req: OfficialSearchRequest): string {
   ]
     .map((p) => String(p || "").trim())
     .filter(Boolean);
-  const base = Array.from(new Set(rawBase)).join(" ").replace(/\s+/g, " ").trim();
-  if (!base) return "";
-  // Reuse canonical Indian exam alias expansion (e.g., "Rpsc grade 1" -> "school lecturer")
-  const expanded = expandExamSearchTokens(base);
-  const aliasTerms: string[] = [];
-  const lowerBase = base.toLowerCase();
-  for (const tok of expanded) {
-    if (!lowerBase.includes(tok.toLowerCase()) && aliasTerms.length < 2) {
-      aliasTerms.push(tok);
-    }
+
+  // Token-level deduplication preserving word order & Unicode characters
+  const dedupedParts: string[] = [];
+  const seenPhrases = new Set<string>();
+  for (const part of rawParts) {
+    const key = normalizeUnicodeScopeToken(part);
+    if (!key || seenPhrases.has(key)) continue;
+    seenPhrases.add(key);
+    dedupedParts.push(part);
   }
-  const combined = [base, ...aliasTerms].join(" ").replace(/\s+/g, " ").trim();
-  if (/\bsyllab(?:us|i)\b|पाठ्यक्रम/i.test(combined)) return `${combined} official pdf`.slice(0, 260);
-  return `${combined} official syllabus pdf`.slice(0, 260);
+  const base = dedupedParts.join(" ").replace(/\s+/g, " ").trim();
+  if (!base) return "";
+
+  const expanded = expandExamSearchTokens(base);
+  const lowerBaseTokens = new Set(normalizeUnicodeScopeToken(base).split(" ").filter(Boolean));
+  const extraAliasTokens: string[] = [];
+  for (const phrase of expanded) {
+    for (const tok of phrase.split(/\s+/)) {
+      const clean = normalizeUnicodeScopeToken(tok);
+      if (!clean || lowerBaseTokens.has(clean)) continue;
+      lowerBaseTokens.add(clean);
+      extraAliasTokens.push(tok);
+      if (extraAliasTokens.length >= 2) break;
+    }
+    if (extraAliasTokens.length >= 2) break;
+  }
+
+  const hasSyllabusWord = /\b(syllab(?:us|i)|curriculum|specification|outline|handbook|blueprint)\b|पाठ्यक्रम|試験範囲/iu.test(base);
+  const parts = [base, ...extraAliasTokens, hasSyllabusWord ? "pdf" : "syllabus official pdf"];
+  return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
-function resolveIncludeDomains(req: OfficialSearchRequest): string[] {
-  const combined = [req.boardName || "", req.query || "", req.post || ""].join(" ").trim();
-  const authorities = resolveMatchingAuthorities(combined);
-  const scopedHosts = new Set<string>();
-  for (const a of authorities) {
-    for (const h of a.officialHosts) {
-      const clean = h.toLowerCase().replace(/^www\./, "").trim();
-      if (clean) scopedHosts.add(clean);
-    }
-  }
-  // R2: RPSC conducts Rajasthan Police Sub Inspector (SI) — never exclude rpsc.rajasthan.gov.in!
-  if (/\brajasthan\s*police\b|राजस्थान\s*पुलिस/i.test(combined) || (/\brajasthan\b/i.test(combined) && /\b(?:sub[\s_-]*inspector|si\b)\b/i.test(combined))) {
-    scopedHosts.add("rpsc.rajasthan.gov.in");
-    scopedHosts.add("police.rajasthan.gov.in");
-  }
-  if (scopedHosts.size > 0) {
-    return Array.from(scopedHosts).slice(0, 20);
-  }
-  return [...DEFAULT_TAVILY_RESTRICT_DOMAINS];
+function isSpamOrCoachingHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return SPAM_OR_COACHING_HOSTS.some((blocked) => h === blocked || h.endsWith("." + blocked));
+}
+
+function isAcademicOrGovHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    /(?:^|\.)gov(?:\.[a-z]{2})?$/.test(h) ||
+    h.endsWith(".nic.in") ||
+    /(?:^|\.)edu(?:\.[a-z]{2})?$/.test(h) ||
+    /(?:^|\.)ac\.[a-z]{2}$/.test(h)
+  );
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, min: number, max: number): number {
@@ -435,7 +415,7 @@ async function readOfficialSearchQuota(
       monthlyCap,
     };
   } catch {
-    // R7: Fail closed on quota check failure instead of silently treating usage as zero!
+    // R5: Fail closed on D1 quota-check failure.
     return { adminDailyUsed: adminDailyCap, adminDailyCap, monthlyUsed: monthlyCap, monthlyCap, unavailable: true };
   }
 }
@@ -457,7 +437,7 @@ async function recordOfficialSearchUsage(
       .bind(crypto.randomUUID(), adminEmail || "unknown", OFFICIAL_SEARCH_ENDPOINT, status, slot, nowMs)
       .run();
   } catch {
-    // Usage logging failure must not crash discovery response
+    // Usage logging failure after reserve must not crash response
   }
 }
 
@@ -476,9 +456,11 @@ async function readCachedOfficialSearch(
       .bind(cacheKey, OFFICIAL_SEARCH_CACHE_KIND, OFFICIAL_SEARCH_POLICY_VERSION)
       .first<{ response_json?: string; expires_at?: number }>();
     if (!row || !row.response_json || Number(row.expires_at || 0) <= nowMs) return null;
-    const parsed = JSON.parse(row.response_json) as OfficialSearchResult;
+    const parsed = JSON.parse(row.response_json) as Partial<OfficialSearchResult>;
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.leads)) return null;
-    return { ...parsed, cached: true };
+    // R5: Never leak another admin's quota or providerSlot from shared D1 cache!
+    const { quota: _q, providerSlot: _ps, ...clean } = parsed;
+    return { ...(clean as OfficialSearchResult), cached: true };
   } catch {
     return null;
   }
@@ -493,6 +475,8 @@ async function writeCachedOfficialSearch(
 ): Promise<void> {
   if (!db || ttlMs <= 0) return;
   try {
+    // R5: Strip per-admin quota and providerSlot before persisting in shared cache.
+    const { quota: _q, providerSlot: _ps, ...sharedPayload } = result;
     await db
       .prepare(
         `INSERT OR REPLACE INTO ai_copilot_cache
@@ -502,8 +486,8 @@ async function writeCachedOfficialSearch(
       .bind(
         cacheKey,
         OFFICIAL_SEARCH_CACHE_KIND,
-        JSON.stringify({ ...result, cached: false }),
-        result.providerSlot || "tavily",
+        JSON.stringify({ ...sharedPayload, cached: false }),
+        "tavily-universal",
         OFFICIAL_SEARCH_POLICY_VERSION,
         nowMs,
         nowMs + ttlMs
@@ -514,23 +498,71 @@ async function writeCachedOfficialSearch(
   }
 }
 
-function classifyExamIdentityStatus(
-  req: OfficialSearchRequest,
-  leads: OfficialSearchLead[],
-  scopeOptions: OfficialSearchLead[]
-): "resolved" | "ambiguous" | "unavailable" {
-  if (scopeOptions.length > 0 || isAuthorityOnlyQuery(req.query, req.boardName || "")) return "ambiguous";
-  if (leads.length === 0) return "unavailable";
-  return leads.some((l) => l.isOfficialAllowlisted) ? "resolved" : "ambiguous";
+/**
+ * R2: Zero-credit Stage 1 lookup returning matching cached universal search leads
+ * for GET /api/admin/ai/catalog-search without triggering Tavily or Gemini.
+ */
+export async function lookupCachedOfficialLeadsForCatalog(
+  db: D1Database | undefined,
+  rawQuery: string,
+  nowMs: number = Date.now(),
+  limit: number = 6
+): Promise<OfficialSearchLead[]> {
+  if (!db) return [];
+  const normQ = normalizeUnicodeScopeToken(rawQuery);
+  if (normQ.length < 2) return [];
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT response_json FROM ai_copilot_cache
+         WHERE kind = ? AND prompt_version = ? AND expires_at > ?
+         ORDER BY created_at DESC LIMIT 20`
+      )
+      .bind(OFFICIAL_SEARCH_CACHE_KIND, OFFICIAL_SEARCH_POLICY_VERSION, nowMs)
+      .all<{ response_json?: string }>();
+    const hits: OfficialSearchLead[] = [];
+    const seenUrls = new Set<string>();
+    const qTokens = normQ.split(" ").filter((t) => t.length >= 2);
+    for (const row of rows.results || []) {
+      if (!row?.response_json) continue;
+      let parsed: Partial<OfficialSearchResult>;
+      try {
+        parsed = JSON.parse(row.response_json);
+      } catch {
+        continue;
+      }
+      if (parsed.status !== "ok" || !Array.isArray(parsed.leads)) continue;
+      const cachedQueryNorm = normalizeUnicodeScopeToken(parsed.query || "");
+      const queryMatches =
+        cachedQueryNorm.includes(normQ) ||
+        normQ.includes(cachedQueryNorm) ||
+        (qTokens.length > 0 && qTokens.every((t) => cachedQueryNorm.includes(t)));
+      if (!queryMatches) continue;
+      for (const lead of parsed.leads) {
+        if (!lead?.url || seenUrls.has(lead.url)) continue;
+        seenUrls.add(lead.url);
+        hits.push(lead);
+        if (hits.length >= limit) return hits;
+      }
+    }
+    return hits;
+  } catch {
+    return [];
+  }
 }
 
-function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string): OfficialSearchLead[] {
+async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string): Promise<OfficialSearchLead[]> {
   const seen = new Set<string>();
   const leads: OfficialSearchLead[] = [];
+  const qNorm = normalizeUnicodeScopeToken(fallbackQuery);
+
   for (const item of rawResults) {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    const upgraded = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(String(row.url || "")));
+    const rawUrl = String(row.url || "").trim();
+    const upgraded = isAllowlistedOfficialUrl(upgradeAllowlistedHttpToHttps(rawUrl))
+      ? upgradeAllowlistedHttpToHttps(rawUrl)
+      : sanitizePublicHttpsUrl(rawUrl);
     if (!upgraded || seen.has(upgraded)) continue;
     let parsed: URL;
     try {
@@ -538,44 +570,70 @@ function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string): Offi
     } catch {
       continue;
     }
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) continue;
-    const isOfficial = isAllowlistedOfficialUrl(upgraded);
-    const isLead = isOfficial || isDiscoveryLeadUrl(upgraded);
-    // Drop arbitrary .org.in / .bank.in / .co.in / .com / coaching domains immediately.
-    if (!isLead) continue;
+    const host = parsed.hostname.toLowerCase();
+    // Narrow spam/coaching/social filter without blanket country blocks!
+    if (isSpamOrCoachingHost(host)) continue;
+
     const title = textOnly(String(row.title || "")).slice(0, 220);
     const snippet = textOnly(String(row.content || "")).slice(0, 320);
     if (checkPreAiDenyList({ url: upgraded, linkText: title }).denied) continue;
-    // R2: Prevent Group 2 vs IIA or Grade 1 vs 2 cross-contamination when query specifies one strictly.
-    const qNorm = normalizeScopeToken(fallbackQuery);
-    const hitNorm = normalizeScopeToken(`${title} ${upgraded}`);
-    if (/\bgroup 2\b/.test(qNorm) && !/\bgroup 2a\b/.test(qNorm) && /\bgroup 2a\b/.test(hitNorm) && !/\bgroup 2\b(?!a)/.test(hitNorm.replace(/\bgroup 2a\b/g, ""))) {
+
+    // Prevent Group 2 vs Group IIA cross-contamination when query specifies Group 2 only.
+    const hitNorm = normalizeUnicodeScopeToken(`${title} ${upgraded}`);
+    if (
+      /\bgroup 2\b/.test(qNorm) &&
+      !/\bgroup 2a\b/.test(qNorm) &&
+      /\bgroup 2a\b/.test(hitNorm) &&
+      !/\bgroup 2\b(?!a)/.test(hitNorm.replace(/\bgroup 2a\b/g, ""))
+    ) {
       continue;
     }
+
     seen.add(upgraded);
-    const isPdf = /\.pdf(\?|$|#)/i.test(parsed.pathname + parsed.search);
+    const isPdf = /\.pdf(\?|$|#)/i.test(parsed.pathname + parsed.search) || /\bpdf\b/i.test(parsed.searchParams.get("format") || "");
+    const isOfficialAllowlisted = isAllowlistedOfficialUrl(upgraded);
+    const isGovOrEdu = isAcademicOrGovHost(host);
+    // Trust tier: 3 = allowlisted official issuer, 2 = international gov/edu/ac, 1 = general web.
+    const trustTier: 1 | 2 | 3 = isOfficialAllowlisted ? 3 : isGovOrEdu ? 2 : 1;
+
+    // R4: Never assign [Official PDF]/[Official Portal] solely from generic TLD without issuer allowlist!
+    const resultType: OfficialLeadResultType = isOfficialAllowlisted
+      ? (isPdf ? "official_pdf" : "official_portal")
+      : (isPdf ? "web_pdf" : "web_page");
+    const badgeLabel: OfficialSearchLead["badgeLabel"] =
+      resultType === "official_pdf" ? "[Official PDF]"
+      : resultType === "official_portal" ? "[Official Portal]"
+      : resultType === "web_pdf" ? "[Web PDF]"
+      : "[Web Page]";
+
     const rawScore = Number(row.score || 0);
     const score =
       (Number.isFinite(rawScore) ? rawScore : 0) +
-      (isOfficial ? 2 : 0) +
+      (trustTier === 3 ? 4 : trustTier === 2 ? 2 : 0) +
       (isPdf ? 3 : 0) +
-      (/syllab|curriculum|पाठ्यक्रम/i.test(`${upgraded} ${title}`) ? 1.5 : 0);
+      (/syllab|curriculum|specification|content outline|handbook|blueprint|पाठ्यक्रम/iu.test(`${upgraded} ${title}`) ? 1.5 : 0);
+
     const combinedText = `${title} ${snippet} ${fallbackQuery}`;
+    const candidateId = (await sha256Hex(upgraded)).slice(0, 16);
+
     leads.push({
+      candidateId,
       url: upgraded,
-      title: title || parsed.hostname,
+      title: title || host,
       snippet,
-      host: parsed.hostname.toLowerCase(),
+      host,
       isPdf,
       docKind: isPdf ? "pdf" : "portal",
-      resultType: isOfficial && isPdf ? "official_pdf" : "directory_lead",
-      verificationStatus: "unverified", // NEVER mark search hits as verified_official
+      resultType,
+      badgeLabel,
+      sourceKind: isOfficialAllowlisted ? "official_allowlisted" : "web_source",
+      verificationStatus: "unverified",
       inferredCategory: inferCategoryFromExamIdentity(combinedText),
       cycleYear: extractYearFromText(`${title} ${upgraded}`),
       scopeLabels: extractScopeLabels(combinedText),
-      boardName: canonicalBoard(`${title} ${parsed.hostname}`) || undefined,
-      isOfficialAllowlisted: isOfficial,
-      isDiscoveryLead: !isOfficial,
+      boardName: canonicalBoard(`${title} ${host}`) || undefined,
+      isOfficialAllowlisted,
+      trustTier,
       score,
     });
   }
@@ -584,8 +642,8 @@ function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string): Offi
 }
 
 /**
- * Explicit plugin-free Tavily official discovery service.
- * NEVER called on autocomplete/typing. Enforces ONE overall deadline <=11s across all key attempts.
+ * Explicit or Stage-2 automatic universal India + World Tavily discovery service.
+ * Worker-safe redirect:"manual" + strict 3xx rejection + single <=11s deadline + fail-closed quota.
  */
 export async function searchOfficialExamSources(params: {
   db?: D1Database;
@@ -602,9 +660,7 @@ export async function searchOfficialExamSources(params: {
   const cleanQuery = String(req.query || "").trim();
   const searchQueryUsed = buildTavilySearchQuery(req);
   const cacheKey = await buildOfficialSearchCacheKey(req);
-  const scopeOptions = buildBroadAuthorityScopeOptions(req);
 
-  // One overall deadline strictly below Android's 15s read timeout.
   const overallBudgetMs = Math.max(
     1_000,
     Math.min(OFFICIAL_SEARCH_TOTAL_BUDGET_MS, params.timeoutMs ?? OFFICIAL_SEARCH_TOTAL_BUDGET_MS)
@@ -623,13 +679,13 @@ export async function searchOfficialExamSources(params: {
     policyVersion: OFFICIAL_SEARCH_POLICY_VERSION,
     cacheKey,
     cached: false,
-    leads: scopeOptions,
-    scopeOptions,
+    leads: [],
     officialPdfUrls: [],
     officialPageUrls: [],
-    discoveryLeadUrls: [],
-    recommendedPortalUrl: scopeOptions[0]?.url || "",
-    examIdentityStatus: scopeOptions.length > 0 ? "ambiguous" : "unavailable",
+    webPdfUrls: [],
+    webPageUrls: [],
+    recommendedPortalUrl: "",
+    examIdentityStatus: "unavailable",
     retryable: false,
     creditsUsed: 0,
     fetchedAt: nowMs,
@@ -642,7 +698,7 @@ export async function searchOfficialExamSources(params: {
     });
   }
 
-  // 1. Check D1 cache first (zero Tavily credit spend!)
+  // 1. Check D1 cache first (zero Tavily credit spend; never bypass quota on forceRefresh)
   if (!req.forceRefresh) {
     const cached = await readCachedOfficialSearch(params.db, cacheKey, nowMs);
     if (cached) return cached;
@@ -658,45 +714,45 @@ export async function searchOfficialExamSources(params: {
     const keys = resolveTavilyKeys(params.env);
     if (keys.length === 0) {
       return emptyBase(
-        scopeOptions.length > 0 ? "ok" : "not_configured",
-        scopeOptions.length > 0
-          ? "Select a specific examination post/scope to search official sources."
-          : "Official online search is not configured. Use the official portal or upload a PDF manually.",
-        { errorCode: scopeOptions.length > 0 ? undefined : "OFFICIAL_SEARCH_NOT_CONFIGURED", retryable: false }
+        "not_configured",
+        "Online search is not configured. Use the official portal or attach a PDF manually.",
+        { errorCode: "OFFICIAL_SEARCH_NOT_CONFIGURED", retryable: false }
       );
     }
 
-    // 3. Distributed per-admin daily + global monthly quota guard (fail-closed on D1 error!)
+    // 3. Distributed per-admin daily + global monthly quota guard (fail-closed!)
     const quota = await readOfficialSearchQuota(params.db, params.user.email || params.user.uid, params.env, nowMs);
     if (quota.unavailable) {
       return emptyBase(
         "provider_unavailable",
-        "Official search quota check unavailable. Open the official portal directly or retry shortly.",
+        "Search quota check is temporarily unavailable. Retry shortly or open the portal directly.",
         { errorCode: "QUOTA_CHECK_UNAVAILABLE", quota, retryable: true }
       );
     }
     if (quota.adminDailyUsed >= quota.adminDailyCap) {
       return emptyBase(
         "quota_exceeded",
-        `Daily official search limit reached (${quota.adminDailyCap}/day). Use cached results or open the official portal.`,
+        `Daily search limit reached (${quota.adminDailyCap}/day). Cached results remain available.`,
         { errorCode: "PROVIDER_LIMIT_REACHED", quota, retryable: false }
       );
     }
     if (quota.monthlyUsed >= quota.monthlyCap) {
       return emptyBase(
         "quota_exceeded",
-        `Monthly official search limit reached (${quota.monthlyCap}/month). Open the official portal or attach a PDF manually.`,
+        `Monthly search limit reached (${quota.monthlyCap}/month). Open the portal directly or attach a PDF manually.`,
         { errorCode: "PROVIDER_LIMIT_REACHED", quota, retryable: false }
       );
     }
 
-    const includeDomains = resolveIncludeDomains(req);
+    // Reserve quota slot BEFORE billable upstream call so retries/forceRefresh/key rotation cannot bypass caps.
+    const adminId = params.user.email || params.user.uid;
     const maxResults = Math.max(8, Math.min(10, Math.floor(req.maxResults ?? 8)));
 
     let sawPlanExhausted = false;
     let sawRateLimit = false;
     let sawAuthError = false;
     let sawTransient = false;
+    let sawRedirect = false;
     let attemptedAny = false;
 
     for (const keyEntry of keys) {
@@ -710,6 +766,8 @@ export async function searchOfficialExamSources(params: {
         break;
       }
       attemptedAny = true;
+      await recordOfficialSearchUsage(params.db, adminId, "attempt_reserved", keyEntry.slot, nowMs);
+
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), attemptTimeout);
       let res: Response;
@@ -717,7 +775,9 @@ export async function searchOfficialExamSources(params: {
       try {
         res = await fetchImpl("https://api.tavily.com/search", {
           method: "POST",
-          redirect: "error",
+          // R1: Worker-safe redirect:"manual" (2024-09-23 rejects redirect:"error")
+          // with explicit 3xx rejection below so Bearer API keys never cross redirects.
+          redirect: "manual",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${keyEntry.key}`,
@@ -726,8 +786,6 @@ export async function searchOfficialExamSources(params: {
             query: searchQueryUsed,
             search_depth: "basic",
             auto_parameters: false,
-            include_domains_mode: "restrict",
-            include_domains: includeDomains,
             max_results: maxResults,
             include_answer: false,
             include_raw_content: false,
@@ -736,7 +794,13 @@ export async function searchOfficialExamSources(params: {
           }),
           signal: controller.signal,
         });
-        // Read response body inside the SAME abortable deadline!
+        if (res.status >= 300 && res.status < 400) {
+          clearTimeout(timer);
+          markTavilySlotCooldown(keyEntry.slot, TAVILY_COOLDOWN_5XX_MS, nowMs);
+          sawRedirect = true;
+          sawTransient = true;
+          continue;
+        }
         if (res.ok) {
           rawBodyText = await res.text();
         }
@@ -744,7 +808,6 @@ export async function searchOfficialExamSources(params: {
         clearTimeout(timer);
         markTavilySlotCooldown(keyEntry.slot, TAVILY_COOLDOWN_5XX_MS, nowMs);
         sawTransient = true;
-        await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, "network_error", keyEntry.slot, nowMs);
         continue;
       }
       clearTimeout(timer);
@@ -752,26 +815,22 @@ export async function searchOfficialExamSources(params: {
       if (res.status === 432) {
         markTavilySlotCooldown(keyEntry.slot, TAVILY_COOLDOWN_432_MS, nowMs);
         sawPlanExhausted = true;
-        await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, "http_432", keyEntry.slot, nowMs);
         continue;
       }
       if (res.status === 429) {
         const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), nowMs);
         markTavilySlotCooldown(keyEntry.slot, retryAfterMs, nowMs);
         sawRateLimit = true;
-        await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, "http_429", keyEntry.slot, nowMs);
         continue;
       }
       if (res.status === 401 || res.status === 403) {
         markTavilySlotCooldown(keyEntry.slot, TAVILY_COOLDOWN_AUTH_MS, nowMs);
         sawAuthError = true;
-        await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, `http_${res.status}`, keyEntry.slot, nowMs);
         continue;
       }
       if (!res.ok) {
         markTavilySlotCooldown(keyEntry.slot, TAVILY_COOLDOWN_5XX_MS, nowMs);
         sawTransient = true;
-        await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, `http_${res.status}`, keyEntry.slot, nowMs);
         continue;
       }
 
@@ -780,41 +839,36 @@ export async function searchOfficialExamSources(params: {
         payload = rawBodyText ? JSON.parse(rawBodyText) : await res.json();
       } catch {
         sawTransient = true;
-        await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, "invalid_json", keyEntry.slot, nowMs);
         continue;
       }
 
       const rawResults = Array.isArray(payload?.results) ? payload.results : [];
       const creditsUsed = Number(payload?.usage?.credits ?? 1) || 1;
-      const webLeads = sanitizeTavilyLeads(rawResults, [req.query, req.post, req.paper].filter(Boolean).join(" "));
-      const leads = [...scopeOptions, ...webLeads];
-      const officialPdfUrls = webLeads.filter((l) => l.isOfficialAllowlisted && l.isPdf).map((l) => l.url);
-      const officialPageUrls = webLeads.filter((l) => l.isOfficialAllowlisted && !l.isPdf).map((l) => l.url);
-      const discoveryLeadUrls = webLeads.filter((l) => l.isDiscoveryLead).map((l) => l.url);
-      const recommendedPortalUrl =
-        scopeOptions[0]?.url || officialPageUrls[0] || officialPdfUrls[0] || discoveryLeadUrls[0] || "";
-      const examIdentityStatus = classifyExamIdentityStatus(req, leads, scopeOptions);
+      const leads = await sanitizeTavilyLeads(rawResults, [req.query, req.post, req.paper].filter(Boolean).join(" "));
+      const officialPdfUrls = leads.filter((l) => l.isOfficialAllowlisted && l.isPdf).map((l) => l.url);
+      const officialPageUrls = leads.filter((l) => l.isOfficialAllowlisted && !l.isPdf).map((l) => l.url);
+      const webPdfUrls = leads.filter((l) => !l.isOfficialAllowlisted && l.isPdf).map((l) => l.url);
+      const webPageUrls = leads.filter((l) => !l.isOfficialAllowlisted && !l.isPdf).map((l) => l.url);
+      const recommendedPortalUrl = officialPageUrls[0] || officialPdfUrls[0] || webPageUrls[0] || webPdfUrls[0] || "";
 
       const okResult: OfficialSearchResult = {
         status: leads.length > 0 ? "ok" : "no_results",
         message:
-          scopeOptions.length > 0
-            ? `Select a specific scope/post (${scopeOptions.length} options) or an official link below.`
-            : leads.length > 0
-              ? `Found ${leads.length} selectable official/academic lead(s).`
-              : "No matching official syllabus links found for this search.",
+          leads.length > 0
+            ? `Found ${leads.length} selectable result(s).`
+            : "No matching syllabus documents found for this query.",
         query: cleanQuery,
         searchQueryUsed,
         policyVersion: OFFICIAL_SEARCH_POLICY_VERSION,
         cacheKey,
         cached: false,
         leads,
-        scopeOptions,
         officialPdfUrls,
         officialPageUrls,
-        discoveryLeadUrls,
+        webPdfUrls,
+        webPageUrls,
         recommendedPortalUrl,
-        examIdentityStatus,
+        examIdentityStatus: leads.length === 0 ? "unavailable" : leads.some((l) => l.isOfficialAllowlisted) ? "resolved" : "ambiguous",
         retryable: false,
         creditsUsed,
         providerSlot: keyEntry.slot,
@@ -826,7 +880,6 @@ export async function searchOfficialExamSources(params: {
         },
         fetchedAt: nowMs,
       };
-      await recordOfficialSearchUsage(params.db, params.user.email || params.user.uid, okResult.status, keyEntry.slot, nowMs);
       await writeCachedOfficialSearch(
         params.db,
         cacheKey,
@@ -841,8 +894,8 @@ export async function searchOfficialExamSources(params: {
       const limitRes = emptyBase(
         "provider_limit_reached",
         sawPlanExhausted
-          ? "Official search provider quota is exhausted. Open the official portal directly or upload a PDF manually."
-          : "Official search provider is temporarily rate-limited. Retry shortly or open the official portal.",
+          ? "Search provider quota is exhausted. Open the official portal directly or attach a PDF manually."
+          : "Search provider is temporarily rate-limited. Retry shortly or open the portal.",
         { errorCode: "PROVIDER_LIMIT_REACHED", quota, retryable: !sawPlanExhausted }
       );
       await writeCachedOfficialSearch(params.db, cacheKey, limitRes, OFFICIAL_SEARCH_TRANSIENT_TTL_MS, nowMs);
@@ -851,10 +904,16 @@ export async function searchOfficialExamSources(params: {
 
     const failRes = emptyBase(
       "provider_unavailable",
-      sawAuthError && !sawTransient
-        ? "Official search provider authentication failed."
-        : "Official search provider timed out or is temporarily unavailable. Retry or open the official portal.",
-      { errorCode: sawAuthError && !sawTransient ? "PROVIDER_AUTH_ERROR" : "PROVIDER_UNAVAILABLE", quota, retryable: sawTransient }
+      sawRedirect
+        ? "Search provider returned a blocked redirect."
+        : sawAuthError && !sawTransient
+          ? "Search provider authentication failed."
+          : "Search provider timed out or is temporarily unavailable. Retry shortly.",
+      {
+        errorCode: sawRedirect ? "PROVIDER_REDIRECT_BLOCKED" : sawAuthError && !sawTransient ? "PROVIDER_AUTH_ERROR" : "PROVIDER_UNAVAILABLE",
+        quota,
+        retryable: sawTransient && !sawRedirect,
+      }
     );
     await writeCachedOfficialSearch(params.db, cacheKey, failRes, OFFICIAL_SEARCH_TRANSIENT_TTL_MS, nowMs);
     return failRes;
@@ -865,9 +924,6 @@ function textOnly(html: string): string {
   return html.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Search explicitly named authorities in the NIC-maintained IGOD directory.
- * Do not derive guessed hosts or treat arbitrary search results as issuer evidence.
- */
 export async function discoverDirectoryAuthority(
   query: string, fetchImpl: typeof fetch = fetch
 ): Promise<DirectoryAuthorityEvidence | null> {
@@ -900,7 +956,6 @@ export function isAuthorityOnlyQuery(query: string, boardName: string): boolean 
     normalizeCatalogQuery(label) === q));
 }
 
-/** Return actual linked notice titles for an unscoped authority, never fill fields from a directory lead. */
 export async function discoverAuthorityExamChoices(query: string, boardName: string, fetchImpl: typeof fetch) {
   const authorities = resolveMatchingAuthorities([query, boardName].join(" "));
   const adapters = resolveBoardAdaptersForExam(query, boardName);

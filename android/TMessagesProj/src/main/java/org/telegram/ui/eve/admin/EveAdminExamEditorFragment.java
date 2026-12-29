@@ -218,6 +218,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Nullable private LinearLayout suggestionsContainer;
     @Nullable private Runnable pendingSuggestRunnable;
     private int suggestRequestSeq = 0;
+    @Nullable private Runnable pendingOnlineSearchRunnable;
+    private int onlineSearchRequestSeq = 0;
+    private boolean onlineSearchHasRenderedResults = false;
     private boolean suppressSuggestSearch = false;
 
     // Identity + Avatar
@@ -303,11 +306,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     // Form State (preserving reflected field names: initialName, selectedLanguage, selectedNeg)
     private String initialName = "";
     private String initialCategory = "";
-    private String initialMinutes = "60";
-    private String initialCount = "25";
-    private String initialTotalMarks = "25";
-    private String initialNeg = "0.25";
-    private String selectedNeg = "0.25";
+    // R9: Neutral empty defaults on fresh create (hint-only until verified extraction or manual entry).
+    private String initialMinutes = "";
+    private String initialCount = "";
+    private String initialTotalMarks = "";
+    private String initialNeg = "";
+    private String selectedNeg = "";
     private boolean customNegVisible = false;
 
     private boolean omrFifthOptionEnabled = false;
@@ -579,10 +583,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         } else {
             initialName = "";
             initialCategory = "";
-            initialMinutes = "60";
-            initialCount = "25";
-            initialTotalMarks = "25";
-            initialNeg = "0.25";
+            initialMinutes = "";
+            initialCount = "";
+            initialTotalMarks = "";
+            initialNeg = "";
             initialPublishMode = "live";
             initialLanguage = "bilingual";
             omrFifthOptionEnabled = false;
@@ -2857,9 +2861,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void cancelPendingSuggest() {
         suggestRequestSeq++;
+        onlineSearchRequestSeq++;
+        onlineSearchHasRenderedResults = false;
         if (pendingSuggestRunnable != null) {
             AndroidUtilities.cancelRunOnUIThread(pendingSuggestRunnable);
             pendingSuggestRunnable = null;
+        }
+        if (pendingOnlineSearchRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(pendingOnlineSearchRunnable);
+            pendingOnlineSearchRunnable = null;
         }
     }
 
@@ -3075,8 +3085,19 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (plain.length() > SUGGEST_MAX_CHARS) {
             plain = plain.substring(0, SUGGEST_MAX_CHARS).trim();
         }
+        // R2: Never auto-search while linked exam is active, during programmatic fill, or IME composition.
+        if (suppressSuggestSearch || linkedExamActive) {
+            return;
+        }
+        if (nameInput != null && nameInput.getEditText() != null && nameInput.getEditText().getText() instanceof android.text.Spanned) {
+            android.text.Spanned sp = (android.text.Spanned) nameInput.getEditText().getText();
+            if (android.view.inputmethod.BaseInputConnection.getComposingSpanStart(sp) != -1) {
+                return;
+            }
+        }
         final String query = plain;
-        final int seq = suggestRequestSeq;
+        final int catSeq = suggestRequestSeq;
+        final int onlineSeq = onlineSearchRequestSeq;
         final long nowMs = System.currentTimeMillis();
         EveExamDiscoveryCoordinator.SuggestCacheDecision warmDecision =
                 EveExamDiscoveryCoordinator.evaluateSuggestCache(
@@ -3088,28 +3109,34 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         lastCompletedSuggestAtMs,
                         EveExamDiscoveryCoordinator.SUGGEST_CACHE_TTL_MS);
         if (warmDecision == EveExamDiscoveryCoordinator.SuggestCacheDecision.RETURN_CACHED
-                && lastCompletedSuggestResult != null) {
+                && lastCompletedSuggestResult != null
+                && !lastCompletedSuggestResult.suggestions.isEmpty()
+                && !onlineSearchHasRenderedResults) {
             setSuggestLoading(false);
-            if (lastCompletedSuggestResult.suggestions.isEmpty()) {
-                renderEmptyCatalogConfirmAction(query);
-            } else {
-                renderExamSuggestions(lastCompletedSuggestResult);
-            }
-            return;
+            renderExamSuggestions(lastCompletedSuggestResult);
+        } else {
+            // Stage 1 (Option B): >=2 chars, ~400ms idle -> local catalog + cached provider leads (0 Tavily credits).
+            pendingSuggestRunnable = () -> {
+                pendingSuggestRunnable = null;
+                if (destroyed || catSeq != suggestRequestSeq || linkedExamActive) return;
+                if (EveAdminConfig.isAdminAvailable()) {
+                    executeExamSuggest(query, catSeq);
+                } else {
+                    renderEmptyCatalogConfirmAction(query, true);
+                }
+            };
+            AndroidUtilities.runOnUIThread(pendingSuggestRunnable, EveExamDiscoveryCoordinator.CATALOG_AUTO_SEARCH_DEBOUNCE_MS);
         }
-        if (suggestionsContainer != null) {
-            suggestionsContainer.setVisibility(View.GONE);
+
+        // Stage 2 (Option B): >=4 chars OR 3-char uppercase acronym, 1,500ms idle -> automatic universal online search.
+        if (EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch(query) && EveAdminConfig.isAdminAvailable()) {
+            pendingOnlineSearchRunnable = () -> {
+                pendingOnlineSearchRunnable = null;
+                if (destroyed || onlineSeq != onlineSearchRequestSeq || linkedExamActive) return;
+                executeExplicitOfficialSearch(query, false);
+            };
+            AndroidUtilities.runOnUIThread(pendingOnlineSearchRunnable, EveExamDiscoveryCoordinator.OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS);
         }
-        setSuggestLoading(false);
-        showSuggestStatus("Tap to search official exams.", false);
-        pendingSuggestRunnable = () -> {
-            pendingSuggestRunnable = null;
-            if (destroyed || seq != suggestRequestSeq) return;
-            // Global server rate limiting itself writes D1 counters. Keep
-            // typing entirely local; perform catalog lookup only on user intent.
-            renderEmptyCatalogConfirmAction(query, true);
-        };
-        AndroidUtilities.runOnUIThread(pendingSuggestRunnable, SUGGEST_DEBOUNCE_MS);
     }
 
     private void executeExamSuggest(@NonNull String query, int seq) {
@@ -3252,7 +3279,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private void renderExamSuggestions(@NonNull EveAdminModels.AiExamSuggestResult result) {
-        if (suggestionsContainer == null || destroyed) return;
+        // R2: Never let a slower Stage 1 catalog response overwrite newer Stage 2 online results!
+        if (suggestionsContainer == null || destroyed || onlineSearchHasRenderedResults) return;
         Context context = suggestionsContainer.getContext();
         Theme.ResourcesProvider rp = getResourceProvider();
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
@@ -3390,148 +3418,253 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private void executeExplicitOfficialSearch(@NonNull String query) {
+        executeExplicitOfficialSearch(query, false);
+    }
+
+    private void executeExplicitOfficialSearch(@NonNull String query, boolean forceRefresh) {
         final String clean = query.trim();
         if (clean.length() < SUGGEST_MIN_CHARS || destroyed) return;
-        cancelPendingSuggest();
+        if (pendingOnlineSearchRunnable != null) {
+            AndroidUtilities.cancelRunOnUIThread(pendingOnlineSearchRunnable);
+            pendingOnlineSearchRunnable = null;
+        }
+        onlineSearchRequestSeq++;
+        final int oSeq = onlineSearchRequestSeq;
         setSuggestLoading(true);
         stagedActionableState = EveExamDiscoveryCoordinator.STATE_SEARCHING_OFFICIAL;
-        showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), false);
+        showSuggestStatus("Searching official & global exam sources\u2026", false);
         final EveAdminModels.SyllabusIdentityRequest idReq = buildCurrentIdentityRequest();
-        final int seq = suggestRequestSeq;
-        final EveAdminExamEditorHelper.CallbackSnapshot snap = captureCallbackSnapshot(seq);
+        final EveAdminExamEditorHelper.CallbackSnapshot snap = captureCallbackSnapshot(oSeq);
         final EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
             @Override
             public void onSuccess(JSONObject root) {
-                if (isCallbackSnapshotStale(snap, suggestRequestSeq)) return;
+                if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq)) return;
                 setSuggestLoading(false);
                 JSONObject data = root != null ? root.optJSONObject("data") : null;
                 if (data == null) {
+                    onlineSearchHasRenderedResults = false;
                     stagedActionableState = EveExamDiscoveryCoordinator.STATE_OFFICIAL_SOURCE_UNAVAILABLE;
-                    showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), true);
+                    renderInlineSearchStatusWithRetry(clean, "Search returned an empty response.", true);
                     return;
                 }
+                String searchStatus = data.optString("status", "").trim().toLowerCase(Locale.US);
+                String msg = data.optString("message", "").trim();
                 String actionState = EveExamDiscoveryCoordinator.mapActionableState(
                         200,
                         data.optString("actionableState", ""),
                         "",
-                        data.optString("status", ""),
+                        searchStatus,
                         "",
                         "");
                 stagedActionableState = actionState;
                 JSONArray leads = data.optJSONArray("leads");
                 if (leads == null || leads.length() == 0) {
-                    showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(actionState, data.optString("message", "")), true);
-                    // R1: Preserve exact provider/auth error banner instead of overwriting it!
-                    if (!EveExamDiscoveryCoordinator.STATE_PROVIDER_LIMIT_REACHED.equals(actionState)
-                            && !EveExamDiscoveryCoordinator.STATE_AUTH_REQUIRED.equals(actionState)
-                            && !EveExamDiscoveryCoordinator.STATE_PERMISSION_DENIED.equals(actionState)) {
-                        renderEmptyCatalogConfirmAction(clean, false);
-                    }
+                    // R3: NEVER overwrite real no_results / provider_unavailable / not_configured / quota_exceeded banners!
+                    onlineSearchHasRenderedResults = true;
+                    boolean showRetry = "provider_unavailable".equals(searchStatus) || "no_results".equals(searchStatus);
+                    String honestText = !msg.isEmpty()
+                            ? msg
+                            : EveExamDiscoveryCoordinator.describeActionableState(actionState, "");
+                    renderInlineSearchStatusWithRetry(clean, honestText, showRetry && data.optBoolean("retryable", true));
                     return;
                 }
-                // R3: Present selectable Telegram-native list (RecyclerListView in AlertDialog).
-                // NEVER flatten leads into officialUrls.get(0) or blindly auto-stage!
-                final List<String> displayLabels = new ArrayList<>();
+                // R3: Prepare DTOs off UI state lookup — bind clicks directly to exact candidate object!
                 final List<JSONObject> leadObjects = new ArrayList<>();
                 for (int i = 0; i < leads.length(); i++) {
                     JSONObject item = leads.optJSONObject(i);
-                    if (item == null) continue;
-                    String title = item.optString("title", "").trim();
-                    String url = item.optString("url", "").trim();
-                    if (title.isEmpty() && url.isEmpty()) continue;
-                    String resultType = item.optString("resultType", "");
-                    String badge = "scope_option".equals(resultType) ? "[Scope]"
-                            : "verified_vault".equals(resultType) ? "[Verified Vault]"
-                            : "official_pdf".equals(resultType) ? "[Official PDF]"
-                            : "[Portal Lead]";
-                    String host = item.optString("host", "");
-                    int year = item.optInt("cycleYear", 0);
-                    String cat = item.optString("inferredCategory", "");
-                    StringBuilder label = new StringBuilder();
-                    label.append(badge).append(" ").append(!title.isEmpty() ? title : host);
-                    if (year >= 1990) label.append(" (").append(year).append(")");
-                    if (!host.isEmpty()) label.append(" \u00b7 ").append(host);
-                    if (!cat.isEmpty()) label.append(" \u00b7 ").append(cat);
-                    displayLabels.add(label.toString());
-                    leadObjects.add(item);
+                    if (item != null && !item.optString("url", "").trim().isEmpty()) {
+                        leadObjects.add(item);
+                    }
                 }
-                if (displayLabels.isEmpty()) {
-                    showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(actionState, data.optString("message", "")), true);
+                if (leadObjects.isEmpty()) {
+                    onlineSearchHasRenderedResults = true;
+                    renderInlineSearchStatusWithRetry(clean, !msg.isEmpty() ? msg : "No matching syllabus documents found.", true);
                     return;
                 }
-                String banner = displayLabels.size() + " official option(s)"
+                onlineSearchHasRenderedResults = true;
+                String banner = leadObjects.size() + " result(s)"
                         + (data.optBoolean("cached", false) ? " (cached)" : "")
-                        + " \u2014 tap to select";
-                showSuggestStatus(banner, false);
-                showRecycledChoicePickerDialog(
-                        "Select Official Source",
-                        "Filter results\u2026",
-                        displayLabels,
-                        "",
-                        chosen -> {
-                            int idx = displayLabels.indexOf(chosen);
-                            if (idx < 0 || idx >= leadObjects.size()) return;
-                            if (isCallbackSnapshotStale(snap, suggestRequestSeq)) return;
-                            JSONObject selected = leadObjects.get(idx);
-                            String selType = selected.optString("resultType", "");
-                            String selTitle = selected.optString("title", clean).trim();
-                            String selUrl = selected.optString("url", "").trim();
-                            String selBoard = selected.optString("boardName", linkedConductingBoard).trim();
-                            String selCat = selected.optString("inferredCategory", "").trim();
-                            if (selCat.isEmpty()) {
-                                selCat = EveExamDiscoveryCoordinator.inferCategoryFromIdentity(selTitle);
-                            }
-                            if (!isFieldManual("category") && !selCat.isEmpty()) {
-                                suppressDraftSave = true;
-                                try {
-                                    if (categoryInput != null) categoryInput.setText(selCat);
-                                    else initialCategory = selCat;
-                                    markFieldOwner("category", "auto");
-                                } finally {
-                                    suppressDraftSave = false;
-                                }
-                            }
-                            if ("scope_option".equals(selType)) {
-                                // Re-run search scoped cleanly to the chosen post/authority!
-                                linkedConductingBoard = selBoard;
-                                linkedOfficialName = selTitle;
-                                if (nameInput != null) {
-                                    suppressSuggestSearch = true;
-                                    try { nameInput.setText(selTitle); }
-                                    finally { suppressSuggestSearch = false; }
-                                }
-                                executeExplicitOfficialSearch(selTitle);
-                                return;
-                            }
-                            linkedConductingBoard = selBoard;
-                            linkedOfficialName = !selTitle.isEmpty() ? selTitle : clean;
-                            stagedActionableState = EveExamDiscoveryCoordinator.STATE_FETCHING_DOCUMENT;
-                            showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), false);
-                            boolean isDirectPdf = selected.optBoolean("isPdf", false) || selUrl.toLowerCase(Locale.US).contains(".pdf");
-                            List<String> singleLead = selUrl.isEmpty() ? Collections.emptyList() : Collections.singletonList(selUrl);
-                            startStageOfficialSyllabusPdf(
-                                    isDirectPdf ? selUrl : "",
-                                    isDirectPdf ? "" : selUrl,
-                                    linkedOfficialName,
-                                    singleLead,
-                                    linkedOfficialName,
-                                    null);
-                        });
+                        + " \u2014 tap to review or stage";
+                renderInlineOfficialSearchResults(clean, leadObjects, banner, snap, oSeq);
             }
 
             @Override
             public void onError(String message, int httpStatus) {
-                if (isCallbackSnapshotStale(snap, suggestRequestSeq)) return;
+                if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq)) return;
                 setSuggestLoading(false);
+                onlineSearchHasRenderedResults = true;
                 String actionState = EveExamDiscoveryCoordinator.mapActionableState(httpStatus, "", "", "", "", "");
                 stagedActionableState = actionState;
-                showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(actionState, message), true);
+                String honest = EveExamDiscoveryCoordinator.describeActionableState(actionState, message);
+                boolean canRetry = httpStatus != 401 && httpStatus != 403 && httpStatus != 429 && httpStatus != 432;
+                renderInlineSearchStatusWithRetry(clean, honest, canRetry);
             }
         };
         repo.runWithAdminToken(cb, token -> {
-            JSONObject root = repo.exams.searchOfficialSources(token, clean, linkedConductingBoard, idReq, false);
+            JSONObject root = repo.exams.searchOfficialSources(token, clean, linkedConductingBoard, idReq, forceRefresh);
             repo.postSuccess(cb, root);
         });
+    }
+
+    private void renderInlineSearchStatusWithRetry(@NonNull String query, @NonNull String message, boolean showRetry) {
+        showSuggestStatus(message, true);
+        if (suggestionsContainer == null || destroyed) return;
+        suggestionsContainer.removeAllViews();
+        if (showRetry) {
+            Context context = suggestionsContainer.getContext();
+            Theme.ResourcesProvider rp = getResourceProvider();
+            LinearLayout retryRow = new LinearLayout(context);
+            retryRow.setOrientation(LinearLayout.VERTICAL);
+            retryRow.setPadding(dp(12), dp(9), dp(12), dp(9));
+            retryRow.setBackground(Theme.createRoundRectDrawable(dp(9), Theme.getColor(Theme.key_windowBackgroundWhite, rp)));
+            retryRow.setClickable(true);
+            retryRow.setFocusable(true);
+            if (android.os.Build.VERSION.SDK_INT >= 23) retryRow.setForeground(Theme.getSelectorDrawable(false));
+            TextView tv = new TextView(context);
+            tv.setText("Retry Search");
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            tv.setTypeface(AndroidUtilities.bold());
+            tv.setTextColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
+            retryRow.addView(tv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            retryRow.setOnClickListener(v -> executeExplicitOfficialSearch(query, true));
+            suggestionsContainer.addView(retryRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            suggestionsContainer.setVisibility(View.VISIBLE);
+        } else {
+            suggestionsContainer.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * R3 (EVE-4B-1.6): Inline Telegram-native scrollable result list directly below Exam Name.
+     * ZERO modal AlertDialog focus theft, ZERO keyboard dismissal, click bound directly to candidate object!
+     */
+    private void renderInlineOfficialSearchResults(
+            @NonNull String cleanQuery,
+            @NonNull List<JSONObject> leadObjects,
+            @NonNull String statusBanner,
+            @NonNull EveAdminExamEditorHelper.CallbackSnapshot snap,
+            int expectedSeq) {
+        if (suggestionsContainer == null || destroyed) return;
+        Context context = suggestionsContainer.getContext();
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int whiteBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+        int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
+        int accent = Theme.getColor(Theme.key_featuredStickers_addButton, rp);
+
+        suggestionsContainer.removeAllViews();
+        android.widget.ScrollView scroll = new android.widget.ScrollView(context);
+        scroll.setVerticalScrollBarEnabled(true);
+        LinearLayout listCol = new LinearLayout(context);
+        listCol.setOrientation(LinearLayout.VERTICAL);
+
+        for (int i = 0; i < leadObjects.size(); i++) {
+            final JSONObject candidate = leadObjects.get(i);
+            final String title = candidate.optString("title", "").trim();
+            final String url = candidate.optString("url", "").trim();
+            final String host = candidate.optString("host", "").trim();
+            final String badge = candidate.optString("badgeLabel",
+                    candidate.optBoolean("isOfficialAllowlisted", false)
+                            ? (candidate.optBoolean("isPdf", false) ? "[Official PDF]" : "[Official Portal]")
+                            : (candidate.optBoolean("isPdf", false) ? "[Web PDF]" : "[Web Page]"));
+            final String sourceKind = candidate.optString("sourceKind",
+                    candidate.optBoolean("isOfficialAllowlisted", false) ? "official_allowlisted" : "web_source");
+            final String categoryHint = candidate.optString("inferredCategory", "").trim();
+            final int year = candidate.optInt("cycleYear", 0);
+            final boolean isPdf = candidate.optBoolean("isPdf", false) || url.toLowerCase(Locale.US).contains(".pdf");
+            final boolean isOfficial = candidate.optBoolean("isOfficialAllowlisted", false);
+
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(12), dp(9), dp(12), dp(9));
+            row.setBackground(Theme.createRoundRectDrawable(dp(9), whiteBg));
+            row.setClickable(true);
+            row.setFocusable(true);
+            if (android.os.Build.VERSION.SDK_INT >= 23) row.setForeground(Theme.getSelectorDrawable(false));
+
+            LinearLayout top = new LinearLayout(context);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView titleTv = new TextView(context);
+            titleTv.setText(!title.isEmpty() ? title : host);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+            titleTv.setTypeface(AndroidUtilities.bold());
+            titleTv.setTextColor(black);
+            titleTv.setMaxLines(2);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            top.addView(titleTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+            TextView badgeTv = new TextView(context);
+            badgeTv.setText(badge);
+            badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f);
+            badgeTv.setTypeface(AndroidUtilities.bold());
+            int badgeColor = isOfficial ? green : accent;
+            badgeTv.setTextColor(badgeColor);
+            badgeTv.setPadding(dp(5), dp(2), dp(5), dp(2));
+            badgeTv.setBackground(Theme.createRoundRectDrawable(dp(5), Theme.multAlpha(badgeColor, 0.13f)));
+            top.addView(badgeTv, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
+            row.addView(top, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            StringBuilder meta = new StringBuilder(host);
+            if (year >= 1990) meta.append(" \u00b7 ").append(year);
+            if (!categoryHint.isEmpty()) meta.append(" \u00b7 ").append(categoryHint);
+            TextView metaTv = new TextView(context);
+            metaTv.setText(meta.toString());
+            metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+            metaTv.setTextColor(gray);
+            metaTv.setSingleLine(true);
+            metaTv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(metaTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+
+            row.setOnClickListener(v -> {
+                if (isCallbackSnapshotStale(snap, expectedSeq)) return;
+                String selCat = !categoryHint.isEmpty()
+                        ? categoryHint
+                        : EveExamDiscoveryCoordinator.inferCategoryFromIdentity(title);
+                if (!isFieldManual("category") && !selCat.isEmpty()) {
+                    suppressDraftSave = true;
+                    try {
+                        if (categoryInput != null) categoryInput.setText(selCat);
+                        else initialCategory = selCat;
+                        markFieldOwner("category", "auto");
+                    } finally {
+                        suppressDraftSave = false;
+                    }
+                }
+                linkedConductingBoard = candidate.optString("boardName", linkedConductingBoard).trim();
+                linkedOfficialName = !title.isEmpty() ? title : cleanQuery;
+                hideSuggestionsUi();
+                // R8: General public-web NON-PDF pages open in VERBATIM Telegram Browser.java (zero EVE cookies/tokens)!
+                if (!isPdf && !EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView(url)) {
+                    Activity act = getParentActivity();
+                    if (act != null && url.startsWith("https://")) {
+                        Browser.openUrl(act, url);
+                    }
+                    return;
+                }
+                stagedActionableState = EveExamDiscoveryCoordinator.STATE_FETCHING_DOCUMENT;
+                showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), false);
+                List<String> singleLead = Collections.singletonList(url);
+                startStageOfficialSyllabusPdf(
+                        isPdf ? url : "",
+                        isPdf ? "" : url,
+                        linkedOfficialName,
+                        singleLead,
+                        linkedOfficialName,
+                        null);
+            });
+            listCol.addView(row, LayoutHelper.createLinear(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, i == leadObjects.size() - 1 ? 0 : 6));
+        }
+        scroll.addView(listCol, new android.widget.FrameLayout.LayoutParams(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        int maxPx = Math.min(dp(260), Math.max(dp(120), leadObjects.size() * dp(68)));
+        suggestionsContainer.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, maxPx));
+        suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
+                dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+        suggestionsContainer.setVisibility(View.VISIBLE);
+        showSuggestStatus(statusBanner, false);
     }
 
     /**
@@ -3541,27 +3674,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
      */
     private void renderEmptyCatalogConfirmAction(@NonNull String rawTypedQuery) {
         renderEmptyCatalogConfirmAction(rawTypedQuery, false);
-    }
-
-    private void launchNameOnlyDiscovery(@NonNull String cleanName) {
-        cancelPendingSuggest();
-        hideSuggestionsUi();
-        if (stagedSyllabusUrl.isEmpty() && initialSyllabusUrl.isEmpty()) clearAutoOwnedFieldsOnScopeChange();
-        if (!cleanName.equalsIgnoreCase(linkedOfficialName)) {
-            selectionGeneration++;
-            linkedConductingBoard = "";
-            selectedDepartment = ""; selectedPost = ""; selectedLevel = "";
-            selectedStage = ""; selectedPaper = ""; selectedPaperRole = "";
-            selectedSubject = ""; selectedSectionLabel = ""; selectedOfficialYear = 0;
-        }
-        linkedExamActive = false;
-        linkedOfficialName = cleanName;
-        linkedOfficialVerified = false;
-        linkedVerificationStatus = "unverified";
-        expandSyllabus = true;
-        updateLinkedCredentialBar();
-        updateList();
-        startStageOfficialSyllabusPdf("", "", cleanName, Collections.emptyList(), cleanName, null);
     }
 
     private void renderEmptyCatalogConfirmAction(@NonNull String rawTypedQuery, boolean searchCatalogFirst) {

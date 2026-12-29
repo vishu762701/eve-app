@@ -57,7 +57,7 @@ import {
   classifyDistinctDiscoveryFailure,
   searchOfficialExamCatalogLocal,
 } from "../../services/officialExamCatalog";
-import { searchOfficialExamSources } from "../../services/officialExamDiscovery";
+import { lookupCachedOfficialLeadsForCatalog, searchOfficialExamSources } from "../../services/officialExamDiscovery";
 import { LOCAL_VERIFIER_VERSION, RETIRED_LOCAL_VERIFIER_VERSIONS, hasEligibleLocalProof } from "../../services/officialSyllabusVerification";
 import { AssetStorage } from "../../storage";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
@@ -320,14 +320,16 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         ? (parsed.body as Record<string, unknown>)
         : {};
       const explicitUrl = String(reqObj.officialSyllabusUrl || "").trim();
+      const explicitSourceKind = String(reqObj.sourceKind || "").trim();
       const isExplicitDirectPdf = Boolean(explicitUrl && /\.pdf(\?|$|#)/i.test(explicitUrl));
+      const isExplicitWebSource = explicitSourceKind === "web_source" || Boolean(explicitUrl && explicitUrl.length > 0 && reqObj.reviewedConfirm === true);
       const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, {
         ...deps,
         deterministicDiscovery: true,
         enforceDeterministicV5: true,
-        // R5: Never re-run Tavily after admin explicitly selected a direct official PDF URL.
-        allowOnlineDiscovery: isExplicitDirectPdf ? false : (deps?.allowOnlineDiscovery ?? true),
-        allowVisualVerification: deps?.allowVisualVerification,
+        // R5/R6: Never re-run Tavily after admin explicitly selected a candidate URL.
+        allowOnlineDiscovery: (isExplicitDirectPdf || isExplicitWebSource) ? false : (deps?.allowOnlineDiscovery ?? true),
+        allowVisualVerification: isExplicitWebSource ? false : deps?.allowVisualVerification,
         allowMirrorFallback: false,
       });
       c.header("Cache-Control", "no-store");
@@ -699,20 +701,25 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     }
   });
 
-  // Part 3 R2/R3: GET /api/admin/ai/catalog-search (Zero-AI, zero-write local nationwide catalog search)
+  // Part 3 R2/R3 + EVE-4B-1.6 R2: GET /api/admin/ai/catalog-search
+  // Strictly zero-Tavily, zero-Gemini, zero-write local catalog + matching cached provider leads!
   router.get("/catalog-search", requirePermission("manage_exams"), async (c) => {
     try {
       const q = String(c.req.query("q") || "").trim();
       const limitRaw = Number(c.req.query("limit") || 12);
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(25, Math.floor(limitRaw))) : 12;
-      const result = await searchOfficialExamCatalogLocal(c.env.DB, q, limit);
+      const nowMs = deps?.now ? deps.now() : Date.now();
+      const [result, cachedLeads] = await Promise.all([
+        searchOfficialExamCatalogLocal(c.env.DB, q, limit),
+        lookupCachedOfficialLeadsForCatalog(c.env.DB, q, nowMs, Math.min(8, limit)),
+      ]);
       const trace = buildSafeDiscoveryTrace({
         stage: "local_catalog_search",
         elapsedMs: result.elapsedMs,
-        candidateCount: result.matches.length,
+        candidateCount: result.matches.length + cachedLeads.length,
         rejectedCount: 0,
         sourceCategory: "local_index",
-        outcome: result.matches.length > 0 ? "matched" : "empty",
+        outcome: result.matches.length > 0 || cachedLeads.length > 0 ? "matched" : "empty",
         workerVersion: c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "",
       });
       c.header("Cache-Control", "no-store");
@@ -721,6 +728,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         data: {
           matches: result.matches,
           authorities: result.authorities,
+          cachedLeads,
           trace,
         },
       });

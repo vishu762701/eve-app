@@ -33,6 +33,27 @@ public final class EveExamDiscoveryCoordinator {
     public static final String STATE_DOCUMENT_SUPERSEDED = "DOCUMENT_SUPERSEDED";
 
     public static final long SUGGEST_CACHE_TTL_MS = 30_000L;
+    public static final long CATALOG_AUTO_SEARCH_DEBOUNCE_MS = 400L;
+    public static final long OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS = 1_500L;
+
+    /**
+     * EVE-4B-1.6 R2: Stage 2 auto online search triggers at >= 4 chars OR a 3-char uppercase acronym
+     * (e.g., SAT, CAT, GRE, NET, SSC, RRB, NDA) so short global/Indian exams work automatically.
+     */
+    public static boolean isEligibleForAutoOnlineSearch(@Nullable String rawQuery) {
+        if (rawQuery == null) return false;
+        String trimmed = rawQuery.trim();
+        if (trimmed.length() >= 4) return true;
+        return trimmed.length() == 3 && trimmed.matches("[A-Z]{3}");
+    }
+
+    /**
+     * EVE-4B-1.6 R8: Only allowlisted trusted official portals open inside EveOfficialPortalWebViewSheet.
+     * General public-web pages MUST open in VERBATIM Telegram Browser.java (zero EVE cookies/tokens).
+     */
+    public static boolean shouldOpenInOfficialPortalWebView(@Nullable String rawUrl) {
+        return org.telegram.ui.eve.exams.EvePdfHelper.isAllowlistedOfficialUrl(rawUrl);
+    }
 
     public enum SaveDiscoveryDecision {
         PROCEED,

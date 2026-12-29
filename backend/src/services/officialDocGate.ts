@@ -1479,7 +1479,9 @@ async function tryTrustedVisual(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: "POST",
-            redirect: "error",
+            // R1: Cloudflare Workers compatibility_date=2024-09-23 rejects redirect:"error".
+            // Use redirect:"manual" and explicitly reject any 3xx so API keys never cross redirects.
+            redirect: "manual",
             signal: AbortSignal.timeout(attemptTimeout),
             headers: { "Content-Type": "application/json", "x-goog-api-key": keyEntry.key },
             body: JSON.stringify({
@@ -1498,6 +1500,9 @@ async function tryTrustedVisual(
             }),
           }
         );
+        if (response.status >= 300 && response.status < 400) {
+          return failure("AI_VISUAL_REDIRECT_BLOCKED", "Visual provider returned an unexpected redirect.");
+        }
       } catch {
         markKeyModelCooldown(keyEntry.slot, model, 60_000, nowMs);
         sawUnavailable = true;

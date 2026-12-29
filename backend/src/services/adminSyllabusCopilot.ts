@@ -33,8 +33,10 @@ import {
   extractStageToken,
   FetchFailureReason,
   fetchOfficialUrlSafe,
+  fetchPublicHttpsDocumentSafe,
   GeminiKeySlot,
   isAllowlistedOfficialUrl,
+  sanitizePublicHttpsUrl,
   isBareHomepageUrl,
   isGoogleGroundingRedirectUrl,
   isGroundingUnavailableResponse,
@@ -4047,9 +4049,12 @@ export async function applySyllabusTopicsUpsert(
 // ---------- Pack 10A: POST /api/admin/ai/syllabus-stage (Pre-Create PDF Staging) ----------
 
 export const stageSyllabusRequestSchema = z.object({
-  officialSyllabusUrl: z.string().trim().max(1000).optional().default(""),
-  officialWebsiteUrl: z.string().trim().max(1000).optional().default(""),
-  sourceUrls: z.array(z.string().trim().max(1000)).max(12).optional().default([]),
+  officialSyllabusUrl: z.string().trim().max(2048).optional().default(""),
+  officialWebsiteUrl: z.string().trim().max(2048).optional().default(""),
+  sourceUrls: z.array(z.string().trim().max(2048)).max(12).optional().default([]),
+  sourceKind: z.enum(["official_allowlisted", "web_source", ""]).optional().default(""),
+  candidateId: z.string().trim().max(64).optional().default(""),
+  reviewedConfirm: z.boolean().optional().default(false),
   fileName: z.string().trim().max(180).optional().default(""),
   examName: z.string().trim().max(180).optional().default(""),
   boardName: z.string().trim().max(180).optional().default(""),
@@ -4151,6 +4156,7 @@ export interface StageSyllabusResult {
   boardName?: string;
   officialYear?: number | null;
   sourceUrl?: string;
+  sourceKind?: "official_allowlisted" | "web_source";
   mirrorSourceUrl?: string;
   sourceMirrorHost?: string;
   adapterId?: BoardAdapterId;
@@ -5413,6 +5419,165 @@ export async function stageOfficialSyllabusPdf(
     }
   };
 
+  // R6/R7 (EVE-4B-1.6): Universal safe HTTPS public-web retrieval for explicitly selected non-allowlisted candidates.
+  // - Never sends public-web PDFs to Gemini visual verification.
+  // - Never forges verified_official (keeps D1 CHECK-compliant verificationStatus="admin_uploaded" + sourceKind="web_source").
+  // - Requires explicit admin review before attachment unless reviewedConfirm === true.
+  const rawExplicitWebUrl = sanitizePublicHttpsUrl(parsed.data.officialSyllabusUrl || "");
+  if (
+    rawExplicitWebUrl &&
+    !isAllowlistedOfficialUrl(rawExplicitWebUrl) &&
+    (parsed.data.sourceKind === "web_source" || parsed.data.officialSyllabusUrl.startsWith("https://"))
+  ) {
+    const webBudgetMs = Math.min(8_000, Math.max(MIN_HTTP_FETCH_BUDGET_MS, discoveryBudget.remainingMs() - 1_000));
+    let fetchedWeb;
+    try {
+      fetchedWeb = await fetchPublicHttpsDocumentSafe(rawExplicitWebUrl, fetchImpl, webBudgetMs);
+    } catch (err: any) {
+      const reasonCode = classifyFetchFailureReason(err);
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: rawExplicitWebUrl,
+        sourceKind: "web_source",
+        officialSyllabusUrl: rawExplicitWebUrl,
+        recommendedPortalUrl: rawExplicitWebUrl,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: reasonCode,
+        reason: err instanceof CopilotError ? err.message : `Could not fetch selected web document (${reasonCode}).`,
+      });
+    }
+    if (fetchedWeb.kind !== "pdf" || !fetchedWeb.pdfBase64) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: fetchedWeb.finalUrl,
+        sourceKind: "web_source",
+        officialSyllabusUrl: fetchedWeb.finalUrl,
+        recommendedPortalUrl: fetchedWeb.finalUrl,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "non_pdf_html",
+        reason: "Selected web link is a webpage, not a direct PDF. Open it in your browser to review or download manually.",
+      });
+    }
+    const validatedWeb = await validatePdfBase64(fetchedWeb.pdfBase64).catch(() => null);
+    if (!validatedWeb || validatedWeb.bytes.byteLength > MAX_PDF_BYTES) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: fetchedWeb.finalUrl,
+        sourceKind: "web_source",
+        officialSyllabusUrl: fetchedWeb.finalUrl,
+        recommendedPortalUrl: fetchedWeb.finalUrl,
+        budgetStats: discoveryBudget.stats(),
+        failureReason: validatedWeb ? "too_large" : "invalid_pdf_magic",
+        reason: validatedWeb ? "Selected web PDF exceeds the 15 MB limit." : "Selected link did not return a valid PDF.",
+      });
+    }
+    const pageInfo = await extractPagesFromPdfBytes(validatedWeb.bytes, { maxPages: 20, maxTotalChars: 120_000 }).catch(() => null);
+    const extractedText = (pageInfo?.pages || []).slice(0, 3).map((p) => p.text).join("\n");
+    const firstHeading = extractedText.split("\n").map((l) => l.trim()).find((l) => l.length >= 6) || "";
+    const hasInternationalHeading = /\b(test specifications?|content outline|candidate handbook|syllabus|curriculum|exam guide)\b/i.test(extractedText);
+    const extractedCreds = await extractCredentialsForStagedPdf(validatedWeb.bytes, {
+      paper: parsed.data.paper || undefined,
+      subject: parsed.data.subject || undefined,
+    });
+    if (!parsed.data.reviewedConfirm) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        pendingReview: true,
+        sourceUrl: fetchedWeb.finalUrl,
+        sourceKind: "web_source",
+        officialSyllabusUrl: fetchedWeb.finalUrl,
+        recommendedPortalUrl: fetchedWeb.finalUrl,
+        sha256: validatedWeb.sha256,
+        sizeBytes: validatedWeb.bytes.byteLength,
+        verificationStatus: "admin_uploaded",
+        captureMethod: "worker_fetch",
+        page1_heading: firstHeading.slice(0, 220),
+        page1Heading: firstHeading.slice(0, 220),
+        doc_type: hasInternationalHeading ? "syllabus" : "other",
+        docType: hasInternationalHeading ? "syllabus" : "other",
+        discoveryStatus: "review_required",
+        reason: "Public web PDF retrieved safely — review its source and contents before attaching (never marked Official Verified).",
+        extractedCredentials: extractedCreds,
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    // Reviewed attach: D1 CHECK-compliant verificationStatus="admin_uploaded" with explicit sourceKind="web_source"!
+    const resolvedWebName = safeSyllabusFileName(parsed.data.fileName || fileNameFromUrl(fetchedWeb.finalUrl) || "web-syllabus.pdf");
+    const { vaultPath } = buildExamSyllabusVaultPath(examLabel || resolvedWebName, validatedWeb.sha256);
+    const storage = new AssetStorage(env);
+    const buf = validatedWeb.bytes.buffer.slice(
+      validatedWeb.bytes.byteOffset,
+      validatedWeb.bytes.byteOffset + validatedWeb.bytes.byteLength
+    ) as ArrayBuffer;
+    const storedLocation = await storage.uploadFile(vaultPath, buf, "application/pdf").catch(() => "");
+    if (!storedLocation) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: fetchedWeb.finalUrl,
+        sourceKind: "web_source",
+        budgetStats: discoveryBudget.stats(),
+        failureReason: "network_error",
+        reason: "Failed to store reviewed web PDF in Media Vault.",
+      });
+    }
+    const doc = await upsertOfficialDocument(env.DB, {
+      sha256: validatedWeb.sha256,
+      storageRef: storedLocation,
+      fileName: resolvedWebName,
+      fileSizeBytes: validatedWeb.bytes.byteLength,
+      boardName: parsed.data.boardName || "",
+      examName: parsed.data.examName || "",
+      officialYear: parsed.data.officialYear ?? null,
+      sourceUrl: fetchedWeb.finalUrl,
+      captureMethod: "worker_fetch",
+      verificationStatus: "admin_uploaded",
+      syllabusPageRange: "",
+      docType: hasInternationalHeading ? "syllabus" : "other",
+      verifyJson: JSON.stringify({
+        sourceKind: "web_source",
+        sourceUrl: fetchedWeb.finalUrl,
+        page1_heading: firstHeading.slice(0, 220),
+        reviewedConfirm: true,
+        ...(extractedCreds ? { extractedCredentials: extractedCreds } : {}),
+      }),
+      verifierVersion: "web-review-v1",
+      approvedAt: null,
+      revokedAt: null,
+      revokeReason: "",
+      editionLabel: "",
+      department: parsed.data.department || "",
+      subject: parsed.data.subject || "",
+      paper: parsed.data.paper || "",
+      paperRole: (parsed.data.paperRole || "") as PaperRole,
+      stage: parsed.data.stage || "",
+      sectionLabel: parsed.data.sectionLabel || "",
+      level: parsed.data.level || "",
+      post: parsed.data.post || "",
+      nowMs,
+    });
+    const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storedLocation)}&name=${encodeURIComponent(resolvedWebName)}`;
+    return finalizeDiscoveryResult({
+      staged: true,
+      ...(doc?.id ? { documentId: doc.id } : {}),
+      syllabusUrl: stagedUrl,
+      syllabusFileName: resolvedWebName,
+      officialSyllabusUrl: fetchedWeb.finalUrl,
+      sourceUrl: fetchedWeb.finalUrl,
+      sourceKind: "web_source",
+      sizeBytes: validatedWeb.bytes.byteLength,
+      sha256: validatedWeb.sha256,
+      verificationStatus: "admin_uploaded",
+      captureMethod: "worker_fetch",
+      page1_heading: firstHeading.slice(0, 220),
+      page1Heading: firstHeading.slice(0, 220),
+      doc_type: hasInternationalHeading ? "syllabus" : "other",
+      docType: hasInternationalHeading ? "syllabus" : "other",
+      discoveryStatus: "unverified_manual_attachment",
+      extractedCredentials: extractedCreds,
+      budgetStats: discoveryBudget.stats(),
+    });
+  }
+
   // R5 (EVE-4B-1.5): Selected-Document Direct-PDF-First Retrieval.
   // When admin explicitly selects a direct official .pdf URL, fetch it FIRST within a bounded ~5s budget.
   // Reuse downloaded bytes if matching issuer listing evidence is needed (zero double download, zero snippet proof).
@@ -5520,9 +5685,8 @@ export async function stageOfficialSyllabusPdf(
         continue;
       }
       const extracted = extractBoardCandidateLinksFromHtml(lPage.rawHtml, lPage.finalUrl, targetExamMeta);
-      const matchedRow = extracted.pdfCandidates.find(
-        (c) => c.url.split("#")[0] === targetUrlNorm || c.url.toLowerCase().endsWith("/" + fileNameFromUrl(targetUrlNorm).toLowerCase())
-      );
+      // R6: Exact URL match ONLY (never filename-suffix fallback that could mis-attribute listing evidence!).
+      const matchedRow = extracted.pdfCandidates.find((c) => c.url.split("#")[0] === targetUrlNorm);
       if (matchedRow) {
         const listingEv = { url: lPage.finalUrl, title: (matchedRow.contextText || matchedRow.anchorText || "").trim().slice(0, 220) };
         const verifiedGate = await runOfficialDocGate({

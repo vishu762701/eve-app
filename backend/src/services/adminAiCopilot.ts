@@ -787,6 +787,164 @@ export function sanitizeDisplayUrl(rawUrl: string): string {
   }
 }
 
+/**
+ * EVE-4B-1.6 R6: Public HTTPS host safety check decoupled from Indian-only allowlist.
+ * Rejects IP literals, private/loopback/local/metadata hosts, and malformed names.
+ */
+export function isSafePublicHttpsHost(rawHost: string): boolean {
+  const host = String(rawHost || "").trim().toLowerCase();
+  if (!host || host.length > 253 || host.endsWith(".") || host.includes("..")) return false;
+  if (isIpOrLocalHostname(host)) return false;
+  if (!host.includes(".")) return false;
+  if (
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host.endsWith(".nip.io") ||
+    host.endsWith(".sslip.io") ||
+    host.endsWith(".xip.io")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Preserves valid long signed HTTPS URLs (up to 2048 chars — never truncates at 500).
+ */
+export function sanitizePublicHttpsUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || trimmed.length > 2048) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    if (parsed.port && parsed.port !== "443") return "";
+    if (!isSafePublicHttpsHost(parsed.hostname)) return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * EVE-4B-1.6 R6: SSRF-safe public HTTPS document fetch for explicitly selected universal web candidates.
+ * - HTTPS-only, port 443, no embedded credentials
+ * - Rejects IP literals / private / loopback / metadata hosts on every redirect hop (max 3)
+ * - Uses Worker-safe redirect:"manual"
+ * - Never forwards EVE auth/cookies
+ * - 15 MiB streamed byte cap + strict %PDF- magic validation (supports extensionless PDF URLs)
+ */
+export async function fetchPublicHttpsDocumentSafe(
+  rawUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = OFFICIAL_FETCH_TIMEOUT_MS
+): Promise<FetchedOfficialDocument> {
+  const initialUrl = sanitizePublicHttpsUrl(rawUrl);
+  if (!initialUrl) {
+    throw new CopilotError(400, "UNSAFE_PUBLIC_URL", "Only safe public HTTPS URLs (port 443, no IP/private hosts or credentials) are allowed.");
+  }
+
+  let currentUrl = initialUrl;
+  const deadlineMs = Date.now() + Math.max(500, timeoutMs);
+
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const remMs = deadlineMs - Date.now();
+    if (remMs < 250) {
+      throw new CopilotError(504, "OFFICIAL_FETCH_TIMEOUT", "Document download timed out.", {
+        extra: { failureReason: "timeout" },
+      });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          Accept: "application/pdf, text/html;q=0.8, */*;q=0.5",
+          "User-Agent": "EVE-Official-Syllabus-Verifier/1.0",
+        },
+        signal: controller.signal,
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      const isTimeout = err?.name === "AbortError" || controller.signal.aborted;
+      throw new CopilotError(
+        isTimeout ? 504 : 502,
+        isTimeout ? "OFFICIAL_FETCH_TIMEOUT" : "OFFICIAL_FETCH_FAILED",
+        isTimeout ? "Document download timed out." : "Could not reach the selected HTTPS document.",
+        { extra: { failureReason: isTimeout ? "timeout" : "network_error" } }
+      );
+    }
+    clearTimeout(timer);
+
+    if (REDIRECT_STATUSES.has(response.status)) {
+      if (hop === MAX_REDIRECT_HOPS) {
+        throw new CopilotError(502, "TOO_MANY_REDIRECTS", "Document redirected too many times.", {
+          extra: { failureReason: "network_error" },
+        });
+      }
+      const location = response.headers.get("location");
+      if (!location) {
+        throw new CopilotError(502, "INVALID_REDIRECT", "Redirect response missing Location header.", {
+          extra: { failureReason: "network_error" },
+        });
+      }
+      let nextResolved: string;
+      try {
+        nextResolved = new URL(location, currentUrl).toString();
+      } catch {
+        throw new CopilotError(400, "UNSAFE_PUBLIC_URL", "Malformed redirect target URL.");
+      }
+      const safeNext = sanitizePublicHttpsUrl(nextResolved);
+      if (!safeNext) {
+        throw new CopilotError(400, "UNSAFE_PUBLIC_URL", "Redirect target is not a safe public HTTPS host.");
+      }
+      currentUrl = safeNext;
+      continue;
+    }
+
+    if (!response.ok) {
+      const reason = classifyHttpStatusFailureReason(response.status);
+      throw new CopilotError(
+        response.status === 404 ? 404 : response.status === 403 ? 403 : 502,
+        `PUBLIC_HTTP_${response.status}`,
+        `Selected document returned HTTP ${response.status}.`,
+        { extra: { failureReason: reason } }
+      );
+    }
+
+    const bytes = await readResponseBytesWithCap(response, MAX_URL_RESPONSE_BYTES);
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    // Support extensionless PDF URLs strictly via %PDF- magic bytes!
+    if (hasPdfMagicBytes(bytes)) {
+      const sha256 = await sha256Hex(bytes);
+      return {
+        kind: "pdf",
+        finalUrl: currentUrl,
+        sha256,
+        contentType: contentType || "application/pdf",
+        pdfBase64: bytesToBase64(bytes),
+      };
+    }
+
+    const rawText = new TextDecoder("utf-8").decode(bytes);
+    return {
+      kind: "html",
+      finalUrl: currentUrl,
+      sha256: await sha256Hex(bytes),
+      contentType,
+      text: stripHtmlToText(rawText),
+      rawHtml: rawText.slice(0, 250_000),
+    };
+  }
+
+  throw new CopilotError(502, "OFFICIAL_FETCH_FAILED", "Could not retrieve the selected HTTPS document.", {
+    extra: { failureReason: "network_error" },
+  });
+}
+
 // ---------- Crypto & Encoding Helpers ----------
 
 export async function sha256Hex(input: Uint8Array | string): Promise<string> {

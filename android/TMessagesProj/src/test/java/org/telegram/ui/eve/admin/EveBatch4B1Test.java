@@ -137,4 +137,21 @@ public class EveBatch4B1Test {
                 java.util.Collections.singletonList("https://rpsc.rajasthan.gov.in/Static/Syllabus/test.pdf"),
                 0L, null));
     }
+
+    @Test
+    public void optionBAutoSearchEligibilityAndSafeWebViewIsolation() {
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch(""));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("RA"));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("sat"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("SAT"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("CAT"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("GRE"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("IELTS"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("JLPT N3"));
+
+        // R8: Only allowlisted official portals open inside EveOfficialPortalWebViewSheet
+        assertTrue(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://rpsc.rajasthan.gov.in/syllabus"));
+        assertFalse(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://www.collegeboard.org/sat"));
+        assertFalse(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://www.jlpt.jp/e/about/levelsummary.html"));
+    }
 }

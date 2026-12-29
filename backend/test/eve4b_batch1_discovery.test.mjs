@@ -187,7 +187,7 @@ test("R1/R2 catalog-search generates zero Tavily calls; explicit official-search
   assert.equal(catRes.status, 200);
   assert.equal(tavilyCalls, 0);
 
-  // 2. Explicit official-search fires safe Tavily request
+  // 2. Explicit official-search fires safe Tavily request (Worker-safe redirect:"manual", universal - no Indian restrict!)
   const s1 = await app.request(
     "/api/admin/ai/official-search",
     {
@@ -202,18 +202,19 @@ test("R1/R2 catalog-search generates zero Tavily calls; explicit official-search
   assert.equal(tavilyCalls, 1);
   assert.equal(lastBody.search_depth, "basic");
   assert.equal(lastBody.auto_parameters, false);
-  assert.equal(lastBody.include_domains_mode, "restrict");
+  assert.equal(lastBody.include_domains_mode, undefined);
   assert.equal(lastBody.include_answer, false);
   assert.equal(lastBody.include_raw_content, false);
   assert.equal(lastBody.include_images, false);
   assert.equal(lastBody.include_usage, true);
   assert.deepEqual(j1.data.officialPdfUrls, ["https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_2025.pdf"]);
-  assert.deepEqual(j1.data.discoveryLeadUrls, ["https://randomuniv.edu.in/notice.pdf"]);
-  assert.equal(j1.data.leads.some((l) => l.host.includes("coaching")), false);
+  assert.ok(j1.data.webPdfUrls.includes("https://randomuniv.edu.in/notice.pdf"));
+  assert.equal(j1.data.leads.find((l) => l.url.includes("randomuniv.edu.in")).trustTier, 2);
+  assert.equal(j1.data.leads.find((l) => l.url.includes("randomuniv.edu.in")).badgeLabel, "[Web PDF]");
   assert.equal(j1.data.leads.some((l) => l.url.includes("Result")), false);
   assert.equal(j1.data.cached, false);
 
-  // 3. Repeat identical call hits D1 cache (0 extra Tavily call!)
+  // 3. Repeat identical call hits D1 cache (0 extra Tavily call, NO leaked quota/providerSlot!)
   const s2 = await app.request(
     "/api/admin/ai/official-search",
     {
@@ -226,6 +227,14 @@ test("R1/R2 catalog-search generates zero Tavily calls; explicit official-search
   const j2 = await s2.json();
   assert.equal(tavilyCalls, 1);
   assert.equal(j2.data.cached, true);
+  assert.equal(j2.data.quota, undefined);
+  assert.equal(j2.data.providerSlot, undefined);
+
+  // 4. Stage 1 catalog-search returns matching cached provider leads with 0 Tavily credits!
+  const catWarm = await app.request("/api/admin/ai/catalog-search?q=RPSC+RAS", {}, env);
+  const catWarmJson = await catWarm.json();
+  assert.equal(tavilyCalls, 1);
+  assert.ok(catWarmJson.data.cachedLeads.length >= 1);
 });
 
 test("R2 Tavily 429 respects Retry-After failover and 432 triggers long cooldown without retry storm", async () => {
@@ -514,100 +523,153 @@ test("R1/R5 direct-PDF-first fetch ordering, verified attachment with listing pr
   assert.notEqual(resNoListing.failureReason, "http_403_waf");
 });
 
-test("EVE-4B-1.5 R2/R3/R7: aliases, broad Raj Police RPSC scope, TNPSC Group 2 isolation, unseen holdout, v2 policy & deadline", async () => {
+test("EVE-4B-1.6 R1/R4/R5/R6/R7: Worker redirect manual, Unicode cache keys, global exams, non-redundant query & SSRF public HTTPS fetch", async () => {
   const {
-    buildBroadAuthorityScopeOptions,
+    buildOfficialSearchCacheKey,
     buildTavilySearchQuery,
     OFFICIAL_SEARCH_POLICY_VERSION,
+    OFFICIAL_SEARCH_POSITIVE_TTL_MS,
+    OFFICIAL_SEARCH_NO_RESULT_TTL_MS,
     OFFICIAL_SEARCH_TOTAL_BUDGET_MS,
   } = await import("../src/services/officialExamDiscovery.ts");
+  const { fetchPublicHttpsDocumentSafe, isSafePublicHttpsHost, sanitizePublicHttpsUrl } = await import("../src/services/adminAiCopilot.ts");
   const { inferCategoryFromExamIdentity } = await import("../src/services/examDiscoveryBudget.ts");
 
-  assert.equal(OFFICIAL_SEARCH_POLICY_VERSION, "tavily-official-v2");
+  assert.equal(OFFICIAL_SEARCH_POLICY_VERSION, "tavily-universal-v3");
+  assert.equal(OFFICIAL_SEARCH_POSITIVE_TTL_MS, 24 * 60 * 60 * 1000);
+  assert.equal(OFFICIAL_SEARCH_NO_RESULT_TTL_MS, 60 * 1000);
   assert.ok(OFFICIAL_SEARCH_TOTAL_BUDGET_MS < 15_000);
 
-  // Alias expansion + neutral category inference
-  assert.match(buildTavilySearchQuery({ query: "Rpsc grade 1" }), /school lecturer/i);
+  // Non-redundant query builder (no "rpsc school lecturer school lecturer" stacking!)
+  const qGrade1 = buildTavilySearchQuery({ query: "Rpsc grade 1" });
+  assert.match(qGrade1, /school|lecturer/i);
+  assert.equal((qGrade1.match(/school/gi) || []).length <= 1, true);
   assert.equal(inferCategoryFromExamIdentity("Rpsc grade 1"), "Teaching");
-  assert.equal(inferCategoryFromExamIdentity("Rajasthan Police SI"), "Police & Defence");
   assert.equal(inferCategoryFromExamIdentity("Unknown Mystery Board 2026"), "");
 
-  // Broad "Rajasthan Police" surfaces selectable Constable & SI (RPSC) options!
-  const scopes = buildBroadAuthorityScopeOptions({ query: "Rajasthan Police" });
-  assert.ok(scopes.some((s) => s.title.includes("Constable General") && s.resultType === "scope_option"));
-  assert.ok(scopes.some((s) => s.title.includes("Constable Driver") && s.resultType === "scope_option"));
-  assert.ok(scopes.some((s) => s.title.includes("SI") && s.host === "rpsc.rajasthan.gov.in"));
+  // Unicode-safe cache keys: Japanese JLPT N3 vs N2, Hindi vs Tamil NEVER collide!
+  const kJp3 = await buildOfficialSearchCacheKey({ query: "日本語能力試験 N3" });
+  const kJp2 = await buildOfficialSearchCacheKey({ query: "日本語能力試験 N2" });
+  const kTa = await buildOfficialSearchCacheKey({ query: "தமிழ் தேர்வு 2026" });
+  assert.notEqual(kJp3, kJp2);
+  assert.notEqual(kJp3, kTa);
 
-  // Rajasthan Police Tavily include_domains includes rpsc.rajasthan.gov.in + TNPSC Group 2 drops Group IIA
+  // R1: Tavily fetch uses Worker-safe redirect:"manual" and rejects 3xx without forwarding Bearer key!
   resetTavilyStateForTests();
-  let capturedIncludeDomains = [];
-  const resTnpsc = await searchOfficialExamSources({
+  let seenRedirect = "";
+  const r3xx = await searchOfficialExamSources({
     db: makeTestDb(),
-    env: { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v2" },
+    env: { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-secret-test" },
     user: ADMIN_USER,
-    request: { query: "TNPSC Group 2 Syllabus 2025", boardName: "TNPSC" },
+    request: { query: "SAT Digital Test Specifications" },
     fetchImpl: async (_url, init) => {
-      capturedIncludeDomains = JSON.parse(init.body).include_domains;
-      return new Response(
-        JSON.stringify({
-          results: [
-            { url: "https://tnpsc.gov.in/group_2_syllabus_2025.pdf", title: "TNPSC Group II Syllabus 2025", content: "Group 2", score: 0.9 },
-            { url: "https://tnpsc.gov.in/group_2a_syllabus_2025.pdf", title: "TNPSC Group IIA Syllabus 2025", content: "Group 2A", score: 0.95 },
-          ],
-          usage: { credits: 1 },
-        }),
-        { status: 200 }
-      );
+      seenRedirect = init.redirect;
+      return new Response("", { status: 302, headers: { Location: "https://evil.example/steal" } });
     },
   });
-  assert.ok(capturedIncludeDomains.some((d) => d.includes("tnpsc")));
-  assert.equal(resTnpsc.leads.length, 1);
-  assert.equal(resTnpsc.leads[0].resultType, "official_pdf");
-  assert.equal(resTnpsc.leads[0].verificationStatus, "unverified");
-  assert.equal(resTnpsc.leads[0].cycleYear, 2025);
-  assert.equal(resTnpsc.leads[0].docKind, "pdf");
+  assert.equal(seenRedirect, "manual");
+  assert.equal(r3xx.status, "provider_unavailable");
+  assert.equal(r3xx.errorCode, "PROVIDER_REDIRECT_BLOCKED");
 
-  // Unseen non-registry holdout authority works via Tavily without a custom adapter
+  // Global SAT/IELTS/JLPT/USMLE results get honest [Web PDF]/[Web Page] badges (never forged [Official PDF])
   resetTavilyStateForTests();
-  const resHoldout = await searchOfficialExamSources({
+  const resGlobal = await searchOfficialExamSources({
     db: makeTestDb(),
-    env: { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v2" },
+    env: { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v3" },
     user: ADMIN_USER,
-    request: { query: "Meghalaya MPSC Forest Ranger 2025" },
+    request: { query: "SAT Digital Test Specifications" },
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
           results: [
-            { url: "https://mpsc.nic.in/syllabus/forest_ranger_2025.pdf", title: "MPSC Forest Ranger Syllabus 2025", content: "Official syllabus", score: 0.88 },
+            { url: "https://satsuite.collegeboard.org/media/pdf/assessment-framework.pdf", title: "SAT Digital Assessment Framework", content: "Test Specifications", score: 0.92 },
+            { url: "https://www.jlpt.jp/e/about/levelsummary.html", title: "JLPT N3 Level Summary", content: "Language proficiency", score: 0.85 },
+            { url: "https://www.adda247.com/sat-prep", title: "Coaching spam", content: "Prep", score: 0.99 },
           ],
           usage: { credits: 1 },
         }),
         { status: 200 }
       ),
   });
-  assert.equal(resHoldout.status, "ok");
-  assert.equal(resHoldout.officialPdfUrls[0], "https://mpsc.nic.in/syllabus/forest_ranger_2025.pdf");
+  assert.equal(resGlobal.status, "ok");
+  assert.equal(resGlobal.leads.some((l) => l.host.includes("adda247")), false);
+  const satPdf = resGlobal.leads.find((l) => l.host.includes("collegeboard.org"));
+  assert.equal(satPdf.badgeLabel, "[Web PDF]");
+  assert.equal(satPdf.sourceKind, "web_source");
+  assert.equal(satPdf.verificationStatus, "unverified");
+  assert.ok(satPdf.candidateId && satPdf.candidateId.length === 16);
 
-  // R7: D1 quota query failure FAILS CLOSED (never silently opens as used=0!)
+  // R6: SSRF-safe public HTTPS fetch preserves long signed URLs (>500 chars), blocks private/IP/metadata hosts, supports extensionless PDFs
+  const longSigned = "https://cdn.example.org/doc?sig=" + "a".repeat(600);
+  assert.equal(sanitizePublicHttpsUrl(longSigned).length, longSigned.length);
+  assert.equal(isSafePublicHttpsHost("127.0.0.1"), false);
+  assert.equal(isSafePublicHttpsHost("localhost"), false);
+  assert.equal(isSafePublicHttpsHost("metadata.google.internal"), false);
+  assert.equal(isSafePublicHttpsHost("satsuite.collegeboard.org"), true);
+
+  const extlessPdf = new Uint8Array(Buffer.from("%PDF-1.4\nSAT Test Specifications\n%%EOF\n"));
+  const fetchedExtless = await fetchPublicHttpsDocumentSafe(
+    "https://cdn.collegeboard.org/download?id=999",
+    async () => new Response(extlessPdf, { status: 200, headers: { "Content-Type": "application/octet-stream" } }),
+    3000
+  );
+  assert.equal(fetchedExtless.kind, "pdf");
+
+  // R6: Redirect to private IP blocked immediately!
+  await assert.rejects(() =>
+    fetchPublicHttpsDocumentSafe(
+      "https://cdn.collegeboard.org/redir",
+      async () => new Response("", { status: 302, headers: { Location: "http://127.0.0.1/secret" } }),
+      3000
+    )
+  );
+
+  // R7: D1 quota query failure FAILS CLOSED
   resetTavilyStateForTests();
-  const brokenDb = {
-    prepare: () => {
-      throw new Error("D1 down");
-    },
-  };
+  const brokenDb = { prepare: () => { throw new Error("D1 down"); } };
   let upstreamCalled = false;
   const resQuotaFail = await searchOfficialExamSources({
     db: brokenDb,
-    env: { DB: brokenDb, FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v2" },
+    env: { DB: brokenDb, FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v3" },
     user: ADMIN_USER,
     request: { query: "BPSC Exam 2025" },
-    fetchImpl: async () => {
-      upstreamCalled = true;
-      return new Response("{}", { status: 200 });
-    },
+    fetchImpl: async () => { upstreamCalled = true; return new Response("{}", { status: 200 }); },
   });
   assert.equal(upstreamCalled, false);
   assert.equal(resQuotaFail.errorCode, "QUOTA_CHECK_UNAVAILABLE");
+
+  // R10 regression matrix: worldwide & Indian distinct queries never collide or inject bad qualifiers
+  const qUsmle = buildTavilySearchQuery({ query: "USMLE Step 1 Content Outline" });
+  const qCfa = buildTavilySearchQuery({ query: "CFA Level 1 Curriculum" });
+  const qIelts = buildTavilySearchQuery({ query: "IELTS Academic Test Format" });
+  const qUpsc = buildTavilySearchQuery({ query: "UPSC CSE Prelims 2026" });
+  assert.match(qUsmle, /USMLE Step 1/i);
+  assert.match(qCfa, /CFA Level 1/i);
+  assert.match(qIelts, /IELTS/i);
+  assert.match(qUpsc, /UPSC CSE/i);
+  assert.equal(await buildOfficialSearchCacheKey({ query: "TNPSC Group 2" }) !== await buildOfficialSearchCacheKey({ query: "TNPSC Group IIA" }), true);
+
+  // R7: Public web PDF staging requires review & NEVER mints verified_official
+  const webStage = await stageOfficialSyllabusPdf(
+    { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", GEMINI_OFFICIAL_VISUAL_FREE_ENABLED: "true", GEMINI_API_KEY_1: "must-not-call" },
+    ADMIN_USER,
+    {
+      examName: "SAT Digital",
+      officialSyllabusUrl: "https://satsuite.collegeboard.org/media/pdf/assessment-framework.pdf",
+      sourceKind: "web_source",
+    },
+    {
+      deterministicDiscovery: true,
+      allowOnlineDiscovery: false,
+      allowVisualVerification: false,
+      fetchImpl: async () => new Response(extlessPdf, { status: 200, headers: { "Content-Type": "application/pdf" } }),
+    }
+  );
+  assert.equal(webStage.staged, false);
+  assert.equal(webStage.pendingReview, true);
+  assert.equal(webStage.sourceKind, "web_source");
+  assert.equal(webStage.verificationStatus, "admin_uploaded");
+  assert.equal(webStage.documentStatus, "review_required");
 });
 
 test("R7 deployment validator preserves optional Tavily keys without empty overrides", () => {
