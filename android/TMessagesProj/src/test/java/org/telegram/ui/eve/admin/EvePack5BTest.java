@@ -557,8 +557,9 @@ public class EvePack5BTest {
         Method fillItems = EveAdminExamPromptFragment.class.getDeclaredMethod("fillItems", ArrayList.class, org.telegram.ui.Components.UniversalAdapter.class);
         fillItems.setAccessible(true);
         fillItems.invoke(promptFrag, promptItems, null);
-        assertTrue(promptItems.stream().anyMatch(u ->
-                u.id == EveAdminExamPromptFragment.ID_JUMP_SYLLABUS));
+        assertFalse("Retired Official Syllabus URL row must be hidden in Prompt Studio",
+                promptItems.stream().anyMatch(u ->
+                        u.id == EveAdminExamPromptFragment.ID_JUMP_SYLLABUS));
         assertTrue(promptItems.stream().anyMatch(u ->
                 u.id == EveAdminExamPromptFragment.ID_JUMP_SYLLABUS_PDF));
         promptFrag.onFragmentDestroy();
