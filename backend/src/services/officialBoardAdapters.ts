@@ -406,22 +406,26 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
   },
   {
     id: "nta",
-    displayName: "NTA (National Testing Agency)",
+    displayName: "NTA / JEE Official Portals",
     canonicalBoardId: "nta",
-    officialHosts: ["nta.ac.in", "jeemain.nta.nic.in", "neet.nta.nic.in", "exams.nta.ac.in"],
+    officialHosts: ["nta.ac.in", "jeemain.nta.nic.in", "jeeadv.ac.in", "neet.nta.nic.in", "exams.nta.ac.in"],
     listingUrls: [
-      "https://nta.ac.in/",
+      "https://jeeadv.ac.in/",
       "https://jeemain.nta.nic.in/",
       "https://neet.nta.nic.in/",
+      "https://nta.ac.in/",
     ],
     matchKeywords: [
-      /\b(nta|national testing agency|jee|jee main|jee advanced|neet|cuet|ugc net)\b/i,
+      /\b(nta|national testing agency|jee|jee main|jee adv(?:ance|anced)?|neet|cuet|ugc net)\b/i,
     ],
     boardPriorityScore: (url, contextText, target) => {
       const targetLower = `${target.examName || ""} ${target.boardName || ""}`.toLowerCase();
+      const urlLower = url.toLowerCase();
+      const isJeeAdv = /\bjee\s*adv(?:ance|anced)?\b/.test(targetLower);
       let boost = 0;
-      if (/\bjee\b/.test(targetLower) && url.toLowerCase().includes("jeemain.nta.nic.in")) boost += 55;
-      if (/\bneet\b/.test(targetLower) && url.toLowerCase().includes("neet.nta.nic.in")) boost += 55;
+      if (isJeeAdv && urlLower.includes("jeeadv.ac.in")) boost += 85;
+      if (!isJeeAdv && /\bjee\b/.test(targetLower) && urlLower.includes("jeemain.nta.nic.in")) boost += 55;
+      if (/\bneet\b/.test(targetLower) && urlLower.includes("neet.nta.nic.in")) boost += 55;
       if (/\b(information bulletin|syllabus)\b/i.test(contextText)) boost += 25;
       return boost;
     },

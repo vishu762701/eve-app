@@ -231,8 +231,11 @@ function extractYearFromText(text: string): number | null {
 function extractScopeLabels(text: string): string[] {
   const labels = new Set<string>();
   const s = String(text || "");
-  if (/\b(?:school lecturer|1st grade|first grade|grade[\s_-]*1|pgt)\b|व्याख्याता/iu.test(s)) labels.add("School Lecturer (Grade 1)");
-  if (/\b(?:senior teacher|2nd grade|second grade|grade[\s_-]*2|tgt)\b|वरिष्ठ अध्यापक/iu.test(s)) labels.add("Senior Teacher (Grade 2)");
+  const hasTeachingOrRpscCtx = /\b(rpsc|rajasthan|school|lecturer|teacher|adhyapak|shikshak|pgt|tgt)\b|व्याख्याता|अध्यापक/iu.test(s);
+  if (/\b(?:school lecturer|1st grade|first grade|pgt)\b|व्याख्याता/iu.test(s)
+      || (hasTeachingOrRpscCtx && /\bgrade[\s_-]*1\b/iu.test(s))) labels.add("School Lecturer (Grade 1)");
+  if (/\b(?:senior teacher|2nd grade|second grade|tgt)\b|वरिष्ठ अध्यापक/iu.test(s)
+      || (hasTeachingOrRpscCtx && /\bgrade[\s_-]*2\b/iu.test(s))) labels.add("Senior Teacher (Grade 2)");
   if (/\bconstable\s+driver\b|\bdriver\b|चालक/iu.test(s)) labels.add("Constable Driver");
   if (/\bconstable\s+general\b/iu.test(s)) labels.add("Constable General");
   if (/\b(?:sub[\s_-]*inspector|si\b)\s*(?:combined)\b/iu.test(s)) labels.add("SI Combined");
@@ -281,6 +284,16 @@ export function resolveOfficialDomainPolicy(req: OfficialSearchRequest): {
     };
   }
   const authInput = [req.boardName, req.query].filter(Boolean).join(" ");
+  // R4 (EVE-4B Batch 2.0): JEE Advanced resolves specifically to jeeadv.ac.in (aligned with allowlist),
+  // never falling onto jeemain.nta.nic.in.
+  if (/\bjee\s*adv(?:ance|anced)?\b/i.test(authInput)) {
+    return {
+      purpose: "universal",
+      includeDomains: ["jeeadv.ac.in"],
+      includeDomainsMode: "prefer",
+      cacheKind: OFFICIAL_SEARCH_CACHE_KIND,
+    };
+  }
   const matched = resolveMatchingAuthorities(authInput);
   const preferred = new Set<string>();
   for (const auth of matched) {
@@ -601,6 +614,78 @@ export async function lookupCachedOfficialLeadsForCatalog(
   }
 }
 
+/**
+ * R5 (EVE-4B Batch 2.0): Detect raw hash / UUID / opaque numeric filenames
+ * (e.g., "B1994A82C3D4E5F6.pdf", "doc_829104829102.pdf", "550e8400-e29b-41d4-a716-446655440000.pdf").
+ */
+export function isOpaqueHashTitle(raw: string | undefined | null): boolean {
+  const s = String(raw || "").trim();
+  if (!s) return true;
+  const stem = s.replace(/\.pdf$/i, "").replace(/^https?:\/\/[^/]+\/?/i, "").trim();
+  if (!stem) return true;
+  // Pure hex/hash/alphanumeric opaque IDs >= 10 chars with few spaces and mostly digits/hex
+  if (/^[0-9a-f]{10,}$/i.test(stem.replace(/[-_]/g, ""))) return true;
+  if (/^[A-Za-z]{0,4}\d{6,}[A-Za-z0-9_-]*$/.test(stem)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
+  if (/^([A-Za-z0-9_-]{14,})$/.test(stem) && (stem.match(/\d/g) || []).length >= 5) return true;
+  // Generic bare labels that lose meaning without exam name
+  if (/^(?:untitled|document|download|viewpdf|file|notice|syllabus|click\s*here|pdf)$/i.test(stem)) return true;
+  return false;
+}
+
+/**
+ * R5 (EVE-4B Batch 2.0): Derive a human-readable document title in strict priority order:
+ *   1. Official listing row context
+ *   2. Extracted page-1 heading
+ *   3. Selected paper/section heading
+ *   4. PDF metadata title
+ *   5. Canonical exam name + clean label
+ */
+export function deriveHumanReadableDocTitle(input: {
+  listingTitle?: string | null;
+  page1Heading?: string | null;
+  sectionHeading?: string | null;
+  pdfMetadataTitle?: string | null;
+  examName?: string | null;
+  fileName?: string | null;
+  host?: string | null;
+  isPdf?: boolean;
+}): string {
+  const cleanCandidate = (val?: string | null): string => {
+    const t = textOnly(String(val || "")).replace(/\s+/g, " ").trim();
+    if (!t || t.length < 4 || /^https?:\/\//i.test(t) || isOpaqueHashTitle(t)) return "";
+    return t.slice(0, 180);
+  };
+  const fromListing = cleanCandidate(input.listingTitle);
+  if (fromListing) return fromListing;
+  const fromPage1 = cleanCandidate(input.page1Heading);
+  if (fromPage1) return fromPage1;
+  const fromSection = cleanCandidate(input.sectionHeading);
+  if (fromSection) return fromSection;
+  const fromMeta = cleanCandidate(input.pdfMetadataTitle);
+  if (fromMeta) return fromMeta;
+  const fromFile = cleanCandidate(
+    String(input.fileName || "")
+      .replace(/\.pdf$/i, "")
+      .replace(/[_-]+/g, " ")
+  );
+  const examClean = textOnly(String(input.examName || "")).replace(/\s+/g, " ").trim();
+  if (examClean.length >= 2) {
+    return `${examClean} — ${input.isPdf ? "Official Syllabus PDF" : "Official Portal"}`.slice(0, 180);
+  }
+  if (fromFile) return fromFile;
+  return String(input.host || "").trim() || (input.isPdf ? "Official Syllabus PDF" : "Official Portal");
+}
+
+function isGenericPortalTitle(title: string): boolean {
+  const norm = normalizeUnicodeScopeToken(title);
+  if (!norm) return true;
+  if (/^(?:[a-z]{2,8}\s+)?(?:syllabus|official syllabus|home|portal|notifications?|downloads?|examinations?)$/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
 async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string): Promise<OfficialSearchLead[]> {
   const seen = new Set<string>();
   const leads: OfficialSearchLead[] = [];
@@ -624,12 +709,12 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
     // Narrow spam/coaching/social filter without blanket country blocks!
     if (isSpamOrCoachingHost(host)) continue;
 
-    const title = textOnly(String(row.title || "")).slice(0, 220);
+    const rawTitle = textOnly(String(row.title || "")).slice(0, 220);
     const snippet = textOnly(String(row.content || "")).slice(0, 320);
-    if (checkPreAiDenyList({ url: upgraded, linkText: title }).denied) continue;
+    if (checkPreAiDenyList({ url: upgraded, linkText: rawTitle }).denied) continue;
 
     // Prevent Group 2 vs Group IIA cross-contamination when query specifies Group 2 only.
-    const hitNorm = normalizeUnicodeScopeToken(`${title} ${upgraded}`);
+    const hitNorm = normalizeUnicodeScopeToken(`${rawTitle} ${upgraded}`);
     if (
       /\bgroup 2\b/.test(qNorm) &&
       !/\bgroup 2a\b/.test(qNorm) &&
@@ -641,6 +726,14 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
 
     seen.add(upgraded);
     const isPdf = /\.pdf(\?|$|#)/i.test(parsed.pathname + parsed.search) || /\bpdf\b/i.test(parsed.searchParams.get("format") || "");
+    const rawFileName = parsed.pathname.split("/").filter(Boolean).pop() || "";
+    const title = deriveHumanReadableDocTitle({
+      listingTitle: rawTitle,
+      examName: fallbackQuery,
+      fileName: rawFileName,
+      host,
+      isPdf,
+    });
     const isOfficialAllowlisted = isAllowlistedOfficialUrl(upgraded);
     const isGovOrEdu = isAcademicOrGovHost(host);
     // Trust tier: 3 = allowlisted official issuer, 2 = international gov/edu/ac, 1 = general web.
@@ -663,13 +756,13 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
       (isPdf ? 3 : 0) +
       (/syllab|curriculum|specification|content outline|handbook|blueprint|पाठ्यक्रम/iu.test(`${upgraded} ${title}`) ? 1.5 : 0);
 
-    const combinedText = `${title} ${snippet} ${fallbackQuery}`;
+    const combinedText = `${rawTitle} ${title} ${snippet} ${fallbackQuery}`;
     const candidateId = (await sha256Hex(upgraded)).slice(0, 16);
 
     leads.push({
       candidateId,
       url: upgraded,
-      title: title || host,
+      title,
       snippet,
       host,
       isPdf,
@@ -699,18 +792,26 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
     if (b.isPdf !== a.isPdf) return b.isPdf ? 1 : -1;
     return b.score - a.score;
   });
-  const seenTitleHost = new Set<string>();
+  // R5 (EVE-4B Batch 2.0): Deduplicate visually identical portal rows (e.g. 3x "RPSC | Syllabus")
+  // even when isOfficialAllowlisted=true, while preserving distinct PDFs and distinct paper scopes.
+  const seenVisualKey = new Set<string>();
   const hostCounts = new Map<string, number>();
   const deduped: OfficialSearchLead[] = [];
   for (const lead of leads) {
     const normTitle = normalizeUnicodeScopeToken(lead.title);
-    const scopeKey = (lead.scopeLabels || []).join("|") + "|" + (lead.cycleYear || "");
-    const titleKey = `${lead.host}::${normTitle}::${scopeKey}`;
-    if (normTitle.length >= 12 && seenTitleHost.has(titleKey)) continue;
-    seenTitleHost.add(titleKey);
+    const visualKey = lead.isPdf
+      ? `${lead.host}::pdf::${normTitle}::${(lead.scopeLabels || []).join("|")}::${lead.cycleYear || ""}`
+      : `${lead.host}::portal::${normTitle}`;
+    if (normTitle.length >= 4 && seenVisualKey.has(visualKey)) continue;
+    // Also collapse repeated generic portal titles on the same host (e.g. "RPSC | Syllabus").
+    if (!lead.isPdf && isGenericPortalTitle(lead.title)) {
+      const genericKey = `${lead.host}::generic_portal`;
+      if (seenVisualKey.has(genericKey)) continue;
+      seenVisualKey.add(genericKey);
+    }
+    seenVisualKey.add(visualKey);
     const count = hostCounts.get(lead.host) || 0;
-    const isDistinctPaper = lead.isOfficialAllowlisted || (lead.scopeLabels && lead.scopeLabels.length > 0);
-    // Soft cap per host (max 3) without dropping distinct verified papers/scopes.
+    const isDistinctPaper = lead.isPdf && (lead.isOfficialAllowlisted || (lead.scopeLabels && lead.scopeLabels.length > 0));
     if (count >= 3 && !isDistinctPaper) continue;
     hostCounts.set(lead.host, count + 1);
     deduped.push(lead);

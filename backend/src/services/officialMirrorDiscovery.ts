@@ -20,9 +20,39 @@ import {
 export const MIRROR_INDEX_SYLLABUS = "https://www.sarkariresult.com/syllabus/";
 export const MIRROR_INDEX_RPSC = "https://www.sarkariresult.com/rpsc/";
 export const MIRROR_INDEX_LATEST_JOB = "https://www.sarkariresult.com/latestjob/";
+export const FREEJOBALERT_INDEX_SYLLABUS = "https://www.freejobalert.com/syllabus/";
 
-const MIRROR_HTML_HOSTS = new Set(["sarkariresult.com", "www.sarkariresult.com"]);
+// Strictly exact vetted HTTPS notice hosts (zero fake clones, zero subdomain wildcards).
+const VETTED_NOTICE_HTML_HOSTS = new Set([
+  "sarkariresult.com",
+  "www.sarkariresult.com",
+  "freejobalert.com",
+  "www.freejobalert.com",
+]);
+const MIRROR_HTML_HOSTS = VETTED_NOTICE_HTML_HOSTS;
 const MIRROR_PDF_HOSTS = new Set(["doc.sarkariresults.org.in"]);
+
+export function isVettedNoticePortalHost(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== "443") return false;
+    return VETTED_NOTICE_HTML_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function isCloneOfVettedNoticeHost(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (VETTED_NOTICE_HTML_HOSTS.has(host) || MIRROR_PDF_HOSTS.has(host)) return false;
+    return /(?:sarkari[\s_-]*result|free[\s_-]*job[\s_-]*alert)/i.test(host);
+  } catch {
+    return false;
+  }
+}
 
 const MIRROR_FETCH_TIMEOUT_MS = 10_000;
 const MIRROR_MAX_HTML_BYTES = 1_500_000;
@@ -41,7 +71,10 @@ const SKIP_PDF_LINK_RE =
 const SYLLABUS_SIGNAL_RE = /\b(syllabus|exam[\s_-]*pattern|scheme[\s_-]*of[\s_-]*exam)\b/i;
 const NOTIFICATION_SIGNAL_RE = /\b(notification|vigyapti|advt|advertisement|information[\s_-]*bulletin|brochure)\b/i;
 
-const RAJASTHAN_BOARD_RE = /\b(rajasthan|rpsc|rssb|rsmssb|raj[\s_-]*police|reet|rbse|bser)\b/i;
+// Data-driven optional board index hints (never RPSC-only hardcoded discovery).
+const BOARD_NOTICE_INDEX_HINTS: ReadonlyArray<{ match: RegExp; urls: readonly string[] }> = [
+  { match: /\b(rajasthan|rpsc|rssb|rsmssb|raj[\s_-]*police|reet|rbse|bser)\b/i, urls: [MIRROR_INDEX_RPSC] },
+];
 
 const MONTH_SLUG_YEAR_RE =
   /(?:^|[-_/])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[-_]?(\d{2})(?:$|[-_/.])/i;
@@ -132,6 +165,9 @@ export interface MirrorDiscoveryResult {
   mirrorSourceUrl?: string;
   sourceMirrorHost?: string;
   sourceIsMirror?: boolean;
+  verificationStatus?: "admin_uploaded" | "unverified";
+  officialVerified?: false;
+  requiresExplicitReview?: boolean;
   gateResult?: OfficialDocGateResult;
   lastRejectReason?: string;
   attemptedUrls: string[];
@@ -259,10 +295,23 @@ export function extractCycleYearFromTextOrSlug(title: string, url: string): numb
 
 export function selectMirrorIndexPages(examName: string, boardName?: string): string[] {
   const combined = `${examName || ""} ${boardName || ""}`;
-  if (RAJASTHAN_BOARD_RE.test(combined)) {
-    return [MIRROR_INDEX_RPSC, MIRROR_INDEX_SYLLABUS, MIRROR_INDEX_LATEST_JOB];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const add = (u: string) => {
+    if (!seen.has(u) && isVettedNoticePortalHost(u)) {
+      seen.add(u);
+      urls.push(u);
+    }
+  };
+  for (const hint of BOARD_NOTICE_INDEX_HINTS) {
+    if (hint.match.test(combined)) {
+      for (const u of hint.urls) add(u);
+    }
   }
-  return [MIRROR_INDEX_SYLLABUS, MIRROR_INDEX_LATEST_JOB];
+  add(MIRROR_INDEX_SYLLABUS);
+  add(FREEJOBALERT_INDEX_SYLLABUS);
+  add(MIRROR_INDEX_LATEST_JOB);
+  return urls;
 }
 
 export function extractMirrorDetailPageCandidates(
@@ -712,6 +761,10 @@ export async function discoverSyllabusFromTrustedMirror(params: {
           mirrorSourceUrl: detailPage.url,
           sourceMirrorHost: finalMirrorHost || (finalIsMirror ? "doc.sarkariresults.org.in" : "www.sarkariresult.com"),
           sourceIsMirror: finalIsMirror,
+          // Tier-2 policy (R6): notice-hosted PDFs are NEVER elevated to verified_official.
+          verificationStatus: finalIsMirror ? "admin_uploaded" : undefined,
+          officialVerified: false,
+          requiresExplicitReview: finalIsMirror,
           gateResult: gateRes,
           attemptedUrls,
         };

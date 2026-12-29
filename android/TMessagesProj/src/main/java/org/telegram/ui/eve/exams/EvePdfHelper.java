@@ -263,6 +263,53 @@ public final class EvePdfHelper {
     }
 
     /**
+     * EVE-4B Batch 2.0 (R5): Detect opaque hash/UUID/numeric filenames (e.g., "B1994A82C3D4E5F6.pdf")
+     * so they are never shown as primary document titles.
+     */
+    public static boolean isOpaqueHashFileName(@Nullable String raw) {
+        if (raw == null) return true;
+        String stem = raw.trim().replaceAll("(?i)\\.pdf$", "").trim();
+        if (stem.isEmpty()) return true;
+        String compact = stem.replaceAll("[-_]", "");
+        if (compact.matches("(?i)^[0-9a-f]{10,}$")) return true;
+        if (stem.matches("^[A-Za-z]{0,4}\\d{6,}[A-Za-z0-9_-]*$")) return true;
+        if (stem.matches("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")) return true;
+        if (stem.matches("^[A-Za-z0-9_-]{14,}$")) {
+            int digits = 0;
+            for (int i = 0; i < stem.length(); i++) {
+                if (Character.isDigit(stem.charAt(i))) digits++;
+            }
+            if (digits >= 5) return true;
+        }
+        return stem.matches("(?i)^(untitled|document|download|viewpdf|file|notice|syllabus|click\\s*here|pdf)$");
+    }
+
+    /**
+     * EVE-4B Batch 2.0 (R5): Derive a human-readable PDF title in priority order:
+     * listing/heading -> clean filename -> canonical exam name + clean label.
+     */
+    @NonNull
+    public static String deriveReadablePdfTitle(
+            @Nullable String listingOrHeading,
+            @Nullable String examName,
+            @Nullable String fileName,
+            boolean isPdf) {
+        String h = listingOrHeading != null ? listingOrHeading.replaceAll("\\s+", " ").trim() : "";
+        if (h.length() >= 4 && !h.startsWith("http://") && !h.startsWith("https://") && !isOpaqueHashFileName(h)) {
+            return h.length() > 160 ? h.substring(0, 160).trim() : h;
+        }
+        String fn = fileName != null ? fileName.replaceAll("(?i)\\.pdf$", "").replaceAll("[_-]+", " ").replaceAll("\\s+", " ").trim() : "";
+        if (fn.length() >= 4 && !isOpaqueHashFileName(fileName)) {
+            return fn.length() > 160 ? fn.substring(0, 160).trim() : fn;
+        }
+        String ex = examName != null ? examName.replaceAll("\\s+", " ").trim() : "";
+        if (ex.length() >= 2) {
+            return ex + (isPdf ? " \u2014 Official Syllabus PDF" : " \u2014 Official Portal");
+        }
+        return isPdf ? "Official Syllabus PDF" : "Official Portal";
+    }
+
+    /**
      * Formats a clean exam-named syllabus PDF filename (e.g. "NEET UG Syllabus.pdf" or "NEET_UG_Syllabus.pdf").
      */
     @NonNull
