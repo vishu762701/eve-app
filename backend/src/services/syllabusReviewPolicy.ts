@@ -1,5 +1,5 @@
 // ============================================================================
-// EVE-4B Batch 2.0 (R7/R8): Unified Admin-First PDF Review Policy
+// EVE-4B Batch 2.1 (R1): Fail-Closed Verified-Only Syllabus Policy
 // Separates document safety from semantic exam applicability across ALL channels:
 //   - Worker direct fetch (worker_fetch)
 //   - Phone multipart upload (device_multipart)
@@ -7,15 +7,16 @@
 //   - Tier-2 vetted notice-portal fallback (tier2_notice_fallback)
 //   - Safe public web PDF (web_source)
 //
-// Policy Tiers:
+// Policy Tiers (strictly FAIL-CLOSED — zero automatic REVIEWABLE downgrade):
 //   - HARD_BLOCK: non-PDF/HTML, corrupt/invalid PDF, >15 MB, revoked,
 //     coaching/promotional branding, unsafe/unauthorized source, tampered/expired
-//     token/digest, confirmed withdrawn or explicitly excluded post.
-//   - REQUIRE_PAPER_PICKER: different known paper/subject when selectable options exist.
-//   - REVIEWABLE ("Preview & Attach as unverified"): POST_MISMATCH / post alias
-//     uncertainty, missing/uncertain heading, missing/older cycle year (with warning),
-//     unavailable listing evidence, valid scanned PDF (visual review), vetted notice PDF.
-//   - OFFICIAL_VERIFIED: complete independent official proof ONLY.
+//     token/digest, withdrawn/excluded post, training courses, wrong exam/post/
+//     subject/paper, mirrors, public web PDFs, unreadable/unsupported PDFs,
+//     missing/conflicting proof, and ALL unknown gate error codes.
+//   - REQUIRE_PAPER_PICKER: genuine multiple applicable papers/subjects when
+//     selectable options exist.
+//   - OFFICIAL_VERIFIED: complete independent official proof ONLY on direct
+//     server-fetched official source (or validated official-listing-to-CDN link).
 // ============================================================================
 
 export const MAX_REVIEW_PDF_BYTES = 15 * 1024 * 1024;
@@ -44,6 +45,12 @@ export type SyllabusReviewReasonCode =
   | "TOKEN_OR_DIGEST_INVALID"
   | "DOCUMENT_WITHDRAWN"
   | "POST_EXCLUDED"
+  | "DOC_TYPE_TRAINING_COURSE"
+  | "WRONG_EXAM_OR_POST"
+  | "UNSUPPORTED_OR_UNREADABLE_PDF"
+  | "PROOF_INCOMPLETE_OR_CONFLICTING"
+  | "SOURCE_NOT_VERIFIED"
+  | "UNKNOWN_GATE_ERROR"
   | "PAPER_PICKER_REQUIRED"
   | "POST_MISMATCH"
   | "HEADING_UNCERTAIN"
@@ -94,48 +101,112 @@ const HARD_BLOCK_ERROR_CODES = new Set([
   "DOCUMENT_WITHDRAWN",
   "POST_APPLICABILITY_EXCLUDED",
   "NO_WRITTEN_EXAM",
+  "NO_WRITTEN_PAPER",
   "SEPARATE_CURRICULUM",
   "LOCAL_PRESS_NOTE",
   "DOCUMENT_LIMIT_EXCEEDED",
   "INVALID_PDF_MAGIC",
+  "INVALID_PDF_BYTES",
   "PAYLOAD_TOO_LARGE",
-]);
-
-const REVIEWABLE_ERROR_CODES = new Set([
+  "DOC_TYPE_TRAINING_COURSE",
+  "PRE_AI_DENY_TRAINING_COURSE",
+  "PRE_AI_DENY_PRESS_NOTE",
+  "PRE_AI_DENY_RESULT",
+  "PRE_AI_DENY_ADMIT_CARD",
+  "PRE_AI_DENY_ANSWER_KEY",
+  "PRE_AI_DENY_INTERVIEW",
+  "PRE_AI_DENY_CUT_OFF",
+  "PRE_AI_DENY_WITHDRAWN_OR_CANCELLED",
+  "PRE_AI_DENY_PHYSICAL_TEST_ONLY",
   "POST_MISMATCH",
+  "POST_VARIANT_MISMATCH",
+  "SUBJECT_MISMATCH",
+  "PAPER_MISMATCH",
+  "STAGE_MISMATCH",
+  "DEPARTMENT_MISMATCH",
+  "LEVEL_MISMATCH",
+  "GROUP_MISMATCH",
+  "BOARD_MISMATCH",
+  "EXAM_IDENTITY_UNESTABLISHED",
+  "EXAM_IDENTITY_UNCERTAIN",
+  "LISTING_IDENTITY_MISMATCH",
+  "LISTING_EVIDENCE_REQUIRED",
+  "LISTING_UNAVAILABLE",
+  "APPLICABILITY_CONFLICT",
+  "ISSUER_UNCONFIRMED",
+  "ISSUER_UNESTABLISHED",
+  "SCOPE_UNCERTAIN",
   "HEADING_UNCERTAIN",
   "HEADING_MISMATCH",
   "MISSING_HEADING",
   "YEAR_MISSING",
   "YEAR_MISMATCH",
   "CYCLE_MISMATCH",
+  "CYCLE_UNESTABLISHED",
   "STALE_CYCLE",
-  "LISTING_EVIDENCE_REQUIRED",
-  "LISTING_UNAVAILABLE",
-  "APPLICABILITY_CONFLICT",
-  "ISSUER_UNCONFIRMED",
-  "SCOPE_UNCERTAIN",
-  "EXAM_IDENTITY_UNCERTAIN",
-  "BOARD_MISMATCH",
-]);
-
-const READABILITY_GAP_CODES = new Set([
+  "LOCAL_DOC_TYPE_UNESTABLISHED",
+  "INSUFFICIENT_CURRICULUM_EVIDENCE",
   "DOCUMENT_READABILITY_GAP",
   "UNSUPPORTED_DOCUMENT",
+  "COACHING_OR_PROMOTIONAL",
+]);
+
+const WRONG_DOC_OR_POST_CODES = new Set([
+  "POST_MISMATCH",
+  "POST_VARIANT_MISMATCH",
+  "SUBJECT_MISMATCH",
+  "PAPER_MISMATCH",
+  "STAGE_MISMATCH",
+  "DEPARTMENT_MISMATCH",
+  "LEVEL_MISMATCH",
+  "GROUP_MISMATCH",
+  "BOARD_MISMATCH",
+  "EXAM_IDENTITY_UNESTABLISHED",
+  "EXAM_IDENTITY_UNCERTAIN",
+  "LISTING_IDENTITY_MISMATCH",
+  "APPLICABILITY_CONFLICT",
+  "LOCAL_PRESS_NOTE",
+  "LOCAL_DOC_TYPE_UNESTABLISHED",
+  "INSUFFICIENT_CURRICULUM_EVIDENCE",
+  "NO_WRITTEN_PAPER",
+]);
+
+const UNREADABLE_OR_UNSUPPORTED_CODES = new Set([
+  "DOCUMENT_READABILITY_GAP",
+  "UNSUPPORTED_DOCUMENT",
+  "INVALID_PDF_MAGIC",
+  "INVALID_PDF_BYTES",
+  "DOCUMENT_LIMIT_EXCEEDED",
+]);
+
+const PROOF_OR_SOURCE_CODES = new Set([
+  "LISTING_EVIDENCE_REQUIRED",
+  "LISTING_UNAVAILABLE",
+  "ISSUER_UNCONFIRMED",
+  "ISSUER_UNESTABLISHED",
+  "HEADING_UNCERTAIN",
+  "HEADING_MISMATCH",
+  "MISSING_HEADING",
+  "YEAR_MISSING",
+  "YEAR_MISMATCH",
+  "CYCLE_MISMATCH",
+  "CYCLE_UNESTABLISHED",
+  "STALE_CYCLE",
+  "SCOPE_UNCERTAIN",
 ]);
 
 /**
- * Evaluate unified admin-first PDF review policy across all ingestion channels.
+ * Evaluate strict fail-closed verified-only syllabus policy across all ingestion channels.
  * Pure, deterministic, zero side effects.
+ * NEVER converts wrong, training, mirror, web, unreadable, incomplete, or unknown docs to REVIEWABLE.
  */
 export function evaluateSyllabusReviewPolicy(
   input: SyllabusReviewPolicyInput
 ): SyllabusReviewPolicyResult {
-  const warnings: string[] = [];
   const errCode = String(input.errorCode || "").trim().toUpperCase();
   const baseReason = String(input.gateReason || "").trim();
 
-  // 1. HARD BLOCK checks (safety & confirmed exclusions NEVER downgrade to reviewable!)
+  // 1. HARD BLOCK checks (safety & confirmed exclusions)
   if (input.tokenOrDigestInvalid) {
     return hardBlock("TOKEN_OR_DIGEST_INVALID", baseReason || "Review token or PDF digest is invalid, tampered, or expired.");
   }
@@ -157,33 +228,22 @@ export function evaluateSyllabusReviewPolicy(
   if (input.isUnsafeSource) {
     return hardBlock("UNSAFE_OR_UNAUTHORIZED_SOURCE", baseReason || "Source URL or host is unsafe or unauthorized.");
   }
-  if (errCode === "DOCUMENT_WITHDRAWN") {
+  if (errCode === "DOCUMENT_WITHDRAWN" || errCode === "PRE_AI_DENY_WITHDRAWN_OR_CANCELLED") {
     return hardBlock("DOCUMENT_WITHDRAWN", baseReason || "Official notice indicates this syllabus is withdrawn or superseded.");
+  }
+  if (errCode === "DOC_TYPE_TRAINING_COURSE" || errCode === "PRE_AI_DENY_TRAINING_COURSE") {
+    return hardBlock("DOC_TYPE_TRAINING_COURSE", baseReason || "Post-selection training curricula are not recruitment exam syllabi.");
   }
   if (
     errCode === "POST_APPLICABILITY_EXCLUDED" ||
     errCode === "NO_WRITTEN_EXAM" ||
+    errCode === "NO_WRITTEN_PAPER" ||
     errCode === "SEPARATE_CURRICULUM"
   ) {
     return hardBlock("POST_EXCLUDED", baseReason || "Official evidence explicitly excludes the selected post or assigns a separate curriculum.");
   }
-  if (HARD_BLOCK_ERROR_CODES.has(errCode)) {
-    return hardBlock("CORRUPT_OR_INVALID_PDF", baseReason || "Document failed mandatory safety verification.");
-  }
 
-  // Year warnings (visible on reviewable cards, never silently hidden)
-  const nowYear = input.currentYear ?? new Date().getUTCFullYear();
-  const docYear = input.detectedCycleYear ?? null;
-  const targetYear = input.targetCycleYear ?? null;
-  if (docYear === null || docYear < 1990) {
-    warnings.push("Cycle year not clearly stated in PDF — verify before publishing.");
-  } else if (targetYear && targetYear >= 1990 && docYear < targetYear) {
-    warnings.push(`Older cycle year detected (${docYear} vs requested ${targetYear}).`);
-  } else if (docYear < nowYear - 1) {
-    warnings.push(`Document cycle year is ${docYear} — verify no newer syllabus exists.`);
-  }
-
-  // 2. REQUIRE PAPER PICKER when selectable papers/subjects exist
+  // 2. Genuine multiple applicable papers/subjects -> REQUIRE_PAPER_PICKER
   if (
     input.gateDecision === "NEEDS_PAPER" ||
     (input.gateDecision === "NEEDS_SUBJECT" && input.hasSelectableSubjects)
@@ -196,7 +256,7 @@ export function evaluateSyllabusReviewPolicy(
       readabilityReviewOnly: false,
       reasonCode: "PAPER_PICKER_REQUIRED",
       userMessage: baseReason || "Select the exact paper or subject before attaching this PDF.",
-      warnings,
+      warnings: [],
     };
   }
   if (input.hasSelectablePapers && errCode === "PAPER_MISMATCH") {
@@ -208,74 +268,57 @@ export function evaluateSyllabusReviewPolicy(
       readabilityReviewOnly: false,
       reasonCode: "PAPER_PICKER_REQUIRED",
       userMessage: baseReason || "Multiple papers detected — choose the matching paper before attaching.",
-      warnings,
+      warnings: [],
     };
   }
 
-  // 3. Valid scanned / readability-gap PDF -> reviewable (never auto-verified)
-  if (READABILITY_GAP_CODES.has(errCode)) {
-    return {
-      tier: "REVIEWABLE",
-      allowOfficialVerified: false,
-      allowPendingReview: true,
-      requirePaperPicker: false,
-      readabilityReviewOnly: false,
-      reasonCode: "SCANNED_PDF_REVIEW",
-      userMessage: baseReason || "Scanned or low-text PDF — preview visually and attach as unverified if correct.",
-      warnings,
-    };
-  }
-
-  // 4. Vetted notice-hosted PDF (Tier-2 fallback) -> ALWAYS reviewable unverified, NEVER Official Verified
+  // 3. Mirror / tier-2 notice fallback / public web PDF -> HARD_BLOCK for automatic staging
   if (input.sourceIsMirror || input.channel === "tier2_notice_fallback") {
-    warnings.push("Hosted on a vetted notice portal (not direct board domain) — cannot be marked Official Verified.");
-    return {
-      tier: "REVIEWABLE",
-      allowOfficialVerified: false,
-      allowPendingReview: true,
-      requirePaperPicker: false,
-      readabilityReviewOnly: false,
-      reasonCode: "NOTICE_HOSTED_REVIEW",
-      userMessage: baseReason || "Notice-portal PDF passed safety checks — preview and attach as unverified.",
-      warnings,
-    };
+    return hardBlock(
+      "SOURCE_NOT_VERIFIED",
+      baseReason || "Mirror or secondary notice-portal PDFs cannot be automatically staged as Official Verified."
+    );
   }
-
-  // 5. Public web PDF -> ALWAYS reviewable unverified, NEVER Official Verified
   if (input.channel === "web_source") {
-    return {
-      tier: "REVIEWABLE",
-      allowOfficialVerified: false,
-      allowPendingReview: true,
-      requirePaperPicker: false,
-      readabilityReviewOnly: false,
-      reasonCode: "WEB_SOURCE_REVIEW",
-      userMessage: baseReason || "External web PDF — preview and attach as unverified if it matches this exam.",
-      warnings,
-    };
+    return hardBlock(
+      "SOURCE_NOT_VERIFIED",
+      baseReason || "External web PDFs cannot be automatically staged as Official Verified."
+    );
   }
 
-  // 6. Semantic uncertainty (POST_MISMATCH, heading uncertainty, missing/older year, listing unavailable)
-  //    becomes REVIEWABLE ("Preview & Attach as unverified") instead of a hard reject!
-  if (input.gateDecision === "REJECT" || errCode) {
-    if (errCode === "POST_MISMATCH" || /post[\s_-]*mismatch|post alias/i.test(baseReason)) {
-      return reviewable("POST_MISMATCH", baseReason || "Post title could not be matched automatically — preview and attach as unverified if correct.", warnings);
-    }
-    if (errCode === "LISTING_EVIDENCE_REQUIRED" || errCode === "LISTING_UNAVAILABLE") {
-      return reviewable("LISTING_UNAVAILABLE", baseReason || "Official listing evidence unavailable — preview and attach as unverified if correct.", warnings);
-    }
-    if (errCode === "YEAR_MISSING" || errCode === "YEAR_MISMATCH" || errCode === "CYCLE_MISMATCH" || errCode === "STALE_CYCLE") {
-      return reviewable("YEAR_MISSING_OR_OLDER", baseReason || "Cycle year is missing or older — verify and attach as unverified if correct.", warnings);
-    }
-    if (REVIEWABLE_ERROR_CODES.has(errCode) || /heading|mismatch|uncertain|alias|cycle|year|listing/i.test(baseReason)) {
-      return reviewable("HEADING_UNCERTAIN", baseReason || "Document heading or scope needs manual confirmation — preview and attach as unverified.", warnings);
-    }
-    // Conservative safety fallback: unknown non-safety gate rejection still allows explicit admin review
-    // only after all hard-block safety checks above passed.
-    return reviewable("HEADING_UNCERTAIN", baseReason || "Automatic verification could not confirm this document — preview and attach as unverified.", warnings);
+  // 4. Reject explicit unreadable / unsupported PDF structures
+  if (UNREADABLE_OR_UNSUPPORTED_CODES.has(errCode)) {
+    return hardBlock(
+      "UNSUPPORTED_OR_UNREADABLE_PDF",
+      baseReason || "PDF structure is unreadable or unsupported and cannot be verified automatically."
+    );
   }
 
-  // 7. OFFICIAL VERIFIED ONLY when complete independent official proof exists on worker_fetch!
+  // 5. Reject wrong exam / post / subject / paper / non-syllabus doc types
+  if (WRONG_DOC_OR_POST_CODES.has(errCode) || errCode.startsWith("PRE_AI_DENY_")) {
+    return hardBlock(
+      "WRONG_EXAM_OR_POST",
+      baseReason || "Document does not match the selected official examination, post, subject, or syllabus type."
+    );
+  }
+
+  // 6. Reject missing/conflicting issuer, listing, heading, or cycle proof
+  if (PROOF_OR_SOURCE_CODES.has(errCode)) {
+    return hardBlock(
+      "PROOF_INCOMPLETE_OR_CONFLICTING",
+      baseReason || "Complete independent official proof could not be established for this PDF."
+    );
+  }
+
+  // 7. Reject any other known hard-block or UNKNOWN gate error code (STRICT FAIL-CLOSED)
+  if (input.gateDecision === "REJECT" || (errCode && HARD_BLOCK_ERROR_CODES.has(errCode)) || errCode) {
+    return hardBlock(
+      "UNKNOWN_GATE_ERROR",
+      baseReason || "Document failed official syllabus verification and was rejected."
+    );
+  }
+
+  // 8. OFFICIAL VERIFIED ONLY when complete independent official proof exists on worker_fetch
   if (
     input.channel === "worker_fetch" &&
     input.gateDecision === "NEEDS_CONFIRM" &&
@@ -290,17 +333,14 @@ export function evaluateSyllabusReviewPolicy(
       readabilityReviewOnly: false,
       reasonCode: "OFFICIAL_PROOF_COMPLETE",
       userMessage: "Verified with complete independent official proof.",
-      warnings,
+      warnings: [],
     };
   }
 
-  // Non-worker_fetch upload (device multipart / webview capture) without complete official proof -> reviewable unverified
-  return reviewable(
-    input.channel === "device_multipart" || input.channel === "webview_capture"
-      ? "LISTING_UNAVAILABLE"
-      : "HEADING_UNCERTAIN",
-    baseReason || "Uploaded PDF passed safety checks — preview and attach as unverified.",
-    warnings
+  // 9. Fail-closed default: missing complete official proof NEVER becomes REVIEWABLE
+  return hardBlock(
+    "PROOF_INCOMPLETE_OR_CONFLICTING",
+    baseReason || "Complete independent official proof is required for automatic syllabus staging."
   );
 }
 
@@ -314,23 +354,6 @@ function hardBlock(reasonCode: SyllabusReviewReasonCode, userMessage: string): S
     reasonCode,
     userMessage,
     warnings: [],
-  };
-}
-
-function reviewable(
-  reasonCode: SyllabusReviewReasonCode,
-  userMessage: string,
-  warnings: string[]
-): SyllabusReviewPolicyResult {
-  return {
-    tier: "REVIEWABLE",
-    allowOfficialVerified: false,
-    allowPendingReview: true,
-    requirePaperPicker: false,
-    readabilityReviewOnly: false,
-    reasonCode,
-    userMessage,
-    warnings,
   };
 }
 

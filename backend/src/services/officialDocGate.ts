@@ -338,7 +338,8 @@ const DISTINCT_POST_TOKENS: ReadonlyArray<[string, RegExp]> = [
   ["je", /\b(je|junior engineer)\b/i],
   ["ae", /\b(ae|assistant engineer)\b/i],
   ["assistant_professor", /\b(assistant professor|asst\.?\s*prof)\b|सहायक[\s_-]*आचार्य/i],
-  ["school_lecturer", /\b(school lecturer|1st grade|first grade|grade[\s_-]*1|pgt)\b|स्कूल[\s_-]*व्याख्याता|प्राध्यापक/i],
+  ["eo_ro", /\b(?:revenue\s+officer(?:\s+gr(?:ade)?[\s._-]*(?:ii|2))?\s*(?:&|and|\/)\s*executive\s+officer(?:\s+gr(?:ade)?[\s._-]*(?:iv|4))?|executive\s+officer(?:\s+gr(?:ade)?[\s._-]*(?:iv|4))?\s*(?:&|and|\/)\s*revenue\s+officer(?:\s+gr(?:ade)?[\s._-]*(?:ii|2))?|eo\s*\/\s*ro|ro\s*\/\s*eo)\b|राजस्व[\s_-]*अधिकारी[\s\S]{0,40}अधिशासी[\s_-]*अधिकारी|अधिशासी[\s_-]*अधिकारी[\s\S]{0,40}राजस्व[\s_-]*अधिकारी/iu],
+  ["school_lecturer", /\b(school lecturer|1st grade|first grade|grade[\s_-]*1|pgt)\b|\blecturer\s+(?:in\s+[a-z0-9.,\s&/-]{1,60}?\s*)?\(?\s*school\s+education\s*\)?|\blecturer\s+school\s+education\b|स्कूल[\s_-]*व्याख्याता|प्राध्यापक/i],
   ["senior_teacher", /\b(senior teacher|2nd grade|second grade|grade[\s_-]*2|tgt)\b|वरिष्ठ[\s_-]*अध्यापक/i],
   ["primary_teacher", /\b(primary teacher|prt|3rd grade|third grade|grade[\s_-]*3)\b/i],
   ["constable", /\b(constable)\b|कांस्टेबल|कॉन्स्टेबल|कानिस्टेबल|कानीस्टेबल/i],
@@ -1190,6 +1191,11 @@ const PRE_AI_DENY_RULES: ReadonlyArray<{ id: string; re: RegExp; reason: string 
     id: "withdrawn_or_cancelled",
     re: /(?:^|[^a-z0-9\u0900-\u097f])(?:withdrawn|cancell?ed|superseded|revoked|replaced[\s_-]*by|निरस्त|रद्द|वापस[\s_-]*लिया|अधिक्रमित)(?:$|[^a-z0-9\u0900-\u097f])/i,
     reason: "This document has been withdrawn, cancelled, or superseded.",
+  },
+  {
+    id: "training_course",
+    re: /(?:^|[^a-z0-9\u0900-\u097f])(?:basic[\s_-]*training|foundation[\s_-]*(?:course|training)|induction[\s_-]*training|probationer(?:s|'s)?[\s_-]*training|in[\s_-]*service[\s_-]*training|training[\s_-]*(?:syllabus|curriculum|course|manual|academy|programme)|passing[\s_-]*out[\s_-]*parade|drill[\s_-]*manual|आधारभूत[\s_-]*प्रशिक्षण|प्रशिक्षण[\s_-]*पाठ्यक्रम)(?:$|[^a-z0-9\u0900-\u097f])/i,
+    reason: "This URL or link appears to be a post-selection training curriculum, not a recruitment exam syllabus.",
   },
   {
     id: "physical_test_only",

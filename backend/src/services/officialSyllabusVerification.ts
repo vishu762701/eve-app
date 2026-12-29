@@ -44,7 +44,9 @@ export interface OfficialListingEvidence {
 }
 
 const SYLLABUS = /\bsyllab(?:us|i)\b|पाठ्यक्रम/iu;
-const NOT_SYLLABUS_HEADING = /\b(?:answer key|admit card|merit list|press note|result notice|training course|physical (?:efficiency|standard) test|withdrawn|cancelled)\b|उत्तर[\s-]*कुंजी|प्रवेश[\s-]*पत्र|परीक्षा[\s-]*परिणाम|निरस्त/iu;
+const NOT_SYLLABUS_HEADING = /\b(?:answer key|admit card|merit list|press note|result notice|training course|basic training|foundation course|induction training|probationer training|in-?service training|training academy|training manual|training programme|passing[\s-]*out parade|physical (?:efficiency|standard) test|withdrawn|cancelled)\b|उत्तर[\s-]*कुंजी|प्रवेश[\s-]*पत्र|परीक्षा[\s-]*परिणाम|निरस्त|प्रशिक्षण[\s-]*(?:पाठ्यक्रम|सत्र|नियमावली)|आधारभूत[\s-]*प्रशिक्षण/iu;
+const TRAINING_COURSE_MARKER = /\b(?:basic\s+training\s+(?:syllabus|course|programme|curriculum|manual)|syllabus\s+for\s+(?:basic|induction|foundation|probationer|in-?service|recruit)\s+training|academy\s+training\s+(?:syllabus|curriculum|programme)|foundation\s+(?:course|training)\s+(?:syllabus|curriculum)|induction\s+training\s+(?:syllabus|curriculum)|probationer(?:s|'s)?\s+training\s+(?:syllabus|curriculum)|passing[\s-]*out\s+parade|drill\s+manual)\b|आधारभूत[\s-]*प्रशिक्षण[\s-]*पाठ्यक्रम|प्रशिक्षण[\s-]*पाठ्यक्रम/iu;
+const TRAINING_INDOOR_OUTDOOR = /\bindoor\s+(?:subjects?|training|classes?|sessions?)\b[\s\S]{0,600}\boutdoor\s+(?:subjects?|training|classes?|sessions?|activities|drill)\b|\boutdoor\s+(?:subjects?|training|classes?|sessions?)\b[\s\S]{0,600}\bindoor\s+(?:subjects?|training|classes?|sessions?)\b/iu;
 const NO_WRITTEN = /\bno written (?:test|examination|exam)\b|लिखित परीक्षा नहीं/iu;
 
 function clean(text: string): string {
@@ -401,6 +403,11 @@ export async function verifyOfficialSyllabusText(params: {
   const head = clean(identityPage?.text || "").slice(0, 400);
   const titleBlock = scopeHeading(identityPage?.text || "");
   const first = clean(identityPage?.text || "");
+  const isNoticeHeading = /\b(?:advertisement|notification|recruitment notice)\b|विज्ञप्ति/iu.test(titleBlock);
+  if (TRAINING_COURSE_MARKER.test(titleBlock) || TRAINING_COURSE_MARKER.test(head.slice(0, 260)) ||
+      (!isNoticeHeading && TRAINING_INDOOR_OUTDOOR.test(first.slice(0, 2500)))) {
+    return {...reject("DOC_TYPE_TRAINING_COURSE", "Document is a post-selection training curriculum, not a recruitment examination syllabus."), doc_type: "training_course"};
+  }
   if (/\bpress note\b/iu.test(titleBlock) &&
       pageHeadings.every(p=>!SYLLABUS.test(p.heading)) &&
       !pageRes.pages.some(p=>SYLLABUS.test(p.text))) {

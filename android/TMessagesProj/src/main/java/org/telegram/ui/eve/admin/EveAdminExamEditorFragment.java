@@ -5043,13 +5043,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             return;
                         }
                         if (result != null && result.isPendingReview() && result.getAvailableExams().isEmpty()) {
+                            // EVE-4B Batch 2.1 (R1): Never auto-popup "Review Unverified PDF" on unverified/rejected PDFs.
                             stagingSyllabusBusy = false;
                             stagedInFlightKey = "";
                             stagedRecommendedPortalUrl = result.recommendedPortalUrl;
-                            stagedDiscoveryStatus = "review_required";
-                            stagedSyllabusStatusNote = "Document needs offline review — not attached.";
+                            stagedDiscoveryStatus = "official_document_unavailable";
+                            stagedSyllabusStatusNote = !result.reason.isEmpty()
+                                    ? result.reason
+                                    : "Couldn't verify an official syllabus for this exam. Open Official Site · Pick PDF · Retry.";
                             updateStagedPdfBarUi();
-                            openPendingOcrReview(stageSnap, result);
                             return;
                         }
                         if (result != null && !result.getAvailableExams().isEmpty() && !destroyed) {
@@ -5363,15 +5365,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                     applyStagedSyllabusSuccess(result, safeFileName, examName, fetched.finalUrl, "admin_upload");
                                     return;
                                 } else if (result != null && result.isPendingReview() && result.getAvailableExams().isEmpty()) {
-                                    // R8 (EVE-4B Batch 2.0): Wire pendingReview handling into device-fallback multipart callback!
+                                    // EVE-4B Batch 2.1 (R1): Strictly fail-closed — no automatic "Review Unverified PDF" popup.
                                     stagedInFlightKey = "";
                                     stagedFailureReason = result.failureReason;
-                                    stagedDiscoveryStatus = !result.discoveryStatus.isEmpty() ? result.discoveryStatus : "review_required";
+                                    stagedDiscoveryStatus = "official_document_unavailable";
                                     stagedSyllabusStatusNote = !result.reason.isEmpty()
                                             ? result.reason
-                                            : "Review required before attaching PDF as unverified.";
+                                            : "Couldn't verify an official syllabus for this exam. Open Official Site · Pick PDF · Retry.";
                                     updateStagedPdfBarUi();
-                                    openPendingOcrReview(stageSnap, result);
                                     return;
                                 } else {
                                     stagedInFlightKey = "";
@@ -5669,37 +5670,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 && !reviewToken.isEmpty()
                 && !result.syllabusUrl.isEmpty()
                 && result.sha256.length() == 64;
+        // EVE-4B Batch 2.1 (R1): Do not surface automatic "Review Unverified PDF" modal popups.
         if (canConfirmAttach) {
-            final String displayName = !result.syllabusFileName.isEmpty() ? result.syllabusFileName : "review-syllabus.pdf";
-            final String host = !result.getSourceHost().isEmpty() ? result.getSourceHost() : result.sourceUrl;
-            final String sizeLabel = result.sizeBytes > 0 ? AndroidUtilities.formatFileSize(result.sizeBytes) : "Unknown size";
-            final String shaShort = result.sha256.substring(0, 12);
-            final String headingLine = !result.page1Heading.isEmpty() ? ("\nHeading: " + result.page1Heading) : "";
-            final String statusLabel = !result.reason.isEmpty()
+            pendingReviewResult = null;
+            pendingReviewSnap = null;
+            reopenReviewAfterPreview = false;
+            stagedDiscoveryStatus = "official_document_unavailable";
+            stagedSyllabusStatusNote = !result.reason.isEmpty()
                     ? result.reason
-                    : "Not officially verified (will be attached as admin_uploaded).";
-            String msg = "Source: " + host
-                    + "\nFile: " + displayName
-                    + "\nSize: " + sizeLabel
-                    + "\nSHA-256: " + shaShort + "..."
-                    + headingLine
-                    + "\n\nStatus: " + statusLabel;
-            pendingReviewResult = result;
-            pendingReviewSnap = snap;
-            new AlertDialog.Builder(act, getResourceProvider())
-                    .setTitle("Review Unverified PDF")
-                    .setMessage(msg)
-                    .setNegativeButton("Cancel", (d, w) -> {
-                        pendingReviewResult = null;
-                        pendingReviewSnap = null;
-                        reopenReviewAfterPreview = false;
-                    })
-                    .setNeutralButton("Preview PDF", (d, w) -> previewPendingReviewPdf(snap, result))
-                    .setPositiveButton("Attach as unverified", (d, w) -> {
-                        reopenReviewAfterPreview = false;
-                        confirmPendingReviewAttach(snap, result);
-                    })
-                    .show();
+                    : "Couldn't verify an official syllabus for this exam. Open Official Site · Pick PDF · Retry.";
+            updateStagedPdfBarUi();
             return;
         }
         // Readability review only (scanned / unreadable PDFs stay strictly view-only).
