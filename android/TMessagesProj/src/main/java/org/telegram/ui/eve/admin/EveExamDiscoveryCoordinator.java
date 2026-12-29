@@ -35,6 +35,90 @@ public final class EveExamDiscoveryCoordinator {
     public static final long SUGGEST_CACHE_TTL_MS = 30_000L;
     public static final long CATALOG_AUTO_SEARCH_DEBOUNCE_MS = 400L;
     public static final long OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS = 1_500L;
+    public static final long IME_COMPOSE_SETTLE_MS = 450L;
+
+    /**
+     * EVE-4B Batch 2.0 (R1): IME-safe suggest scheduling decision.
+     * Single-word composing spans on Gboard/Samsung (e.g., "Jee", "Neet") MUST NEVER
+     * silently drop suggestions forever — schedule bounded idle runs while composing,
+     * and reschedule immediately when composition commits.
+     */
+    public static final class SuggestScheduleDecision {
+        public final boolean shouldScheduleCatalog;
+        public final long catalogDelayMs;
+        public final boolean shouldScheduleIdentity;
+        public final long identityDelayMs;
+        public final boolean deferredForComposing;
+
+        public SuggestScheduleDecision(
+                boolean shouldScheduleCatalog,
+                long catalogDelayMs,
+                boolean shouldScheduleIdentity,
+                long identityDelayMs,
+                boolean deferredForComposing) {
+            this.shouldScheduleCatalog = shouldScheduleCatalog;
+            this.catalogDelayMs = Math.max(0L, catalogDelayMs);
+            this.shouldScheduleIdentity = shouldScheduleIdentity;
+            this.identityDelayMs = Math.max(0L, identityDelayMs);
+            this.deferredForComposing = deferredForComposing;
+        }
+    }
+
+    @NonNull
+    public static SuggestScheduleDecision decideSuggestSchedule(
+            @Nullable String rawQuery,
+            boolean isComposing,
+            boolean hasMatchingCachedCatalog,
+            boolean adminAvailable,
+            int minChars) {
+        String clean = rawQuery != null ? rawQuery.replaceAll("\\s+", " ").trim() : "";
+        if (clean.length() < Math.max(1, minChars)) {
+            return new SuggestScheduleDecision(false, 0L, false, 0L, false);
+        }
+        long catDelay = isComposing
+                ? Math.max(CATALOG_AUTO_SEARCH_DEBOUNCE_MS, IME_COMPOSE_SETTLE_MS)
+                : CATALOG_AUTO_SEARCH_DEBOUNCE_MS;
+        boolean scheduleCatalog = !hasMatchingCachedCatalog;
+        boolean scheduleIdentity = adminAvailable && isEligibleForAutoOnlineSearch(clean);
+        long idDelay = OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS;
+        return new SuggestScheduleDecision(scheduleCatalog, catDelay, scheduleIdentity, idDelay, isComposing);
+    }
+
+    /**
+     * EVE-4B Batch 2.0 (R1): Never let an empty, 429, or error online response wipe out
+     * already-rendered valid Exam Identity Cards for the same query.
+     */
+    public static boolean shouldPreserveCardsOnOnlineFailure(
+            int renderedCardCount,
+            @Nullable String currentNormalizedQuery,
+            @Nullable String responseNormalizedQuery) {
+        if (renderedCardCount <= 0) return false;
+        String cur = normalizeQuery(currentNormalizedQuery);
+        String resp = normalizeQuery(responseNormalizedQuery);
+        if (cur.isEmpty() || resp.isEmpty()) return renderedCardCount > 0;
+        return cur.equals(resp);
+    }
+
+    /**
+     * Sanitized diagnostic line (zero raw queries, secrets, cookies, or signed URLs).
+     */
+    @NonNull
+    public static String formatSafeSuggestDiagnostics(
+            boolean eligible,
+            boolean composing,
+            int catalogCount,
+            int identityCount,
+            int httpStatus,
+            @Nullable String outcome) {
+        String safeOutcome = outcome != null ? outcome.replaceAll("[^a-zA-Z0-9_\\-]", "") : "unknown";
+        if (safeOutcome.length() > 32) safeOutcome = safeOutcome.substring(0, 32);
+        return "elig=" + (eligible ? 1 : 0)
+                + " comp=" + (composing ? 1 : 0)
+                + " cat=" + Math.max(0, catalogCount)
+                + " id=" + Math.max(0, identityCount)
+                + " http=" + httpStatus
+                + " out=" + safeOutcome;
+    }
 
     /**
      * EVE-4B-BATCH-1.7 R12: Stage 2 auto online search accepts 3+ meaningful Unicode letters/digits
@@ -503,7 +587,8 @@ public final class EveExamDiscoveryCoordinator {
     public static String inferCategoryFromIdentity(@Nullable String raw) {
         String s = normalizeQuery(raw);
         if (s.isEmpty()) return "";
-        if (s.matches(".*\\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|grade\\s*1|grade\\s*2|1st\\s*grade|2nd\\s*grade|first\\s*grade|second\\s*grade)\\b.*")
+        if (s.matches(".*\\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|1st\\s*grade|2nd\\s*grade)\\b.*")
+                || (s.matches(".*\\b(rpsc|rajasthan|teacher|lecturer|school|adhyapak|shikshak)\\b.*") && s.matches(".*\\bgrade\\s*[12]\\b.*"))
                 || s.contains("\u0935\u094d\u092f\u093e\u0916\u094d\u092f\u093e\u0924\u093e")
                 || s.contains("\u0905\u0927\u094d\u092f\u093e\u092a\u0915")) {
             return "Teaching";

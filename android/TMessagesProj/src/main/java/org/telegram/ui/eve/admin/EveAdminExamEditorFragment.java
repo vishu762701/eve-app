@@ -221,6 +221,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Nullable private Runnable pendingOnlineSearchRunnable;
     private int onlineSearchRequestSeq = 0;
     private boolean onlineSearchHasRenderedResults = false;
+    private int renderedExamCardCount = 0;
+    private String lastRenderedCatalogQuery = "";
+    private String lastSuggestDiagnostics = "";
     private boolean suppressSuggestSearch = false;
 
     // Identity + Avatar
@@ -2846,6 +2849,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void hideSuggestionsUi() {
         lastRenderedOnlineQuery = "";
+        lastRenderedCatalogQuery = "";
+        renderedExamCardCount = 0;
         if (suggestionsContainer != null) {
             suggestionsContainer.removeAllViews();
             suggestionsContainer.setVisibility(View.GONE);
@@ -3057,17 +3062,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (plain.length() > SUGGEST_MAX_CHARS) {
             plain = plain.substring(0, SUGGEST_MAX_CHARS).trim();
         }
-        // R2: Never auto-search while linked exam is active, during programmatic fill, or IME composition.
+        // R1 (EVE-4B Batch 2.0): Never silently drop suggestions forever on active IME composing spans
+        // (Gboard/Samsung keep composing spans active on single words like "Jee", "Neet").
         if (suppressSuggestSearch || linkedExamActive) {
             return;
         }
+        boolean isComposing = false;
         if (nameInput != null && nameInput.getEditText() != null && nameInput.getEditText().getText() instanceof android.text.Spannable) {
             android.text.Spannable sp = (android.text.Spannable) nameInput.getEditText().getText();
-            if (android.view.inputmethod.BaseInputConnection.getComposingSpanStart(sp) != -1) {
-                return;
-            }
+            isComposing = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(sp) != -1;
         }
         final String query = plain;
+        final String normQuery = EveExamDiscoveryCoordinator.normalizeQuery(query);
         final int catSeq = suggestRequestSeq;
         final int onlineSeq = onlineSearchRequestSeq;
         final long nowMs = System.currentTimeMillis();
@@ -3080,14 +3086,25 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         nowMs,
                         lastCompletedSuggestAtMs,
                         EveExamDiscoveryCoordinator.SUGGEST_CACHE_TTL_MS);
-        if (warmDecision == EveExamDiscoveryCoordinator.SuggestCacheDecision.RETURN_CACHED
+        boolean hasWarmCatalog = warmDecision == EveExamDiscoveryCoordinator.SuggestCacheDecision.RETURN_CACHED
                 && lastCompletedSuggestResult != null
-                && !lastCompletedSuggestResult.suggestions.isEmpty()
-                && !onlineSearchHasRenderedResults) {
+                && !lastCompletedSuggestResult.suggestions.isEmpty();
+        EveExamDiscoveryCoordinator.SuggestScheduleDecision sched =
+                EveExamDiscoveryCoordinator.decideSuggestSchedule(
+                        query,
+                        isComposing,
+                        hasWarmCatalog,
+                        EveAdminConfig.isAdminAvailable(),
+                        SUGGEST_MIN_CHARS);
+        lastSuggestDiagnostics = EveExamDiscoveryCoordinator.formatSafeSuggestDiagnostics(
+                sched.shouldScheduleIdentity, isComposing,
+                hasWarmCatalog && lastCompletedSuggestResult != null ? lastCompletedSuggestResult.suggestions.size() : 0,
+                renderedExamCardCount, 0, isComposing ? "compose_scheduled" : "scheduled");
+        if (hasWarmCatalog && !onlineSearchHasRenderedResults) {
             setSuggestLoading(false);
             renderExamSuggestions(lastCompletedSuggestResult);
-        } else {
-            // Stage 1 (Option B): >=2 chars, ~400ms idle -> local catalog + cached provider leads (0 Tavily credits).
+        } else if (sched.shouldScheduleCatalog) {
+            // Stage 1: >=2 chars, 400ms idle (450ms bounded compose-settle) -> local catalog (0 external credits).
             pendingSuggestRunnable = () -> {
                 pendingSuggestRunnable = null;
                 if (destroyed || catSeq != suggestRequestSeq || linkedExamActive) return;
@@ -3097,18 +3114,85 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     renderEmptyCatalogConfirmAction(query, true);
                 }
             };
-            AndroidUtilities.runOnUIThread(pendingSuggestRunnable, EveExamDiscoveryCoordinator.CATALOG_AUTO_SEARCH_DEBOUNCE_MS);
+            AndroidUtilities.runOnUIThread(pendingSuggestRunnable, sched.catalogDelayMs);
         }
 
-        // Stage 2 (Option B): >=4 chars OR 3-char uppercase acronym, 1,500ms idle -> automatic universal online search.
-        if (EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch(query) && EveAdminConfig.isAdminAvailable()) {
+        // Stage 2 (EVE-4B Batch 2.0 R2): Identity-First Exam Cards via Gemini + Catalog (NOT raw Tavily web URLs!).
+        if (sched.shouldScheduleIdentity && !normQuery.equals(lastRenderedOnlineQuery)) {
             pendingOnlineSearchRunnable = () -> {
                 pendingOnlineSearchRunnable = null;
                 if (destroyed || onlineSeq != onlineSearchRequestSeq || linkedExamActive) return;
-                executeExplicitOfficialSearch(query, false);
+                executeIdentitySuggest(query, onlineSeq);
             };
-            AndroidUtilities.runOnUIThread(pendingOnlineSearchRunnable, EveExamDiscoveryCoordinator.OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS);
+            AndroidUtilities.runOnUIThread(pendingOnlineSearchRunnable, sched.identityDelayMs);
         }
+    }
+
+    /**
+     * EVE-4B Batch 2.0 (R1/R2): Stage 2 identity resolver returning up to 5 structured Exam Identity Cards.
+     * Parses JSON strictly off the main thread inside repo.runWithAdminToken().
+     * Never wipes already-rendered valid Exam Cards on empty/429/error responses.
+     */
+    private void executeIdentitySuggest(@NonNull String query, int seq) {
+        final String clean = query.trim();
+        final String normQuery = EveExamDiscoveryCoordinator.normalizeQuery(clean);
+        if (clean.length() < SUGGEST_MIN_CHARS || destroyed || seq != onlineSearchRequestSeq) return;
+        if (!EveAdminConfig.isAdminAvailable()) return;
+        setSuggestLoading(true);
+        final EveAdminExamEditorHelper.CallbackSnapshot snap = captureCallbackSnapshot(seq);
+        final EveAdminRepository.ResultCallback<EveAdminModels.AiExamSuggestResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.AiExamSuggestResult>() {
+                    @Override
+                    public void onSuccess(EveAdminModels.AiExamSuggestResult result) {
+                        if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq)) return;
+                        setSuggestLoading(false);
+                        int cardCount = result != null ? result.suggestions.size() : 0;
+                        lastSuggestDiagnostics = EveExamDiscoveryCoordinator.formatSafeSuggestDiagnostics(
+                                true, false,
+                                lastCompletedSuggestResult != null ? lastCompletedSuggestResult.suggestions.size() : 0,
+                                cardCount, result != null ? result.httpStatus : 200,
+                                cardCount > 0 ? (result.isFallback ? "fallback_cards" : "identity_ok") : "identity_empty");
+                        if (result == null || result.suggestions.isEmpty()) {
+                            // Non-destructive: preserve valid catalog cards if already rendered for this query!
+                            if (EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(
+                                    renderedExamCardCount, lastRenderedCatalogQuery, normQuery)) {
+                                showSuggestStatus("Showing local matches \u2014 no additional exam identities found.", false);
+                            } else {
+                                renderEmptyCatalogConfirmAction(clean, false);
+                            }
+                            return;
+                        }
+                        onlineSearchHasRenderedResults = true;
+                        lastRenderedOnlineQuery = normQuery;
+                        renderExamSuggestions(result, true);
+                    }
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq)) return;
+                        setSuggestLoading(false);
+                        lastSuggestDiagnostics = EveExamDiscoveryCoordinator.formatSafeSuggestDiagnostics(
+                                true, false,
+                                lastCompletedSuggestResult != null ? lastCompletedSuggestResult.suggestions.size() : 0,
+                                renderedExamCardCount, httpStatus, "identity_err");
+                        // Non-destructive: preserve valid Exam Cards on 429/503/network errors!
+                        String honest = EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message);
+                        if (httpStatus != 401 && httpStatus != 403
+                                && EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(
+                                renderedExamCardCount, lastRenderedCatalogQuery, normQuery)) {
+                            showSuggestStatus(honest + " (showing saved matches)", true);
+                            return;
+                        }
+                        if (httpStatus == 401 || httpStatus == 403) {
+                            hideSuggestionsUi();
+                        }
+                        showSuggestStatus(honest, true);
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.AiExamSuggestResult res = repo.exams.suggestExamsWithAi(token, clean);
+            repo.postSuccess(cb, res);
+        });
     }
 
     private void executeExamSuggest(@NonNull String query, int seq) {
@@ -3257,8 +3341,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private void renderExamSuggestions(@NonNull EveAdminModels.AiExamSuggestResult result) {
-        // R2: Never let a slower Stage 1 catalog response overwrite newer Stage 2 online results!
-        if (suggestionsContainer == null || destroyed || onlineSearchHasRenderedResults) return;
+        renderExamSuggestions(result, false);
+    }
+
+    private void renderExamSuggestions(@NonNull EveAdminModels.AiExamSuggestResult result, boolean isIdentityStage) {
+        // R2: Never let a slower Stage 1 catalog response overwrite newer Stage 2 identity cards!
+        if (suggestionsContainer == null || destroyed || (!isIdentityStage && onlineSearchHasRenderedResults)) return;
         Context context = suggestionsContainer.getContext();
         Theme.ResourcesProvider rp = getResourceProvider();
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
@@ -3268,7 +3356,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         int orange = Theme.getColor(Theme.key_color_orange, rp);
 
         suggestionsContainer.removeAllViews();
-        int count = result.suggestions.size();
+        int count = Math.min(EveAdminModels.AiExamSuggestResult.MAX_IDENTITY_CARDS, result.suggestions.size());
+        renderedExamCardCount = count;
+        lastRenderedCatalogQuery = EveExamDiscoveryCoordinator.normalizeQuery(result.query);
         for (int i = 0; i < count; i++) {
             final EveAdminModels.AiExamSuggestionItem item = result.suggestions.get(i);
             LinearLayout row = new LinearLayout(context);
@@ -3413,75 +3503,111 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         showSuggestStatus("Searching official & global exam sources\u2026", false);
         final EveAdminModels.SyllabusIdentityRequest idReq = buildCurrentIdentityRequest();
         final EveAdminExamEditorHelper.CallbackSnapshot snap = captureCallbackSnapshot(oSeq);
-        final EveAdminRepository.ResultCallback<JSONObject> cb = new EveAdminRepository.ResultCallback<JSONObject>() {
+        final EveAdminRepository.ResultCallback<ParsedOfficialSearchDto> cb = new EveAdminRepository.ResultCallback<ParsedOfficialSearchDto>() {
             @Override
-            public void onSuccess(JSONObject root) {
+            public void onSuccess(ParsedOfficialSearchDto parsed) {
                 if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq)) return;
                 setSuggestLoading(false);
-                JSONObject data = root != null ? root.optJSONObject("data") : null;
-                if (data == null) {
-                    onlineSearchHasRenderedResults = false;
-                    stagedActionableState = EveExamDiscoveryCoordinator.STATE_OFFICIAL_SOURCE_UNAVAILABLE;
-                    renderInlineSearchStatusWithRetry(clean, "Search returned an empty response.", true);
-                    return;
-                }
-                String searchStatus = data.optString("status", "").trim().toLowerCase(Locale.US);
-                String msg = data.optString("message", "").trim();
-                String actionState = EveExamDiscoveryCoordinator.mapActionableState(
-                        200,
-                        data.optString("actionableState", ""),
-                        "",
-                        searchStatus,
-                        "",
-                        "");
-                stagedActionableState = actionState;
-                JSONArray leads = data.optJSONArray("leads");
-                if (leads == null || leads.length() == 0) {
-                    // R3: NEVER overwrite real no_results / provider_unavailable / not_configured / quota_exceeded banners!
-                    onlineSearchHasRenderedResults = true;
-                    boolean showRetry = "provider_unavailable".equals(searchStatus) || "no_results".equals(searchStatus);
-                    String honestText = !msg.isEmpty()
-                            ? msg
-                            : EveExamDiscoveryCoordinator.describeActionableState(actionState, "");
-                    renderInlineSearchStatusWithRetry(clean, honestText, showRetry && data.optBoolean("retryable", true));
-                    return;
-                }
-                // R3: Prepare DTOs off UI state lookup — bind clicks directly to exact candidate object!
-                final List<JSONObject> leadObjects = new ArrayList<>();
-                for (int i = 0; i < leads.length(); i++) {
-                    JSONObject item = leads.optJSONObject(i);
-                    if (item != null && !item.optString("url", "").trim().isEmpty()) {
-                        leadObjects.add(item);
+                if (parsed == null) {
+                    if (!EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(
+                            renderedExamCardCount, lastRenderedCatalogQuery, EveExamDiscoveryCoordinator.normalizeQuery(clean))) {
+                        stagedActionableState = EveExamDiscoveryCoordinator.STATE_OFFICIAL_SOURCE_UNAVAILABLE;
+                        renderInlineSearchStatusWithRetry(clean, "Search returned an empty response.", true);
+                    } else {
+                        showSuggestStatus("Search returned an empty response \u2014 keeping existing exam matches.", true);
                     }
+                    return;
                 }
-                if (leadObjects.isEmpty()) {
-                    onlineSearchHasRenderedResults = true;
-                    renderInlineSearchStatusWithRetry(clean, !msg.isEmpty() ? msg : "No matching syllabus documents found.", true);
+                stagedActionableState = parsed.actionableState;
+                if (parsed.leadObjects.isEmpty()) {
+                    // Non-destructive: never wipe valid Exam Cards on empty official-search results!
+                    boolean showRetry = ("provider_unavailable".equals(parsed.searchStatus) || "no_results".equals(parsed.searchStatus)) && parsed.retryable;
+                    String honestText = !parsed.message.isEmpty()
+                            ? parsed.message
+                            : EveExamDiscoveryCoordinator.describeActionableState(parsed.actionableState, "");
+                    if (EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(
+                            renderedExamCardCount, lastRenderedCatalogQuery, EveExamDiscoveryCoordinator.normalizeQuery(clean))) {
+                        showSuggestStatus(honestText, true);
+                    } else {
+                        renderInlineSearchStatusWithRetry(clean, honestText, showRetry);
+                    }
                     return;
                 }
                 onlineSearchHasRenderedResults = true;
-                String banner = leadObjects.size() + " result(s)"
-                        + (data.optBoolean("cached", false) ? " (cached)" : "")
+                String banner = parsed.leadObjects.size() + " document source(s)"
+                        + (parsed.cached ? " (cached)" : "")
                         + " \u2014 tap to review or stage";
-                renderInlineOfficialSearchResults(clean, leadObjects, banner, snap, oSeq);
+                renderInlineOfficialSearchResults(clean, parsed.leadObjects, banner, snap, oSeq);
             }
 
             @Override
             public void onError(String message, int httpStatus) {
                 if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq)) return;
                 setSuggestLoading(false);
-                onlineSearchHasRenderedResults = true;
                 String actionState = EveExamDiscoveryCoordinator.mapActionableState(httpStatus, "", "", "", "", "");
                 stagedActionableState = actionState;
                 String honest = EveExamDiscoveryCoordinator.describeActionableState(actionState, message);
                 boolean canRetry = httpStatus != 401 && httpStatus != 403 && httpStatus != 429 && httpStatus != 432;
+                if (httpStatus != 401 && httpStatus != 403
+                        && EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(
+                        renderedExamCardCount, lastRenderedCatalogQuery, EveExamDiscoveryCoordinator.normalizeQuery(clean))) {
+                    showSuggestStatus(honest + " (keeping existing exam matches)", true);
+                    return;
+                }
                 renderInlineSearchStatusWithRetry(clean, honest, canRetry);
             }
         };
         repo.runWithAdminToken(cb, token -> {
             JSONObject root = repo.exams.searchOfficialSources(token, clean, linkedConductingBoard, idReq, forceRefresh);
-            repo.postSuccess(cb, root);
+            ParsedOfficialSearchDto dto = ParsedOfficialSearchDto.fromRoot(root);
+            repo.postSuccess(cb, dto);
         });
+    }
+
+    /** Background-parsed immutable DTO for official document search responses (zero main-thread JSON parsing). */
+    private static final class ParsedOfficialSearchDto {
+        final String searchStatus;
+        final String message;
+        final String actionableState;
+        final boolean cached;
+        final boolean retryable;
+        final List<JSONObject> leadObjects;
+
+        private ParsedOfficialSearchDto(
+                String searchStatus, String message, String actionableState,
+                boolean cached, boolean retryable, List<JSONObject> leadObjects) {
+            this.searchStatus = searchStatus;
+            this.message = message;
+            this.actionableState = actionableState;
+            this.cached = cached;
+            this.retryable = retryable;
+            this.leadObjects = leadObjects;
+        }
+
+        @Nullable
+        static ParsedOfficialSearchDto fromRoot(@Nullable JSONObject root) {
+            JSONObject data = root != null ? root.optJSONObject("data") : null;
+            if (data == null) return null;
+            String searchStatus = data.optString("status", "").trim().toLowerCase(Locale.US);
+            String msg = data.optString("message", "").trim();
+            String actionState = EveExamDiscoveryCoordinator.mapActionableState(
+                    200, data.optString("actionableState", ""), "", searchStatus, "", "");
+            JSONArray leads = data.optJSONArray("leads");
+            List<JSONObject> list = new ArrayList<>();
+            if (leads != null) {
+                for (int i = 0; i < leads.length(); i++) {
+                    JSONObject item = leads.optJSONObject(i);
+                    if (item != null && !item.optString("url", "").trim().isEmpty()) {
+                        list.add(item);
+                    }
+                }
+            }
+            return new ParsedOfficialSearchDto(
+                    searchStatus, msg, actionState,
+                    data.optBoolean("cached", false),
+                    data.optBoolean("retryable", true),
+                    list);
+        }
     }
 
     private void renderInlineSearchStatusWithRetry(@NonNull String query, @NonNull String message, boolean showRetry) {
@@ -3689,22 +3815,38 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cancelPendingSuggest();
         hideSuggestionsUi();
 
-        // A directory/catalog lead is not a resolved exam. Do not autofill any
-        // credentials or mark the editor linked until a real document is found.
+        // A directory/catalog lead is not a resolved PDF verification, but tapping the card
+        // intentionally fills canonical Official Exam Name, Conducting Board, and Category
+        // (preserving any independently edited non-identity fields).
         if (item.isCatalogLead()) {
-            if (stagedSyllabusUrl.isEmpty() && initialSyllabusUrl.isEmpty()) {
-                clearAutoOwnedFieldsOnScopeChange();
-                if (!isFieldManual("category")) {
-                    String inferredCat = !item.category.isEmpty()
+            suppressSuggestSearch = true;
+            suppressDraftSave = true;
+            try {
+                if (nameInput != null && !item.officialName.isEmpty()
+                        && EveAdminExamEditorHelper.shouldApplyIntentionalCardField(fieldOwners, "name", true)) {
+                    String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(item.officialName);
+                    lastAutoFilledName = shortName;
+                    nameInput.setText(shortName);
+                    markFieldOwner("name", "auto");
+                    EditTextBoldCursor et = nameInput.getEditText();
+                    if (et != null) et.setSelection(et.length());
+                }
+                if (EveAdminExamEditorHelper.shouldApplyIntentionalCardField(fieldOwners, "category", false)) {
+                    String inferredCat = !item.category.isEmpty() && !"General".equalsIgnoreCase(item.category)
                             ? item.category
                             : EveExamDiscoveryCoordinator.inferCategoryFromIdentity(item.officialName + " " + item.conductingBoard);
-                    suppressDraftSave = true;
-                    try {
+                    if (!inferredCat.isEmpty()) {
                         if (categoryInput != null) categoryInput.setText(inferredCat);
                         else initialCategory = inferredCat;
-                        markFieldOwner("category", inferredCat.isEmpty() ? "none" : "auto");
-                    } finally { suppressDraftSave = false; }
+                        markFieldOwner("category", "auto");
+                    }
                 }
+            } finally {
+                suppressDraftSave = false;
+                suppressSuggestSearch = false;
+            }
+            if (stagedSyllabusUrl.isEmpty() && initialSyllabusUrl.isEmpty()) {
+                clearAutoOwnedFieldsOnScopeChange();
             }
             if (!item.officialName.equalsIgnoreCase(linkedOfficialName)
                     || !item.conductingBoard.equalsIgnoreCase(linkedConductingBoard)) {
@@ -3740,7 +3882,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 linkedVerificationStatus = "unverified";
                 linkedOfficialVerified = false;
             }
-            if (nameInput != null && !isFieldProtectedFromAi("name") && !item.officialName.isEmpty()) {
+            if (nameInput != null && !item.officialName.isEmpty()
+                    && EveAdminExamEditorHelper.shouldApplyIntentionalCardField(fieldOwners, "name", true)) {
                 String shortName = EveAdminExamEditorHelper.suggestShortDisplayName(item.officialName);
                 lastAutoFilledName = shortName;
                 nameInput.setText(shortName);
@@ -3748,7 +3891,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 EditTextBoldCursor et = nameInput.getEditText();
                 if (et != null) et.setSelection(et.length());
             }
-            if (!isFieldProtectedFromAi("category") && !item.category.isEmpty() && !"General".equalsIgnoreCase(item.category)) {
+            if (EveAdminExamEditorHelper.shouldApplyIntentionalCardField(fieldOwners, "category", false)
+                    && !item.category.isEmpty() && !"General".equalsIgnoreCase(item.category)) {
                 if (categoryInput != null) {
                     categoryInput.setText(item.category);
                 } else {

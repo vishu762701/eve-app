@@ -275,7 +275,8 @@ export function expandExamSearchTokens(raw: string): string[] {
 export function inferCategoryFromExamIdentity(raw: string | undefined | null): string {
   const s = expandExamSearchTokens(String(raw || "")).join(" ");
   if (!s) return "";
-  if (/\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|grade\s*1|grade\s*2|1st\s*grade|2nd\s*grade)\b|शिक्षक|व्याख्याता|अध्यापक/i.test(s)) {
+  if (/\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|1st\s*grade|2nd\s*grade)\b|शिक्षक|व्याख्याता|अध्यापक/i.test(s)
+      || (/\b(rpsc|rajasthan|teacher|lecturer|school|adhyapak|shikshak)\b/i.test(s) && /\bgrade\s*[12]\b/i.test(s))) {
     return "Teaching";
   }
   if (/\b(police|constable|sub[\s_-]*inspector|si\b|bsf|cisf|crpf|nda|cds|afcat|army|navy|air\s*force|defence|defense|jail\s*prahari|forest\s*guard)\b|पुलिस|कांस्टेबल/i.test(s)) {
@@ -358,7 +359,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
     isBundle: true,
     selectionDimension: "paper",
-    keywords: ["rpsc", "first grade", "1st grade", "grade 1", "school lecturer", "pratham shreni", "प्रथम श्रेणी", "स्कूल व्याख्याता"],
+    keywords: ["rpsc", "first grade", "1st grade", "school lecturer", "pratham shreni", "प्रथम श्रेणी", "स्कूल व्याख्याता"],
     shortMeta: "RPSC • Teaching • Select Paper",
   },
   {
@@ -368,7 +369,7 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/",
     isBundle: true,
     selectionDimension: "paper",
-    keywords: ["rpsc", "second grade", "2nd grade", "grade 2", "senior teacher", "वरिष्ठ अध्यापक", "द्वितीय श्रेणी"],
+    keywords: ["rpsc", "second grade", "2nd grade", "senior teacher", "वरिष्ठ अध्यापक", "द्वितीय श्रेणी"],
     shortMeta: "RPSC • Teaching • Select Paper",
   },
   {
@@ -506,6 +507,26 @@ export const OFFICIAL_EXAM_REGISTRY_HINTS: readonly OfficialRegistryHint[] = [
     selectionDimension: "paper",
     keywords: ["ugc net", "nta net", "net jrf", "ugc", "नेट"],
     shortMeta: "NTA • Paper I / Subject Paper II",
+  },
+  {
+    officialName: "JEE Advanced",
+    conductingBoard: "IIT (Organizing Institute)",
+    category: "Medical & Engineering",
+    officialWebsiteUrl: "https://jeeadv.ac.in/",
+    isBundle: true,
+    selectionDimension: "paper",
+    keywords: ["jee advanced", "jee advance", "jee adv", "iit jee"],
+    shortMeta: "IIT • Engineering • Paper 1 / Paper 2",
+  },
+  {
+    officialName: "JEE Main",
+    conductingBoard: "NTA",
+    category: "Medical & Engineering",
+    officialWebsiteUrl: "https://jeemain.nta.nic.in/",
+    isBundle: false,
+    selectionDimension: "paper",
+    keywords: ["jee main", "jee mains", "jee"],
+    shortMeta: "NTA • Engineering Entrance",
   },
   {
     officialName: "NTA NEET UG",

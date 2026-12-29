@@ -4213,57 +4213,15 @@ public final class EveAdminModels {
                         "",
                         seeds).markAsCatalogLead(true).withScopeSelection(true));
             }
-            java.util.Set<String> seenSeedUrls = new java.util.HashSet<>();
-            for (AiExamSuggestionItem existing : items) {
-                if (!existing.officialWebsiteUrl.isEmpty()) seenSeedUrls.add(existing.officialWebsiteUrl);
-                if (existing.sourceUrls != null) {
-                    for (String s : existing.sourceUrls) {
-                        if (s != null && !s.isEmpty()) seenSeedUrls.add(s);
-                    }
-                }
-            }
-            for (JSONObject lead : cachedLeads) {
-                if (lead == null) continue;
-                String url = EveAdminSystemModels.clean(lead, "url", "");
-                if (url.isEmpty() || !url.startsWith("https://") || !seenSeedUrls.add(url)) continue;
-                String title = EveAdminSystemModels.clean(lead, "title", "");
-                String host = EveAdminSystemModels.clean(lead, "host", "");
-                String board = EveAdminSystemModels.clean(lead, "boardName", "");
-                String cat = EveAdminSystemModels.clean(lead, "inferredCategory", "General");
-                boolean isPdf = lead.optBoolean("isPdf", false);
-                boolean isOfficial = lead.optBoolean("isOfficialAllowlisted", false);
-                String badge = EveAdminSystemModels.clean(lead, "badgeLabel",
-                        isOfficial ? (isPdf ? "[Official PDF]" : "[Official Portal]")
-                                : (isPdf ? "[Web PDF]" : "[Web Page]"));
-                String labelName = !title.isEmpty() ? title : host;
-                String dedupeKey = labelName.toLowerCase(java.util.Locale.US) + "|" + board.toLowerCase(java.util.Locale.US);
-                if (!seenNames.add(dedupeKey)) continue;
-                int year = lead.isNull("cycleYear") ? 0 : Math.max(0, lead.optInt("cycleYear", 0));
-                String meta = badge + " \u2022 Cached"
-                        + (!host.isEmpty() ? (" \u2022 " + host) : "")
-                        + (year >= 1990 ? (" \u2022 " + year) : "");
-                String effOfficialName = (!query.isEmpty() && query.length() >= 2) ? query : labelName;
-                items.add(new AiExamSuggestionItem(
-                        effOfficialName,
-                        !board.isEmpty() ? board : host,
-                        !cat.isEmpty() ? cat : "General",
-                        0,
-                        0.0,
-                        0,
-                        "",
-                        "",
-                        url,
-                        year,
-                        false,
-                        meta,
-                        "unverified",
-                        false,
-                        "",
-                        Collections.singletonList(url)).markAsCatalogLead(true).withScopeSelection(false));
-            }
+            // EVE-4B Batch 2.0 (R2): Raw Tavily cached web URLs (cachedLeads) are NEVER rendered
+            // as Exam Name dropdown suggestions. Only structured Exam Identity entries belong here.
+            int cap = Math.min(5, items.size());
+            List<AiExamSuggestionItem> capped = cap < items.size()
+                    ? new ArrayList<>(items.subList(0, cap))
+                    : items;
             return new AiExamSuggestResult(
                     query,
-                    items,
+                    capped,
                     false,
                     "local_catalog",
                     "",
@@ -4397,19 +4355,87 @@ public final class EveAdminModels {
             return !clean.isEmpty() && !"ok".equals(clean) && !"cache_hit".equals(clean);
         }
 
+        /** EVE-4B Batch 2.0 (R2): Structured Exam Identity Card DTO (parsed off main thread). */
+        public static final int MAX_IDENTITY_CARDS = 5;
+
+        public static AiExamSuggestionItem fromIdentityCardJson(@Nullable JSONObject card) {
+            if (card == null) return null;
+            String name = EveAdminSystemModels.clean(card, "officialName", "");
+            if (name.isEmpty()) return null;
+            // Defense in depth: never render a raw URL or hash PDF filename as an Exam Card.
+            if (name.startsWith("http://") || name.startsWith("https://") || name.toLowerCase(Locale.US).endsWith(".pdf")) {
+                return null;
+            }
+            String board = EveAdminSystemModels.clean(card, "conductingBoard", "");
+            String cat = EveAdminSystemModels.clean(card, "category", "General");
+            String domain = EveAdminSystemModels.clean(card, "officialDomain", "");
+            boolean domainAllowlisted = card.optBoolean("officialDomainAllowlisted", false);
+            String portalSeed = EveAdminSystemModels.clean(card, "portalSeedUrl", "");
+            if (portalSeed.isEmpty() && domainAllowlisted && !domain.isEmpty()) {
+                portalSeed = "https://" + domain + "/";
+            }
+            int mins = card.isNull("timeLimitMinutes") ? 0 : Math.max(0, card.optInt("timeLimitMinutes", 0));
+            String neg = EveAdminSystemModels.clean(card, "negativeMarkFraction", "");
+            boolean isBundle = card.optBoolean("isBundle", false);
+            boolean isCatalogLead = card.optBoolean("isCatalogLead", false);
+            String meta = EveAdminSystemModels.clean(card, "shortMeta", "");
+            String verStatus = EveAdminSystemModels.clean(card, "verificationStatus", "unverified");
+            JSONObject adv = card.optJSONObject("advisoryFifthOption");
+            boolean advSug = adv != null && adv.optBoolean("suggested", false);
+            String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
+            List<String> seeds = !portalSeed.isEmpty()
+                    ? Collections.singletonList(portalSeed)
+                    : Collections.emptyList();
+            return new AiExamSuggestionItem(
+                    name,
+                    board,
+                    cat,
+                    0,
+                    0.0,
+                    mins,
+                    "",
+                    neg,
+                    portalSeed,
+                    0,
+                    isBundle,
+                    meta,
+                    verStatus,
+                    advSug,
+                    advReason,
+                    seeds).markAsCatalogLead(isCatalogLead);
+        }
+
         public static AiExamSuggestResult fromJson(@Nullable JSONObject o) {
             if (o == null) {
                 return new AiExamSuggestResult("", null, false, "", "", false, 0L);
             }
             List<AiExamSuggestionItem> list = new ArrayList<>();
-            JSONArray arr = o.optJSONArray("suggestions");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject itemObj = arr.optJSONObject(i);
-                    if (itemObj == null) continue;
-                    AiExamSuggestionItem item = AiExamSuggestionItem.fromJson(itemObj);
-                    if (!item.officialName.isEmpty()) {
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            // Prefer structured identityCards[] (capped at 5) over legacy suggestions[].
+            JSONArray idArr = o.optJSONArray("identityCards");
+            if (idArr != null && idArr.length() > 0) {
+                for (int i = 0; i < idArr.length() && list.size() < MAX_IDENTITY_CARDS; i++) {
+                    AiExamSuggestionItem item = fromIdentityCardJson(idArr.optJSONObject(i));
+                    if (item == null) continue;
+                    String key = item.officialName.toLowerCase(Locale.US) + "|" + item.conductingBoard.toLowerCase(Locale.US);
+                    if (seen.add(key)) {
                         list.add(item);
+                    }
+                }
+            }
+            if (list.isEmpty()) {
+                JSONArray arr = o.optJSONArray("suggestions");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length() && list.size() < MAX_IDENTITY_CARDS; i++) {
+                        JSONObject itemObj = arr.optJSONObject(i);
+                        if (itemObj == null) continue;
+                        AiExamSuggestionItem item = AiExamSuggestionItem.fromJson(itemObj);
+                        if (!item.officialName.isEmpty()) {
+                            String key = item.officialName.toLowerCase(Locale.US) + "|" + item.conductingBoard.toLowerCase(Locale.US);
+                            if (seen.add(key)) {
+                                list.add(item);
+                            }
+                        }
                     }
                 }
             }

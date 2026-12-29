@@ -1467,6 +1467,22 @@ public final class EveAdminExamEditorHelper {
     }
 
     /**
+     * EVE-4B Batch 2.0 (R3): Intentional Exam Card tap policy.
+     * Primary identity fields ("name", "board") MUST update on explicit card tap even though
+     * typing marked "name" as "manual". Independently edited fields (category, minutes, count,
+     * totalMarks, neg) remain protected when owner is "manual" or "pdf_verified".
+     */
+    public static boolean shouldApplyIntentionalCardField(
+            @Nullable Map<String, String> fieldOwners,
+            @NonNull String fieldKey,
+            boolean isPrimaryIdentityField) {
+        if (isPrimaryIdentityField) {
+            return true;
+        }
+        return !isProtectedFromAiOverride(fieldOwners, fieldKey);
+    }
+
+    /**
      * R0a: Remove only PDF-derived ownership entries ("pdf_verified", "pdf_extracted") when a staged
      * attachment is removed, replaced, revoked, or invalidated by scope change. Manual edits and
      * intentional manual clears ("manual") are always preserved.

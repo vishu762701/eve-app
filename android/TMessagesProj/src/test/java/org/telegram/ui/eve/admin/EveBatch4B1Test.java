@@ -106,6 +106,7 @@ public class EveBatch4B1Test {
     public void categoryInferenceAndNeutralUnknown() {
         assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rpsc grade 1"));
         assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC School Lecturer"));
+        assertEquals("", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("ABRSM Grade 1 Piano"));
         assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police"));
         assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police SI"));
         assertEquals("", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Unknown Mystery Board 2026"));
@@ -215,11 +216,70 @@ public class EveBatch4B1Test {
 
         EveAdminModels.CatalogSearchResult parsed = EveAdminModels.CatalogSearchResult.fromJson("NEET UG", root);
         assertEquals(2, parsed.cachedLeads.size()); // http lead dropped
+        // EVE-4B Batch 2.0 (R2): Raw cached web URLs (cachedLeads) MUST NEVER appear in Exam Name dropdown.
         EveAdminModels.AiExamSuggestResult suggest = parsed.toSuggestResult();
-        assertEquals(2, suggest.suggestions.size()); // duplicate portal URL deduped against match
-        EveAdminModels.AiExamSuggestionItem cachedItem = suggest.suggestions.get(1);
-        assertTrue(cachedItem.sourceUrls.contains("https://www.nmc.org.in/neet-ug-syllabus-2026.pdf"));
-        assertTrue(cachedItem.shortMeta.contains("Cached"));
-        assertEquals("unverified", cachedItem.verificationStatus);
+        assertEquals(1, suggest.suggestions.size());
+        assertEquals("NEET UG", suggest.suggestions.get(0).officialName);
+        assertEquals("unverified", suggest.suggestions.get(0).verificationStatus);
+        assertFalse(suggest.suggestions.get(0).shortMeta.contains("Cached"));
+    }
+
+    @Test
+    public void imeSafeSchedulingAndIntentionalCardAutoFill() throws Exception {
+        // Active Gboard/Samsung composing span on single words ("Jee", "Neet") NEVER silently drops suggestions.
+        EveExamDiscoveryCoordinator.SuggestScheduleDecision jeeComp =
+                EveExamDiscoveryCoordinator.decideSuggestSchedule("Jee", true, false, true, 2);
+        assertTrue(jeeComp.shouldScheduleCatalog);
+        assertTrue(jeeComp.catalogDelayMs >= EveExamDiscoveryCoordinator.CATALOG_AUTO_SEARCH_DEBOUNCE_MS);
+        assertTrue(jeeComp.shouldScheduleIdentity);
+        assertEquals(EveExamDiscoveryCoordinator.OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS, jeeComp.identityDelayMs);
+        assertTrue(jeeComp.deferredForComposing);
+
+        EveExamDiscoveryCoordinator.SuggestScheduleDecision neetDone =
+                EveExamDiscoveryCoordinator.decideSuggestSchedule("Neet", false, false, true, 2);
+        assertTrue(neetDone.shouldScheduleCatalog);
+        assertEquals(EveExamDiscoveryCoordinator.CATALOG_AUTO_SEARCH_DEBOUNCE_MS, neetDone.catalogDelayMs);
+        assertTrue(neetDone.shouldScheduleIdentity);
+        assertFalse(neetDone.deferredForComposing);
+
+        // Non-destructive preservation on empty/429/error online response
+        assertTrue(EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(3, "jee", "JEE"));
+        assertFalse(EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(0, "jee", "JEE"));
+        assertFalse(EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(3, "jee", "neet"));
+
+        // Intentional Exam Card tap updates primary identity ("name") even after typing marked it manual,
+        // while preserving independently edited fields ("minutes", "category").
+        java.util.Map<String, String> owners = new java.util.HashMap<>();
+        owners.put("name", "manual");
+        owners.put("minutes", "manual");
+        owners.put("category", "manual");
+        assertTrue(EveAdminExamEditorHelper.shouldApplyIntentionalCardField(owners, "name", true));
+        assertTrue(EveAdminExamEditorHelper.shouldApplyIntentionalCardField(owners, "board", true));
+        assertFalse(EveAdminExamEditorHelper.shouldApplyIntentionalCardField(owners, "minutes", false));
+        assertFalse(EveAdminExamEditorHelper.shouldApplyIntentionalCardField(owners, "category", false));
+        assertTrue(EveAdminExamEditorHelper.shouldApplyIntentionalCardField(owners, "neg", false));
+
+        // identityCards[] parser caps at 5 and rejects raw URLs / .pdf filenames
+        org.json.JSONArray cards = new org.json.JSONArray();
+        JSONObject urlCard = new JSONObject();
+        urlCard.put("officialName", "https://example.com/fake");
+        cards.put(urlCard);
+        JSONObject pdfCard = new JSONObject();
+        pdfCard.put("officialName", "B199401234567890123456.pdf");
+        cards.put(pdfCard);
+        for (int i = 1; i <= 7; i++) {
+            JSONObject c = new JSONObject();
+            c.put("officialName", "Global Exam " + i);
+            c.put("conductingBoard", "Board " + i);
+            c.put("officialDomain", "exam" + i + ".org");
+            c.put("officialDomainAllowlisted", false);
+            cards.put(c);
+        }
+        JSONObject envelope = new JSONObject();
+        envelope.put("query", "global");
+        envelope.put("identityCards", cards);
+        EveAdminModels.AiExamSuggestResult parsedCards = EveAdminModels.AiExamSuggestResult.fromJson(envelope);
+        assertEquals(5, parsedCards.suggestions.size());
+        assertEquals("Global Exam 1", parsedCards.suggestions.get(0).officialName);
     }
 }
