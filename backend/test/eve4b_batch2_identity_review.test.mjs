@@ -4,11 +4,13 @@ import { isolatedD1 } from "./support/sqliteD1.mjs";
 import { readableFixturePdf } from "./support/recordedDocGate.mjs";
 import {
   isSpamOrCoachingHost,
+  resetGeminiFailoverStateForTests,
   runAdminExamSuggest,
   sha256Hex,
   SPAM_OR_COACHING_HOSTS,
 } from "../src/services/adminAiCopilot.ts";
 import {
+  collapseLatestApplicableCycles,
   mergeAndCapIdentityCards,
   validateCandidateOfficialDomain,
 } from "../src/services/examIdentityResolver.ts";
@@ -172,16 +174,17 @@ test("B2-2 & B2-3: JEE Advanced resolves to jeeadv.ac.in; ABRSM Grade 1 Piano ha
   assert.deepEqual(resolveBoardAdaptersForExam("ABRSM Grade 1 Piano", ""), []);
 });
 
-test("B2-5: Provider 429/503 failure preserves deterministic catalog/registry identity cards", async () => {
+test("B2-5: Actual HTTP 429 and actual HTTP 503 preserve deterministic cards and surface sanitized diagnostics", async () => {
   const { d1, sqlite } = isolatedD1();
   const now = 1_780_100_000_000;
   seedAdmins(sqlite, now);
   const env = makeEnv(d1, { GEMINI_API_KEY_1: "k1", GEMINI_API_KEY_2: "", GEMINI_API_KEY_3: "", GEMINI_API_KEY_4: "" });
 
-  const failFetch = async () => new Response("Too Many Requests", { status: 429, headers: { "Retry-After": "10" } });
+  // 1) Actual HTTP 429 -> preserves 429 + fallbackSuggestions + rate_limited
+  const fail429Fetch = async () => new Response("Too Many Requests", { status: 429, headers: { "Retry-After": "10" } });
   await assert.rejects(
     async () => {
-      await runAdminExamSuggest(d1, env, OWNER, { query: "RPSC School Lecturer" }, { fetchImpl: failFetch, now: () => now });
+      await runAdminExamSuggest(d1, env, OWNER, { query: "RPSC School Lecturer" }, { fetchImpl: fail429Fetch, now: () => now });
     },
     (err) => {
       assert.equal(err.status, 429);
@@ -190,6 +193,39 @@ test("B2-5: Provider 429/503 failure preserves deterministic catalog/registry id
       return true;
     }
   );
+
+  // 2) Actual HTTP 503 AI_NOT_CONFIGURED (keys=0) -> preserves 503 + sanitized diagnostics (configuredKeyCount=0)
+  const envNoKeys = makeEnv(d1, { GEMINI_API_KEY_1: "", GEMINI_API_KEY_2: "", GEMINI_API_KEY_3: "", GEMINI_API_KEY_4: "", TAVILY_API_KEY_1: "" });
+  await assert.rejects(
+    async () => {
+      await runAdminExamSuggest(d1, envNoKeys, OWNER, { query: "RPSC School Lecturer" }, { fetchImpl: fail429Fetch, now: () => now });
+    },
+    (err) => {
+      assert.equal(err.status, 503);
+      assert.equal(err.code, "AI_NOT_CONFIGURED");
+      assert.equal(err.extra?.configuredKeyCount, 0);
+      assert.ok(Array.isArray(err.extra?.fallbackSuggestions) && err.extra.fallbackSuggestions.length > 0);
+      assert.equal(err.extra?.aiEnrichmentStatus, "unavailable");
+      return true;
+    }
+  );
+
+  // 3) Actual upstream Gemini HTTP 503 (provider transient failure) -> degrades honestly to deterministic fallback
+  //    with sanitized diagnostics.errorCode (never blankets over 503 auth/rate-limit errors)
+  resetGeminiFailoverStateForTests();
+  const fail503Fetch = async () => new Response("Service Unavailable", { status: 503 });
+  const res503 = await runAdminExamSuggest(
+    d1,
+    env,
+    OWNER,
+    { query: "RPSC School Lecturer" },
+    { fetchImpl: fail503Fetch, now: () => now + 60_000 }
+  );
+  assert.equal(res503.aiEnrichmentStatus, "unavailable");
+  assert.ok(Array.isArray(res503.identityCards) && res503.identityCards.length > 0);
+  assert.equal(res503.diagnostics?.fallbackAttempted, true);
+  assert.equal(res503.diagnostics?.errorCode, "AI_PROVIDER_ERROR");
+  assert.ok(!JSON.stringify(res503.diagnostics || {}).includes("k1"));
 });
 
 test("B2-6: Opaque hash PDF titles become human-readable and identical RPSC | Syllabus portals deduplicate", async () => {
@@ -1219,4 +1255,234 @@ test("B2.1-REVIEW-3: Shared PDF across Paper 1 and Paper 2 isolates syllabusOutl
   assert.match(storedJson.syllabusOutlinesByScope[p2Key].outline, /Architecture and Drawing/);
   assert.doesNotMatch(storedJson.syllabusOutlinesByScope[p2Key].outline, /Physics and Measurement/);
   assert.ok(storedJson.syllabusOutlinesByScope[p2Key].pages === "2");
+});
+
+test("B2.2-R1/R2: Full pipeline bare homepage -> issuer-scoped multi-domain discovery -> listing evidence preserved -> delegated CDN VERIFIED_OFFICIAL + outline", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_780_500_000_000;
+  seedAdmins(sqlite, now);
+  const bucketStore = new Map();
+  const env = makeEnv(d1, {
+    GEMINI_API_KEY_1: "",
+    TAVILY_API_KEY_1: "tvly-test-key",
+    EMOJI_BUCKET: {
+      put: async (key, data) => { bucketStore.set(key, new Uint8Array(data)); },
+      get: async (key) => {
+        const bytes = bucketStore.get(key);
+        if (!bytes) return null;
+        return { arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), httpMetadata: { contentType: "application/pdf" } };
+      },
+      delete: async (key) => { bucketStore.delete(key); },
+    },
+  });
+
+  const cdnPdfUrl = "https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2026/01/neet_ug_2026_syllabus.pdf";
+  const siblingListingUrl = "https://neet.nta.nic.in/syllabus/";
+  const validNeetPdfBytes = readableFixturePdf([
+    "NATIONAL TESTING AGENCY\nNEET (UG) 2026\nOFFICIAL SYLLABUS\nUNIT 1: Physics and Measurement\nUnits of measurements, System of Units, SI Units.\nUNIT 2: Kinematics and Laws of Motion\nFrame of reference, Motion in a straight line.\nUNIT 3: Organic Chemistry and Biomolecules\nPurification and characterisation of organic compounds.",
+  ]);
+  const validNeetPdfBuf = Buffer.from(validNeetPdfBytes);
+
+  let capturedTavilyDomains = [];
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    // Telegram vault upload stub
+    if (u.includes("api.telegram.org")) {
+      return new Response(JSON.stringify({
+        ok: true,
+        result: { message_id: 901, document: { file_id: "tg_file_neet_2026", file_unique_id: "uniq_neet_2026", file_size: validNeetPdfBytes.byteLength } },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    // Tavily issuer-scoped multi-domain recovery search
+    if (u.includes("api.tavily.com/search")) {
+      const body = JSON.parse(String(init?.body || "{}"));
+      capturedTavilyDomains = body.include_domains || [];
+      assert.equal(body.include_domains_mode, "restrict");
+      // Must include sibling NEET issuer host alongside nta.ac.in, and isolate out jeemain/jeeadv!
+      assert.ok(capturedTavilyDomains.includes("neet.nta.nic.in"));
+      assert.ok(capturedTavilyDomains.includes("nta.ac.in"));
+      assert.ok(!capturedTavilyDomains.includes("jeemain.nta.nic.in"));
+      assert.ok(!capturedTavilyDomains.includes("jeeadv.ac.in"));
+      return new Response(JSON.stringify({
+        results: [
+          {
+            title: "NEET (UG) 2026 Syllabus | NTA",
+            url: siblingListingUrl,
+            content: "Official syllabus page for NEET UG 2026",
+          },
+          {
+            title: "NEET (UG) 2026 Syllabus PDF",
+            url: cdnPdfUrl,
+            content: "Direct CDN link",
+          },
+        ],
+        usage: { credits: 1 },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    // Bare homepage nta.ac.in returns shell HTML with no PDF links
+    if (u === "https://nta.ac.in/" || u === "https://nta.ac.in") {
+      return new Response("<html><body><h1>National Testing Agency</h1><p>Welcome portal</p></body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+    // Authoritative sibling issuer listing page links to delegated gov CDN PDF
+    if (u === siblingListingUrl) {
+      return new Response(
+        `<html><body><h1>NEET (UG) 2026</h1><a href="${cdnPdfUrl}">NEET (UG) 2026 Official Syllabus PDF</a></body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }
+      );
+    }
+    // Delegated gov CDN PDF download
+    if (u === cdnPdfUrl) {
+      return new Response(validNeetPdfBuf, {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      });
+    }
+    // Other NTA pages return empty HTML shell so discovery exercises the recovery path cleanly
+    return new Response("<html><body><h1>Portal</h1></body></html>", {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  };
+
+  const staged = await stageOfficialSyllabusPdf(
+    env,
+    OWNER,
+    {
+      examName: "NEET UG 2026",
+      boardName: "NTA",
+      officialWebsiteUrl: "https://nta.ac.in/",
+      officialYear: 2026,
+    },
+    {
+      fetchImpl,
+      now: () => now,
+      deterministicDiscovery: true,
+      allowOnlineDiscovery: true,
+      allowMirrorFallback: false,
+    }
+  );
+  assert.equal(staged.staged, true, `Expected staged=true, got failure=${staged.failureReason} reason=${staged.reason}`);
+  assert.equal(staged.verificationStatus, "verified_official");
+  assert.equal(staged.officialSyllabusUrl, cdnPdfUrl);
+  assert.match(String(staged.syllabusOutline || ""), /Physics and Measurement/);
+  assert.ok(capturedTavilyDomains.includes("neet.nta.nic.in"));
+
+  // Negative check: shared CDN PDF WITHOUT listing evidence MUST still be rejected!
+  const noListingCheck = await verifyOfficialSyllabusText({
+    pdfBytes: validNeetPdfBytes,
+    sourceUrl: cdnPdfUrl,
+    target: { examName: "NEET UG 2026", boardName: "NTA", officialYear: 2026, requireExactExamIdentity: true },
+  });
+  assert.equal(noListingCheck.decision, "REJECT");
+  assert.equal(noListingCheck.errorCode, "ISSUER_UNESTABLISHED");
+});
+
+test("B2.2-R4/R5: 3-state verification model, raw-lead filtering, and latest-applicable-cycle collapse", () => {
+  const refYear = 2026;
+  const merged = mergeAndCapIdentityCards({
+    referenceYear: refYear,
+    vaultAndCatalog: [
+      {
+        officialName: "NEET UG 2024",
+        conductingBoard: "NTA",
+        category: "Medical & Engineering",
+        officialDomain: "neet.nta.nic.in",
+        officialYear: 2024,
+        source: "catalog",
+      },
+      {
+        officialName: "NEET UG 2025",
+        conductingBoard: "NTA",
+        category: "Medical & Engineering",
+        officialDomain: "neet.nta.nic.in",
+        officialYear: 2025,
+        source: "catalog",
+      },
+      {
+        officialName: "NEET UG 2026",
+        conductingBoard: "NTA",
+        category: "Medical & Engineering",
+        officialDomain: "neet.nta.nic.in",
+        officialYear: 2026,
+        source: "catalog",
+      },
+      {
+        officialName: "NEET UG 2026 Withdrawn",
+        conductingBoard: "NTA",
+        officialDomain: "neet.nta.nic.in",
+        officialYear: 2026,
+        shortMeta: "withdrawn notification",
+        source: "catalog",
+      },
+      {
+        officialName: "NEET UG 2029",
+        conductingBoard: "NTA",
+        officialDomain: "neet.nta.nic.in",
+        officialYear: 2029,
+        shortMeta: "tentative future",
+        source: "catalog",
+      },
+    ],
+    registry: [
+      {
+        officialName: "JEE Main 2026",
+        conductingBoard: "NTA",
+        category: "Medical & Engineering",
+        officialWebsiteUrl: "https://jeemain.nta.nic.in/",
+        officialYear: 2026,
+      },
+      {
+        officialName: "JEE Advanced 2026",
+        conductingBoard: "IIT",
+        category: "Medical & Engineering",
+        officialWebsiteUrl: "https://jeeadv.ac.in/",
+        officialYear: 2026,
+      },
+      {
+        officialName: "Some Coaching Syllabus [Web Page]",
+        conductingBoard: "Blog",
+        officialWebsiteUrl: "https://testbook.com/neet",
+      },
+      {
+        officialName: "Random File [Unverified PDF]",
+        conductingBoard: "Blog",
+        officialWebsiteUrl: "https://example.com/file.pdf",
+      },
+    ],
+    gemini: [],
+    maxCards: 5,
+  });
+
+  // 1) Non-vault official catalog/registry exams appear with verified identity while document stays unverified
+  const neet = merged.find((c) => /NEET UG/i.test(c.officialName));
+  assert.ok(neet);
+  assert.equal(neet.officialYear, 2026);
+  assert.equal(neet.identityVerificationStatus, "verified_official");
+  assert.equal(neet.documentVerificationStatus, "unverified");
+  assert.equal(neet.metadataVerificationStatus, "unverified");
+
+  // 2) Superseded 2024/2025, withdrawn, and far-future 2029 cycles collapsed/excluded
+  assert.equal(merged.filter((c) => /NEET UG/i.test(c.officialName)).length, 1);
+
+  // 3) Distinct JEE Main & JEE Advanced are NOT collapsed into each other
+  assert.ok(merged.some((c) => c.officialName === "JEE Main 2026"));
+  assert.ok(merged.some((c) => c.officialName === "JEE Advanced 2026"));
+
+  // 4) Zero raw [Web Page] coaching / [Unverified PDF] rows
+  assert.equal(merged.some((c) => /\[Web Page\]|\[Unverified PDF\]/i.test(c.officialName)), false);
+
+  // Direct helper check on withdrawn-only vs active future confirmation
+  const collapsed = collapseLatestApplicableCycles(
+    [
+      { officialName: "SSC CGL 2024", conductingBoard: "SSC", officialYear: 2024 },
+      { officialName: "SSC CGL 2026", conductingBoard: "SSC", officialYear: 2026 },
+      { officialName: "SSC CGL 2028", conductingBoard: "SSC", officialYear: 2028, shortMeta: "tentative" },
+    ],
+    { referenceYear: 2026 }
+  );
+  assert.equal(collapsed.length, 1);
+  assert.equal(collapsed[0].officialYear, 2026);
 });

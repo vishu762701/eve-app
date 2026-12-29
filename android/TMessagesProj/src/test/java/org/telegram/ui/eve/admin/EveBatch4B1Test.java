@@ -321,4 +321,99 @@ public class EveBatch4B1Test {
         assertFalse(diag.contains("https://"));
         assertFalse(diag.contains("AIza"));
     }
+
+    @Test
+    public void batch22ThreeStateVerificationCycleYearDiagnosticsAndUiHelpers() throws Exception {
+        // 1) End-to-end officialYear preservation + 3-state verification + sanitized diagnostics
+        JSONObject card = new JSONObject();
+        card.put("officialName", "NEET UG 2026");
+        card.put("conductingBoard", "NTA");
+        card.put("officialDomain", "neet.nta.nic.in");
+        card.put("officialDomainAllowlisted", true);
+        card.put("officialYear", 2026);
+        card.put("identityVerificationStatus", "verified_official");
+        card.put("documentVerificationStatus", "unverified");
+        card.put("metadataVerificationStatus", "partial");
+        EveAdminModels.AiExamSuggestionItem parsedCard = EveAdminModels.AiExamSuggestResult.fromIdentityCardJson(card);
+        assertNotNull(parsedCard);
+        assertEquals(2026, parsedCard.officialYear);
+        assertEquals("verified_official", parsedCard.getIdentityVerificationStatus());
+        assertEquals("unverified", parsedCard.getDocumentVerificationStatus());
+        assertEquals("partial", parsedCard.getMetadataVerificationStatus());
+        assertTrue(parsedCard.isIdentityVerified());
+        assertFalse(parsedCard.isVerified);
+
+        // 2) Diagnostics parsed cleanly on fallback result without leaking secrets
+        JSONObject envelope = new JSONObject();
+        envelope.put("query", "TNPSC");
+        envelope.put("aiEnrichmentStatus", "unavailable");
+        org.json.JSONArray cards = new org.json.JSONArray();
+        cards.put(card);
+        envelope.put("identityCards", cards);
+        JSONObject d = new JSONObject();
+        d.put("endpoint", "/exam-suggest");
+        d.put("errorCode", "AI_NOT_CONFIGURED");
+        d.put("requestId", "abc123def456");
+        d.put("workerVersion", "v22");
+        d.put("configuredKeyCount", 0);
+        d.put("fallbackCount", 1);
+        envelope.put("diagnostics", d);
+        EveAdminModels.AiExamSuggestResult sugRes = EveAdminModels.AiExamSuggestResult.fromJson(envelope);
+        assertTrue(sugRes.isFallback);
+        assertEquals("/exam-suggest", sugRes.diagEndpoint);
+        assertEquals("AI_NOT_CONFIGURED", sugRes.diagErrorCode);
+        assertEquals(0, sugRes.diagConfiguredKeyCount);
+
+        // 3) Transparent 503 diagnostics without leaking secrets/JWTs/URLs
+        String msg503 = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
+                503, "", "/exam-suggest", "AI_NOT_CONFIGURED", "req123456789", 0);
+        assertTrue(msg503.contains("AI_NOT_CONFIGURED"));
+        assertTrue(msg503.contains("keys=0"));
+        assertTrue(msg503.contains("/exam-suggest"));
+        String leakAttempt = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
+                503, "AIzaSecretToken", "https://evil.com/leak", "eyJhbGciOiJIUzI1NiJ9.payload", "Bearer xyz", 0);
+        assertFalse(leakAttempt.contains("AIza"));
+        assertFalse(leakAttempt.contains("eyJ"));
+        assertFalse(leakAttempt.contains("Bearer"));
+        assertFalse(leakAttempt.contains("evil.com"));
+
+        // 4) Context-sensitive top PDF/Link bar visibility
+        assertFalse(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(true, "", false, false, false, false, false));
+        assertFalse(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(true, "N", false, false, false, false, false));
+        assertTrue(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(true, "NEET", false, false, false, false, false));
+        assertTrue(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(true, "", false, true, false, false, false));
+        assertTrue(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(false, "", false, false, false, false, false));
+
+        // 5) Centralized identity-change invalidation
+        assertFalse(EveAdminExamEditorHelper.shouldInvalidateIdentityOnNameEdit("", "", "NEET"));
+        assertFalse(EveAdminExamEditorHelper.shouldInvalidateIdentityOnNameEdit("NEET UG 2026", "NEET UG", "NEET UG"));
+        assertTrue(EveAdminExamEditorHelper.shouldInvalidateIdentityOnNameEdit("NEET UG 2026", "NEET UG", "JEE Main"));
+        assertTrue(EveAdminExamEditorHelper.shouldInvalidateIdentityOnNameEdit("NEET UG 2026", "NEET UG", ""));
+
+        // 6) Green/blue vs red checkmark badge visual mapping
+        assertEquals(EveAdminExamEditorHelper.VerificationBadgeVisual.VERIFIED_GREEN,
+                EveAdminExamEditorHelper.resolveVerificationBadgeVisual("verified_official", "worker_fetch", ""));
+        assertEquals(EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE,
+                EveAdminExamEditorHelper.resolveVerificationBadgeVisual("issuer_backed", "", ""));
+        assertEquals(EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE,
+                EveAdminExamEditorHelper.resolveVerificationBadgeVisual("verified_official", "webview_capture", ""));
+        assertEquals(EveAdminExamEditorHelper.VerificationBadgeVisual.UNVERIFIED_RED,
+                EveAdminExamEditorHelper.resolveVerificationBadgeVisual("admin_uploaded", "admin_upload", ""));
+        assertEquals(EveAdminExamEditorHelper.VerificationBadgeVisual.UNVERIFIED_RED,
+                EveAdminExamEditorHelper.resolveVerificationBadgeVisual("unverified", "", ""));
+        assertEquals(EveAdminExamEditorHelper.VerificationBadgeVisual.UNVERIFIED_RED,
+                EveAdminExamEditorHelper.resolveVerificationBadgeVisual("verified_official", "worker_fetch", "https://mirror.example/x.pdf"));
+        assertEquals("Verified", EveAdminExamEditorHelper.resolveVerificationVisualLabel(
+                EveAdminExamEditorHelper.VerificationBadgeVisual.VERIFIED_GREEN));
+        assertEquals("Official", EveAdminExamEditorHelper.resolveVerificationVisualLabel(
+                EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE));
+        assertEquals("Unverified", EveAdminExamEditorHelper.resolveVerificationVisualLabel(
+                EveAdminExamEditorHelper.VerificationBadgeVisual.UNVERIFIED_RED));
+
+        // 7) Raw web lead / coaching dropdown rejection
+        assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Web Page]", "Coaching Notes", "https://example.com"));
+        assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Unverified PDF]", "Random PDF", "https://example.com/a.pdf"));
+        assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Official Host]", "NEET", "https://testbook.com/neet"));
+        assertFalse(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Official Host]", "NEET UG 2026 Syllabus", "https://neet.nta.nic.in/syllabus/"));
+    }
 }

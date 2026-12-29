@@ -532,3 +532,99 @@ test("Pack 9A: free-tier grounding 429 separates grounding cooldown from regular
   // Cooldown expires cleanly after COOLDOWN_GROUNDING_MS
   assert.equal(isGroundingCoolingDown("key_1", "gemini-3.8-flash", now + COOLDOWN_GROUNDING_MS + 1), false);
 });
+
+test("EVE-4B Batch 2.2: transient HTTP 503 rotates across alternate models instead of exhausting all 3 attempts on one failing model", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_500_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "o1", email: OWNER_EMAIL, isAdmin: true } };
+
+  const calledModels = [];
+  const h = createHarness(
+    d1,
+    actor,
+    {
+      GEMINI_API_KEY_1: KEY_1,
+      GEMINI_API_KEY_2: KEY_2,
+      GEMINI_API_KEY_3: KEY_3,
+      GEMINI_MODEL: "gemini-3.8-flash",
+    },
+    {
+      now: () => now,
+      fetchImpl: async (url) => {
+        const info = parseGeminiCall(url);
+        calledModels.push(info.model);
+        if (info.model === "gemini-3.8-flash") {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return geminiJsonResponse({
+          suggestions: [{ officialName: "TNPSC Group 2", conductingBoard: "TNPSC", category: "RAS / State PCS", officialWebsiteUrl: "https://tnpsc.gov.in/" }],
+        });
+      },
+    }
+  );
+
+  const res = await h.req(SUGGEST_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "TNPSC Group 2" }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.data.suggestions[0].officialName, "TNPSC Group 2");
+  // Must have tried gemini-3.8-flash ONCE and rotated immediately to an alternate model!
+  assert.equal(calledModels.filter((m) => m === "gemini-3.8-flash").length, 1);
+  assert.ok(calledModels.length >= 2 && calledModels[1] !== "gemini-3.8-flash");
+});
+
+test("EVE-4B Batch 2.2: non-catalog universal query triggers independent official-source fallback when Gemini is unconfigured", async () => {
+  resetGeminiFailoverStateForTests();
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_770_600_000_000;
+  seedAdmins(sqlite, now);
+  const actor = { user: { uid: "o1", email: OWNER_EMAIL, isAdmin: true } };
+
+  const h = createHarness(
+    d1,
+    actor,
+    {
+      GEMINI_API_KEY_1: "",
+      GEMINI_API_KEY_2: "",
+      GEMINI_API_KEY_3: "",
+      GEMINI_API_KEY_4: "",
+      GEMINI_API_KEY: "",
+      TAVILY_API_KEY_1: "tvly-fallback-test",
+    },
+    {
+      now: () => now,
+      fetchImpl: async (url) => {
+        if (String(url).includes("api.tavily.com/search")) {
+          return new Response(JSON.stringify({
+            results: [
+              { title: "TNPSC Group 4 Official Syllabus 2026", url: "https://tnpsc.gov.in/english/syllabus.aspx", content: "Official syllabus" },
+              { title: "TNPSC Coaching Blog", url: "https://testbook.com/tnpsc-group-4", content: "Coaching spam" },
+            ],
+            usage: { credits: 1 },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    }
+  );
+
+  const res = await h.req(SUGGEST_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "TNPSC Group 4" }),
+  });
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.data.aiEnrichmentStatus, "unavailable");
+  assert.equal(json.data.diagnostics?.errorCode, "AI_NOT_CONFIGURED");
+  assert.equal(json.data.diagnostics?.configuredKeyCount, 0);
+  assert.ok(json.data.identityCards.length >= 1);
+  assert.equal(json.data.identityCards[0].officialDomain, "tnpsc.gov.in");
+  assert.equal(json.data.identityCards.some((c) => /testbook/i.test(c.officialDomain)), false);
+  assert.ok(!JSON.stringify(json).includes("tvly-fallback-test"));
+});
