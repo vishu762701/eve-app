@@ -202,7 +202,8 @@ test("R1/R2 catalog-search generates zero Tavily calls; explicit official-search
   assert.equal(tavilyCalls, 1);
   assert.equal(lastBody.search_depth, "basic");
   assert.equal(lastBody.auto_parameters, false);
-  assert.equal(lastBody.include_domains_mode, undefined);
+  assert.equal(lastBody.include_domains_mode, "prefer");
+  assert.ok(Array.isArray(lastBody.include_domains) && lastBody.include_domains.includes("rpsc.rajasthan.gov.in"));
   assert.equal(lastBody.include_answer, false);
   assert.equal(lastBody.include_raw_content, false);
   assert.equal(lastBody.include_images, false);
@@ -535,7 +536,7 @@ test("EVE-4B-1.6 R1/R4/R5/R6/R7: Worker redirect manual, Unicode cache keys, glo
   const { fetchPublicHttpsDocumentSafe, isSafePublicHttpsHost, sanitizePublicHttpsUrl } = await import("../src/services/adminAiCopilot.ts");
   const { inferCategoryFromExamIdentity } = await import("../src/services/examDiscoveryBudget.ts");
 
-  assert.equal(OFFICIAL_SEARCH_POLICY_VERSION, "tavily-universal-v3");
+  assert.equal(OFFICIAL_SEARCH_POLICY_VERSION, "tavily-universal-v4");
   assert.equal(OFFICIAL_SEARCH_POSITIVE_TTL_MS, 24 * 60 * 60 * 1000);
   assert.equal(OFFICIAL_SEARCH_NO_RESULT_TTL_MS, 60 * 1000);
   assert.ok(OFFICIAL_SEARCH_TOTAL_BUDGET_MS < 15_000);
@@ -705,4 +706,261 @@ test("R7 deployment validator preserves optional Tavily keys without empty overr
   assert.equal("TAVILY_API_KEY_1" in payload, false);
   assert.equal("TAVILY_API_KEY_2" in payload, false);
   assert.equal("TAVILY_API_KEY" in payload, false);
+});
+
+test("EVE-4B-BATCH-1.7: HMAC review token lifecycle, tamper/expiry/cross-user/replay/bare-confirm rejection, and canonical ref parity", async () => {
+  const {
+    extractSyllabusStorageRef,
+    isPendingReviewStorageRef,
+    isReviewedUnverifiedDocument,
+    signSyllabusReviewToken,
+    verifySyllabusReviewToken,
+  } = await import("../src/services/adminSyllabusCopilot.ts");
+  const { isSpamOrCoachingUrl, sanitizeCanonicalUrl } = await import("../src/services/adminAiCopilot.ts");
+  const { validateOfficialSyllabusUrl } = await import("../src/util/syllabusSync.ts");
+
+  // 1. Canonical storage ref parser parity (raw/wrapped R2, traversal, double-encoding, conflicting params)
+  assert.equal(extractSyllabusStorageRef("r2://syllabi/Test_Syllabus.pdf"), "syllabi/Test_Syllabus.pdf");
+  assert.equal(
+    extractSyllabusStorageRef("/api/exams/e1/syllabus?k=r2%3A%2F%2Fsyllabi%2FTest_Syllabus.pdf"),
+    "syllabi/Test_Syllabus.pdf"
+  );
+  assert.equal(extractSyllabusStorageRef("r2://other/secret.pdf"), "");
+  assert.equal(extractSyllabusStorageRef("syllabi/../secret.pdf"), "");
+  assert.equal(extractSyllabusStorageRef("/api/exams/e1/syllabus?k=syllabi%2F%252e%252e%2Fsecret.pdf"), "");
+  assert.equal(extractSyllabusStorageRef("/api/exams/e1/syllabus?k=tg:a&ref=tg:b"), "");
+  assert.equal(isPendingReviewStorageRef("syllabi/pending_review_abc123_op1.pdf"), true);
+  assert.equal(isPendingReviewStorageRef("syllabi/Normal_Syllabus.pdf"), false);
+
+  // 2. Canonical 2048-char transport URLs preserved (never truncated at 500 chars)
+  const url1500 = "https://example.org/syllabus.pdf?sig=" + "x".repeat(1450);
+  assert.equal(sanitizeCanonicalUrl(url1500).length, url1500.length);
+  assert.equal(validateOfficialSyllabusUrl(url1500).valid, true);
+  assert.equal(validateOfficialSyllabusUrl(url1500).url.length, url1500.length);
+  assert.equal(validateOfficialSyllabusUrl("https://example.org/" + "y".repeat(2100)).valid, false);
+
+  // 3. Expanded coaching/aggregator blocklist (exact host + subdomains)
+  for (const badHost of ["myexams.ai", "cdn.clcsikar.com", "trackprep.in", "sub.careersadda.in", "matricbiharboard.com"]) {
+    assert.equal(isSpamOrCoachingUrl(`https://${badHost}/syllabus.pdf`), true, badHost);
+  }
+
+  // 4. Stateless HMAC review token checks
+  const env = { STUDENT_JWT_SECRET: "batch17-synthetic-secret-key-0123456789" };
+  const now = 1_760_000_000_000;
+  const sha = "a".repeat(64);
+  const tok = await signSyllabusReviewToken(env, {
+    v: 1,
+    opId: "op_batch17_1",
+    uid: "admin_1",
+    perm: "manage_exams",
+    sha256: sha,
+    storageRef: "syllabi/pending_review_aaaa_op1.pdf",
+    sourceUrl: "https://satsuite.collegeboard.org/sat.pdf",
+    sourceHost: "satsuite.collegeboard.org",
+    sourceKind: "web_source",
+    captureMethod: "worker_fetch",
+    fileName: "sat.pdf",
+    sizeBytes: 1234,
+    page1Heading: "SAT Assessment Framework",
+    docType: "syllabus",
+    reviewReason: "Review before attach",
+    examId: "",
+    examName: "SAT Digital",
+    boardName: "College Board",
+    post: "",
+    department: "",
+    subject: "",
+    paper: "",
+    stage: "",
+    level: "",
+    paperRole: "",
+    officialYear: 2026,
+    iat: now,
+    exp: now + 30 * 60 * 1000,
+  });
+  assert.ok(tok);
+
+  // Valid confirmation
+  const okCheck = await verifySyllabusReviewToken(env, tok, {
+    uid: "admin_1",
+    hasManageExamsPermission: true,
+    nowMs: now + 1000,
+    examId: "",
+    examName: "SAT Digital",
+    boardName: "College Board",
+    officialYear: 2026,
+    enforceScopeMatch: true,
+  });
+  assert.equal(okCheck.ok, true);
+
+  // Reject missing secret (fail closed)
+  const noSecret = await verifySyllabusReviewToken({}, tok, { uid: "admin_1", hasManageExamsPermission: true, nowMs: now + 1000 });
+  assert.equal(noSecret.ok, false);
+  // Reject cross-account replay
+  const wrongUid = await verifySyllabusReviewToken(env, tok, { uid: "admin_2", hasManageExamsPermission: true, nowMs: now + 1000 });
+  assert.equal(wrongUid.ok, false);
+  // Reject expired token
+  const expired = await verifySyllabusReviewToken(env, tok, { uid: "admin_1", hasManageExamsPermission: true, nowMs: now + 31 * 60 * 1000 });
+  assert.equal(expired.ok, false);
+  // Reject modified scope / replay across unrelated exam
+  const wrongScope = await verifySyllabusReviewToken(env, tok, {
+    uid: "admin_1",
+    hasManageExamsPermission: true,
+    nowMs: now + 1000,
+    examId: "other-exam-id",
+    examName: "SAT Digital",
+    boardName: "College Board",
+    officialYear: 2026,
+    enforceScopeMatch: true,
+  });
+  assert.equal(wrongScope.ok, false);
+  // Reject SHA mismatch
+  const wrongSha = await verifySyllabusReviewToken(env, tok, {
+    uid: "admin_1",
+    hasManageExamsPermission: true,
+    nowMs: now + 1000,
+    sha256: "b".repeat(64),
+  });
+  assert.equal(wrongSha.ok, false);
+  // Reject tampered signature
+  const tampered = tok.slice(0, -1) + (tok.endsWith("A") ? "B" : "A");
+  const badSig = await verifySyllabusReviewToken(env, tampered, { uid: "admin_1", hasManageExamsPermission: true, nowMs: now + 1000 });
+  assert.equal(badSig.ok, false);
+
+  // Reject bare reviewedConfirm=true without token
+  const bareRes = await stageOfficialSyllabusPdf(
+    { DB: makeTestDb(), STUDENT_JWT_SECRET: "batch17-synthetic-secret-key-0123456789" },
+    ADMIN_USER,
+    { examName: "SAT Digital", officialSyllabusUrl: "https://satsuite.collegeboard.org/sat.pdf", sourceKind: "web_source", reviewedConfirm: true },
+    { deterministicDiscovery: true, allowOnlineDiscovery: false, allowVisualVerification: false }
+  );
+  assert.equal(bareRes.staged, false);
+  assert.equal(bareRes.failureReason, "doc_gate_rejected");
+
+  // Confirm coaching host blocked on staging
+  const coachRes = await stageOfficialSyllabusPdf(
+    { DB: makeTestDb(), STUDENT_JWT_SECRET: "batch17-synthetic-secret-key-0123456789" },
+    ADMIN_USER,
+    { examName: "NEET", officialSyllabusUrl: "https://myexams.ai/neet-syllabus.pdf", sourceKind: "web_source" },
+    { deterministicDiscovery: true, allowOnlineDiscovery: false, allowVisualVerification: false }
+  );
+  assert.equal(coachRes.staged, false);
+  assert.equal(coachRes.failureReason, "doc_gate_rejected");
+
+  // Reviewed attachment policy requires exact SHA + policy + UID + opId
+  assert.equal(
+    isReviewedUnverifiedDocument({
+      sha256: sha,
+      storageRef: "syllabi/Sat_Syllabus.pdf",
+      sourceUrl: "https://satsuite.collegeboard.org/sat.pdf",
+      verificationStatus: "admin_uploaded",
+      revokedAt: null,
+      verifyJson: JSON.stringify({
+        reviewedAttachment: true,
+        reviewPolicy: "admin-reviewed-v1",
+        reviewedByUid: "admin_1",
+        reviewOpId: "op_1",
+        reviewedPdfSha256: sha,
+      }),
+    }),
+    true
+  );
+});
+
+test("EVE-4B-BATCH-1.7: Grade 1 alias bleed fix, NEET tiered ranking, domain-mode parity, and atomic concurrent quota reservations", async () => {
+  const { expandExamSearchTokens } = await import("../src/services/examDiscoveryBudget.ts");
+  const { resolveOfficialDomainPolicy } = await import("../src/services/officialExamDiscovery.ts");
+
+  // 1. Generic worldwide "Grade 1" must NOT inject RPSC School Lecturer alias
+  const genericTokens = expandExamSearchTokens("ABRSM Grade 1 Piano");
+  assert.equal(genericTokens.some((t) => t.includes("rpsc")), false);
+  const bareGrade1 = expandExamSearchTokens("Grade 1");
+  assert.equal(bareGrade1.some((t) => t.includes("rpsc")), false);
+  const bareGrade2 = expandExamSearchTokens("Grade 2");
+  assert.equal(bareGrade2.some((t) => t.includes("rpsc")), false);
+  // Grounded "RPSC Grade 1" MUST preserve RPSC alias
+  const rpscTokens = expandExamSearchTokens("RPSC Grade 1");
+  assert.equal(rpscTokens.some((t) => t.includes("rpsc school lecturer")), true);
+
+  // 2. Domain mode parity: omitted without issuer, prefer with issuer, restrict on host_recovery
+  const worldPolicy = resolveOfficialDomainPolicy({ query: "JLPT N3" });
+  assert.equal(worldPolicy.includeDomains.length, 0);
+  assert.equal(worldPolicy.includeDomainsMode, "");
+  const rpscPolicy = resolveOfficialDomainPolicy({ query: "RPSC RAS 2026", boardName: "RPSC" });
+  assert.equal(rpscPolicy.includeDomainsMode, "prefer");
+  assert.ok(rpscPolicy.includeDomains.includes("rpsc.rajasthan.gov.in"));
+  const hostPolicy = resolveOfficialDomainPolicy({ query: "RPSC RAS 2026", searchPurpose: "host_recovery", restrictHost: "rpsc.rajasthan.gov.in" });
+  assert.equal(hostPolicy.includeDomainsMode, "restrict");
+  assert.deepEqual(hostPolicy.includeDomains, ["rpsc.rajasthan.gov.in"]);
+
+  // 3. SEO-heavy NEET fixture: official portals outrank coaching/unrelated PDFs, coaching hosts dropped
+  resetTavilyStateForTests();
+  const db = makeTestDb();
+  let capturedBody = null;
+  const neetRes = await searchOfficialExamSources({
+    db,
+    env: { DB: db, TAVILY_API_KEY_1: "tvly-batch17-key" },
+    user: ADMIN_USER,
+    request: { query: "NEET UG 2026" },
+    fetchImpl: async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body || "{}"));
+      return new Response(
+        JSON.stringify({
+          results: [
+            { url: "https://myexams.ai/neet-2026-syllabus.pdf", title: "NEET Syllabus PDF", content: "SEO", score: 0.99 },
+            { url: "https://trackprep.in/neet.pdf", title: "NEET Prep PDF", content: "SEO", score: 0.98 },
+            { url: "https://example.com/random-neet-notes.pdf", title: "Random Notes PDF", content: "blog", score: 0.95 },
+            { url: "https://neet.nta.nic.in/information-bulletin/", title: "NTA NEET UG Official", content: "Official", score: 0.6 },
+            { url: "https://www.nmc.org.in/neet-ug-syllabus-2026.pdf", title: "NMC NEET Syllabus 2026", content: "Official", score: 0.7 },
+          ],
+          usage: { credits: 1 },
+        }),
+        { status: 200 }
+      );
+    },
+  });
+  assert.equal(neetRes.status, "ok");
+  assert.equal(neetRes.leads.some((l) => l.host.includes("myexams.ai") || l.host.includes("trackprep.in")), false);
+  assert.ok(neetRes.leads[0].isOfficialAllowlisted);
+  assert.ok(capturedBody.exclude_domains.includes("myexams.ai"));
+
+  // 4. Atomic concurrent quota reservations near per-admin limit (ZERO overshoot!)
+  resetTavilyStateForTests();
+  const quotaDb = makeTestDb();
+  let upstreamHits = 0;
+  let worldWireBody = null;
+  const envCap2 = { DB: quotaDb, TAVILY_API_KEY_1: "tvly-batch17-q1", TAVILY_DAILY_PER_ADMIN_CAP: "2", TAVILY_MONTHLY_CAP: "2" };
+  const results = await Promise.all([
+    searchOfficialExamSources({
+      db: quotaDb,
+      env: envCap2,
+      user: ADMIN_USER,
+      request: { query: "USMLE Step 1", forceRefresh: true },
+      fetchImpl: async (_url, init) => {
+        worldWireBody = JSON.parse(String(init?.body || "{}"));
+        upstreamHits++;
+        return new Response(JSON.stringify({ results: [], usage: { credits: 1 } }), { status: 200 });
+      },
+    }),
+    searchOfficialExamSources({
+      db: quotaDb,
+      env: envCap2,
+      user: ADMIN_USER,
+      request: { query: "CFA Level 1", forceRefresh: true },
+      fetchImpl: async () => { upstreamHits++; return new Response(JSON.stringify({ results: [], usage: { credits: 1 } }), { status: 200 }); },
+    }),
+    searchOfficialExamSources({
+      db: quotaDb,
+      env: envCap2,
+      user: ADMIN_USER,
+      request: { query: "IELTS Academic", forceRefresh: true },
+      fetchImpl: async () => { upstreamHits++; return new Response(JSON.stringify({ results: [], usage: { credits: 1 } }), { status: 200 }); },
+    }),
+  ]);
+  assert.equal(upstreamHits, 2);
+  assert.equal(results.filter((r) => r.status === "quota_exceeded").length, 1);
+  if (worldWireBody) {
+    assert.equal("include_domains" in worldWireBody, false);
+    assert.equal("include_domains_mode" in worldWireBody, false);
+  }
 });

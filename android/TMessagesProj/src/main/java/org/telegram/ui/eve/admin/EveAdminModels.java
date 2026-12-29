@@ -4064,17 +4064,27 @@ public final class EveAdminModels {
         }
     }
 
-    /** EVE-P3-4A R1: Response envelope for GET /api/admin/ai/catalog-search. */
+    /** EVE-P3-4A R1 + Batch 1.7 R15: Response envelope for GET /api/admin/ai/catalog-search including cachedLeads. */
     public static final class CatalogSearchResult {
         public final String query;
         public final List<CatalogSearchMatch> matches;
         public final List<CatalogAuthorityEntry> authorities;
+        public final List<JSONObject> cachedLeads;
         public final long elapsedMs;
 
         public CatalogSearchResult(
                 String query,
                 @Nullable List<CatalogSearchMatch> matches,
                 @Nullable List<CatalogAuthorityEntry> authorities,
+                long elapsedMs) {
+            this(query, matches, authorities, null, elapsedMs);
+        }
+
+        public CatalogSearchResult(
+                String query,
+                @Nullable List<CatalogSearchMatch> matches,
+                @Nullable List<CatalogAuthorityEntry> authorities,
+                @Nullable List<JSONObject> cachedLeads,
                 long elapsedMs) {
             this.query = query != null ? query.trim() : "";
             this.matches = matches != null
@@ -4083,12 +4093,15 @@ public final class EveAdminModels {
             this.authorities = authorities != null
                     ? Collections.unmodifiableList(new ArrayList<>(authorities))
                     : Collections.emptyList();
+            this.cachedLeads = cachedLeads != null
+                    ? Collections.unmodifiableList(new ArrayList<>(cachedLeads))
+                    : Collections.emptyList();
             this.elapsedMs = Math.max(0L, elapsedMs);
         }
 
         public static CatalogSearchResult fromJson(@Nullable String query, @Nullable JSONObject root) {
             if (root == null) {
-                return new CatalogSearchResult(query, null, null, 0L);
+                return new CatalogSearchResult(query, null, null, null, 0L);
             }
             JSONObject data = root.optJSONObject("data");
             JSONObject envelope = data != null ? data : root;
@@ -4112,9 +4125,21 @@ public final class EveAdminModels {
                     }
                 }
             }
+            List<JSONObject> leadList = new ArrayList<>();
+            JSONArray cArr = envelope.optJSONArray("cachedLeads");
+            if (cArr != null) {
+                java.util.Set<String> seenUrls = new java.util.HashSet<>();
+                for (int i = 0; i < cArr.length(); i++) {
+                    JSONObject lead = cArr.optJSONObject(i);
+                    if (lead == null) continue;
+                    String url = EveAdminSystemModels.clean(lead, "url", "");
+                    if (url.isEmpty() || !url.startsWith("https://") || !seenUrls.add(url)) continue;
+                    leadList.add(lead);
+                }
+            }
             JSONObject trace = envelope.optJSONObject("trace");
             long elapsed = trace != null ? Math.max(0L, trace.optLong("elapsedMs", 0L)) : 0L;
-            return new CatalogSearchResult(query, matchList, authList, elapsed);
+            return new CatalogSearchResult(query, matchList, authList, leadList, elapsed);
         }
 
         /**
@@ -4187,6 +4212,54 @@ public final class EveAdminModels {
                         false,
                         "",
                         seeds).markAsCatalogLead(true).withScopeSelection(true));
+            }
+            java.util.Set<String> seenSeedUrls = new java.util.HashSet<>();
+            for (AiExamSuggestionItem existing : items) {
+                if (!existing.officialWebsiteUrl.isEmpty()) seenSeedUrls.add(existing.officialWebsiteUrl);
+                if (existing.sourceUrls != null) {
+                    for (String s : existing.sourceUrls) {
+                        if (s != null && !s.isEmpty()) seenSeedUrls.add(s);
+                    }
+                }
+            }
+            for (JSONObject lead : cachedLeads) {
+                if (lead == null) continue;
+                String url = EveAdminSystemModels.clean(lead, "url", "");
+                if (url.isEmpty() || !url.startsWith("https://") || !seenSeedUrls.add(url)) continue;
+                String title = EveAdminSystemModels.clean(lead, "title", "");
+                String host = EveAdminSystemModels.clean(lead, "host", "");
+                String board = EveAdminSystemModels.clean(lead, "boardName", "");
+                String cat = EveAdminSystemModels.clean(lead, "inferredCategory", "General");
+                boolean isPdf = lead.optBoolean("isPdf", false);
+                boolean isOfficial = lead.optBoolean("isOfficialAllowlisted", false);
+                String badge = EveAdminSystemModels.clean(lead, "badgeLabel",
+                        isOfficial ? (isPdf ? "[Official PDF]" : "[Official Portal]")
+                                : (isPdf ? "[Web PDF]" : "[Web Page]"));
+                String labelName = !title.isEmpty() ? title : host;
+                String dedupeKey = labelName.toLowerCase(java.util.Locale.US) + "|" + board.toLowerCase(java.util.Locale.US);
+                if (!seenNames.add(dedupeKey)) continue;
+                int year = lead.isNull("cycleYear") ? 0 : Math.max(0, lead.optInt("cycleYear", 0));
+                String meta = badge + " \u2022 Cached"
+                        + (!host.isEmpty() ? (" \u2022 " + host) : "")
+                        + (year >= 1990 ? (" \u2022 " + year) : "");
+                String effOfficialName = (!query.isEmpty() && query.length() >= 2) ? query : labelName;
+                items.add(new AiExamSuggestionItem(
+                        effOfficialName,
+                        !board.isEmpty() ? board : host,
+                        !cat.isEmpty() ? cat : "General",
+                        0,
+                        0.0,
+                        0,
+                        "",
+                        "",
+                        url,
+                        year,
+                        false,
+                        meta,
+                        "unverified",
+                        false,
+                        "",
+                        Collections.singletonList(url)).markAsCatalogLead(true).withScopeSelection(false));
             }
             return new AiExamSuggestResult(
                     query,

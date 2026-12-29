@@ -388,6 +388,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String stagedActionableState = "";
     private String stagedDocumentId = "";
     private String stagedSourceKind = "";
+    private String lastRenderedOnlineQuery = "";
     private String stagedRecommendedPortalUrl = "";
     private String selectedDepartment = "";
     private String selectedPost = "";
@@ -2844,6 +2845,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     private void hideSuggestionsUi() {
+        lastRenderedOnlineQuery = "";
         if (suggestionsContainer != null) {
             suggestionsContainer.removeAllViews();
             suggestionsContainer.setVisibility(View.GONE);
@@ -3187,9 +3189,15 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             }
                         }
                         setSuggestLoading(false);
-                        // R1: Never blindly auto-stage on empty or single unresolved catalog results.
+                        // R1/Batch 1.7 R15: Never blindly auto-stage on empty catalog results, and never overwrite newer online results.
                         if (result == null || result.suggestions.isEmpty()) {
+                            if (normQuery.equals(lastRenderedOnlineQuery)) {
+                                return;
+                            }
                             renderEmptyCatalogConfirmAction(query, false);
+                            return;
+                        }
+                        if (normQuery.equals(lastRenderedOnlineQuery)) {
                             return;
                         }
                         renderExamSuggestions(result);
@@ -3515,6 +3523,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             @NonNull EveAdminExamEditorHelper.CallbackSnapshot snap,
             int expectedSeq) {
         if (suggestionsContainer == null || destroyed) return;
+        lastRenderedOnlineQuery = EveExamDiscoveryCoordinator.normalizeQuery(cleanQuery);
         Context context = suggestionsContainer.getContext();
         Theme.ResourcesProvider rp = getResourceProvider();
         int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
@@ -3650,6 +3659,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void renderEmptyCatalogConfirmAction(@NonNull String rawTypedQuery, boolean searchCatalogFirst) {
         if (suggestionsContainer == null || destroyed) return;
         final String cleanName = rawTypedQuery.trim();
+        if (!lastRenderedOnlineQuery.isEmpty()
+                && lastRenderedOnlineQuery.equals(EveExamDiscoveryCoordinator.normalizeQuery(cleanName))) {
+            return;
+        }
         if (cleanName.length() < SUGGEST_MIN_CHARS) {
             suggestionsContainer.removeAllViews();
             suggestionsContainer.setVisibility(View.GONE);

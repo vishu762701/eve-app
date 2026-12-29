@@ -33,8 +33,8 @@ export interface DirectoryAuthorityEvidence {
   homepage: string;
 }
 
-// Bumped in EVE-4B-BATCH-1.6 to invalidate pre-universal cached entries.
-export const OFFICIAL_SEARCH_POLICY_VERSION = "tavily-universal-v3";
+// Bumped in EVE-4B-BATCH-1.7 to invalidate pre-repair cached entries.
+export const OFFICIAL_SEARCH_POLICY_VERSION = "tavily-universal-v4";
 export const OFFICIAL_SEARCH_CACHE_KIND = "official_search";
 export const HOST_RECOVERY_CACHE_KIND = "official_host_recovery";
 export const OFFICIAL_SEARCH_ENDPOINT = "/api/admin/ai/official-search";
@@ -265,16 +265,48 @@ export function normalizeRestrictHost(rawHost: string | undefined | null): strin
   return host;
 }
 
+export function resolveOfficialDomainPolicy(req: OfficialSearchRequest): {
+  purpose: "universal" | "host_recovery";
+  includeDomains: string[];
+  includeDomainsMode: "restrict" | "prefer" | "";
+  cacheKind: string;
+} {
+  const restrictHost = req.searchPurpose === "host_recovery" ? normalizeRestrictHost(req.restrictHost) : "";
+  if (req.searchPurpose === "host_recovery" && restrictHost) {
+    return {
+      purpose: "host_recovery",
+      includeDomains: [restrictHost],
+      includeDomainsMode: "restrict",
+      cacheKind: HOST_RECOVERY_CACHE_KIND,
+    };
+  }
+  const authInput = [req.boardName, req.query].filter(Boolean).join(" ");
+  const matched = resolveMatchingAuthorities(authInput);
+  const preferred = new Set<string>();
+  for (const auth of matched) {
+    for (const rawHost of auth.officialHosts || []) {
+      const safe = normalizeRestrictHost(rawHost);
+      if (safe) preferred.add(safe);
+    }
+  }
+  const domains = Array.from(preferred).slice(0, 8).sort();
+  return {
+    purpose: "universal",
+    includeDomains: domains,
+    includeDomainsMode: domains.length > 0 ? "prefer" : "",
+    cacheKind: OFFICIAL_SEARCH_CACHE_KIND,
+  };
+}
+
 export async function buildOfficialSearchCacheKey(req: OfficialSearchRequest): Promise<string> {
   const normQuery = normalizeUnicodeScopeToken(req.query);
   const authorityToken = canonicalBoard(req.boardName || req.query) || normalizeUnicodeScopeToken(req.boardName);
-  const restrictHost = req.searchPurpose === "host_recovery" ? normalizeRestrictHost(req.restrictHost) : "";
-  const purpose = req.searchPurpose === "host_recovery" && restrictHost ? "host_recovery" : "universal";
-  const cacheKind = purpose === "host_recovery" ? HOST_RECOVERY_CACHE_KIND : OFFICIAL_SEARCH_CACHE_KIND;
+  const domainPolicy = resolveOfficialDomainPolicy(req);
   const tuple = [
     OFFICIAL_SEARCH_POLICY_VERSION,
-    purpose,
-    restrictHost,
+    domainPolicy.purpose,
+    domainPolicy.includeDomainsMode,
+    domainPolicy.includeDomains.join(","),
     normQuery,
     authorityToken,
     req.officialYear && Number.isInteger(req.officialYear) ? String(req.officialYear) : "",
@@ -286,7 +318,7 @@ export async function buildOfficialSearchCacheKey(req: OfficialSearchRequest): P
     normalizeUnicodeScopeToken(req.subject),
   ];
   const digest = await sha256Hex(JSON.stringify(tuple));
-  return `${cacheKind}:${OFFICIAL_SEARCH_POLICY_VERSION}:${digest}`;
+  return `${domainPolicy.cacheKind}:${OFFICIAL_SEARCH_POLICY_VERSION}:${digest}`;
 }
 
 /**
@@ -365,7 +397,7 @@ async function readOfficialSearchQuota(
   const adminDailyCap = parsePositiveInt(env.TAVILY_DAILY_PER_ADMIN_CAP, DEFAULT_TAVILY_DAILY_PER_ADMIN_CAP, 1, 500);
   const monthlyCap = parsePositiveInt(env.TAVILY_MONTHLY_CAP, DEFAULT_TAVILY_MONTHLY_CAP, 1, 10_000);
   if (!db) {
-    return { adminDailyUsed: 0, adminDailyCap, monthlyUsed: 0, monthlyCap };
+    return { adminDailyUsed: adminDailyCap, adminDailyCap, monthlyUsed: monthlyCap, monthlyCap, unavailable: true };
   }
   const dayStart = nowMs - 24 * 60 * 60 * 1000;
   const monthStart = new Date(nowMs);
@@ -400,24 +432,60 @@ async function readOfficialSearchQuota(
   }
 }
 
-async function recordOfficialSearchUsage(
+async function reserveOfficialSearchQuotaAtomic(
   db: D1Database | undefined,
   adminEmail: string,
-  status: string,
   slot: string,
+  env: Env,
   nowMs: number
-): Promise<void> {
-  if (!db) return;
+): Promise<
+  | { ok: true; adminDailyCap: number; monthlyCap: number }
+  | { ok: false; reason: "unavailable" | "daily_exceeded" | "monthly_exceeded"; adminDailyCap: number; monthlyCap: number }
+> {
+  const adminDailyCap = parsePositiveInt(env.TAVILY_DAILY_PER_ADMIN_CAP, DEFAULT_TAVILY_DAILY_PER_ADMIN_CAP, 1, 500);
+  const monthlyCap = parsePositiveInt(env.TAVILY_MONTHLY_CAP, DEFAULT_TAVILY_MONTHLY_CAP, 1, 10_000);
+  if (!db) {
+    return { ok: false, reason: "unavailable", adminDailyCap, monthlyCap };
+  }
+  const dayStart = nowMs - 24 * 60 * 60 * 1000;
+  const monthStart = new Date(nowMs);
+  monthStart.setUTCDate(1);
+  monthStart.setUTCHours(0, 0, 0, 0);
+  const monthStartMs = monthStart.getTime();
+  const safeAdmin = adminEmail || "unknown";
   try {
-    await db
+    const res = await db
       .prepare(
         `INSERT INTO ai_copilot_usage (id, admin_email, endpoint, mode, status, model_used, created_at)
-         VALUES (?, ?, ?, 'search', ?, ?, ?)`
+         SELECT ?, ?, ?, 'search', 'attempt_reserved', ?, ?
+         WHERE (SELECT COUNT(*) FROM ai_copilot_usage WHERE endpoint = ? AND admin_email = ? AND created_at >= ?) < ?
+           AND (SELECT COUNT(*) FROM ai_copilot_usage WHERE endpoint = ? AND created_at >= ?) < ?`
       )
-      .bind(crypto.randomUUID(), adminEmail || "unknown", OFFICIAL_SEARCH_ENDPOINT, status, slot, nowMs)
+      .bind(
+        crypto.randomUUID(),
+        safeAdmin,
+        OFFICIAL_SEARCH_ENDPOINT,
+        slot,
+        nowMs,
+        OFFICIAL_SEARCH_ENDPOINT,
+        safeAdmin,
+        dayStart,
+        adminDailyCap,
+        OFFICIAL_SEARCH_ENDPOINT,
+        monthStartMs,
+        monthlyCap
+      )
       .run();
+    const changes = Number((res as any)?.meta?.changes ?? 0);
+    if (changes === 1) {
+      return { ok: true, adminDailyCap, monthlyCap };
+    }
+    const after = await readOfficialSearchQuota(db, safeAdmin, env, nowMs);
+    if (after.unavailable) return { ok: false, reason: "unavailable", adminDailyCap, monthlyCap };
+    if (after.monthlyUsed >= after.monthlyCap) return { ok: false, reason: "monthly_exceeded", adminDailyCap, monthlyCap };
+    return { ok: false, reason: "daily_exceeded", adminDailyCap, monthlyCap };
   } catch {
-    // Usage logging failure after reserve must not crash response
+    return { ok: false, reason: "unavailable", adminDailyCap, monthlyCap };
   }
 }
 
@@ -619,8 +687,35 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
       score,
     });
   }
-  leads.sort((a, b) => b.score - a.score);
-  return leads;
+  const tierOf = (lead: OfficialSearchLead): number => {
+    if (lead.isOfficialAllowlisted) return 4;
+    if (lead.trustTier === 2) return 3; // gov / edu / academic institutional
+    if (lead.isPdf) return 2; // general web PDF
+    return 1; // remaining web pages
+  };
+  leads.sort((a, b) => {
+    const tierDiff = tierOf(b) - tierOf(a);
+    if (tierDiff !== 0) return tierDiff;
+    if (b.isPdf !== a.isPdf) return b.isPdf ? 1 : -1;
+    return b.score - a.score;
+  });
+  const seenTitleHost = new Set<string>();
+  const hostCounts = new Map<string, number>();
+  const deduped: OfficialSearchLead[] = [];
+  for (const lead of leads) {
+    const normTitle = normalizeUnicodeScopeToken(lead.title);
+    const scopeKey = (lead.scopeLabels || []).join("|") + "|" + (lead.cycleYear || "");
+    const titleKey = `${lead.host}::${normTitle}::${scopeKey}`;
+    if (normTitle.length >= 12 && seenTitleHost.has(titleKey)) continue;
+    seenTitleHost.add(titleKey);
+    const count = hostCounts.get(lead.host) || 0;
+    const isDistinctPaper = lead.isOfficialAllowlisted || (lead.scopeLabels && lead.scopeLabels.length > 0);
+    // Soft cap per host (max 3) without dropping distinct verified papers/scopes.
+    if (count >= 3 && !isDistinctPaper) continue;
+    hostCounts.set(lead.host, count + 1);
+    deduped.push(lead);
+  }
+  return deduped;
 }
 
 /**
@@ -729,9 +824,10 @@ export async function searchOfficialExamSources(params: {
       );
     }
 
-    // Reserve quota slot BEFORE billable upstream call so retries/forceRefresh/key rotation cannot bypass caps.
+    // Reserve quota slot atomically BEFORE every billable upstream attempt (including key rotation & forceRefresh).
     const adminId = params.user.email || params.user.uid;
-    const maxResults = Math.max(8, Math.min(10, Math.floor(req.maxResults ?? 8)));
+    const maxResults = Math.max(8, Math.min(15, Math.floor(req.maxResults ?? 15)));
+    const domainPolicy = resolveOfficialDomainPolicy(req);
 
     let sawPlanExhausted = false;
     let sawRateLimit = false;
@@ -750,8 +846,24 @@ export async function searchOfficialExamSources(params: {
         sawTransient = true;
         break;
       }
+      const reservation = await reserveOfficialSearchQuotaAtomic(params.db, adminId, keyEntry.slot, params.env, nowMs);
+      if (!reservation.ok) {
+        if (reservation.reason === "unavailable") {
+          return emptyBase(
+            "provider_unavailable",
+            "Search quota reservation is temporarily unavailable. Retry shortly or open the portal directly.",
+            { errorCode: "QUOTA_CHECK_UNAVAILABLE", quota, retryable: true }
+          );
+        }
+        return emptyBase(
+          "quota_exceeded",
+          reservation.reason === "monthly_exceeded"
+            ? `Monthly search limit reached (${reservation.monthlyCap}/month). Open the portal directly or attach a PDF manually.`
+            : `Daily search limit reached (${reservation.adminDailyCap}/day). Cached results remain available.`,
+          { errorCode: "PROVIDER_LIMIT_REACHED", quota, retryable: false }
+        );
+      }
       attemptedAny = true;
-      await recordOfficialSearchUsage(params.db, adminId, "attempt_reserved", keyEntry.slot, nowMs);
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), attemptTimeout);
@@ -777,8 +889,11 @@ export async function searchOfficialExamSources(params: {
             include_images: false,
             include_usage: true,
             exclude_domains: [...SPAM_OR_COACHING_HOSTS],
-            ...(isHostRecovery
-              ? { include_domains: [validatedRestrictHost], include_domains_mode: "restrict" }
+            ...(domainPolicy.includeDomains.length > 0 && domainPolicy.includeDomainsMode
+              ? {
+                  include_domains: domainPolicy.includeDomains,
+                  include_domains_mode: domainPolicy.includeDomainsMode,
+                }
               : {}),
           }),
           signal: controller.signal,

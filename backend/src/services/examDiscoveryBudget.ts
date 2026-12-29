@@ -227,11 +227,14 @@ export function expandExamSearchTokens(raw: string): string[] {
   const norm = normalizeExamSearchQuery(raw);
   if (!norm) return [];
   const expanded = new Set<string>([norm]);
-  if (/\b(first\s*grade|1st\s*grade|grade\s*-?\s*1)\b|प्रथम\s*श्रेणी|स्कूल\s*व्याख्याता/i.test(norm)) {
+  const hasRpscGradeContext = /\b(rpsc|rajasthan|school\s*lecturer|lecturer|senior\s*teacher|teacher|adhyapak|pgt|tgt)\b|प्रथम\s*श्रेणी|द्वितीय\s*श्रेणी|स्कूल\s*व्याख्याता|वरिष्ठ\s*अध्यापक/i.test(norm);
+  const isExplicitFirstGradeAlias = /\b(first\s*grade|1st\s*grade)\b|प्रथम\s*श्रेणी|स्कूल\s*व्याख्याता/i.test(norm);
+  const isExplicitSecondGradeAlias = /\b(second\s*grade|2nd\s*grade)\b|द्वितीय\s*श्रेणी|वरिष्ठ\s*अध्यापक/i.test(norm);
+  if (isExplicitFirstGradeAlias || (hasRpscGradeContext && /\bgrade\s*-?\s*1\b/i.test(norm))) {
     expanded.add("rpsc school lecturer");
     expanded.add("school lecturer");
   }
-  if (/\b(second\s*grade|2nd\s*grade|grade\s*-?\s*2)\b|द्वितीय\s*श्रेणी|वरिष्ठ\s*अध्यापक/i.test(norm)) {
+  if (isExplicitSecondGradeAlias || (hasRpscGradeContext && /\bgrade\s*-?\s*2\b/i.test(norm))) {
     expanded.add("rpsc senior teacher");
     expanded.add("senior teacher");
   }

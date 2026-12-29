@@ -37,14 +37,31 @@ public final class EveExamDiscoveryCoordinator {
     public static final long OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS = 1_500L;
 
     /**
-     * EVE-4B-1.6 R2: Stage 2 auto online search triggers at >= 4 chars OR a 3-char uppercase acronym
-     * (e.g., SAT, CAT, GRE, NET, SSC, RRB, NDA) so short global/Indian exams work automatically.
+     * EVE-4B-BATCH-1.7 R12: Stage 2 auto online search accepts 3+ meaningful Unicode letters/digits
+     * with at least one Unicode letter, case-insensitively (e.g., Jee, jee, SAT, Sat, Cat, Ras, JLPT N3,
+     * Hindi/Japanese/Tamil scripts). Rejects numeric-only, punctuation-only, and invisible-character noise.
      */
     public static boolean isEligibleForAutoOnlineSearch(@Nullable String rawQuery) {
         if (rawQuery == null) return false;
-        String trimmed = rawQuery.trim();
-        if (trimmed.length() >= 4) return true;
-        return trimmed.length() == 3 && trimmed.matches("[A-Z]{3}");
+        String cleaned = rawQuery.replaceAll("[\\u200B-\\u200F\\u202A-\\u202E\\u2060\\uFEFF]", "").trim();
+        if (cleaned.isEmpty()) return false;
+        int meaningfulCount = 0;
+        boolean hasLetter = false;
+        for (int i = 0; i < cleaned.length(); ) {
+            int cp = cleaned.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isLetter(cp)) {
+                hasLetter = true;
+                meaningfulCount++;
+            } else if (Character.isDigit(cp)) {
+                meaningfulCount++;
+            } else if (Character.getType(cp) == Character.NON_SPACING_MARK
+                    || Character.getType(cp) == Character.COMBINING_SPACING_MARK) {
+                // Combining marks attach to base letters; do not inflate length independently.
+                continue;
+            }
+        }
+        return hasLetter && meaningfulCount >= 3;
     }
 
     /**

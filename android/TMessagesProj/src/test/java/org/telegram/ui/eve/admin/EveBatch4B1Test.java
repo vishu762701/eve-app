@@ -142,16 +142,84 @@ public class EveBatch4B1Test {
     public void optionBAutoSearchEligibilityAndSafeWebViewIsolation() {
         assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch(""));
         assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("RA"));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("sat"));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("123"));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("2026"));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("---"));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("\u200B\u200C\uFEFF"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("sat"));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("SAT"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("Jee"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("jee"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("Cat"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("Ras"));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("CAT"));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("GRE"));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("IELTS"));
         assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("JLPT N3"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("日本語能力"));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("राजस्थान"));
+
+        // Canonical storage ref parity (raw/wrapped R2 + traversal/encoding rejection)
+        assertEquals("syllabi/Test_Syllabus.pdf", EvePdfHelper.extractCanonicalSyllabusStorageRef("r2://syllabi/Test_Syllabus.pdf"));
+        assertEquals("syllabi/Test_Syllabus.pdf", EvePdfHelper.extractCanonicalSyllabusStorageRef("/api/exams/e1/syllabus?k=r2%3A%2F%2Fsyllabi%2FTest_Syllabus.pdf"));
+        assertEquals("", EvePdfHelper.extractCanonicalSyllabusStorageRef("r2://other/secret.pdf"));
+        assertEquals("", EvePdfHelper.extractCanonicalSyllabusStorageRef("syllabi/../secret.pdf"));
+        assertEquals("", EvePdfHelper.extractCanonicalSyllabusStorageRef("/api/exams/e1/syllabus?k=syllabi%2F%252e%252e%2Fsecret.pdf"));
+        assertEquals("", EvePdfHelper.extractCanonicalSyllabusStorageRef("/api/exams/e1/syllabus?k=tg:a&ref=tg:b"));
 
         // R8: Only allowlisted official portals open inside EveOfficialPortalWebViewSheet
         assertTrue(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://rpsc.rajasthan.gov.in/syllabus"));
         assertFalse(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://www.collegeboard.org/sat"));
         assertFalse(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://www.jlpt.jp/e/about/levelsummary.html"));
+    }
+
+    @Test
+    public void catalogSearchResultParsesAndDeduplicatesCachedLeads() throws Exception {
+        org.json.JSONArray matches = new org.json.JSONArray();
+        JSONObject match = new JSONObject();
+        match.put("displayName", "NEET UG");
+        match.put("boardKey", "nta");
+        match.put("boardName", "NTA");
+        match.put("sourceCategory", "directory_seed");
+        match.put("portalSeedUrl", "https://neet.nta.nic.in/");
+        matches.put(match);
+
+        org.json.JSONArray leads = new org.json.JSONArray();
+        JSONObject dupLead = new JSONObject();
+        dupLead.put("url", "https://neet.nta.nic.in/");
+        dupLead.put("title", "Duplicate Portal");
+        dupLead.put("host", "neet.nta.nic.in");
+        leads.put(dupLead);
+
+        JSONObject httpLead = new JSONObject();
+        httpLead.put("url", "http://insecure.example.com/syllabus.pdf");
+        httpLead.put("title", "Insecure PDF");
+        httpLead.put("host", "insecure.example.com");
+        leads.put(httpLead);
+
+        JSONObject validCachedPdf = new JSONObject();
+        validCachedPdf.put("url", "https://www.nmc.org.in/neet-ug-syllabus-2026.pdf");
+        validCachedPdf.put("title", "NMC NEET UG Syllabus 2026");
+        validCachedPdf.put("host", "www.nmc.org.in");
+        validCachedPdf.put("boardName", "NMC");
+        validCachedPdf.put("isPdf", true);
+        validCachedPdf.put("isOfficialAllowlisted", true);
+        validCachedPdf.put("cycleYear", 2026);
+        leads.put(validCachedPdf);
+
+        JSONObject root = new JSONObject();
+        JSONObject data = new JSONObject();
+        data.put("matches", matches);
+        data.put("cachedLeads", leads);
+        root.put("data", data);
+
+        EveAdminModels.CatalogSearchResult parsed = EveAdminModels.CatalogSearchResult.fromJson("NEET UG", root);
+        assertEquals(2, parsed.cachedLeads.size()); // http lead dropped
+        EveAdminModels.AiExamSuggestResult suggest = parsed.toSuggestResult();
+        assertEquals(2, suggest.suggestions.size()); // duplicate portal URL deduped against match
+        EveAdminModels.AiExamSuggestionItem cachedItem = suggest.suggestions.get(1);
+        assertTrue(cachedItem.sourceUrls.contains("https://www.nmc.org.in/neet-ug-syllabus-2026.pdf"));
+        assertTrue(cachedItem.shortMeta.contains("Cached"));
+        assertEquals("unverified", cachedItem.verificationStatus);
     }
 }
