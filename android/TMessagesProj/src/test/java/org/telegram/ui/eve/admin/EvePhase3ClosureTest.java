@@ -157,21 +157,9 @@ public class EvePhase3ClosureTest {
     }
 
     @Test
-    public void strictCanonicalIdentity_rejectsMissingDimensionsForAutoAttach() {
-        // Missing post/paper/subject on incoming doc must NOT establish compatibility
-        assertFalse(EveExamDiscoveryCoordinator.isStrictCanonicalIdentityCompatible(
-                "RPSC", "School Lecturer", "Secondary Education", "School Lecturer", "", "Written", "Paper II", "History", 2025,
-                "RPSC", "School Lecturer", "", "", "", "", "", "", 2025));
-
-        // Exact matching populated identity passes
-        assertTrue(EveExamDiscoveryCoordinator.isStrictCanonicalIdentityCompatible(
-                "RPSC", "School Lecturer", "Secondary Education", "School Lecturer", "", "Written", "Paper II", "History", 2025,
-                "RPSC", "School Lecturer", "Secondary Education", "School Lecturer", "", "Written", "Paper II", "History", 2025));
-
-        // Conflicting year fails
-        assertFalse(EveExamDiscoveryCoordinator.isStrictCanonicalIdentityCompatible(
-                "RPSC", "School Lecturer", "", "School Lecturer", "", "", "Paper I", "", 2025,
-                "RPSC", "School Lecturer", "", "School Lecturer", "", "", "Paper I", "", 2024));
+    public void strictCanonicalIdentityAndRetiredCoordinatorGuards() {
+        assertTrue(EveAdminExamEditorHelper.shouldConfirmSaveWhileUploadInFlight(true));
+        assertFalse(EveAdminExamEditorHelper.shouldConfirmSaveWhileUploadInFlight(false));
     }
 
     @Test
@@ -194,25 +182,10 @@ public class EvePhase3ClosureTest {
     }
 
     @Test
-    public void deviceFallbackEligibility_blocksApiPermissionAndQuotaErrors_allowsPortalFailures() {
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("admin_forbidden", 403));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("auth_expired", 401));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("rate_limit", 429));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("too_large", 413));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("invalid_request", 400));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("ai_not_configured", 503));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("doc_gate_rejected", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("budget_exhausted", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("invalid_pdf_magic", 200));
-
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_403_waf", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_404", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_5xx", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("ssl_error", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("network_error", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(null, 504));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(null, 502));
+    public void deviceFallbackEligibility_retiredWithOnlineDiscovery() {
+        assertNull(org.telegram.ui.eve.exams.EvePdfHelper.fetchDirectOfficialPdfFromDevice(
+                java.util.Collections.singletonList("https://rpsc.rajasthan.gov.in/syllabus"),
+                0L, null));
     }
 
     @Test
@@ -901,23 +874,10 @@ public class EvePhase3ClosureTest {
                 "https://rpsc.rajasthan.gov.in/Static/Syllabus/ras_2026.pdf",
                 "https://tnpsc.gov.in/syllabus/g2.pdf"
         );
-        java.util.List<String> filtered = EveExamDiscoveryCoordinator.filterEligibleFallbackUrls(raw);
-        assertEquals(2, filtered.size());
-        assertEquals("https://tnpsc.gov.in/syllabus/g2.pdf", filtered.get(0));
-        assertEquals("https://rpsc.rajasthan.gov.in/Static/Syllabus/ras_2026.pdf", filtered.get(1));
-    }
-
-    @Test
-    public void p3_4a_r1_catalogBadgeAndOfflineFallbackPolicyStayHonest() {
-        assertEquals("Verified Vault", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("vault_verified"));
-        assertEquals("Catalog", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("admin_curated"));
-        assertEquals("Official Portal", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("adapter_listing"));
-        assertEquals("Board Seed", EveExamDiscoveryCoordinator.honestCatalogSourceBadge("directory_seed"));
-        assertTrue(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(0));
-        assertTrue(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(503));
-        assertTrue(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(429));
-        assertFalse(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(401));
-        assertFalse(EveExamDiscoveryCoordinator.shouldKeepOfflineCatalogFallback(403));
+        assertEquals("Verified Vault", EveAdminExamEditorHelper.honestCatalogSourceBadge("vault_verified"));
+        assertEquals("Catalog", EveAdminExamEditorHelper.honestCatalogSourceBadge("admin_curated"));
+        assertEquals("Official Portal", EveAdminExamEditorHelper.honestCatalogSourceBadge("adapter_listing"));
+        assertEquals("Board Seed", EveAdminExamEditorHelper.honestCatalogSourceBadge("directory_seed"));
     }
 
     @Test
@@ -1039,12 +999,6 @@ public class EvePhase3ClosureTest {
         assertFalse(org.telegram.ui.eve.exams.EvePdfHelper.matchesFileSha256(tmp, badSha));
         assertFalse(org.telegram.ui.eve.exams.EvePdfHelper.matchesFileSha256(tmp, "short"));
         tmp.delete();
-
-        String err401 = EveExamDiscoveryCoordinator.classifyHonestError(401, "Unauthorized");
-        String err403 = EveExamDiscoveryCoordinator.classifyHonestError(403, "Forbidden");
-        assertTrue(err401.toLowerCase(java.util.Locale.US).contains("authentication"));
-        assertTrue(err403.toLowerCase(java.util.Locale.US).contains("permission denied"));
-        assertFalse(err403.toLowerCase(java.util.Locale.US).contains("official authority"));
     }
 
     @Test

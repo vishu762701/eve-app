@@ -305,18 +305,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 "No manual PDF re-attachment needed. Copied commands always fetch fresh eve_get_exam_generation_context (including verified syllabus units, historical pattern status, generationRunId, and exact promptFingerprint)."));
 
         items.add(UItem.asHeader("Exam Context (Read-Only)"));
-        boolean hasOfficialUrl = !TextUtils.isEmpty(exam.officialSyllabusUrl);
         boolean hasPdf = org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(exam.syllabusUrl);
-        boolean serverVerified = exam.markingRules != null && exam.markingRules.officialVerified;
-        String officialUrlSub = formatOfficialSyllabusSubtitle(
-                exam.officialSyllabusUrl, exam.syllabusHash, exam.syllabusCheckedAtMs, hasPdf, serverVerified);
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_JUMP_SYLLABUS,
-                IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                R.drawable.msg_link,
-                "Official Syllabus URL",
-                officialUrlSub,
-                hasOfficialUrl ? "Syllabus \u203a" : "Set \u203a"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_JUMP_SYLLABUS_PDF,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
@@ -324,7 +313,7 @@ public class EveAdminExamPromptFragment extends BaseFragment {
                 "Syllabus PDF & Outline",
                 buildSyllabusSubtitle(exam),
                 hasPdf ? "PDF \u203a" : "Open \u203a"));
-        items.add(UItem.asShadow("Tap either row above to manage Official Syllabus URL, PDF, or Topics in the exam's Syllabus tab."));
+        items.add(UItem.asShadow("Tap above to manage Syllabus PDF, Outline, or Topics in the exam's Syllabus tab."));
     }
 
     private static boolean isBlank(@Nullable String s) {
@@ -548,16 +537,9 @@ public class EveAdminExamPromptFragment extends BaseFragment {
         }
         cmd.append(" using EVE MCP (no manual PDF attachment required).\n");
         int step = 1;
-        if (!cleanUrl.isEmpty()) {
-            cmd.append(step++).append(". Run eve_sync_official_syllabus(examId=\"").append(cleanId)
-                    .append("\") first to check Official Syllabus URL (").append(cleanUrl)
-                    .append(") for updates or withdrawal without overwriting an approved active syllabus.\n");
-            cmd.append(step++).append(". Afterward, call a fresh eve_get_exam_generation_context(examId=\"").append(cleanId)
-                    .append("\") to load the authoritative blueprint, syllabusUnits, historicalPatternEvidence, generationRunId, and exact promptFingerprint.\n");
-        } else {
-            cmd.append(step++).append(". Call a fresh eve_get_exam_generation_context(examId=\"").append(cleanId)
-                    .append("\") to load the authoritative blueprint, syllabusUnits, historicalPatternEvidence, generationRunId, and exact promptFingerprint.\n");
-        }
+        // Mission 2 R2: Automatic MCP official-URL sync step retired; always fetch fresh context directly.
+        cmd.append(step++).append(". Call a fresh eve_get_exam_generation_context(examId=\"").append(cleanId)
+                .append("\") to load the authoritative blueprint, syllabusUnits, historicalPatternEvidence, generationRunId, and exact promptFingerprint.\n");
         cmd.append(step++).append(". Check blueprint.status and canGenerate before generating (stop honestly if review_required, extraction_unavailable, or stale). ")
                 .append(modeRule).append("\n");
         cmd.append(step).append(". Upload the complete test with eve_upload_generated_test using testKind=\"")

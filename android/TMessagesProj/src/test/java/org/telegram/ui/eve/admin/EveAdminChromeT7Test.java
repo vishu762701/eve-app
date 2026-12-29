@@ -1024,7 +1024,8 @@ public class EveAdminChromeT7Test {
             fillDetail.invoke(leafFrag, tab1Items, null);
             assertTrue("Syllabus tab keeps Exam Header (96)", tab1Items.stream().anyMatch(u -> u.id == 96));
             assertTrue("Syllabus tab keeps Status row (117)", tab1Items.stream().anyMatch(u -> u.id == 117));
-            assertTrue("Syllabus tab shows Official Syllabus URL (116)", tab1Items.stream().anyMatch(u -> u.id == 116));
+            assertFalse("Syllabus tab hides retired Official Syllabus URL (116)", tab1Items.stream().anyMatch(u -> u.id == 116));
+            assertFalse("Syllabus tab hides retired AI Fetch Syllabus (121)", tab1Items.stream().anyMatch(u -> u.id == 121));
             assertTrue("Syllabus tab shows Syllabus PDF (103)", tab1Items.stream().anyMatch(u -> u.id == 103));
             assertTrue("Syllabus tab shows Syllabus Outline (113)", tab1Items.stream().anyMatch(u -> u.id == 113));
             assertTrue("Syllabus tab shows Ingest PDF Text (114) when PDF exists", tab1Items.stream().anyMatch(u -> u.id == 114));

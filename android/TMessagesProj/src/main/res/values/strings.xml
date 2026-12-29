@@ -11847,23 +11847,6 @@
     <string name="EveAdminPackManagerSubtitle">Create, import, moderate, gate &amp; publish packs</string>
 
     <!-- EVE Admin Official Syllabus Discovery (S2C) -->
-    <string name="EveSyllabusSearchingOfficial">Searching official sources…</string>
-    <string name="EveSyllabusSelectPaperTitle">Select Paper</string>
-    <string name="EveSyllabusSelectSubjectTitle">Select Subject</string>
-    <string name="EveSyllabusSearchSubjectsHint">Search subjects…</string>
-    <string name="EveSyllabusPaperRequired">Select an exact paper to continue</string>
-    <string name="EveSyllabusSubjectRequired">Select an exact subject to continue</string>
-    <string name="EveSyllabusVerifiedReady">Official PDF verified &amp; ready</string>
-    <string name="EveSyllabusManualUnverified">Unverified manual attachment</string>
-    <string name="EveSyllabusUnavailable">Official syllabus unavailable</string>
-    <string name="EveSyllabusPortalTemporaryFailure">Official portal temporarily inaccessible</string>
-    <string name="EveSyllabusDeviceCaptureRequired">Device-assisted capture required</string>
-    <string name="EveSyllabusLatestEditionUnestablished">Latest edition not yet established</string>
-    <string name="EveSyllabusRetryableFailure">Temporary verification failure — retry</string>
-    <string name="EveSyllabusRetry">Retry</string>
-    <string name="EveSyllabusSelect">Select</string>
-    <string name="EveSyllabusChangePaper">Change Paper</string>
-    <string name="EveSyllabusChangeSubject">Change Subject</string>
     <string name="EveSyllabusRevokedCleared">Official syllabus was revoked — verification badge cleared</string>
     <string name="EveMultiPaperSelectTitle">Select Individual Paper</string>
     <string name="EveMultiPaperAggregateBlocked">Multiple papers found — pick one paper to load its own credentials (no combined totals).</string>

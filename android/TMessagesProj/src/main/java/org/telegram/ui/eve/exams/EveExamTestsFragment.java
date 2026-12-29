@@ -478,18 +478,8 @@ public class EveExamTestsFragment extends BaseFragment {
                         } else if (id == SUB_CREATE_WITH_GEMINI) {
                             String examId = exam != null ? exam.id : "";
                             String examName = exam != null ? exam.examName : "";
-                            String officialUrl = "";
-                            EveAdminModels.DashboardSnapshot snap = EveAdminRepository.getInstance().getCachedSnapshot();
-                            if (snap != null && !TextUtils.isEmpty(examId)) {
-                                for (EveAdminModels.AdminExamItem item : snap.exams) {
-                                    if (item != null && examId.equals(item.id)) {
-                                        officialUrl = item.officialSyllabusUrl;
-                                        break;
-                                    }
-                                }
-                            }
                             EveAdminExamPromptFragment.showCreateTestWithGeminiSheet(
-                                    EveExamTestsFragment.this, examId, examName, officialUrl);
+                                    EveExamTestsFragment.this, examId, examName, "");
                         }
                     }
                 },

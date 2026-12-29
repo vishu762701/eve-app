@@ -43,9 +43,6 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.ui.ActionBar.ActionBar;
-import org.telegram.ui.ActionBar.AlertDialog;
-import org.telegram.messenger.UserConfig;
-import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
@@ -73,16 +70,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
 
     private static final int MENU_SHARE = 1;
     private static final int MENU_DOWNLOAD = 2;
-    private static final int MENU_OFFLINE_OCR = 3;
-    private boolean adminOcrEnabled;
-    private boolean pendingOcrReview;
-    private boolean autoOcrStarted;
-    private int ocrAccount;
-    private long ocrGeneration;
-    private String ocrSha256 = "";
-    private String ocrSourceUrl = "";
-    private final AtomicBoolean ocrInFlight = new AtomicBoolean(false);
-    @Nullable private SimpleActionBarMenuItem ocrItem;
 
     private static final float MIN_SCALE = 1.0f;
     private static final float MAX_SCALE = 4.0f;
@@ -159,25 +146,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                 !TextUtils.isEmpty(suggestedFileName) ? suggestedFileName : cachedFile.getName(),
                 "document.pdf");
         return new EveInAppPdfViewerFragment(cachedFile, null, null, null, safeTitle, safeName);
-    }
-
-    /** An admin-only, digest-bound review. OCR text is never uploaded or treated as verification. */
-    public static EveInAppPdfViewerFragment forAdminReviewFile(
-            @NonNull File file, @NonNull String title, @NonNull String sha256, boolean pending) {
-        return forAdminReviewFile(file, title, sha256, pending, "");
-    }
-
-    public static EveInAppPdfViewerFragment forAdminReviewFile(
-            @NonNull File file, @NonNull String title, @NonNull String sha256, boolean pending,
-            @NonNull String sourceUrl) {
-        EveInAppPdfViewerFragment fragment = forCachedFile(file, title, title);
-        fragment.adminOcrEnabled = true;
-        fragment.ocrSourceUrl = EvePdfHelper.isAllowlistedOfficialUrl(sourceUrl) ? sourceUrl : "";
-        fragment.pendingOcrReview = pending;
-        fragment.ocrSha256 = sha256;
-        fragment.ocrAccount = UserConfig.selectedAccount;
-        fragment.ocrGeneration = EveAuthManager.getInstance().getAccountGeneration(fragment.ocrAccount);
-        return fragment;
     }
 
     public static EveInAppPdfViewerFragment forRemoteSyllabus(
@@ -660,11 +628,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             downloadItem = menu.addItem(MENU_DOWNLOAD, org.telegram.messenger.R.drawable.msg_download, rp);
             downloadItem.setContentDescription("Download PDF to Phone");
             downloadItem.setVisibility(View.GONE);
-            if (adminOcrEnabled) {
-                ocrItem = menu.addItem(MENU_OFFLINE_OCR, org.telegram.messenger.R.drawable.msg_search, rp);
-                ocrItem.setContentDescription("Read page text offline");
-                ocrItem.setVisibility(View.GONE);
-            }
 
             simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
                 @Override
@@ -675,8 +638,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
                         triggerExplicitDownload();
                     } else if (id == MENU_SHARE) {
                         triggerShare();
-                    } else if (id == MENU_OFFLINE_OCR) {
-                        readOfflinePageText();
                     }
                 }
             });
@@ -1100,9 +1061,7 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
         if (errorEmptyView != null) errorEmptyView.setVisibility(View.GONE);
         if (zoomContainer != null) zoomContainer.setVisibility(View.VISIBLE);
         if (downloadItem != null) downloadItem.setVisibility(View.VISIBLE);
-        if (shareItem != null) shareItem.setVisibility(pendingOcrReview ? View.GONE : View.VISIBLE);
-        if (downloadItem != null && pendingOcrReview) downloadItem.setVisibility(View.GONE);
-        if (ocrItem != null) ocrItem.setVisibility(View.VISIBLE);
+        if (shareItem != null) shareItem.setVisibility(View.VISIBLE);
         applyContentInsets();
         if (listView != null && listView.getAdapter() != null) {
             listView.getAdapter().notifyDataSetChanged();
@@ -1111,83 +1070,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             }
         }
         updatePageCounterSubtitle();
-        if (pendingOcrReview && !autoOcrStarted) {
-            autoOcrStarted = true;
-            readOfflinePageText(true);
-        }
-    }
-
-    private boolean ocrScopeIsCurrent() {
-        return !destroyed.get() && ocrAccount == UserConfig.selectedAccount &&
-                ocrGeneration == EveAuthManager.getInstance().getAccountGeneration(ocrAccount);
-    }
-
-    private void readOfflinePageText() { readOfflinePageText(false); }
-
-    private void readOfflinePageText(boolean initialScan) {
-        final File file = localPdfFile;
-        if (!adminOcrEnabled || file == null || !ocrScopeIsCurrent() || !ocrInFlight.compareAndSet(false, true)) return;
-        final int page = initialScan || layoutManager == null ? 1 : Math.max(1, layoutManager.findFirstVisibleItemPosition() + 1);
-        final int available = pageCount;
-        EvePdfHelper.runOnPdfIoExecutor(() -> {
-            String message;
-            try {
-                EvePdfOcr.Progress progress = number -> AndroidUtilities.runOnUIThread(() -> {
-                    if (ocrScopeIsCurrent() && simpleActionBar != null) simpleActionBar.setSubtitle("Reading page " + number + " offline…");
-                });
-                java.util.List<EvePdfOcr.Page> pages = new java.util.ArrayList<>(EvePdfOcr.read(file, ocrSha256, page,
-                        initialScan ? Math.min(4, available) : 1, () -> !ocrScopeIsCurrent(), progress));
-                if (initialScan && available > 4 && ocrScopeIsCurrent()) {
-                    pages.addAll(EvePdfOcr.read(file, ocrSha256, 5, Math.min(4, available - 4),
-                            () -> !ocrScopeIsCurrent(), progress));
-                }
-                // Prefer exam-pattern pages for an automatic scan; the user can
-                // inspect other physical pages with the existing page viewer.
-                java.util.List<EvePdfOcr.Page> patternPages = new java.util.ArrayList<>();
-                if (initialScan) {
-                    for (EvePdfOcr.Page p : pages) {
-                        StringBuilder content = new StringBuilder();
-                        for (EvePdfOcr.Block block : p.blocks) content.append(block.text).append(' ');
-                        String lowered = content.toString().toLowerCase(java.util.Locale.ROOT);
-                        if (lowered.contains("syllabus") || lowered.contains("पाठ्यक्रम") ||
-                                lowered.contains("लिखित परीक्षा") || lowered.contains("written examination")) patternPages.add(p);
-                    }
-                }
-                if (!patternPages.isEmpty()) pages = patternPages;
-                StringBuilder text = new StringBuilder();
-                for (EvePdfOcr.Page p : pages) {
-                    text.append("Page ").append(p.physicalPage).append("\n");
-                    for (EvePdfOcr.Block block : p.blocks) {
-                        if (text.length() > 22000) break;
-                        // Preserve coordinate evidence; never infer table columns solely from OCR reading order.
-                        text.append('[').append(block.bounds.left).append(',').append(block.bounds.top)
-                                .append("] ").append(block.text).append("\n");
-                    }
-                }
-                message = text.length() > 10 ? text.toString() :
-                        "No supported Latin or Devanagari text was recognized. Review the rendered page.";
-            } catch (Exception | OutOfMemoryError e) {
-                message = "Offline text recognition could not finish. Retry on this page.";
-            }
-            final String resultText = message;
-            AndroidUtilities.runOnUIThread(() -> {
-                ocrInFlight.set(false);
-                if (!ocrScopeIsCurrent() || getParentActivity() == null) return;
-                updatePageCounterSubtitle();
-                AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
-                builder.setTitle("Offline OCR — review only");
-                builder.setMessage("Recognized text is not official verification. Review the original PDF, especially tables and figures.\n"
-                        + (ocrSourceUrl.isEmpty() ? "" : "Source: " + ocrSourceUrl + "\n")
-                        + "SHA-256: " + ocrSha256 + "\n\n" + resultText);
-                builder.setPositiveButton("OK", null);
-                showDialog(builder.create());
-            });
-        }, () -> AndroidUtilities.runOnUIThread(() -> {
-            ocrInFlight.set(false);
-            if (ocrScopeIsCurrent() && BulletinFactory.canShowBulletin(this)) {
-                BulletinFactory.of(this).createErrorBulletin("OCR is busy. Tap the search icon to retry.").show();
-            }
-        }));
     }
 
     private void updatePageCounterSubtitle() {
@@ -1369,10 +1251,6 @@ public class EveInAppPdfViewerFragment extends BaseFragment {
             pageBitmapCache = null;
         }
         lastDisplayedBitmapByPage.clear();
-        if (pendingOcrReview && localPdfFile != null) {
-            final File temporary = localPdfFile;
-            EvePdfHelper.runOnPdfIoExecutor(() -> temporary.delete());
-        }
         super.onFragmentDestroy();
     }
 

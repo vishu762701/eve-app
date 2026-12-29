@@ -31,13 +31,13 @@ import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.eve.exams.EvePdfHelper;
-import org.telegram.ui.eve.exams.EvePdfOcr;
 
 /**
- * Telegram-native BottomSheet confirming a captured or manually picked official PDF before
- * uploading via binary {@code multipart/form-data} (up to 15 MB). Displays honest capture
- * provenance (never spoofing Verified Official on client uploads), inspects PDF bytes via
- * {@code /api/admin/ai/pdf-metadata}, and preserves full Notification/Vigyapti PDFs untouched.
+ * Telegram-native BottomSheet confirming a manually picked syllabus PDF before a single
+ * binary {@code multipart/form-data} upload (up to 15 MB) to {@code POST /api/admin/ai/syllabus-stage}.
+ * Displays honest capture provenance (never spoofing Verified Official on client uploads),
+ * reads top-level {@code syllabusOutline} / {@code syllabusOutlineStatus} / {@code syllabusOutlinePages}
+ * from the stage response, and preserves full Notification/Vigyapti PDFs untouched.
  */
 public class EveConfirmOfficialPdfSheet extends BottomSheet {
 
@@ -59,21 +59,17 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
     private final Theme.ResourcesProvider rp;
     private final byte[] pdfBytes;
     private final String fileName;
+    private final String initialSourceUrl;
     private final String captureMethod;
     private final String examId;
     private final ConfirmListener listener;
 
-    private EditTextBoldCursor sourceUrlInput;
     private EditTextBoldCursor boardInput;
     private EditTextBoldCursor examInput;
     private EditTextBoldCursor yearInput;
     private EditTextBoldCursor pageRangeInput;
     private LinearLayout pageRangeCard;
     private TextView pageRangeHintView;
-    private LinearLayout notificationBanner;
-    private LinearLayout metaStatusRow;
-    private RadialProgressView metaSpinner;
-    private TextView metaStatusText;
     private TextView badgeTv;
     private LinearLayout gateInfoContainer;
     private TextView gateDocTypeView;
@@ -86,7 +82,6 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
     private RadialProgressView confirmSpinner;
 
     private final EveAdminExamEditorHelper.CallbackSnapshot callbackSnapshot;
-    private String extractedOutline = "";
     @Nullable private EveAdminModels.SyllabusIdentityRequest canonicalIdentity;
     private boolean uploading = false;
     private volatile boolean sheetDismissed = false;
@@ -136,7 +131,8 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         this.rp = parentFragment.getResourceProvider();
         this.pdfBytes = pdfBytes;
         this.fileName = fileName.trim().isEmpty() ? "official-syllabus.pdf" : fileName.trim();
-        this.captureMethod = "webview_capture".equals(captureMethod) ? "webview_capture" : "admin_upload";
+        this.initialSourceUrl = initialSourceUrl != null ? initialSourceUrl.trim() : "";
+        this.captureMethod = "admin_upload";
         this.examId = examId != null ? examId.trim() : "";
         this.listener = listener;
         this.callbackSnapshot = captureSnapshot();
@@ -161,7 +157,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         root.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 4));
 
         TextView titleTv = new TextView(context);
-        titleTv.setText("Confirm Official PDF");
+        titleTv.setText("Attach Syllabus PDF");
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f);
         titleTv.setTypeface(AndroidUtilities.bold());
         titleTv.setTextColor(black);
@@ -200,44 +196,17 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         form.setPadding(dp(18), dp(12), dp(18), dp(12));
         scroll.addView(form);
 
-        metaStatusRow = new LinearLayout(context);
-        metaStatusRow.setOrientation(LinearLayout.HORIZONTAL);
-        metaStatusRow.setGravity(Gravity.CENTER_VERTICAL);
-        metaStatusRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        metaStatusRow.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.10f)));
-        metaSpinner = new RadialProgressView(context);
-        metaSpinner.setSize(dp(16));
-        metaSpinner.setProgressColor(accent);
-        metaStatusRow.addView(metaSpinner, LayoutHelper.createLinear(18, 18, 0, 0, 8, 0));
-        metaStatusText = new TextView(context);
-        metaStatusText.setText("Inspecting PDF metadata...");
-        metaStatusText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-        metaStatusText.setTextColor(black);
-        metaStatusRow.addView(metaStatusText, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
-        form.addView(metaStatusRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        TextView uploadHintTv = new TextView(context);
+        uploadHintTv.setText("Single upload (max 15 MB) \u2014 readable syllabus outline is extracted automatically after upload without overwriting manual notes.");
+        uploadHintTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        uploadHintTv.setTextColor(gray);
+        uploadHintTv.setPadding(dp(10), dp(8), dp(10), dp(8));
+        uploadHintTv.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(accent, 0.08f)));
+        form.addView(uploadHintTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
-        notificationBanner = new LinearLayout(context);
-        notificationBanner.setOrientation(LinearLayout.VERTICAL);
-        notificationBanner.setPadding(dp(10), dp(8), dp(10), dp(8));
-        notificationBanner.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(orange, 0.14f)));
-        notificationBanner.setVisibility(View.GONE);
-        TextView notifTv = new TextView(context);
-        notifTv.setText("Full Notification/Vigyapti PDF detected. The entire original PDF will be saved untouched \u2014 confirm the Syllabus Page Range below.");
-        notifTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-        notifTv.setTextColor(black);
-        notificationBanner.addView(notifTv);
-        form.addView(notificationBanner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
-
-        sourceUrlInput = addLabeledField(
-                form,
-                "Official Source URL",
-                initialSourceUrl != null ? initialSourceUrl.trim() : "",
-                "https://police.rajasthan.gov.in/...",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
-                false);
         boardInput = addLabeledField(
                 form,
-                "Conducting Board",
+                "Conducting Board (Optional)",
                 initialBoardName != null ? initialBoardName.trim() : "",
                 "e.g. Rajasthan Police",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS,
@@ -251,7 +220,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                 false);
         yearInput = addLabeledField(
                 form,
-                "Official Year",
+                "Year (Optional)",
                 initialOfficialYear >= 1990 ? String.valueOf(initialOfficialYear) : "",
                 "e.g. 2025",
                 InputType.TYPE_CLASS_NUMBER,
@@ -376,7 +345,6 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
 
         root.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         setCustomView(root);
-        startMetadataInspection();
     }
 
     private EditTextBoldCursor addLabeledField(
@@ -426,120 +394,6 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         return et;
     }
 
-    private void startMetadataInspection() {
-        EveAdminRepository.ResultCallback<EveAdminModels.PdfMetadataResult> cb =
-                new EveAdminRepository.ResultCallback<EveAdminModels.PdfMetadataResult>() {
-                    @Override
-                    public void onSuccess(EveAdminModels.PdfMetadataResult meta) {
-                        if (isCallbackStale() || meta == null) return;
-                        metaSpinner.setVisibility(View.GONE);
-                        if (!meta.boardName.isEmpty() && TextUtils.isEmpty(readText(boardInput))) {
-                            boardInput.setText(meta.boardName);
-                        }
-                        if (!meta.examName.isEmpty() && TextUtils.isEmpty(readText(examInput))) {
-                            examInput.setText(meta.examName);
-                        }
-                        if (meta.officialYear >= 1990 && TextUtils.isEmpty(readText(yearInput))) {
-                            yearInput.setText(String.valueOf(meta.officialYear));
-                        }
-                        if (!meta.syllabusPageRange.isEmpty() && TextUtils.isEmpty(readText(pageRangeInput))) {
-                            pageRangeInput.setText(meta.syllabusPageRange);
-                        }
-                        if (!meta.syllabusOutline.isEmpty()) {
-                            extractedOutline = meta.syllabusOutline;
-                            outlineTextView.setText(extractedOutline);
-                            outlineContainer.setVisibility(View.VISIBLE);
-                        }
-                        if (meta.isNotificationPdf) {
-                            int orange = Theme.getColor(Theme.key_color_orange, rp);
-                            notificationBanner.setVisibility(View.VISIBLE);
-                            pageRangeCard.setBackground(Theme.createRoundRectDrawable(dp(10), Theme.multAlpha(orange, 0.14f)));
-                            pageRangeHintView.setText("Highlighted because this PDF contains a full notification/vigyapti.");
-                        }
-                        if (meta.scannedOrGarbled) {
-                            inspectScanOnDevice();
-                        } else {
-                            metaStatusText.setText("Metadata read from attached PDF bytes \u2014 review & confirm.");
-                        }
-                    }
-
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (isCallbackStale()) return;
-                        metaSpinner.setVisibility(View.GONE);
-                        if (httpStatus == 401 || httpStatus == 403) {
-                            metaStatusText.setText("Admin access required.");
-                            return;
-                        }
-                        inspectScanOnDevice();
-                    }
-                };
-        repo.runWithAdminToken(cb, token -> {
-            EveAdminModels.PdfMetadataResult res = repo.exams.inspectPdfMetadataMultipart(token, pdfBytes, fileName);
-            repo.postSuccess(cb, res);
-        });
-    }
-
-    // Review-only evidence. Never send OCR output as a verification decision or a saved outline.
-    private void inspectScanOnDevice() {
-        if (isCallbackStale()) return;
-        metaSpinner.setVisibility(View.VISIBLE);
-        metaStatusText.setText("Reading scanned pages on this device…");
-        final Context appContext = getContext().getApplicationContext();
-        EvePdfHelper.runOnPdfIoExecutor(() -> {
-            java.io.File temp = null;
-            StringBuilder preview = new StringBuilder();
-            int total = 0;
-            int processed = 0;
-            try {
-                temp = java.io.File.createTempFile("eve_scan_", ".pdf", appContext.getCacheDir());
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
-                    out.write(pdfBytes);
-                }
-                final String digest = EvePdfHelper.sha256Hex(pdfBytes);
-                // PdfRenderer owns its descriptor; do not open two pages simultaneously.
-                try (android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(
-                        android.os.ParcelFileDescriptor.open(temp, android.os.ParcelFileDescriptor.MODE_READ_ONLY))) {
-                    total = renderer.getPageCount();
-                }
-                // Shared bounded OCR lane; the original PDF remains the authority.
-                for (int first = 1; first <= Math.min(total, 8) && !sheetDismissed; first += 4) {
-                    for (EvePdfOcr.Page page : EvePdfOcr.read(temp, digest, first,
-                            Math.min(4, total - first + 1), () -> sheetDismissed, null)) {
-                        processed++;
-                        preview.append("Page ").append(page.physicalPage).append("\n");
-                        for (EvePdfOcr.Block block : page.blocks) {
-                            if (preview.length() >= 22000) break;
-                            preview.append('[').append(block.bounds.left).append(',').append(block.bounds.top)
-                                    .append("] ").append(block.text).append("\n");
-                        }
-                        preview.append("\n");
-                    }
-                }
-            } catch (Exception | OutOfMemoryError ignored) {
-                // Keep partial results. A timed-out recognizer may still own its bitmap.
-            } finally {
-                if (temp != null) temp.delete();
-            }
-            String status = preview.length() == 0 ? "No readable text. Review the original PDF."
-                    : "Device OCR • " + processed + "/" + total + " pages • Check against the original PDF";
-            String body = preview.toString();
-            AndroidUtilities.runOnUIThread(() -> {
-                if (isCallbackStale()) return;
-                metaSpinner.setVisibility(View.GONE);
-                metaStatusText.setText(status);
-                if (!body.isEmpty()) {
-                    outlineTextView.setText(body);
-                    outlineContainer.setVisibility(View.VISIBLE);
-                }
-            });
-        }, () -> AndroidUtilities.runOnUIThread(() -> {
-            if (isCallbackStale()) return;
-            metaSpinner.setVisibility(View.GONE);
-            metaStatusText.setText("PDF reader busy. Reopen to retry.");
-        }));
-    }
-
     private void performMultipartUpload() {
         if (uploading || sheetDismissed) return;
         String validationErr = EvePdfHelper.validateOfficialPdfBytes(pdfBytes);
@@ -547,7 +401,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
             showError(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(validationErr));
             return;
         }
-        final String sourceUrl = readText(sourceUrlInput);
+        final String sourceUrl = initialSourceUrl;
         final String boardName = readText(boardInput);
         final String examName = readText(examInput);
         final int officialYear = parseYear(readText(yearInput));
@@ -572,6 +426,13 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                             renderGateInfo(result);
                         }
                         if (result != null && result.staged && !result.syllabusUrl.isEmpty()) {
+                            String topOutline = "extracted".equalsIgnoreCase(result.getSyllabusOutlineStatus())
+                                    ? result.getSyllabusOutline()
+                                    : "";
+                            if (!topOutline.isEmpty() && outlineTextView != null && outlineContainer != null) {
+                                outlineTextView.setText(topOutline);
+                                outlineContainer.setVisibility(View.VISIBLE);
+                            }
                             dismiss();
                             listener.onConfirmed(
                                     result,
@@ -583,7 +444,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                                     examName,
                                     officialYear,
                                     pageRange,
-                                    extractedOutline);
+                                    topOutline);
                             return;
                         }
                         String failCode = result != null ? result.failureReason : "";
@@ -596,7 +457,7 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
                                         ? detail
                                         : "Failed to upload PDF to Media Vault.");
                         if (result != null && result.isPendingReview()) {
-                            showError("PDF content still needs review. No attachment was saved. OCR text cannot verify an official source.");
+                            showError("PDF content still needs review. No attachment was saved.");
                             return;
                         }
                         showError(msg);

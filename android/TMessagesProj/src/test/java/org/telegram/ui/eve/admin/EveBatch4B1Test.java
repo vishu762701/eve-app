@@ -46,92 +46,19 @@ public class EveBatch4B1Test {
     }
 
     @Test
-    public void actionableStatesNeverTurnAuthErrorsIntoPortalErrors() {
-        assertEquals(EveExamDiscoveryCoordinator.STATE_AUTH_REQUIRED,
-                EveExamDiscoveryCoordinator.mapActionableState(401, "", "", "http_403_waf", "", ""));
-        assertEquals(EveExamDiscoveryCoordinator.STATE_PERMISSION_DENIED,
-                EveExamDiscoveryCoordinator.mapActionableState(403, "", "device_capture_required", "http_403_waf", "", ""));
-        assertFalse(EveExamDiscoveryCoordinator.classifyHonestError(403, "").toLowerCase().contains("official authority"));
-
-        assertEquals(EveExamDiscoveryCoordinator.STATE_PROVIDER_LIMIT_REACHED,
-                EveExamDiscoveryCoordinator.mapActionableState(429, "", "", "", "", ""));
-        assertEquals(EveExamDiscoveryCoordinator.STATE_PROVIDER_LIMIT_REACHED,
-                EveExamDiscoveryCoordinator.mapActionableState(432, "", "", "", "", ""));
-        assertEquals(EveExamDiscoveryCoordinator.STATE_HTML_ONLY,
-                EveExamDiscoveryCoordinator.mapActionableState(200, "", "", "non_pdf_html", "", ""));
-        assertEquals(EveExamDiscoveryCoordinator.STATE_METADATA_REVIEW_REQUIRED,
-                EveExamDiscoveryCoordinator.mapActionableState(200, "", "", "", "verified_attached", "partial"));
-        assertEquals(EveExamDiscoveryCoordinator.STATE_VERIFIED_ATTACHED,
-                EveExamDiscoveryCoordinator.mapActionableState(200, "", "", "", "verified_attached", "verified"));
-        assertEquals(EveExamDiscoveryCoordinator.STATE_PORTAL_INTERACTION_REQUIRED,
-                EveExamDiscoveryCoordinator.mapActionableState(200, "", "device_capture_required", "http_403_waf", "", ""));
-    }
-
-    @Test
-    public void stagedSyllabusResultParsesThreeWaySeparation() throws Exception {
-        JSONObject obj = new JSONObject();
-        obj.put("staged", true);
-        obj.put("verificationStatus", "verified_official");
-        obj.put("captureMethod", "worker_fetch");
-        obj.put("examIdentityStatus", "resolved");
-        obj.put("documentStatus", "verified_attached");
-        obj.put("metadataStatus", "partial");
-        obj.put("actionableState", "METADATA_REVIEW_REQUIRED");
-        obj.put("officialSearchUsed", true);
-        obj.put("officialSearchCached", true);
-        obj.put("officialSearchStatus", "ok");
-
-        EveAdminModels.StagedSyllabusResult parsed = EveAdminModels.StagedSyllabusResult.fromJson(obj);
-        assertTrue(parsed.staged);
-        assertEquals("resolved", parsed.getExamIdentityStatus());
-        assertEquals("verified_attached", parsed.getDocumentStatus());
-        assertEquals("partial", parsed.getMetadataStatus());
-        assertEquals("METADATA_REVIEW_REQUIRED", parsed.getActionableState());
-        assertTrue(parsed.isOfficialSearchUsed());
-        assertTrue(parsed.isOfficialSearchCached());
-        assertEquals("ok", parsed.getOfficialSearchStatus());
-    }
-
-    @Test
-    public void buildMarkingRulesOptionalAvoidsSilentTotalMarksFallback() {
-        assertNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
-                0, "", "1/3", false, "0", "0", "10", "0", true));
-        assertNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
-                150, "", "1/3", false, "0", "0", "10", "0", true));
-        assertNotNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
-                150, "200", "1/3", false, "0", "0", "10", "0", true));
-    }
-
-    @Test
     public void categoryInferenceAndNeutralUnknown() {
-        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rpsc grade 1"));
-        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC First Grade"));
-        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC Second Grade"));
-        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC School Lecturer"));
-        assertEquals("", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("ABRSM Grade 1 Piano"));
-        assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police"));
-        assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police SI"));
-        assertEquals("", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Unknown Mystery Board 2026"));
+        assertEquals("Teaching", EveAdminExamEditorHelper.inferCategoryFromIdentity("Rpsc grade 1"));
+        assertEquals("Teaching", EveAdminExamEditorHelper.inferCategoryFromIdentity("RPSC First Grade"));
+        assertEquals("Teaching", EveAdminExamEditorHelper.inferCategoryFromIdentity("RPSC Second Grade"));
+        assertEquals("Teaching", EveAdminExamEditorHelper.inferCategoryFromIdentity("RPSC School Lecturer"));
+        assertEquals("", EveAdminExamEditorHelper.inferCategoryFromIdentity("ABRSM Grade 1 Piano"));
+        assertEquals("Police & Defence", EveAdminExamEditorHelper.inferCategoryFromIdentity("Rajasthan Police"));
+        assertEquals("Police & Defence", EveAdminExamEditorHelper.inferCategoryFromIdentity("Rajasthan Police SI"));
+        assertEquals("", EveAdminExamEditorHelper.inferCategoryFromIdentity("Unknown Mystery Board 2026"));
     }
 
     @Test
-    public void deviceFallbackBlocksProviderAndAuthErrorsAndDirectFetchBlocksHtml() {
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_403_waf", 200));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_5xx", 502));
-
-        // Provider quota / auth / non-PDF / gate errors MUST NEVER trigger phone fallback
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("provider_limit_reached", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("quota_exceeded", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("auth_expired", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("admin_forbidden", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("doc_gate_rejected", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("non_pdf_html", 200));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 401));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 403));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 429));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 432));
-
+    public void directFetchBlocksHtmlAndHonorsBudget() {
         // Direct-only fetch skips non-PDF HTML pages and honors non-positive budget immediately
         assertNull(EvePdfHelper.fetchDirectOfficialPdfFromDevice(
                 java.util.Collections.singletonList("https://rpsc.rajasthan.gov.in/syllabus"),
@@ -142,26 +69,7 @@ public class EveBatch4B1Test {
     }
 
     @Test
-    public void optionBAutoSearchEligibilityAndSafeWebViewIsolation() {
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch(""));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("RA"));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("123"));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("2026"));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("---"));
-        assertFalse(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("\u200B\u200C\uFEFF"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("sat"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("SAT"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("Jee"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("jee"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("Cat"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("Ras"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("CAT"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("GRE"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("IELTS"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("JLPT N3"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("日本語能力"));
-        assertTrue(EveExamDiscoveryCoordinator.isEligibleForAutoOnlineSearch("राजस्थान"));
-
+    public void canonicalStorageRefParityAndOfficialHostAllowlist() {
         // Canonical storage ref parity (raw/wrapped R2 + traversal/encoding rejection)
         assertEquals("syllabi/Test_Syllabus.pdf", EvePdfHelper.extractCanonicalSyllabusStorageRef("r2://syllabi/Test_Syllabus.pdf"));
         assertEquals("syllabi/Test_Syllabus.pdf", EvePdfHelper.extractCanonicalSyllabusStorageRef("/api/exams/e1/syllabus?k=r2%3A%2F%2Fsyllabi%2FTest_Syllabus.pdf"));
@@ -170,10 +78,9 @@ public class EveBatch4B1Test {
         assertEquals("", EvePdfHelper.extractCanonicalSyllabusStorageRef("/api/exams/e1/syllabus?k=syllabi%2F%252e%252e%2Fsecret.pdf"));
         assertEquals("", EvePdfHelper.extractCanonicalSyllabusStorageRef("/api/exams/e1/syllabus?k=tg:a&ref=tg:b"));
 
-        // R8: Only allowlisted official portals open inside EveOfficialPortalWebViewSheet
-        assertTrue(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://rpsc.rajasthan.gov.in/syllabus"));
-        assertFalse(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://www.collegeboard.org/sat"));
-        assertFalse(EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView("https://www.jlpt.jp/e/about/levelsummary.html"));
+        assertTrue(EvePdfHelper.isAllowlistedOfficialUrl("https://rpsc.rajasthan.gov.in/syllabus"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialUrl("https://www.collegeboard.org/sat"));
+        assertFalse(EvePdfHelper.isAllowlistedOfficialUrl("https://www.jlpt.jp/e/about/levelsummary.html"));
     }
 
     @Test
@@ -235,28 +142,7 @@ public class EveBatch4B1Test {
     }
 
     @Test
-    public void imeSafeSchedulingAndIntentionalCardAutoFill() throws Exception {
-        // Active Gboard/Samsung composing span on single words ("Jee", "Neet") NEVER silently drops suggestions.
-        EveExamDiscoveryCoordinator.SuggestScheduleDecision jeeComp =
-                EveExamDiscoveryCoordinator.decideSuggestSchedule("Jee", true, false, true, 2);
-        assertTrue(jeeComp.shouldScheduleCatalog);
-        assertTrue(jeeComp.catalogDelayMs >= EveExamDiscoveryCoordinator.CATALOG_AUTO_SEARCH_DEBOUNCE_MS);
-        assertTrue(jeeComp.shouldScheduleIdentity);
-        assertEquals(EveExamDiscoveryCoordinator.OFFICIAL_AUTO_SEARCH_DEBOUNCE_MS, jeeComp.identityDelayMs);
-        assertTrue(jeeComp.deferredForComposing);
-
-        EveExamDiscoveryCoordinator.SuggestScheduleDecision neetDone =
-                EveExamDiscoveryCoordinator.decideSuggestSchedule("Neet", false, false, true, 2);
-        assertTrue(neetDone.shouldScheduleCatalog);
-        assertEquals(EveExamDiscoveryCoordinator.CATALOG_AUTO_SEARCH_DEBOUNCE_MS, neetDone.catalogDelayMs);
-        assertTrue(neetDone.shouldScheduleIdentity);
-        assertFalse(neetDone.deferredForComposing);
-
-        // Non-destructive preservation on empty/429/error online response
-        assertTrue(EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(3, "jee", "JEE"));
-        assertFalse(EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(0, "jee", "JEE"));
-        assertFalse(EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(3, "jee", "neet"));
-
+    public void intentionalCardFieldOwnershipAndIdentityCardsCap() throws Exception {
         // Intentional Exam Card tap updates primary identity ("name") even after typing marked it manual,
         // while preserving independently edited fields ("minutes", "category").
         java.util.Map<String, String> owners = new java.util.HashMap<>();
@@ -313,13 +199,6 @@ public class EveBatch4B1Test {
         assertEquals("exam_edit_42", editReq.examId);
         assertEquals("RPSC", editReq.boardName);
         assertEquals("Paper I", editReq.paper);
-
-        // R9: Sanitized diagnostics contain NO raw query, secrets, cookies, or signed URLs.
-        String diag = EveExamDiscoveryCoordinator.formatSafeSuggestDiagnostics(true, true, 2, 5, 200, "identity_ok");
-        assertEquals("elig=1 comp=1 cat=2 id=5 http=200 out=identity_ok", diag);
-        assertFalse(diag.contains("http://"));
-        assertFalse(diag.contains("https://"));
-        assertFalse(diag.contains("AIza"));
     }
 
     @Test
@@ -364,19 +243,6 @@ public class EveBatch4B1Test {
         assertEquals("AI_NOT_CONFIGURED", sugRes.diagErrorCode);
         assertEquals(0, sugRes.diagConfiguredKeyCount);
 
-        // 3) Transparent 503 diagnostics without leaking secrets/JWTs/URLs
-        String msg503 = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
-                503, "", "/exam-suggest", "AI_NOT_CONFIGURED", "req123456789", 0);
-        assertTrue(msg503.contains("AI_NOT_CONFIGURED"));
-        assertTrue(msg503.contains("keys=0"));
-        assertTrue(msg503.contains("/exam-suggest"));
-        String leakAttempt = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
-                503, "AIzaSecretToken", "https://evil.com/leak", "eyJhbGciOiJIUzI1NiJ9.payload", "Bearer xyz", 0);
-        assertFalse(leakAttempt.contains("AIza"));
-        assertFalse(leakAttempt.contains("eyJ"));
-        assertFalse(leakAttempt.contains("Bearer"));
-        assertFalse(leakAttempt.contains("evil.com"));
-
         // 4) Context-sensitive top PDF/Link bar visibility
         assertFalse(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(true, "", false, false, false, false, false));
         assertFalse(EveAdminExamEditorHelper.shouldShowTopSyllabusBar(true, "N", false, false, false, false, false));
@@ -415,13 +281,6 @@ public class EveBatch4B1Test {
         assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Unverified PDF]", "Random PDF", "https://example.com/a.pdf"));
         assertTrue(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Official Host]", "NEET", "https://testbook.com/neet"));
         assertFalse(EveAdminExamEditorHelper.isRawWebLeadForDropdown("[Official Host]", "NEET UG 2026 Syllabus", "https://neet.nta.nic.in/syllabus/"));
-
-        // 8) HTTP 200 fallback renders honest official-fallback message (never "Request could not complete")
-        String msg200Fallback = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
-                200, "", "/exam-suggest", "AI_NOT_CONFIGURED", "req987654321", 0);
-        assertFalse(msg200Fallback.contains("Request could not complete"));
-        assertTrue(msg200Fallback.contains("AI_NOT_CONFIGURED"));
-        assertTrue(msg200Fallback.contains("official matches"));
 
         // 9) AiExamSuggestionItem.fromJson preserves 3-state verification fields
         JSONObject sugItemJson = new JSONObject();

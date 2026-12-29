@@ -463,14 +463,12 @@ public final class EveAdminExamEditorHelper {
                 payload.put("generationPrompt", generationPrompt.trim());
             }
             String trimmedSyllabusInput = syllabusUrl != null ? syllabusUrl.trim() : "";
+            // Mission 2 R3: Omit syllabusUrl on unrelated edits instead of sending "" (prevents silent attachment wipe).
+            // Explicit removal uses applyClearSyllabusToPayload(...) with clearSyllabus/removeSyllabus/expectedSyllabusUrl.
             if (org.telegram.ui.eve.exams.EvePdfHelper.isValidStoredSyllabusPdfRef(trimmedSyllabusInput)) {
                 payload.put("syllabusUrl", trimmedSyllabusInput);
-            } else {
-                payload.put("syllabusUrl", "");
-                // R15/R31: Never persist a bare website homepage or HTML listing page as officialSyllabusUrl.
-                if (EveExamDiscoveryCoordinator.isDirectDocumentUrl(trimmedSyllabusInput)) {
-                    payload.put("officialSyllabusUrl", trimmedSyllabusInput);
-                }
+            } else if (isDirectDocumentUrl(trimmedSyllabusInput)) {
+                payload.put("officialSyllabusUrl", trimmedSyllabusInput);
             }
             payload.put("syllabusOutline", syllabusOutline != null ? syllabusOutline.trim() : "");
             payload.put("targetExamDate", targetExamDate != null ? targetExamDate.trim() : "");
@@ -625,7 +623,7 @@ public final class EveAdminExamEditorHelper {
         return safeBase + " min + " + safeExtra + " min Option E = " + total + " min";
     }
 
-    /** Pack 10A: Attach staged official syllabus PDF metadata to create payload. */
+    /** Pack 10A: Attach staged official syllabus PDF metadata to create/update payload. */
     public static void applyStagedSyllabusToPayload(
             @NonNull JSONObject payload,
             @Nullable String stagedSyllabusUrl,
@@ -633,6 +631,21 @@ public final class EveAdminExamEditorHelper {
             long stagedSizeBytes,
             @Nullable String stagedSha256,
             @Nullable String officialSyllabusUrl) {
+        applyStagedSyllabusToPayload(
+                payload, stagedSyllabusUrl, stagedFileName, stagedSizeBytes, stagedSha256,
+                officialSyllabusUrl, null, null);
+    }
+
+    /** Mission 2 R3: Attach staged manual syllabus PDF metadata, signed reviewToken, and matching identity scope. */
+    public static void applyStagedSyllabusToPayload(
+            @NonNull JSONObject payload,
+            @Nullable String stagedSyllabusUrl,
+            @Nullable String stagedFileName,
+            long stagedSizeBytes,
+            @Nullable String stagedSha256,
+            @Nullable String officialSyllabusUrl,
+            @Nullable String reviewToken,
+            @Nullable EveAdminModels.SyllabusIdentityRequest scopeIdentity) {
         try {
             if (stagedSyllabusUrl != null && !stagedSyllabusUrl.trim().isEmpty()) {
                 payload.put("syllabusUrl", stagedSyllabusUrl.trim());
@@ -646,11 +659,194 @@ public final class EveAdminExamEditorHelper {
             if (stagedSha256 != null && stagedSha256.trim().length() == 64) {
                 payload.put("syllabusHash", stagedSha256.trim().toLowerCase(java.util.Locale.US));
             }
-            if (officialSyllabusUrl != null && EveExamDiscoveryCoordinator.isDirectDocumentUrl(officialSyllabusUrl.trim())) {
+            if (officialSyllabusUrl != null && isDirectDocumentUrl(officialSyllabusUrl.trim())) {
                 payload.put("officialSyllabusUrl", officialSyllabusUrl.trim());
+            }
+            if (reviewToken != null && !reviewToken.trim().isEmpty()) {
+                payload.put("reviewToken", reviewToken.trim());
+            }
+            if (scopeIdentity != null) {
+                if (!scopeIdentity.boardName.isEmpty()) payload.put("boardName", scopeIdentity.boardName);
+                if (!scopeIdentity.department.isEmpty()) payload.put("department", scopeIdentity.department);
+                if (!scopeIdentity.post.isEmpty()) payload.put("post", scopeIdentity.post);
+                if (!scopeIdentity.level.isEmpty()) payload.put("level", scopeIdentity.level);
+                if (!scopeIdentity.subject.isEmpty()) payload.put("subject", scopeIdentity.subject);
+                if (!scopeIdentity.paper.isEmpty()) payload.put("paper", scopeIdentity.paper);
+                if (!scopeIdentity.stage.isEmpty()) payload.put("stage", scopeIdentity.stage);
+                if (!scopeIdentity.paperRole.isEmpty()) payload.put("paperRole", scopeIdentity.paperRole);
+                if (!scopeIdentity.sectionLabel.isEmpty()) payload.put("sectionLabel", scopeIdentity.sectionLabel);
+                if (scopeIdentity.officialYear >= 1990 && scopeIdentity.officialYear <= 2100) {
+                    payload.put("officialYear", scopeIdentity.officialYear);
+                }
             }
         } catch (JSONException ignored) {
         }
+    }
+
+    /** Mission 2 R3: Mark an explicit syllabus removal with Mission 1 backend clear guards. */
+    public static void applyClearSyllabusToPayload(
+            @NonNull JSONObject payload,
+            @Nullable String expectedSyllabusUrl) {
+        try {
+            payload.remove("syllabusUrl");
+            payload.remove("reviewToken");
+            payload.put("clearSyllabus", true);
+            payload.put("removeSyllabus", true);
+            if (expectedSyllabusUrl != null) {
+                payload.put("expectedSyllabusUrl", expectedSyllabusUrl.trim());
+            }
+        } catch (JSONException ignored) {
+        }
+    }
+
+    /**
+     * Mission 2 R3: Auto-fill Syllabus Outline from top-level syllabus-stage response ONLY when:
+     * - status is "extracted" and extracted outline is non-empty, AND
+     * - current outline is empty OR was previously auto-generated (owner != "manual" && != "pdf_verified").
+     * NEVER overwrites a manual admin outline with empty or "unavailable" results.
+     */
+    public static boolean shouldAutoFillOutlineAfterStage(
+            @Nullable String currentOutline,
+            @Nullable String outlineOwner,
+            @Nullable String stagedOutline,
+            @Nullable String stagedOutlineStatus) {
+        String cleanStaged = stagedOutline != null ? stagedOutline.trim() : "";
+        String status = stagedOutlineStatus != null ? stagedOutlineStatus.trim().toLowerCase(Locale.US) : "";
+        if (cleanStaged.isEmpty() || !"extracted".equals(status)) {
+            return false;
+        }
+        String owner = outlineOwner != null ? outlineOwner.trim().toLowerCase(Locale.US) : "none";
+        if ("manual".equals(owner) || "pdf_verified".equals(owner)) {
+            return false;
+        }
+        String cleanCurrent = currentOutline != null ? currentOutline.trim() : "";
+        return cleanCurrent.isEmpty() || "auto".equals(owner);
+    }
+
+    /** Save-during-upload guard isolated from retired EveExamDiscoveryCoordinator. */
+    public static boolean shouldConfirmSaveWhileUploadInFlight(boolean stagingBusy) {
+        return stagingBusy;
+    }
+
+    @NonNull
+    public static String normalizeQuery(@Nullable String raw) {
+        String s = normalizeDevanagariDigits(raw)
+                .replaceAll("[\\u200B-\\u200D\\uFEFF]", "")
+                .replaceAll("\\s+", " ")
+                .trim()
+                .toLowerCase(Locale.US);
+        if (s.isEmpty()) return "";
+        s = s.replaceAll("\\bpaper\\s+iv\\b", "paper 4");
+        s = s.replaceAll("\\bpaper\\s+iii\\b", "paper 3");
+        s = s.replaceAll("\\bpaper\\s+ii\\b", "paper 2");
+        s = s.replaceAll("\\bpaper\\s+i\\b", "paper 1");
+        s = s.replaceAll("\\bpaper\\s+v\\b", "paper 5");
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
+    @NonNull
+    public static String honestCatalogSourceBadge(@Nullable String sourceCategory) {
+        String s = sourceCategory != null ? sourceCategory.trim().toLowerCase(Locale.US) : "";
+        if ("vault_verified".equals(s)) return "Verified Vault";
+        if ("admin_curated".equals(s)) return "Catalog";
+        if ("adapter_listing".equals(s)) return "Official Portal";
+        return "Board Seed";
+    }
+
+    @NonNull
+    public static String inferCategoryFromIdentity(@Nullable String raw) {
+        String s = normalizeQuery(raw);
+        if (s.isEmpty()) return "";
+        if (s.matches(".*\\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|1st\\s*grade|2nd\\s*grade)\\b.*")
+                || (s.matches(".*\\b(rpsc|rajasthan|teacher|lecturer|school|adhyapak|shikshak)\\b.*")
+                && s.matches(".*\\b(grade\\s*[12]|first\\s*grade|second\\s*grade)\\b.*"))
+                || s.contains("\u0935\u094d\u092f\u093e\u0916\u094d\u092f\u093e\u0924\u093e")
+                || s.contains("\u0905\u0927\u094d\u092f\u093e\u092a\u0915")) {
+            return "Teaching";
+        }
+        if (s.matches(".*\\b(police|constable|sub[\\s_-]*inspector|si|bsf|cisf|crpf|nda|cds|afcat|army|navy|air\\s*force|defence|defense|jail\\s*prahari|forest\\s*guard)\\b.*")
+                || s.contains("\u092a\u0941\u0932\u093f\u0938")
+                || s.contains("\u0915\u093e\u0902\u0938\u094d\u091f\u0947\u092c\u0932")) {
+            return "Police & Defence";
+        }
+        if (s.matches(".*\\b(ras|rts|state pcs|uppsc|bpsc|mppsc|gpsc|mpsc|kpsc|tnpsc|opsc|keralapsc)\\b.*")) {
+            return "RAS / State PCS";
+        }
+        if (s.matches(".*\\b(upsc|civil services|ias|ips|ifs|capf)\\b.*")) {
+            return "UPSC / Civil Services";
+        }
+        if (s.matches(".*\\b(ssc|cgl|chsl|mts|cpo|steno)\\b.*")) {
+            return "SSC";
+        }
+        if (s.matches(".*\\b(rrb|railway|ntpc|alp|group\\s*d)\\b.*")) {
+            return "Railways";
+        }
+        if (s.matches(".*\\b(ibps|sbi|rbi|nabard|bank\\s*po|bank\\s*clerk|banking)\\b.*")) {
+            return "Banking";
+        }
+        if (s.matches(".*\\b(neet|jee|gate|aiims|nmc)\\b.*")) {
+            return "Medical & Engineering";
+        }
+        if (s.matches(".*\\b(cuet|ugc\\s*net|cat|clat|ignou|university entrance)\\b.*")) {
+            return "University Entrance";
+        }
+        return "";
+    }
+
+    public static boolean isBareHomepageUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        try {
+            java.net.URI uri = new java.net.URI(trimmed);
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return false;
+            }
+            String path = uri.getPath() != null ? uri.getPath().trim().toLowerCase(Locale.US) : "";
+            String query = uri.getQuery() != null ? uri.getQuery().trim() : "";
+            if (!query.isEmpty()) {
+                return false;
+            }
+            if (path.isEmpty() || "/".equals(path)) {
+                return true;
+            }
+            return "/index.html".equals(path)
+                    || "/index.htm".equals(path)
+                    || "/index.php".equals(path)
+                    || "/index.aspx".equals(path)
+                    || "/default.aspx".equals(path)
+                    || "/home".equals(path)
+                    || "/home.aspx".equals(path)
+                    || "/home.html".equals(path);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isDirectDocumentUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        if (trimmed.startsWith("tg:")) return true;
+        if (isBareHomepageUrl(trimmed)) return false;
+        String lower = trimmed.toLowerCase(Locale.US);
+        if (lower.matches(".*\\.pdf([?#&].*)?$")
+                || lower.contains(".pdf?")
+                || lower.contains("/static/syllabus/")
+                || lower.contains("/uploads/")
+                || (lower.contains("/api/exams/") && lower.contains("/syllabus"))
+                || lower.contains("/getfile")
+                || (lower.contains("/download") && (lower.contains("id=") || lower.contains("file=") || lower.contains("doc=")))
+                || lower.contains("/document/")
+                || lower.contains("?file=")
+                || lower.contains("&file=")
+                || lower.contains("?doc=")
+                || lower.contains("&doc=")) {
+            return !lower.endsWith(".html") && !lower.endsWith(".htm") && !lower.endsWith(".aspx")
+                    && !lower.endsWith(".php") && !lower.endsWith(".jsp");
+        }
+        return false;
     }
 
     @NonNull
@@ -1078,10 +1274,10 @@ public final class EveAdminExamEditorHelper {
             return "This PDF is subject-specific \u2014 specify the subject before attaching";
         }
         if ("http_403_waf".equals(code)) {
-            return "Official portal blocked automated fetch (403/WAF) \u2014 tap 'Open Official Site' to capture PDF";
+            return "Official portal blocked automated fetch (403/WAF) \u2014 pick the syllabus PDF manually";
         }
         if ("http_404".equals(code)) {
-            return "Official PDF link returned 404 \u2014 tap 'Open Official Site'";
+            return "Official PDF link returned 404 \u2014 pick the syllabus PDF manually";
         }
         if ("ssl_error".equals(code)) {
             return "Portal SSL certificate error \u2014 open in Chrome & upload manually";
@@ -1102,18 +1298,18 @@ public final class EveAdminExamEditorHelper {
             return "Official syllabus document not found yet \u2014 open official site or upload manually";
         }
         if ("timeout".equals(code)) {
-            return "Portal timed out \u2014 tap 'Open Official Site'";
+            return "Portal timed out \u2014 pick the syllabus PDF manually";
         }
         if ("non_pdf_html".equals(code)) {
-            return "Portal opened a web page instead of a direct PDF \u2014 tap 'Open Official Site'";
+            return "Portal opened a web page instead of a direct PDF \u2014 pick the syllabus PDF manually";
         }
         if ("invalid_pdf_magic".equals(code)) {
             return "Selected file is not a valid PDF (%PDF- header missing)";
         }
         if ("http_5xx".equals(code)) {
-            return "Official portal returned a server error \u2014 tap 'Open Official Site' to retry";
+            return "Official portal returned a server error \u2014 pick the syllabus PDF manually";
         }
-        return !detail.isEmpty() ? detail : "Could not fetch official PDF \u2014 tap 'Open Official Site' or upload manually";
+        return !detail.isEmpty() ? detail : "Could not load PDF \u2014 pick the syllabus PDF manually";
     }
 
     /** S2C R6: Immutable async callback snapshot defending against A->B->A, account swap, admin lock, and destroy. */

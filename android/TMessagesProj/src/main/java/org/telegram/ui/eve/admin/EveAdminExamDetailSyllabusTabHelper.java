@@ -64,22 +64,6 @@ final class EveAdminExamDetailSyllabusTabHelper {
         boolean hasOutline = !TextUtils.isEmpty(exam.syllabusOutline);
 
         ArrayList<UItem> syllabusRows = new ArrayList<>();
-        if (canManageExams) {
-            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
-                    EveAdminExamDetailFragment.ID_AI_FETCH_SYLLABUS,
-                    IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
-                    R.drawable.msg_search,
-                    "Fetch Official Syllabus (AI)",
-                    "Find via official search, paste URL, or pick local PDF (<=15 MB)",
-                    "AI"));
-            syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
-                    EveAdminExamDetailFragment.ID_OFFICIAL_SYLLABUS_URL,
-                    IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
-                    R.drawable.msg_link,
-                    "Official Syllabus URL",
-                    EveAdminExamDetailFragment.formatOfficialSyllabusSubtitle(exam),
-                    resolveOfficialUrlBadge(exam)));
-        }
         if (canSyllabusPdf) {
             String syllabusSub;
             String syllabusBadge;
@@ -92,10 +76,10 @@ final class EveAdminExamDetailSyllabusTabHelper {
             } else if (hasOutline) {
                 String outline = exam.syllabusOutline.trim();
                 syllabusSub = "No PDF attached \u2022 Outline: " + (outline.length() > 75 ? outline.substring(0, 72) + "..." : outline);
-                syllabusBadge = "Upload";
+                syllabusBadge = "Pick PDF";
             } else {
-                syllabusSub = "No PDF attached \u2014 fetch official PDF or upload";
-                syllabusBadge = "Upload";
+                syllabusSub = "No PDF attached \u2014 pick a local PDF (max 15 MB)";
+                syllabusBadge = "Pick PDF";
             }
             syllabusRows.add(SettingsActivity.SettingCell.Factory.of(
                     EveAdminExamDetailFragment.ID_SYLLABUS,

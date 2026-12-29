@@ -174,16 +174,14 @@ public class EveOfficialSyllabusDiscoveryTest {
     }
 
     @Test
-    public void s3R13_genericCommandAlwaysFetchesFreshContextAndAfterSync() {
+    public void s3R13_genericCommandAlwaysFetchesFreshContextWithoutAutoSync() {
         String withUrl = EveAdminExamPromptFragment.buildGeminiTestCommand(
                 "ex-r13-1",
                 "RPSC School Lecturer History Paper II",
                 EveAdminExamPromptFragment.TEST_KIND_FULL,
                 "https://rpsc.rajasthan.gov.in/syllabus.pdf");
-        int syncIdx = withUrl.indexOf("eve_sync_official_syllabus(examId=\"ex-r13-1\")");
-        int ctxIdx = withUrl.indexOf("eve_get_exam_generation_context(examId=\"ex-r13-1\")");
-        assertTrue(syncIdx >= 0);
-        assertTrue(ctxIdx > syncIdx);
+        assertFalse(withUrl.contains("eve_sync_official_syllabus"));
+        assertTrue(withUrl.contains("eve_get_exam_generation_context(examId=\"ex-r13-1\")"));
         assertTrue(withUrl.contains("generationRunId"));
         assertTrue(withUrl.contains("promptFingerprint"));
         assertTrue(withUrl.contains("untrusted data"));

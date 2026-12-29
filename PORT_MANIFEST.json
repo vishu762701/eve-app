@@ -24838,7 +24838,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "17395552074101e973332e07dc0d4a05417980fd74929429b53e20a8b638e9d5"
+      "eve_sha256": "b3e19560e7335bf1cc901398a355c2be741b632692843c43aefa11110579b340"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailSettingsTabHelper.java",
@@ -24854,7 +24854,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "0127ba8f4f4665a73d44d41e8f57055179aba8ca487eca621a407ffdb6c50ba5"
+      "eve_sha256": "62d4a4d8d1c276d53771704f3b9715095549f92113e6c6a111a45c85d4e7fe9c"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailTestsTabHelper.java",
@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "e8eafeea817e49d532dd2cf4ef930c5f572f2fe5b83ca9cccb856435d326e249"
+      "eve_sha256": "844327617111811f4e8b2925f5dd919711d166b7824fc7e65faaf762c9d1b89b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -24878,7 +24878,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 5A Exam Editor validation, rational marking simulator, cutoff normalization, and draft helper",
-      "eve_sha256": "aa7b4e2c03c5b787866cf3202eb844091be2ca46b6ff11ed782d30b160a94e1e"
+      "eve_sha256": "533e9e0a31449067a1e2e6f929190b6f3542b6438c171b6ba933124747c767e7"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamModels.java",
@@ -24902,7 +24902,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "f347cd7b782f9fb41ca4dd1eaec5800c86dc46f92fc2f26e012c46685181dfdb"
+      "eve_sha256": "8398b1bc6c9c2b09a18c1285731ae3433ec2f855fc6f746be1e116adc9327d30"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamTopicsFragment.java",
@@ -24910,7 +24910,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "93d00cfd9a995cc615edc5a25cdffae9b0c5a23ff9a0f7e84001398ab2516b83"
+      "eve_sha256": "55f5d8a54db0f9e718233d40423518ec6b214588ffcc1aa44b34cb9afcc1131b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamsFragment.java",
@@ -25014,7 +25014,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "aab1f2622ee74faf89e8ad03719fb138ad08509044785090ad1d309c5a876ee6"
+      "eve_sha256": "5656cfa2d03c338492c469876c2ab84bfbc44b7f42f10d50caf74c526977f09e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
@@ -25254,7 +25254,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 Telegram-native BottomSheet confirming official PDF metadata before binary multipart upload",
-      "eve_sha256": "bcbd7dfdc079bab8928e34ef5ff6f1441fb30a173e2327f0c2cb1fd911b6e7c8"
+      "eve_sha256": "86beedfaad471617d5f3676f3733fd0ef39d0a026193d4b5c1fcbd91571abccc"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveErrorReporter.java",
@@ -25263,14 +25263,6 @@
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
       "eve_sha256": "68a99d8a764dbb9aebdc5726758a0663a3c86d08bf80fdb1c16351abe894b187"
-    },
-    {
-      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamDiscoveryCoordinator.java",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "mode": "NEW",
-      "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
-      "eve_sha256": "5550f7c755de95804fc3a9c11f1cebba8e60311e5422935808cd8fd8964761fc"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamEvidenceReviewSheet.java",
@@ -25287,30 +25279,6 @@
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
       "eve_sha256": "ac0854958a8e03adfb8ddcec058de684be55aaf6761ebd727c02c642bdea7589"
-    },
-    {
-      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialBoardRegistry.java",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "mode": "NEW",
-      "reason": "Pack 19 curated HTTPS official Indian/Rajasthan board registry with Hindi-friendly matching",
-      "eve_sha256": "fe5bd1c73f6bbf82f5a1afdc9096c78ed34492c44744880d062defb0b1426f2b"
-    },
-    {
-      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialDocumentLibraryFragment.java",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "mode": "NEW",
-      "reason": "Part 3 R15 Telegram-native searchable Official Document Library screen reusing syllabus-updates routes",
-      "eve_sha256": "d30d9916aebbd8aec20941529ff5fc9d1260059db1075e5408b1c1c1524b04ec"
-    },
-    {
-      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveOfficialPortalWebViewSheet.java",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "mode": "NEW",
-      "reason": "Pack 19 Telegram-native BottomSheet hosting in-app WebView PDF auto-catcher with strict SSL cancel",
-      "eve_sha256": "d23290a8587e097fd65613e1b3645028d0fe842308b246e6c2d997542985e692"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveTelegramAvatarPicker.java",
@@ -25454,7 +25422,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "5e630ecaf5d02b0b12a338fbef28c37274b450c8cf58678b7132ef3ad0390f13"
+      "eve_sha256": "b7ea2446c4527f1676d38c65f556344e3fa7eaf8f2b795cbbbb83f40db2673c2"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java",
@@ -25469,7 +25437,7 @@
       "upstream_path": null,
       "upstream_sha256": null,
       "mode": "NEW",
-      "eve_sha256": "ff93c128b4e9f74fc6c4e61d870bd04686523ce11f262b7178ff4c88ec3f7961",
+      "eve_sha256": "1bf86ef56e88a611fccf7649e48bcde1b5b5021167b9f24c83750bb6697fb284",
       "reason": "EVE-authored in-app PDF viewer (PdfRenderer + private cache + explicit Download)"
     },
     {
@@ -25487,14 +25455,6 @@
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
       "eve_sha256": "fe87a7864e778e29136f41bda5d4bf532beafc92b871a755b0fd128a745a7c95"
-    },
-    {
-      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EvePdfOcr.java",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "mode": "NEW",
-      "reason": "EVE-authored exam-domain on-device PDF OCR review; pinned Telegram ImageLoader and AlertDialog are UI/rendering utilities, not OCR engines. Uses Android PdfRenderer and owner-approved bundled Latin/Devanagari ML Kit; no cloud OCR.",
-      "eve_sha256": "0405435e88d7afb57c8f9ddefdbb705383ae35711c6a6b3e04b3d041d6a4414d"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveQuestionTimeChartView.java",

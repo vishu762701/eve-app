@@ -25,61 +25,26 @@ import static org.junit.Assert.assertTrue;
 public class EvePack19OfficialCaptureTest {
 
     @Test
-    public void officialBoardRegistry_resolvesAllMajorBoardsAndHindiNames() {
-        assertEquals("https://police.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("Rajasthan Police Constable", ""));
-        assertEquals("https://police.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("राजस्थान पुलिस कांस्टेबल 2025", ""));
-        assertEquals("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
-                EveOfficialBoardRegistry.resolveUrl("RPSC RAS Prelims", "RPSC"));
-        assertEquals("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
-                EveOfficialBoardRegistry.resolveUrl("2nd Grade Teacher", ""));
-        assertEquals("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
-                EveOfficialBoardRegistry.resolveUrl("Rpsc si", "RPSC"));
-        assertEquals("https://rssb.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("Rajasthan Patwari", "RSMSSB"));
-        assertEquals("https://rssb.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("CET LDC", "RSSB"));
-        assertEquals("https://ssc.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("SSC CGL Tier 1", ""));
-        assertEquals("https://upsc.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("UPSC CSE Prelims", "UPSC"));
-        assertEquals("https://nta.ac.in/",
-                EveOfficialBoardRegistry.resolveUrl("JEE Main 2026", "NTA"));
-        assertEquals("https://www.rrbcdg.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("RRB NTPC", "रेलवे भर्ती बोर्ड"));
-        assertEquals("https://www.ibps.in/",
-                EveOfficialBoardRegistry.resolveUrl("IBPS PO", ""));
-        assertEquals("https://sbi.bank.in/web/careers",
-                EveOfficialBoardRegistry.resolveUrl("SBI Clerk", ""));
-        assertEquals("https://rajeduboard.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrl("REET Level 2", "RBSE"));
-
-        // Non-word boundary safety: "physics" must NOT match "ssc" or "si".
-        assertNull(EveOfficialBoardRegistry.findBoard("Physics Olympiad", "Custom Institute"));
-        assertEquals("", EveOfficialBoardRegistry.resolveUrl("Unknown Local Test", ""));
-
-        // Fallback logic: prefer valid non-PDF https:// URL, reject http:// and direct .pdf URLs.
-        assertEquals("https://police.rajasthan.gov.in/recruitment.html",
-                EveOfficialBoardRegistry.resolveUrlOrFallback(
-                        "https://police.rajasthan.gov.in/recruitment.html",
-                        "Rajasthan Police Constable", ""));
-        assertEquals("https://police.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrlOrFallback(
-                        "http://insecure.example.com/",
-                        "Rajasthan Police Constable", ""));
-        assertEquals("https://police.rajasthan.gov.in/",
-                EveOfficialBoardRegistry.resolveUrlOrFallback(
-                        "https://police.rajasthan.gov.in/uploads/Constable_Syllabus.pdf?v=2#page=1",
-                        "Rajasthan Police Constable", "Rajasthan Police"));
-        assertEquals("https://example-board.gov.in/",
-                EveOfficialBoardRegistry.resolveUrlOrFallback(
-                        "https://example-board.gov.in/docs/dead_syllabus.pdf",
-                        "Unknown State Exam", "Unknown Board"));
-        assertTrue(EveOfficialBoardRegistry.isPdfUrl("https://police.rajasthan.gov.in/a.PDF?dl=1#top"));
-        assertFalse(EveOfficialBoardRegistry.isPdfUrl("https://rpsc.rajasthan.gov.in/syllabus"));
-        assertFalse(EveOfficialBoardRegistry.isPdfUrl("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL"));
-        assertNotNull(EveOfficialBoardRegistry.findBoard("Constable", "Rajasthan Police"));
+    public void categoryInferenceAndDirectPdfChecks_workWithoutBoardRegistry() {
+        assertEquals("Police & Defence",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("Rajasthan Police Constable"));
+        assertEquals("Teaching",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("2nd Grade Teacher"));
+        assertEquals("RAS / State PCS",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("RPSC RAS Prelims"));
+        assertEquals("SSC",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("SSC CGL Tier 1"));
+        assertEquals("Railways",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("RRB NTPC"));
+        assertEquals("Banking",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("IBPS PO"));
+        assertEquals("Medical & Engineering",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("JEE Main 2026"));
+        assertEquals("",
+                EveAdminExamEditorHelper.inferCategoryFromIdentity("Unknown Local Test"));
+        assertTrue(EveAdminExamEditorHelper.isDirectDocumentUrl("https://police.rajasthan.gov.in/a.PDF?dl=1#top"));
+        assertFalse(EveAdminExamEditorHelper.isDirectDocumentUrl("https://rpsc.rajasthan.gov.in/syllabus"));
+        assertFalse(EveAdminExamEditorHelper.isDirectDocumentUrl("https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL"));
     }
 
     @Test
@@ -107,7 +72,7 @@ public class EvePack19OfficialCaptureTest {
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("http_403_waf")
                 .contains("403/WAF"));
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("http_403_waf")
-                .contains("Open Official Site"));
+                .contains("pick the syllabus PDF manually"));
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("http_404")
                 .contains("404"));
         assertTrue(EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("ssl_error")

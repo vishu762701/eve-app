@@ -4247,7 +4247,7 @@ public final class EveAdminModels {
                 if (!seenNames.add(dedupeKey)) continue;
                 String boardLabel = !m.boardName.isEmpty() ? m.boardName : m.boardKey.toUpperCase(java.util.Locale.US);
                 String badge = "scope_option".equals(m.sourceCategory) ? "Search official site"
-                        : EveExamDiscoveryCoordinator.honestCatalogSourceBadge(m.sourceCategory);
+                        : EveAdminExamEditorHelper.honestCatalogSourceBadge(m.sourceCategory);
                 String meta = badge
                         + (!boardLabel.isEmpty() ? (" \u2022 " + boardLabel) : "")
                         + (m.officialYear >= 1990 ? (" \u2022 " + m.officialYear) : "")

@@ -805,9 +805,6 @@ public class EveAdminExamTopicsFragment extends BaseFragment {
             if (!TextUtils.isEmpty(exam.syllabusOutline)) {
                 payload.put("syllabusOutline", exam.syllabusOutline);
             }
-            if (!TextUtils.isEmpty(exam.officialSyllabusUrl)) {
-                payload.put("officialUrl", exam.officialSyllabusUrl);
-            }
         } catch (Exception ignored) {
         }
 

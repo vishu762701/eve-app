@@ -448,8 +448,8 @@ public class EveAdminPart2OverhaulTest {
         String fullCmd = EveAdminExamPromptFragment.buildGeminiTestCommand(
                 "ex-syl-1", "SSC CGL", EveAdminExamPromptFragment.TEST_KIND_FULL, "https://ssc.gov.in/new.pdf");
         assertTrue(fullCmd.contains("Full Mock"));
-        assertTrue(fullCmd.contains("eve_sync_official_syllabus(examId=\"ex-syl-1\")"));
-        assertTrue(fullCmd.contains("https://ssc.gov.in/new.pdf"));
+        assertFalse(fullCmd.contains("eve_sync_official_syllabus"));
+        assertTrue(fullCmd.contains("eve_get_exam_generation_context(examId=\"ex-syl-1\")"));
         assertTrue(fullCmd.contains("testKind=\"full\""));
 
         String topicCmd = EveAdminExamPromptFragment.buildGeminiTestCommand(

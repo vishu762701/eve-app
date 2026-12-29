@@ -195,7 +195,7 @@ public class EvePack10ANewExamOverhaulTest {
                     "Paper II", "Teaching", 120, 300.0, 180,
                     "5/2", 5, 2, "1/3", 1, 3, Collections.emptyList());
 
-            // 1. Apply Paper I lookup carrying multi-paper metadata -> single-paper credentials ONLY, ZERO unintended subExams!
+            // 1. Single-paper credential extraction via pure helper (isolated from discovery UI)
             EveAdminModels.AiExamLookupResult p1Lookup = new EveAdminModels.AiExamLookupResult(
                     "RPSC Assistant Professor Paper I",
                     "RPSC",
@@ -211,98 +211,35 @@ public class EvePack10ANewExamOverhaulTest {
                     true, true, "", false, 2026,
                     true, "Test Option E toggle",
                     null, false, "", "gemini-2.5-flash", "pack10a-v1", false, 1000L);
-            frag.applyAiExamLookup(p1Lookup);
+            assertTrue(EveAdminExamEditorHelper.shouldRequireIndividualPaperSelection(p1Lookup));
+            EveAdminExamEditorHelper.SinglePaperCredentials p1Creds =
+                    EveAdminExamEditorHelper.buildSinglePaperCredentials(p1Lookup, paper1);
+            assertEquals(75, p1Creds.questionCount);
+            assertEquals(150.0, p1Creds.totalMarks, 0.001);
+            assertEquals(90, p1Creds.timeLimitMinutes);
+            assertEquals("1/4", p1Creds.negativeMarkFraction);
+            assertFalse("Lookup alone must not mint verified_official badge", p1Creds.officialVerified);
 
             org.telegram.ui.Components.EditTextEmoji nameEt = getField(frag, "nameInput");
             EditText countEt = getField(frag, "countInput");
-            EditText marksEt = getField(frag, "totalMarksInput");
             EditText minsEt = getField(frag, "minutesInput");
             EditText extraEt = getField(frag, "extraMinutesInput");
-            EditText customNegEt = getField(frag, "customNegInput");
             View omrToggle = getField(frag, "omrToggleCell");
             TextView breakdownView = getField(frag, "omrTimeBreakdownView");
-            View linkedBar = getField(frag, "linkedCredentialBar");
             EditText syllabusOutlineEt = getField(frag, "syllabusOutlineInput");
             List<?> subExams = getField(frag, "activeBundleSubExams");
 
-            // R1/R9: Multi-paper lookup MUST NOT auto-apply parent aggregate credentials before paper selection;
-            // fresh MODE_CREATE_EXAM starts with neutral empty fields.
+            // Fresh MODE_CREATE_EXAM starts with neutral empty fields and zero unintended subExams.
             assertEquals("", countEt.getText().toString());
-            assertTrue("Single-paper selection must create zero unintended subExams", subExams.isEmpty());
-            assertFalse("Lookup alone must not mint verified_official badge",
-                    getBooleanField(frag, "linkedOfficialVerified"));
-
-            // Now explicitly select Paper I -> binds strictly Paper I's own credentials (75 / 150 / 90 / 1/4).
-            frag.applyAiExamSubPaper(p1Lookup, paper1);
-            assertEquals("75", countEt.getText().toString());
-            assertEquals("150", marksEt.getText().toString());
-            assertEquals("90", minsEt.getText().toString());
-            assertEquals("1/4", getField(frag, "selectedNeg"));
-            assertTrue("1/4 uses custom input since NEG_PRESETS has 0.25", getBooleanField(frag, "customNegVisible"));
-            assertEquals("1/4", customNegEt.getText().toString());
-            assertTrue("Single-paper selection must create zero unintended subExams", subExams.isEmpty());
-            assertEquals(View.VISIBLE, linkedBar.getVisibility());
+            assertTrue("Single-paper mode must create zero unintended subExams", subExams.isEmpty());
             assertEquals("Syllabus Outline must remain empty without a real PDF",
                     "", syllabusOutlineEt.getText().toString());
-            assertFalse("Lookup alone must not mint verified_official badge",
-                    getBooleanField(frag, "linkedOfficialVerified"));
 
-            // 2. Custom neg cleared when switching to preset scheme 1/3 (S2C R9 #4)
-            EveAdminModels.AiExamLookupResult p2Lookup = new EveAdminModels.AiExamLookupResult(
-                    "RPSC Assistant Professor Paper II",
-                    "RPSC",
-                    "Teaching",
-                    false,
-                    Collections.emptyList(),
-                    120, 300.0, 180, 180, 10, false,
-                    "5/2", 5, 2, "1/3", 1, 3,
-                    Collections.emptyList(),
-                    "https://rpsc.rajasthan.gov.in/",
-                    "",
-                    Collections.singletonList("https://rpsc.rajasthan.gov.in/"),
-                    false, false, "", false, 2026,
-                    false, "",
-                    null, false, "", "gemini-2.5-flash", "pack10a-v1", false, 1001L);
-            frag.applyAiExamLookup(p2Lookup);
-            assertEquals("120", countEt.getText().toString());
-            assertEquals("300", marksEt.getText().toString());
-            assertEquals("180", minsEt.getText().toString());
-            assertEquals("1/3", getField(frag, "selectedNeg"));
-            assertFalse("1/3 is a preset chip", getBooleanField(frag, "customNegVisible"));
-            assertEquals("Obsolete hidden customNegInput must be cleared", "", customNegEt.getText().toString());
-            assertTrue(subExams.isEmpty());
-
-            // 3. Missing negativeMarkFraction stays unresolved (never silently coerced to "0")
-            EveAdminModels.AiExamLookupResult unresolvedNeg = new EveAdminModels.AiExamLookupResult(
-                    "RPSC Assistant Professor Paper III",
-                    "RPSC",
-                    "Teaching",
-                    false,
-                    Collections.emptyList(),
-                    100, 200.0, 120, 120, 0, false,
-                    "2", 2, 1, "", 0, 1,
-                    Collections.emptyList(),
-                    "https://rpsc.rajasthan.gov.in/",
-                    "",
-                    Collections.emptyList(),
-                    false, false, "", false, 2026,
-                    false, "",
-                    null, false, "", "gemini-2.5-flash", "pack10a-v1", false, 1002L);
-            assertFalse(unresolvedNeg.hasExplicitNegativeMark);
-            assertFalse(unresolvedNeg.isNegativeMarkExplicitZero());
-            frag.applyAiExamLookup(unresolvedNeg);
-            assertTrue("Missing negativeMarkFraction must stay unresolved", getBooleanField(frag, "negativeMarkUnresolved"));
-            assertEquals("", getField(frag, "selectedNeg"));
-
-            // 4. Editing short display name while linked preserves credentials & manual ownership and does NOT schedule suggest
+            // 2. Typing Exam Name triggers zero discovery scheduling (retired in Mission 2).
             nameEt.setText("RPSC AP Paper III Custom");
-            assertEquals("RPSC Assistant Professor Paper III", getField(frag, "linkedOfficialName"));
-            assertTrue(getBooleanField(frag, "linkedExamActive"));
-            assertNull(getField(frag, "pendingSuggestRunnable"));
-            frag.applyAiExamLookup(p2Lookup);
-            assertEquals("Manual name edit must survive subsequent auto-fill", "RPSC AP Paper III Custom", nameEt.getText().toString());
+            assertEquals("RPSC AP Paper III Custom", nameEt.getText().toString());
 
-            // 5. Option E toggle ON adds extra minutes, OFF restores base, no drift across manual edit
+            // 3. Option E toggle ON adds extra minutes, OFF restores base, no drift across manual edit
             minsEt.setText("180");
             extraEt.setText("10");
             omrToggle.performClick();
@@ -325,7 +262,7 @@ public class EvePack10ANewExamOverhaulTest {
             omrToggle.performClick();
             assertEquals("200", minsEt.getText().toString());
 
-            // 6. Switching / clearing linked exam increments stagedPdfSeq & selectionGeneration and discards previous staged PDF
+            // 4. Clearing linked/staged state increments stagedPdfSeq & selectionGeneration and discards previous staged PDF
             Field seqF = EveAdminExamEditorFragment.class.getDeclaredField("stagedPdfSeq");
             seqF.setAccessible(true);
             Field selF = EveAdminExamEditorFragment.class.getDeclaredField("selectionGeneration");
@@ -344,7 +281,6 @@ public class EvePack10ANewExamOverhaulTest {
             assertTrue("selectionGeneration must advance on clear/switch", selF.getInt(frag) > selBefore);
             assertEquals("", urlF.get(frag));
             assertFalse(getBooleanField(frag, "linkedExamActive"));
-            assertEquals(View.GONE, linkedBar.getVisibility());
         } finally {
             frag.onFragmentDestroy();
         }

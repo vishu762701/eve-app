@@ -2,10 +2,10 @@ package org.telegram.ui.eve.admin;
 
 import org.json.JSONObject;
 import org.junit.Test;
-import org.telegram.ui.eve.exams.EvePdfOcr;
+import org.telegram.ui.eve.exams.EvePdfHelper;
 
-import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 
 import static org.junit.Assert.*;
 
@@ -74,12 +74,76 @@ public class EveExamDiscoveryFlowTest {
     }
 
     @Test
-    public void rejectsUnsafePageWindowBeforeNativeOcr() {
-        try {
-            EvePdfOcr.read(null, "", 1, 5, () -> false, null);
-            fail("oversized window accepted");
-        } catch (Exception expected) {
-            assertTrue(expected instanceof IOException);
+    public void retiredOcrAndDiscoveryClassesAreAbsent() {
+        String[] removed = new String[] {
+                "org.telegram.ui.eve.exams.EvePdfOcr",
+                "org.telegram.ui.eve.admin.EveOfficialPortalWebViewSheet",
+                "org.telegram.ui.eve.admin.EveOfficialBoardRegistry",
+                "org.telegram.ui.eve.admin.EveExamDiscoveryCoordinator",
+                "org.telegram.ui.eve.admin.EveOfficialDocumentLibraryFragment"
+        };
+        for (String cls : removed) {
+            try {
+                Class.forName(cls);
+                fail("Retired class should be absent: " + cls);
+            } catch (ClassNotFoundException expected) {
+                // expected
+            }
         }
+    }
+
+    @Test
+    public void mission2_manualPayloadGuardsOutlineProtectionAndStagedToken() throws Exception {
+        // 1. Unrelated edit omits syllabusUrl completely (never sends empty string)
+        EveAdminModels.MarkingRules rules = EveAdminExamEditorHelper.buildMarkingRules(
+                100, "100", "1/3", false, "0", "0", "10", "0");
+        JSONObject unrelated = EveAdminExamEditorHelper.buildExamPayload(
+                "RAS Pre", "RAS / State PCS", 180, 100, rules,
+                "live", "bilingual", "", "", "", "Manual outline", "",
+                "", -1, "free", 0, true, true, true, true,
+                "off", Collections.emptyMap(), 0, Collections.emptyMap(), 30,
+                Collections.emptyList(), Collections.emptyList());
+        assertFalse("Unrelated edit must omit syllabusUrl", unrelated.has("syllabusUrl"));
+        assertFalse(unrelated.has("clearSyllabus"));
+
+        // 2. Explicit remove sends guarded clear flags + expectedSyllabusUrl
+        JSONObject clearPayload = new JSONObject();
+        EveAdminExamEditorHelper.applyClearSyllabusToPayload(clearPayload, "/api/exams/e1/syllabus?k=tg%3Aold");
+        assertFalse(clearPayload.has("syllabusUrl"));
+        assertTrue(clearPayload.optBoolean("clearSyllabus"));
+        assertTrue(clearPayload.optBoolean("removeSyllabus"));
+        assertEquals("/api/exams/e1/syllabus?k=tg%3Aold", clearPayload.optString("expectedSyllabusUrl"));
+
+        // 3. Staged manual PDF forwards reviewToken + post/level + handles 8192-char URL
+        StringBuilder urlBuf = new StringBuilder("/api/admin/ai/syllabus-stage/preview?k=tg%3A1&reviewToken=");
+        while (urlBuf.length() < 8000) urlBuf.append('a');
+        String longStagedUrl = urlBuf.toString();
+        assertTrue("Long staged preview URL must pass ref validation",
+                EvePdfHelper.isValidStoredSyllabusPdfRef(longStagedUrl));
+
+        JSONObject attachPayload = new JSONObject();
+        EveAdminModels.SyllabusIdentityRequest scope = new EveAdminModels.SyllabusIdentityRequest(
+                "RPSC", "Education", "School Lecturer", "Level 2", "History", "Paper II",
+                "Mains", "subject_specific", "Section A", 2026, "1-4", false);
+        EveAdminExamEditorHelper.applyStagedSyllabusToPayload(
+                attachPayload, longStagedUrl, "syllabus.pdf", 123456L,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "", "signed-review-token-xyz", scope);
+        assertEquals(longStagedUrl, attachPayload.optString("syllabusUrl"));
+        assertEquals("signed-review-token-xyz", attachPayload.optString("reviewToken"));
+        assertEquals("School Lecturer", attachPayload.optString("post"));
+        assertEquals("Level 2", attachPayload.optString("level"));
+
+        // 4. Outline auto-fill policy: never overwrite manual outline with empty or unavailable results
+        assertTrue(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("", "none", "Unit 1: Polity", "extracted"));
+        assertTrue(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("Old auto", "auto", "Unit 1: Polity", "extracted"));
+        assertFalse(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("Admin manual", "manual", "Unit 1: Polity", "extracted"));
+        assertFalse(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("Admin manual", "manual", "", "unavailable"));
+        assertFalse(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("", "none", "Partial text", "unavailable"));
+        assertFalse(EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage("", "none", "", "extracted"));
+
+        // 5. Save-during-upload guard
+        assertTrue(EveAdminExamEditorHelper.shouldConfirmSaveWhileUploadInFlight(true));
+        assertFalse(EveAdminExamEditorHelper.shouldConfirmSaveWhileUploadInFlight(false));
     }
 }
