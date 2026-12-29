@@ -774,17 +774,110 @@ export function upgradeAllowlistedHttpToHttps(rawUrl: string): string {
   }
 }
 
-export function sanitizeDisplayUrl(rawUrl: string): string {
+/**
+ * Canonical spam, coaching, aggregator, and social host blocklist shared across
+ * discovery, staging, confirmation, and attachment enforcement.
+ * Subdomains of every listed host are also rejected.
+ */
+export const SPAM_OR_COACHING_HOSTS = [
+  "adda247.com",
+  "testbook.com",
+  "unacademy.com",
+  "byjus.com",
+  "oliveboard.in",
+  "gradeup.co",
+  "toppr.com",
+  "jagranjosh.com",
+  "shiksha.com",
+  "collegedunia.com",
+  "careers360.com",
+  "embibe.com",
+  "prepp.in",
+  "pw.live",
+  "utkarsh.com",
+  "sarkariresult.com",
+  "freejobalert.com",
+  "myexams.ai",
+  "clcsikar.com",
+  "trackprep.in",
+  "careersadda.in",
+  "matricbiharboard.com",
+  "indiatoday.in",
+  "timesofindia.indiatimes.com",
+  "hindustantimes.com",
+  "youtube.com",
+  "youtu.be",
+  "facebook.com",
+  "instagram.com",
+  "linkedin.com",
+  "twitter.com",
+  "x.com",
+  "t.me",
+  "telegram.me",
+  "reddit.com",
+  "quora.com",
+  "pinterest.com",
+] as const;
+
+export function isSpamOrCoachingHost(rawHost: string): boolean {
+  const h = String(rawHost || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!h) return false;
+  return SPAM_OR_COACHING_HOSTS.some((blocked) => h === blocked || h.endsWith("." + blocked));
+}
+
+export function isSpamOrCoachingUrl(rawUrl: string): boolean {
+  const s = String(rawUrl || "").trim();
+  if (!s) return false;
+  try {
+    return isSpamOrCoachingHost(new URL(s).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export const MAX_CANONICAL_URL_LENGTH = 2048;
+
+/**
+ * Validates and preserves canonical transport URLs up to 2048 characters.
+ * Never silently truncates — returns "" for over-limit or malformed URLs.
+ */
+export function sanitizeCanonicalUrl(
+  rawUrl: string,
+  options?: { httpsOnly?: boolean; maxLength?: number }
+): string {
+  const trimmed = String(rawUrl || "").trim();
+  const maxLen = options?.maxLength ?? MAX_CANONICAL_URL_LENGTH;
+  if (!trimmed || trimmed.length > maxLen) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (options?.httpsOnly) {
+      if (parsed.protocol !== "https:") return "";
+    } else if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    if (parsed.username || parsed.password) return "";
+    const out = parsed.toString();
+    return out.length <= maxLen ? out : "";
+  } catch {
+    return "";
+  }
+}
+
+export function shortenDisplayUrl(rawUrl: string, maxLength: number = 500): string {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
     if (parsed.username || parsed.password) return "";
-    return parsed.toString().slice(0, 500);
+    return parsed.toString().slice(0, maxLength);
   } catch {
     return "";
   }
+}
+
+export function sanitizeDisplayUrl(rawUrl: string): string {
+  return sanitizeCanonicalUrl(rawUrl, { maxLength: MAX_CANONICAL_URL_LENGTH });
 }
 
 /**

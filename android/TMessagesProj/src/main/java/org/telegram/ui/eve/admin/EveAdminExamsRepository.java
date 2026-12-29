@@ -432,6 +432,66 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.StagedSyllabusResult.fromJson(data);
     }
 
+    /** Batch 1.7 R1: Explicit admin confirmation of a server-staged pendingReview PDF using HMAC reviewToken. */
+    public EveAdminModels.StagedSyllabusResult confirmReviewedSyllabusPdf(
+            String token,
+            @NonNull String reviewToken,
+            @Nullable String reviewOpId,
+            @Nullable String officialSyllabusUrl,
+            @Nullable String sourceKind,
+            @Nullable String examName,
+            @Nullable String boardName,
+            @Nullable String examId,
+            @Nullable EveAdminModels.SyllabusIdentityRequest identity) throws EveBackendClient.BackendException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("reviewedConfirm", true);
+            payload.put("reviewToken", reviewToken.trim());
+            if (reviewOpId != null && !reviewOpId.trim().isEmpty()) {
+                payload.put("reviewOpId", reviewOpId.trim());
+            }
+            if (officialSyllabusUrl != null && !officialSyllabusUrl.trim().isEmpty()) {
+                payload.put("officialSyllabusUrl", officialSyllabusUrl.trim());
+            }
+            if (sourceKind != null && !sourceKind.trim().isEmpty()) {
+                payload.put("sourceKind", sourceKind.trim());
+            }
+            if (examId != null && !examId.trim().isEmpty()) {
+                payload.put("examId", examId.trim());
+            }
+            if (examName != null && !examName.trim().isEmpty()) {
+                payload.put("examName", examName.trim());
+            }
+            String effBoard = (identity != null && !identity.boardName.isEmpty())
+                    ? identity.boardName
+                    : (boardName != null ? boardName.trim() : "");
+            if (!effBoard.isEmpty()) {
+                payload.put("boardName", effBoard);
+            }
+            if (identity != null) {
+                if (!identity.department.isEmpty()) payload.put("department", identity.department);
+                if (!identity.post.isEmpty()) payload.put("post", identity.post);
+                if (!identity.level.isEmpty()) payload.put("level", identity.level);
+                if (!identity.stage.isEmpty()) payload.put("stage", identity.stage);
+                if (!identity.paper.isEmpty()) payload.put("paper", identity.paper);
+                if (!identity.paperRole.isEmpty()) payload.put("paperRole", identity.paperRole);
+                if (!identity.subject.isEmpty()) payload.put("subject", identity.subject);
+                if (!identity.sectionLabel.isEmpty()) payload.put("sectionLabel", identity.sectionLabel);
+                if (identity.officialYear >= 1990 && identity.officialYear <= 2100) {
+                    payload.put("officialYear", identity.officialYear);
+                }
+            }
+        } catch (JSONException ignored) {
+        }
+        JSONObject root = core.client.postJsonRootWithTimeout(
+                "/api/admin/ai/syllabus-stage",
+                token,
+                payload,
+                35_000);
+        JSONObject data = root != null ? root.optJSONObject("data") : null;
+        return EveAdminModels.StagedSyllabusResult.fromJson(data);
+    }
+
     /** Pack 20A/20B: Re-run BLIND gate on an existing exam's attached syllabus PDF. */
     public EveAdminModels.SyllabusRecheckResult recheckAttachedSyllabus(
             String token,

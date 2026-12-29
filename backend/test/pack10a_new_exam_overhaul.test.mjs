@@ -337,7 +337,7 @@ test("Pack 10A: POST/PUT/GET /exams enforce server-authoritative officialVerifie
   app.route("/api/exams", examRoutes);
   const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL };
 
-  // 1. Unregistered staged reference with client-claimed officialVerified:true MUST stay officialVerified:false
+  // 1. Unregistered staged reference MUST be rejected (HTTP 400 DOC_GATE_REQUIRED)
   const fakeHash = "a".repeat(64);
   const unregRes = await app.fetch(
     new Request("https://example.test/api/exams", {
@@ -365,8 +365,35 @@ test("Pack 10A: POST/PUT/GET /exams enforce server-authoritative officialVerifie
     env,
     {}
   );
-  assert.equal(unregRes.status, 201);
-  const unreg = (await unregRes.json()).data;
+  assert.equal(unregRes.status, 400);
+  const unregErr = await unregRes.json();
+  assert.equal(unregErr.code, "DOC_GATE_REQUIRED");
+
+  // Anti-forgery: creating without an unregistered PDF ref still forces officialVerified:false
+  const cleanRes = await app.fetch(
+    new Request("https://example.test/api/exams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examName: "Unregistered Police Draft",
+        category: "Police & Defence",
+        timeLimitMinutes: 120,
+        questionCount: 150,
+        officialSyllabusUrl: "https://police.rajasthan.gov.in/syllabus.pdf",
+        markingRules: {
+          totalMarks: 150,
+          questionCount: 150,
+          officialName: "Rajasthan Police Constable Recruitment Examination",
+          conductingBoard: "Rajasthan Police",
+          officialVerified: true,
+        },
+      }),
+    }),
+    env,
+    {}
+  );
+  assert.equal(cleanRes.status, 201);
+  const unreg = (await cleanRes.json()).data;
   assert.equal(unreg.markingRules.officialVerified, false);
 
   // Attempting to spoof officialVerified:true on PUT without a verified Vault doc stays false

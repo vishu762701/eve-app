@@ -3220,6 +3220,18 @@ public final class EveAdminModels {
         public final List<String> availablePapers;
         private boolean pendingReview;
         public boolean isPendingReview() { return pendingReview; }
+        private boolean readabilityReviewOnly;
+        public boolean isReadabilityReviewOnly() { return readabilityReviewOnly; }
+        private String reviewToken = "";
+        public String getReviewToken() { return reviewToken; }
+        private String reviewOpId = "";
+        public String getReviewOpId() { return reviewOpId; }
+        private String sourceHost = "";
+        public String getSourceHost() { return sourceHost; }
+        private String sourceKind = "";
+        public String getSourceKind() { return sourceKind; }
+        private boolean officialVerified;
+        public boolean isOfficialVerified() { return officialVerified; }
         private List<String> availableExams = Collections.emptyList();
         public List<String> getAvailableExams() { return availableExams; }
         private String examIdentityStatus = "unavailable";
@@ -3600,6 +3612,12 @@ public final class EveAdminModels {
                     ExtractedWrittenCredentials.fromJson(o.optJSONObject("extractedCredentials")));
             parsedResult.availableExams = Collections.unmodifiableList(parseStringList(o.optJSONArray("availableExams")));
             parsedResult.pendingReview = o.optBoolean("pendingReview", false) && !parsedResult.staged;
+            parsedResult.readabilityReviewOnly = o.optBoolean("readabilityReviewOnly", false);
+            parsedResult.reviewToken = EveAdminSystemModels.clean(o, "reviewToken", "");
+            parsedResult.reviewOpId = EveAdminSystemModels.clean(o, "reviewOpId", "");
+            parsedResult.sourceHost = EveAdminSystemModels.clean(o, "sourceHost", "");
+            parsedResult.sourceKind = EveAdminSystemModels.clean(o, "sourceKind", "");
+            parsedResult.officialVerified = o.optBoolean("officialVerified", parsedResult.isAuthoritativelyVerified());
             parsedResult.examIdentityStatus = EveAdminSystemModels.clean(o, "examIdentityStatus",
                     parsedResult.staged ? "resolved" : "unavailable");
             String fallbackDocStatus = parsedResult.isAuthoritativelyVerified()

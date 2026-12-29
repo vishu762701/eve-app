@@ -95,8 +95,8 @@ export function validateOfficialSyllabusUrl(raw: unknown): {
   if (!trimmed) {
     return { valid: true, url: "" };
   }
-  if (trimmed.length > 1024) {
-    return { valid: false, url: "", error: "officialSyllabusUrl cannot exceed 1024 characters" };
+  if (trimmed.length > 2048) {
+    return { valid: false, url: "", error: "officialSyllabusUrl cannot exceed 2048 characters" };
   }
   let parsed: URL;
   try {

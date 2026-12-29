@@ -1231,48 +1231,118 @@ public final class EvePdfHelper {
     }
 
     /**
-     * Pure Java check that a {@code syllabus_url} value points to a real stored PDF vault reference
-     * ({@code tg:...}, {@code r2://...}, {@code syllabi/...}, or a {@code /syllabus} proxy/preview URL
-     * carrying a valid {@code k=}/{@code ref=} vault key). Strictly rejects bare HTML webpage URLs.
+     * Canonicalize a syllabus storage reference matching backend rules:
+     * supports raw and query-wrapped {@code tg:...}, {@code r2://syllabi/...}, and {@code syllabi/...}.
+     * Rejects traversal, backslashes, control chars, double encoding, non-syllabi R2 keys,
+     * and conflicting {@code k}/{@code ref} query params.
      */
-    public static boolean isValidStoredSyllabusPdfRef(@Nullable String rawUrl) {
+    @NonNull
+    public static String extractCanonicalSyllabusStorageRef(@Nullable String rawUrl) {
         if (rawUrl == null) {
-            return false;
+            return "";
         }
         String value = rawUrl.trim();
         if (value.isEmpty()) {
-            return false;
+            return "";
         }
-        String lower = value.toLowerCase(Locale.US);
-        if (lower.startsWith("tg:") || lower.startsWith("r2://")) {
-            return value.length() > 5;
-        }
-        if (lower.startsWith("syllabi/") && !lower.contains("://")) {
-            return value.length() > 8;
+        String direct = normalizeRawStorageRefToken(value);
+        if (!direct.isEmpty()) {
+            return direct;
         }
         int qIdx = value.indexOf('?');
+        String lower = value.toLowerCase(Locale.US);
         if (qIdx >= 0 && lower.contains("/syllabus")) {
             String query = value.substring(qIdx + 1);
+            int hashIdx = query.indexOf('#');
+            if (hashIdx >= 0) {
+                query = query.substring(0, hashIdx);
+            }
             String[] parts = query.split("&");
+            String resolved = "";
             for (String part : parts) {
                 int eq = part.indexOf('=');
                 if (eq <= 0) continue;
                 String k = part.substring(0, eq).toLowerCase(Locale.US);
                 if (!"k".equals(k) && !"ref".equals(k)) continue;
-                String v = part.substring(eq + 1);
+                String rawVal = part.substring(eq + 1);
                 String decoded;
                 try {
-                    decoded = java.net.URLDecoder.decode(v, "UTF-8").trim().toLowerCase(Locale.US);
+                    decoded = java.net.URLDecoder.decode(rawVal, "UTF-8").trim();
                 } catch (Throwable ignored) {
-                    decoded = v.trim().toLowerCase(Locale.US);
+                    return "";
                 }
-                if ((decoded.startsWith("tg:") && decoded.length() > 3)
-                        || (decoded.startsWith("syllabi/") && decoded.length() > 8)) {
-                    return true;
+                if (decoded.isEmpty()) continue;
+                String dl = decoded.toLowerCase(Locale.US);
+                if (dl.contains("%2e") || dl.contains("%2f") || dl.contains("%5c") || dl.contains("%25")) {
+                    return "";
                 }
+                String norm = normalizeRawStorageRefToken(decoded);
+                if (norm.isEmpty()) {
+                    return "";
+                }
+                if (!resolved.isEmpty() && !resolved.equals(norm)) {
+                    return "";
+                }
+                resolved = norm;
+            }
+            return resolved;
+        }
+        return "";
+    }
+
+    @NonNull
+    private static String normalizeRawStorageRefToken(@Nullable String rawToken) {
+        if (rawToken == null) return "";
+        String value = rawToken.trim();
+        if (value.isEmpty() || value.length() > 512) return "";
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c <= 0x1F || c == 0x7F || Character.isWhitespace(c) || c == '\\') return "";
+        }
+        String lower = value.toLowerCase(Locale.US);
+        if (value.contains("..") || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")) {
+            return "";
+        }
+        if (lower.startsWith("tg:")) {
+            String rest = value.substring(3);
+            if (rest.isEmpty() || rest.contains("://") || rest.contains("?")) return "";
+            return rest.matches("[A-Za-z0-9_.:-]+") ? value : "";
+        }
+        if (lower.startsWith("r2://")) {
+            String key = value.substring("r2://".length());
+            while (key.startsWith("/")) {
+                key = key.substring(1);
+            }
+            return isSafeSyllabusR2Key(key) ? key : "";
+        }
+        if (lower.startsWith("syllabi/") && !value.contains("://")) {
+            return isSafeSyllabusR2Key(value) ? value : "";
+        }
+        return "";
+    }
+
+    private static boolean isSafeSyllabusR2Key(@NonNull String key) {
+        if (!key.startsWith("syllabi/") || key.contains("://") || key.contains("?") || key.contains("#")) {
+            return false;
+        }
+        String[] segments = key.split("/", -1);
+        if (segments.length < 2) return false;
+        for (int i = 1; i < segments.length; i++) {
+            String seg = segments[i];
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg) || !seg.matches("[A-Za-z0-9._-]+")) {
+                return false;
             }
         }
-        return false;
+        return true;
+    }
+
+    /**
+     * Pure Java check that a {@code syllabus_url} value points to a real stored PDF vault reference
+     * ({@code tg:...}, {@code r2://syllabi/...}, {@code syllabi/...}, or a {@code /syllabus} proxy/preview URL
+     * carrying a valid {@code k=}/{@code ref=} vault key). Strictly rejects bare HTML webpage URLs.
+     */
+    public static boolean isValidStoredSyllabusPdfRef(@Nullable String rawUrl) {
+        return !extractCanonicalSyllabusStorageRef(rawUrl).isEmpty();
     }
 
     /**

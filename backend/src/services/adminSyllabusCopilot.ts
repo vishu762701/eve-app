@@ -53,9 +53,12 @@ import {
   recordUsageRow,
   resolveGeminiKeys,
   resolveModelName,
+  isSpamOrCoachingUrl,
   runGeminiSearchWithGrounding,
+  sanitizeCanonicalUrl,
   sanitizeDisplayUrl,
   sha256Hex,
+  shortenDisplayUrl,
   stripDepartmentMentions,
   upgradeAllowlistedHttpToHttps,
   validateOfficialUrl,
@@ -347,21 +350,79 @@ export function buildExamSyllabusVaultPath(
   return { vaultPath, displayFileName };
 }
 
+export const PENDING_REVIEW_KEY_PREFIX = "syllabi/pending_review_";
+
+export function isPendingReviewStorageRef(rawRef: string): boolean {
+  const ref = String(rawRef || "").trim();
+  return ref.startsWith(PENDING_REVIEW_KEY_PREFIX) && isSafeCanonicalStorageRef(ref);
+}
+
+export function isSafeCanonicalStorageRef(rawRef: string): boolean {
+  const ref = String(rawRef || "").trim();
+  if (!ref || ref.length > 512) return false;
+  if (/[\x00-\x1f\x7f\s\\]/.test(ref)) return false;
+  // Reject raw or percent-encoded traversal/separators.
+  if (ref.includes("..") || /%2e|%2f|%5c/i.test(ref)) return false;
+  if (ref.startsWith("tg:")) {
+    const rest = ref.slice(3);
+    if (!rest || rest.includes("://") || rest.includes("?")) return false;
+    return /^[A-Za-z0-9_.:-]+$/.test(rest);
+  }
+  if (ref.startsWith("syllabi/")) {
+    if (ref.includes("://") || ref.includes("?") || ref.includes("#")) return false;
+    const segments = ref.split("/");
+    if (segments.length < 2) return false;
+    for (let i = 1; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg || seg === "." || seg === ".." || !/^[A-Za-z0-9._-]+$/.test(seg)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function normalizeRawStorageRefToken(rawToken: string): string {
+  const value = String(rawToken || "").trim();
+  if (!value || value.length > 512) return "";
+  if (value.startsWith("tg:")) {
+    return isSafeCanonicalStorageRef(value) ? value : "";
+  }
+  if (value.startsWith("r2://")) {
+    const key = value.slice("r2://".length).replace(/^\/+/, "");
+    return key.startsWith("syllabi/") && isSafeCanonicalStorageRef(key) ? key : "";
+  }
+  if (value.startsWith("syllabi/") && !value.includes("://")) {
+    return isSafeCanonicalStorageRef(value) ? value : "";
+  }
+  return "";
+}
+
 export function extractSyllabusStorageRef(rawUrl: string): string {
   const value = String(rawUrl || "").trim();
   if (!value) return "";
-  if (value.startsWith("tg:")) return value;
-  if (value.startsWith("r2://")) return value.slice("r2://".length).replace(/^\/+/, "");
-  if (value.startsWith("syllabi/") && !value.includes("://")) return value;
+  const direct = normalizeRawStorageRefToken(value);
+  if (direct) return direct;
   if (value.includes("/syllabus")) {
     try {
       const parsed = new URL(value, "https://eve.local");
-      const keyParam = parsed.searchParams.get("k") || parsed.searchParams.get("ref");
-      if (keyParam && (keyParam.startsWith("tg:") || keyParam.startsWith("syllabi/") || keyParam.startsWith("r2://"))) {
-        return keyParam;
+      const kValues = parsed.searchParams.getAll("k").map((v) => v.trim()).filter(Boolean);
+      const refValues = parsed.searchParams.getAll("ref").map((v) => v.trim()).filter(Boolean);
+      const allVals = [...kValues, ...refValues];
+      if (allVals.length === 0) return "";
+      // Reject ambiguous duplicate or conflicting parameters.
+      const normalizedSet = new Set<string>();
+      for (const candidate of allVals) {
+        // Reject double-encoded keys (still containing %2e/%2f/%5c/%3a after one URL decode).
+        if (/%2e|%2f|%5c|%25/i.test(candidate)) return "";
+        const norm = normalizeRawStorageRefToken(candidate);
+        if (!norm) return "";
+        normalizedSet.add(norm);
       }
+      return normalizedSet.size === 1 ? Array.from(normalizedSet)[0] : "";
     } catch {
-      // ignore malformed URL
+      return "";
     }
   }
   return "";
@@ -471,6 +532,245 @@ export function isApprovedOfficialDocument(doc: OfficialDocumentRecord | null | 
     doc.approvedAt > 0 &&
     doc.revokedAt === null
   );
+}
+
+export const REVIEW_POLICY_VERSION = "admin-reviewed-v1";
+export const REVIEW_TOKEN_LABEL = "eve-syllabus-review-v1";
+export const REVIEW_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+/**
+ * Distinct server-authorized reviewed-attachment policy (R2).
+ * NEVER grants officialVerified=true, Vault auto-reuse, or official catalog promotion.
+ */
+export function isReviewedUnverifiedDocument(doc: OfficialDocumentRecord | null | undefined): boolean {
+  if (!doc) return false;
+  if (doc.revokedAt !== null) return false;
+  if (doc.verificationStatus !== "admin_uploaded") return false;
+  const canonicalRef = extractSyllabusStorageRef(doc.storageRef);
+  if (!canonicalRef || isPendingReviewStorageRef(canonicalRef)) return false;
+  if (doc.sourceUrl && isSpamOrCoachingUrl(doc.sourceUrl)) return false;
+  if (!doc.verifyJson) return false;
+  try {
+    const parsed = JSON.parse(doc.verifyJson);
+    if (!parsed || typeof parsed !== "object") return false;
+    if (parsed.reviewedAttachment !== true || parsed.reviewPolicy !== REVIEW_POLICY_VERSION) return false;
+    if (typeof parsed.reviewedByUid !== "string" || !parsed.reviewedByUid.trim()) return false;
+    if (typeof parsed.reviewOpId !== "string" || !parsed.reviewOpId.trim()) return false;
+    if (String(parsed.reviewedPdfSha256 || "").toLowerCase() !== doc.sha256.toLowerCase()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isAttachableSyllabusDocument(doc: OfficialDocumentRecord | null | undefined): boolean {
+  if (!doc || doc.revokedAt !== null) return false;
+  return isApprovedOfficialDocument(doc) || isReviewedUnverifiedDocument(doc);
+}
+
+export function isReadableSyllabusDocument(doc: OfficialDocumentRecord | null | undefined): doc is OfficialDocumentRecord {
+  if (!doc || doc.revokedAt !== null) return false;
+  return isHistoricalAttachmentReadable(doc) || isReviewedUnverifiedDocument(doc);
+}
+
+export interface SyllabusReviewTokenPayload {
+  v: 1;
+  opId: string;
+  uid: string;
+  perm: "manage_exams";
+  sha256: string;
+  storageRef: string;
+  sourceUrl: string;
+  sourceHost: string;
+  sourceKind: "official_allowlisted" | "web_source";
+  captureMethod: OfficialCaptureMethod;
+  fileName: string;
+  sizeBytes: number;
+  page1Heading: string;
+  docType: string;
+  reviewReason: string;
+  examId: string;
+  examName: string;
+  boardName: string;
+  post: string;
+  department: string;
+  subject: string;
+  paper: string;
+  stage: string;
+  level: string;
+  paperRole: string;
+  officialYear: number | null;
+  iat: number;
+  exp: number;
+}
+
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlDecodeToBytes(input: string): Uint8Array | null {
+  const clean = String(input || "").trim();
+  if (!clean || !/^[A-Za-z0-9_-]+$/.test(clean)) return null;
+  const padLen = (4 - (clean.length % 4)) % 4;
+  const b64 = clean.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function deriveReviewHmacKey(env: Env): Promise<CryptoKey | null> {
+  const baseSecret = String(env.STUDENT_JWT_SECRET || "").trim();
+  if (!baseSecret) return null;
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(baseSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  // Domain-separated subkey derived using HMAC-SHA256(STUDENT_JWT_SECRET, "eve-syllabus-review-v1").
+  const derivedRaw = await crypto.subtle.sign("HMAC", baseKey, enc.encode(REVIEW_TOKEN_LABEL));
+  return crypto.subtle.importKey(
+    "raw",
+    derivedRaw,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+}
+
+export async function signSyllabusReviewToken(
+  env: Env,
+  payload: SyllabusReviewTokenPayload
+): Promise<string | null> {
+  const key = await deriveReviewHmacKey(env);
+  if (!key) return null;
+  const bodyBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const sigBuf = await crypto.subtle.sign("HMAC", key, bodyBytes);
+  return `${base64UrlEncodeBytes(bodyBytes)}.${base64UrlEncodeBytes(new Uint8Array(sigBuf))}`;
+}
+
+export type VerifyReviewTokenResult =
+  | { ok: true; payload: SyllabusReviewTokenPayload }
+  | { ok: false; code: string; reason: string };
+
+export async function verifySyllabusReviewToken(
+  env: Env,
+  token: string | undefined | null,
+  expected: {
+    uid: string;
+    hasManageExamsPermission: boolean;
+    nowMs: number;
+    storageRef?: string;
+    sha256?: string;
+    sourceUrl?: string;
+    examId?: string;
+    examName?: string;
+    boardName?: string;
+    post?: string;
+    department?: string;
+    subject?: string;
+    paper?: string;
+    stage?: string;
+    level?: string;
+    paperRole?: string;
+    officialYear?: number | null;
+    enforceScopeMatch?: boolean;
+  }
+): Promise<VerifyReviewTokenResult> {
+  const raw = String(token || "").trim();
+  if (!raw) {
+    return { ok: false, code: "REVIEW_TOKEN_REQUIRED", reason: "A signed review token is required to confirm attachment." };
+  }
+  const key = await deriveReviewHmacKey(env);
+  if (!key) {
+    return { ok: false, code: "REVIEW_SECRET_UNAVAILABLE", reason: "Document review confirmation is unavailable (signing key missing)." };
+  }
+  const dotIdx = raw.indexOf(".");
+  if (dotIdx <= 0 || raw.indexOf(".", dotIdx + 1) >= 0) {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Malformed review token." };
+  }
+  const bodyBytes = base64UrlDecodeToBytes(raw.slice(0, dotIdx));
+  const sigBytes = base64UrlDecodeToBytes(raw.slice(dotIdx + 1));
+  if (!bodyBytes || !sigBytes || sigBytes.length !== 32) {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Invalid review token encoding." };
+  }
+  const bodyBuf = bodyBytes.buffer.slice(bodyBytes.byteOffset, bodyBytes.byteOffset + bodyBytes.byteLength) as ArrayBuffer;
+  const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength) as ArrayBuffer;
+  const validSig = await crypto.subtle.verify("HMAC", key, sigBuf, bodyBuf);
+  if (!validSig) {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Review token signature verification failed." };
+  }
+  let payload: SyllabusReviewTokenPayload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(bodyBytes));
+  } catch {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Review token payload could not be parsed." };
+  }
+  if (!payload || payload.v !== 1 || payload.perm !== "manage_exams") {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Review token version or permission is invalid." };
+  }
+  if (!Number.isFinite(payload.exp) || payload.exp <= expected.nowMs) {
+    return { ok: false, code: "REVIEW_TOKEN_EXPIRED", reason: "Review session expired. Rediscover and review the document again." };
+  }
+  if (!expected.hasManageExamsPermission || !expected.uid || payload.uid !== expected.uid) {
+    return { ok: false, code: "REVIEW_TOKEN_FORBIDDEN", reason: "Review token does not belong to this administrator account." };
+  }
+  if (!payload.opId || !/^[a-f0-9]{64}$/i.test(String(payload.sha256 || ""))) {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Review token identity fields are invalid." };
+  }
+  const canonicalPayloadRef = extractSyllabusStorageRef(payload.storageRef);
+  if (!canonicalPayloadRef) {
+    return { ok: false, code: "REVIEW_TOKEN_INVALID", reason: "Review token storage reference is invalid." };
+  }
+  if (expected.storageRef !== undefined) {
+    const expRef = extractSyllabusStorageRef(expected.storageRef);
+    if (!expRef || expRef !== canonicalPayloadRef) {
+      return { ok: false, code: "REVIEW_TOKEN_REF_MISMATCH", reason: "Review token does not match the requested document reference." };
+    }
+  }
+  if (expected.sha256 !== undefined && expected.sha256.trim().toLowerCase() !== payload.sha256.toLowerCase()) {
+    return { ok: false, code: "REVIEW_TOKEN_SHA_MISMATCH", reason: "Review token digest does not match the requested document." };
+  }
+  if (expected.sourceUrl !== undefined) {
+    const expSrc = sanitizeCanonicalUrl(expected.sourceUrl);
+    if (expSrc && expSrc !== payload.sourceUrl) {
+      return { ok: false, code: "REVIEW_TOKEN_SOURCE_MISMATCH", reason: "Review token source URL does not match the requested source." };
+    }
+  }
+  if (expected.enforceScopeMatch) {
+    const norm = (v: string | undefined | null) => String(v || "").trim().toLowerCase();
+    if (norm(expected.examId) !== norm(payload.examId)) {
+      return { ok: false, code: "REVIEW_TOKEN_SCOPE_MISMATCH", reason: "Review token cannot be replayed on a different exam target." };
+    }
+    if (norm(expected.examName) !== norm(payload.examName)) {
+      return { ok: false, code: "REVIEW_TOKEN_SCOPE_MISMATCH", reason: "Exam name changed after review. Review the document again." };
+    }
+    if (norm(expected.boardName) !== norm(payload.boardName)) {
+      return { ok: false, code: "REVIEW_TOKEN_SCOPE_MISMATCH", reason: "Board changed after review. Review the document again." };
+    }
+    if (norm(expected.post) !== norm(payload.post) ||
+        norm(expected.department) !== norm(payload.department) ||
+        norm(expected.subject) !== norm(payload.subject) ||
+        norm(expected.paper) !== norm(payload.paper) ||
+        norm(expected.stage) !== norm(payload.stage) ||
+        norm(expected.level) !== norm(payload.level) ||
+        norm(expected.paperRole) !== norm(payload.paperRole) ||
+        (expected.officialYear ?? null) !== (payload.officialYear ?? null)) {
+      return { ok: false, code: "REVIEW_TOKEN_SCOPE_MISMATCH", reason: "Exam scope changed after review. Review the document again." };
+    }
+  }
+  return { ok: true, payload: { ...payload, storageRef: canonicalPayloadRef } };
 }
 
 function formatSyllabusPageRange(pages: [number, number] | undefined): string {
@@ -764,12 +1064,43 @@ export async function lookupOfficialDocumentByHash(
   }
 }
 
-export async function lookupOfficialDocumentByStorageRef(
+export type OfficialDocumentLookupResult =
+  | { status: "found"; doc: OfficialDocumentRecord }
+  | { status: "missing" }
+  | { status: "error"; error: string };
+
+export async function lookupOfficialDocumentByHashStrict(
+  db: D1Database | undefined,
+  sha256: string
+): Promise<OfficialDocumentLookupResult> {
+  const hash = String(sha256 || "").trim().toLowerCase();
+  if (!db) return { status: "error", error: "Database unavailable" };
+  if (!hash) return { status: "missing" };
+  try {
+    const row = await db
+      .prepare(
+        `SELECT ${OFFICIAL_DOC_SELECT_COLS}
+         FROM official_documents
+         WHERE sha256 = ? LIMIT 1`
+      )
+      .bind(hash)
+      .first();
+    if (!row) return { status: "missing" };
+    const mapped = mapOfficialDocumentRow(row);
+    if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) return { status: "missing" };
+    return { status: "found", doc: mapped };
+  } catch (err) {
+    return { status: "error", error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function lookupOfficialDocumentByStorageRefStrict(
   db: D1Database | undefined,
   storageRef: string
-): Promise<OfficialDocumentRecord | null> {
-  const ref = String(storageRef || "").trim();
-  if (!db || !ref) return null;
+): Promise<OfficialDocumentLookupResult> {
+  const ref = extractSyllabusStorageRef(storageRef);
+  if (!db) return { status: "error", error: "Database unavailable" };
+  if (!ref) return { status: "missing" };
   try {
     const row = await db
       .prepare(
@@ -781,12 +1112,21 @@ export async function lookupOfficialDocumentByStorageRef(
       )
       .bind(ref)
       .first();
+    if (!row) return { status: "missing" };
     const mapped = mapOfficialDocumentRow(row);
-    if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) return null;
-    return mapped;
-  } catch {
-    return null;
+    if (!mapped || !extractSyllabusStorageRef(mapped.storageRef)) return { status: "missing" };
+    return { status: "found", doc: mapped };
+  } catch (err) {
+    return { status: "error", error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export async function lookupOfficialDocumentByStorageRef(
+  db: D1Database | undefined,
+  storageRef: string
+): Promise<OfficialDocumentRecord | null> {
+  const res = await lookupOfficialDocumentByStorageRefStrict(db, storageRef);
+  return res.status === "found" ? res.doc : null;
 }
 
 function docMatchesTargetScope(
@@ -1489,7 +1829,7 @@ export async function linkOfficialDocumentToTargets(
     .bind(params.documentId)
     .first();
   const doc = mapOfficialDocumentRow(docRow);
-  if (!doc || !isApprovedOfficialDocument(doc)) {
+  if (!doc || !isAttachableSyllabusDocument(doc)) {
     return [];
   }
 
@@ -2027,12 +2367,12 @@ export async function upsertOfficialDocument(
            created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(sha256) DO UPDATE SET
-           board_name = CASE WHEN official_documents.board_name != '' THEN official_documents.board_name WHEN excluded.board_name != '' THEN excluded.board_name ELSE official_documents.board_name END,
-           exam_key = CASE WHEN official_documents.exam_key != '' THEN official_documents.exam_key WHEN excluded.exam_key != '' THEN excluded.exam_key ELSE official_documents.exam_key END,
-           exam_name = CASE WHEN official_documents.exam_name != '' THEN official_documents.exam_name WHEN excluded.exam_name != '' THEN excluded.exam_name ELSE official_documents.exam_name END,
-           official_year = COALESCE(official_documents.official_year, excluded.official_year),
-           source_url = CASE WHEN official_documents.source_url != '' THEN official_documents.source_url WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_documents.source_url END,
-           source_host = CASE WHEN official_documents.source_host != '' THEN official_documents.source_host WHEN excluded.source_host != '' THEN excluded.source_host ELSE official_documents.source_host END,
+           board_name = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND official_documents.revoked_at IS NULL THEN official_documents.board_name WHEN official_documents.board_name != '' THEN official_documents.board_name WHEN excluded.board_name != '' THEN excluded.board_name ELSE official_documents.board_name END,
+           exam_key = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND official_documents.revoked_at IS NULL THEN official_documents.exam_key WHEN official_documents.exam_key != '' THEN official_documents.exam_key WHEN excluded.exam_key != '' THEN excluded.exam_key ELSE official_documents.exam_key END,
+           exam_name = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND official_documents.revoked_at IS NULL THEN official_documents.exam_name WHEN official_documents.exam_name != '' THEN official_documents.exam_name WHEN excluded.exam_name != '' THEN excluded.exam_name ELSE official_documents.exam_name END,
+           official_year = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND official_documents.revoked_at IS NULL THEN official_documents.official_year ELSE COALESCE(official_documents.official_year, excluded.official_year) END,
+           source_url = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND official_documents.revoked_at IS NULL THEN official_documents.source_url WHEN official_documents.source_url != '' THEN official_documents.source_url WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_documents.source_url END,
+           source_host = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND official_documents.revoked_at IS NULL THEN official_documents.source_host WHEN official_documents.source_host != '' THEN official_documents.source_host WHEN excluded.source_host != '' THEN excluded.source_host ELSE official_documents.source_host END,
            capture_method = CASE WHEN official_documents.verification_status = 'verified_official' AND official_documents.revoked_at IS NULL AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN official_documents.capture_method WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.capture_method ELSE excluded.capture_method END,
            verification_status = CASE WHEN official_documents.revoked_at IS NOT NULL OR excluded.revoked_at IS NOT NULL THEN 'admin_uploaded' WHEN official_documents.verification_status = 'verified_official' AND official_documents.doc_type IN ('syllabus', 'notification_with_syllabus') THEN 'verified_official' ELSE excluded.verification_status END,
            syllabus_page_range = CASE WHEN official_documents.syllabus_page_range != '' THEN official_documents.syllabus_page_range WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_documents.syllabus_page_range END,
@@ -2041,9 +2381,9 @@ export async function upsertOfficialDocument(
            vault_file_id = CASE WHEN official_documents.vault_file_id != '' THEN official_documents.vault_file_id WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
            vault_message_id = CASE WHEN official_documents.vault_message_id != '' THEN official_documents.vault_message_id WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
            storage_ref = CASE WHEN official_documents.storage_ref != '' THEN official_documents.storage_ref ELSE excluded.storage_ref END,
-           doc_type = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.doc_type WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
-           verify_json = CASE WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.revoked_at IS NULL AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verify_json WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
-           verifier_version = CASE WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.revoked_at IS NULL AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verifier_version WHEN official_documents.verifier_version != '' THEN official_documents.verifier_version WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
+           doc_type = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.doc_type WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.doc_type WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
+           verify_json = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.verify_json WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.verify_json WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verify_json WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
+           verifier_version = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.verifier_version WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.verifier_version WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verifier_version WHEN official_documents.verifier_version != '' THEN official_documents.verifier_version WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
            approved_at = COALESCE(official_documents.approved_at, excluded.approved_at),
            revoked_at = COALESCE(official_documents.revoked_at, excluded.revoked_at),
            revoke_reason = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.revoke_reason WHEN excluded.revoked_at IS NOT NULL THEN excluded.revoke_reason ELSE official_documents.revoke_reason END,
@@ -4055,6 +4395,8 @@ export const stageSyllabusRequestSchema = z.object({
   sourceKind: z.enum(["official_allowlisted", "web_source", ""]).optional().default(""),
   candidateId: z.string().trim().max(64).optional().default(""),
   reviewedConfirm: z.boolean().optional().default(false),
+  reviewToken: z.string().trim().max(4096).optional().default(""),
+  reviewOpId: z.string().trim().max(128).optional().default(""),
   fileName: z.string().trim().max(180).optional().default(""),
   examName: z.string().trim().max(180).optional().default(""),
   boardName: z.string().trim().max(180).optional().default(""),
@@ -4165,6 +4507,11 @@ export interface StageSyllabusResult {
   availablePapers?: string[];
   availableExams?: string[];
   pendingReview?: boolean;
+  readabilityReviewOnly?: boolean;
+  reviewToken?: string;
+  reviewOpId?: string;
+  sourceHost?: string;
+  officialVerified?: boolean;
   candidateMatches?: Array<{ url: string; fileName?: string; reason?: string }>;
   budgetStats?: DiscoveryBudgetStats;
   failureReason?: string;
@@ -5419,11 +5766,351 @@ export async function stageOfficialSyllabusPdf(
     }
   };
 
-  // R6/R7 (EVE-4B-1.6): Universal safe HTTPS public-web retrieval for explicitly selected non-allowlisted candidates.
+  // R1/R2 (EVE-4B-BATCH-1.7): Explicit reviewed-attachment confirmation via stateless HMAC-SHA256 reviewToken.
+  // Reject bare reviewedConfirm=true without a valid server-issued token bound to uid/perm/sha/ref/source/scope/examId/exp/opId.
+  const userRecord = _user as unknown as { isAdmin?: boolean; isOwner?: boolean; rights?: string[] } | undefined;
+  const hasManageExamsPermission = Boolean(
+    userRecord?.isOwner ||
+    (Array.isArray(userRecord?.rights)
+      ? userRecord.rights.includes("manage_exams")
+      : userRecord?.isAdmin)
+  );
+  const createPendingReviewArtifact = async (params: {
+    pdfBytes: Uint8Array;
+    sha256: string;
+    sourceUrl: string;
+    sourceKind: "official_allowlisted" | "web_source";
+    captureMethod: OfficialCaptureMethod;
+    fileName: string;
+    page1Heading: string;
+    docType: string;
+    reviewReason: string;
+    recommendedPortalUrl?: string;
+    extractedCredentials?: ExtractedWrittenExamCredentials;
+  }): Promise<StageSyllabusResult> => {
+    const cleanSource = sanitizeCanonicalUrl(params.sourceUrl, { httpsOnly: true });
+    if (cleanSource && isSpamOrCoachingUrl(cleanSource)) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: cleanSource,
+        sourceKind: params.sourceKind,
+        failureReason: "doc_gate_rejected",
+        reason: "Coaching, aggregator, or social-media PDFs cannot be attached.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const opId = (parsed.data.reviewOpId && /^[A-Za-z0-9_-]{8,96}$/.test(parsed.data.reviewOpId))
+      ? parsed.data.reviewOpId
+      : crypto.randomUUID();
+    const shortOp = opId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "rev00001";
+    const pendingKey = `${PENDING_REVIEW_KEY_PREFIX}${params.sha256.slice(0, 16)}_${shortOp}.pdf`;
+    const storage = new AssetStorage(env);
+    const buf = params.pdfBytes.buffer.slice(
+      params.pdfBytes.byteOffset,
+      params.pdfBytes.byteOffset + params.pdfBytes.byteLength
+    ) as ArrayBuffer;
+    const storedLocation = await storage.uploadFile(pendingKey, buf, "application/pdf").catch(() => "");
+    if (!storedLocation) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: cleanSource,
+        sourceKind: params.sourceKind,
+        failureReason: "network_error",
+        reason: "Failed to stage review PDF bytes in authorized storage.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const canonicalStoredRef = extractSyllabusStorageRef(storedLocation);
+    if (!canonicalStoredRef) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: cleanSource,
+        sourceKind: params.sourceKind,
+        failureReason: "network_error",
+        reason: "Storage returned an invalid reference for the review PDF.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const sourceHost = extractSourceHost(cleanSource);
+    const tokenPayload: SyllabusReviewTokenPayload = {
+      v: 1,
+      opId,
+      uid: String(_user?.uid || ""),
+      perm: "manage_exams",
+      sha256: params.sha256.toLowerCase(),
+      storageRef: canonicalStoredRef,
+      sourceUrl: cleanSource,
+      sourceHost,
+      sourceKind: params.sourceKind,
+      captureMethod: params.captureMethod,
+      fileName: safeSyllabusFileName(params.fileName || "review-syllabus.pdf"),
+      sizeBytes: params.pdfBytes.byteLength,
+      page1Heading: params.page1Heading.slice(0, 220),
+      docType: params.docType || "other",
+      reviewReason: params.reviewReason.slice(0, 260),
+      examId: parsed.data.examId || "",
+      examName: parsed.data.examName || "",
+      boardName: parsed.data.boardName || "",
+      post: parsed.data.post || "",
+      department: parsed.data.department || "",
+      subject: parsed.data.subject || "",
+      paper: parsed.data.paper || "",
+      stage: parsed.data.stage || "",
+      level: parsed.data.level || "",
+      paperRole: parsed.data.paperRole || "",
+      officialYear: parsed.data.officialYear ?? null,
+      iat: nowMs,
+      exp: nowMs + REVIEW_TOKEN_TTL_MS,
+    };
+    const reviewToken = await signSyllabusReviewToken(env, tokenPayload);
+    if (!reviewToken) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: cleanSource,
+        sourceKind: params.sourceKind,
+        failureReason: "doc_gate_rejected",
+        reason: "Review confirmation is unavailable because the server signing key is not configured.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const previewUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(canonicalStoredRef)}&name=${encodeURIComponent(tokenPayload.fileName)}&reviewToken=${encodeURIComponent(reviewToken)}`;
+    return finalizeDiscoveryResult({
+      staged: false,
+      pendingReview: true,
+      readabilityReviewOnly: false,
+      reviewToken,
+      reviewOpId: opId,
+      syllabusUrl: previewUrl,
+      syllabusFileName: tokenPayload.fileName,
+      sourceUrl: cleanSource,
+      sourceHost,
+      sourceKind: params.sourceKind,
+      officialSyllabusUrl: cleanSource,
+      recommendedPortalUrl: params.recommendedPortalUrl || cleanSource,
+      sha256: tokenPayload.sha256,
+      sizeBytes: tokenPayload.sizeBytes,
+      verificationStatus: "admin_uploaded",
+      officialVerified: false,
+      captureMethod: params.captureMethod,
+      page1_heading: tokenPayload.page1Heading,
+      page1Heading: tokenPayload.page1Heading,
+      doc_type: tokenPayload.docType,
+      docType: tokenPayload.docType,
+      discoveryStatus: "review_required",
+      reason: params.reviewReason,
+      ...(params.extractedCredentials ? { extractedCredentials: params.extractedCredentials } : {}),
+      budgetStats: discoveryBudget.stats(),
+    });
+  };
+
+  if (parsed.data.reviewedConfirm) {
+    const tokenCheck = await verifySyllabusReviewToken(env, parsed.data.reviewToken, {
+      uid: String(_user?.uid || ""),
+      hasManageExamsPermission,
+      nowMs,
+      sourceUrl: parsed.data.officialSyllabusUrl || undefined,
+      examId: parsed.data.examId || "",
+      examName: parsed.data.examName || "",
+      boardName: parsed.data.boardName || "",
+      post: parsed.data.post || "",
+      department: parsed.data.department || "",
+      subject: parsed.data.subject || "",
+      paper: parsed.data.paper || "",
+      stage: parsed.data.stage || "",
+      level: parsed.data.level || "",
+      paperRole: parsed.data.paperRole || "",
+      officialYear: parsed.data.officialYear ?? null,
+      enforceScopeMatch: true,
+    });
+    if (!tokenCheck.ok) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        failureReason: "doc_gate_rejected",
+        reason: tokenCheck.reason,
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const tp = tokenCheck.payload;
+    if (tp.sourceUrl && (isSpamOrCoachingUrl(tp.sourceUrl) || checkPreAiDenyList({ url: tp.sourceUrl }).denied)) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "doc_gate_rejected",
+        reason: "Source URL is prohibited (coaching, aggregator, or excluded notice).",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const storage = new AssetStorage(env);
+    const pendingObj = await storage.getObjectBytes(tp.storageRef).catch(() => null);
+    if (!pendingObj || !pendingObj.body || pendingObj.body.byteLength < 5) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "network_error",
+        reason: "Staged review PDF bytes are unavailable. Rediscover the document.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const validatedPending = await validatePdfBytes(pendingObj.body).catch(() => null);
+    if (!validatedPending || validatedPending.sha256.toLowerCase() !== tp.sha256.toLowerCase()) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "doc_gate_rejected",
+        reason: "Staged review PDF digest mismatch. Rediscover the document.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    // Global revocation remains authoritative even on explicit reviewed confirmation.
+    const existingByHash = await lookupOfficialDocumentByHashStrict(env.DB, validatedPending.sha256);
+    if (existingByHash.status === "error") {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "network_error",
+        reason: "Could not verify document revocation state. Retry shortly.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    if (existingByHash.status === "found" && existingByHash.doc.revokedAt !== null) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "doc_gate_rejected",
+        reason: existingByHash.doc.revokeReason || "This document has been globally revoked and cannot be attached.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    // Copy immutable bytes to permanent syllabus path (never leave pending_review_ ref as attached).
+    let permanentRef = existingByHash.status === "found" && existingByHash.doc.storageRef && !isPendingReviewStorageRef(existingByHash.doc.storageRef)
+      ? existingByHash.doc.storageRef
+      : "";
+    if (!permanentRef) {
+      const { vaultPath } = buildExamSyllabusVaultPath(tp.examName || tp.fileName, validatedPending.sha256);
+      const buf = validatedPending.bytes.buffer.slice(
+        validatedPending.bytes.byteOffset,
+        validatedPending.bytes.byteOffset + validatedPending.bytes.byteLength
+      ) as ArrayBuffer;
+      const uploaded = await storage.uploadFile(vaultPath, buf, "application/pdf").catch(() => "");
+      permanentRef = extractSyllabusStorageRef(uploaded);
+    }
+    if (!permanentRef || isPendingReviewStorageRef(permanentRef)) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "network_error",
+        reason: "Failed to persist confirmed review PDF in permanent storage.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const extractedCreds = await extractCredentialsForStagedPdf(validatedPending.bytes, {
+      paper: tp.paper || undefined,
+      subject: tp.subject || undefined,
+    });
+    const reviewVerifyPayload = {
+      sourceKind: tp.sourceKind,
+      sourceUrl: tp.sourceUrl,
+      page1_heading: tp.page1Heading,
+      reviewedAttachment: true,
+      reviewPolicy: REVIEW_POLICY_VERSION,
+      reviewedByUid: tp.uid,
+      reviewedAt: nowMs,
+      reviewOpId: tp.opId,
+      reviewedPdfSha256: validatedPending.sha256.toLowerCase(),
+      reviewReason: tp.reviewReason,
+      ...(extractedCreds ? { extractedCredentials: extractedCreds } : {}),
+    };
+    const doc = await upsertOfficialDocument(env.DB, {
+      sha256: validatedPending.sha256,
+      storageRef: permanentRef,
+      fileName: tp.fileName,
+      fileSizeBytes: validatedPending.bytes.byteLength,
+      boardName: tp.boardName,
+      examName: tp.examName,
+      officialYear: tp.officialYear,
+      sourceUrl: tp.sourceUrl,
+      captureMethod: tp.captureMethod,
+      verificationStatus: "admin_uploaded",
+      syllabusPageRange: "",
+      docType: tp.docType || "other",
+      verifyJson: JSON.stringify(reviewVerifyPayload),
+      verifierVersion: REVIEW_POLICY_VERSION,
+      approvedAt: null,
+      revokedAt: null,
+      revokeReason: "",
+      editionLabel: "",
+      department: tp.department,
+      subject: tp.subject,
+      paper: tp.paper,
+      paperRole: (tp.paperRole || "") as PaperRole,
+      stage: tp.stage,
+      sectionLabel: parsed.data.sectionLabel || "",
+      level: tp.level,
+      post: tp.post,
+      deferAssociation: true,
+      nowMs,
+    });
+    if (!doc) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: tp.sourceUrl,
+        sourceKind: tp.sourceKind,
+        failureReason: "network_error",
+        reason: "Could not register confirmed review document.",
+        budgetStats: discoveryBudget.stats(),
+      });
+    }
+    const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(doc.storageRef)}&name=${encodeURIComponent(tp.fileName)}`;
+    return finalizeDiscoveryResult({
+      staged: true,
+      documentId: doc.id,
+      syllabusUrl: stagedUrl,
+      syllabusFileName: tp.fileName,
+      officialSyllabusUrl: tp.sourceUrl,
+      sourceUrl: tp.sourceUrl,
+      sourceHost: tp.sourceHost,
+      sourceKind: tp.sourceKind,
+      sizeBytes: validatedPending.bytes.byteLength,
+      sha256: validatedPending.sha256,
+      verificationStatus: "admin_uploaded",
+      officialVerified: false,
+      captureMethod: tp.captureMethod,
+      reviewOpId: tp.opId,
+      page1_heading: tp.page1Heading,
+      page1Heading: tp.page1Heading,
+      doc_type: tp.docType || "other",
+      docType: tp.docType || "other",
+      discoveryStatus: "unverified_manual_attachment",
+      ...(extractedCreds ? { extractedCredentials: extractedCreds } : {}),
+      budgetStats: discoveryBudget.stats(),
+    });
+  }
+
+  // R6/R7 (EVE-4B-1.6 + 1.7): Universal safe HTTPS public-web retrieval for explicitly selected non-allowlisted candidates.
   // - Never sends public-web PDFs to Gemini visual verification.
-  // - Never forges verified_official (keeps D1 CHECK-compliant verificationStatus="admin_uploaded" + sourceKind="web_source").
-  // - Requires explicit admin review before attachment unless reviewedConfirm === true.
+  // - Never forges verified_official (keeps verificationStatus="admin_uploaded", officialVerified=false, sourceKind="web_source").
+  // - Always stages immutable bytes & returns a stateless HMAC-SHA256 reviewToken for explicit admin confirmation.
   const rawExplicitWebUrl = sanitizePublicHttpsUrl(parsed.data.officialSyllabusUrl || "");
+  if (
+    parsed.data.officialSyllabusUrl &&
+    parsed.data.officialSyllabusUrl.startsWith("https://") &&
+    isSpamOrCoachingUrl(parsed.data.officialSyllabusUrl)
+  ) {
+    return finalizeDiscoveryResult({
+      staged: false,
+      sourceUrl: sanitizeCanonicalUrl(parsed.data.officialSyllabusUrl, { httpsOnly: true }),
+      sourceKind: "web_source",
+      failureReason: "doc_gate_rejected",
+      reason: "Coaching, aggregator, or social-media URLs cannot be staged or attached.",
+      budgetStats: discoveryBudget.stats(),
+    });
+  }
   if (
     rawExplicitWebUrl &&
     !isAllowlistedOfficialUrl(rawExplicitWebUrl) &&
@@ -5444,6 +6131,16 @@ export async function stageOfficialSyllabusPdf(
         budgetStats: discoveryBudget.stats(),
         failureReason: reasonCode,
         reason: err instanceof CopilotError ? err.message : `Could not fetch selected web document (${reasonCode}).`,
+      });
+    }
+    if (isSpamOrCoachingUrl(fetchedWeb.finalUrl)) {
+      return finalizeDiscoveryResult({
+        staged: false,
+        sourceUrl: fetchedWeb.finalUrl,
+        sourceKind: "web_source",
+        failureReason: "doc_gate_rejected",
+        reason: "Redirected to a coaching, aggregator, or social-media host; attachment blocked.",
+        budgetStats: discoveryBudget.stats(),
       });
     }
     if (fetchedWeb.kind !== "pdf" || !fetchedWeb.pdfBase64) {
@@ -5479,102 +6176,19 @@ export async function stageOfficialSyllabusPdf(
       paper: parsed.data.paper || undefined,
       subject: parsed.data.subject || undefined,
     });
-    if (!parsed.data.reviewedConfirm) {
-      return finalizeDiscoveryResult({
-        staged: false,
-        pendingReview: true,
-        sourceUrl: fetchedWeb.finalUrl,
-        sourceKind: "web_source",
-        officialSyllabusUrl: fetchedWeb.finalUrl,
-        recommendedPortalUrl: fetchedWeb.finalUrl,
-        sha256: validatedWeb.sha256,
-        sizeBytes: validatedWeb.bytes.byteLength,
-        verificationStatus: "admin_uploaded",
-        captureMethod: "worker_fetch",
-        page1_heading: firstHeading.slice(0, 220),
-        page1Heading: firstHeading.slice(0, 220),
-        doc_type: hasInternationalHeading ? "syllabus" : "other",
-        docType: hasInternationalHeading ? "syllabus" : "other",
-        discoveryStatus: "review_required",
-        reason: "Public web PDF retrieved safely — review its source and contents before attaching (never marked Official Verified).",
-        extractedCredentials: extractedCreds,
-        budgetStats: discoveryBudget.stats(),
-      });
-    }
-    // Reviewed attach: D1 CHECK-compliant verificationStatus="admin_uploaded" with explicit sourceKind="web_source"!
     const resolvedWebName = safeSyllabusFileName(parsed.data.fileName || fileNameFromUrl(fetchedWeb.finalUrl) || "web-syllabus.pdf");
-    const { vaultPath } = buildExamSyllabusVaultPath(examLabel || resolvedWebName, validatedWeb.sha256);
-    const storage = new AssetStorage(env);
-    const buf = validatedWeb.bytes.buffer.slice(
-      validatedWeb.bytes.byteOffset,
-      validatedWeb.bytes.byteOffset + validatedWeb.bytes.byteLength
-    ) as ArrayBuffer;
-    const storedLocation = await storage.uploadFile(vaultPath, buf, "application/pdf").catch(() => "");
-    if (!storedLocation) {
-      return finalizeDiscoveryResult({
-        staged: false,
-        sourceUrl: fetchedWeb.finalUrl,
-        sourceKind: "web_source",
-        budgetStats: discoveryBudget.stats(),
-        failureReason: "network_error",
-        reason: "Failed to store reviewed web PDF in Media Vault.",
-      });
-    }
-    const doc = await upsertOfficialDocument(env.DB, {
+    return await createPendingReviewArtifact({
+      pdfBytes: validatedWeb.bytes,
       sha256: validatedWeb.sha256,
-      storageRef: storedLocation,
-      fileName: resolvedWebName,
-      fileSizeBytes: validatedWeb.bytes.byteLength,
-      boardName: parsed.data.boardName || "",
-      examName: parsed.data.examName || "",
-      officialYear: parsed.data.officialYear ?? null,
-      sourceUrl: fetchedWeb.finalUrl,
-      captureMethod: "worker_fetch",
-      verificationStatus: "admin_uploaded",
-      syllabusPageRange: "",
-      docType: hasInternationalHeading ? "syllabus" : "other",
-      verifyJson: JSON.stringify({
-        sourceKind: "web_source",
-        sourceUrl: fetchedWeb.finalUrl,
-        page1_heading: firstHeading.slice(0, 220),
-        reviewedConfirm: true,
-        ...(extractedCreds ? { extractedCredentials: extractedCreds } : {}),
-      }),
-      verifierVersion: "web-review-v1",
-      approvedAt: null,
-      revokedAt: null,
-      revokeReason: "",
-      editionLabel: "",
-      department: parsed.data.department || "",
-      subject: parsed.data.subject || "",
-      paper: parsed.data.paper || "",
-      paperRole: (parsed.data.paperRole || "") as PaperRole,
-      stage: parsed.data.stage || "",
-      sectionLabel: parsed.data.sectionLabel || "",
-      level: parsed.data.level || "",
-      post: parsed.data.post || "",
-      nowMs,
-    });
-    const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(storedLocation)}&name=${encodeURIComponent(resolvedWebName)}`;
-    return finalizeDiscoveryResult({
-      staged: true,
-      ...(doc?.id ? { documentId: doc.id } : {}),
-      syllabusUrl: stagedUrl,
-      syllabusFileName: resolvedWebName,
-      officialSyllabusUrl: fetchedWeb.finalUrl,
       sourceUrl: fetchedWeb.finalUrl,
       sourceKind: "web_source",
-      sizeBytes: validatedWeb.bytes.byteLength,
-      sha256: validatedWeb.sha256,
-      verificationStatus: "admin_uploaded",
       captureMethod: "worker_fetch",
-      page1_heading: firstHeading.slice(0, 220),
+      fileName: resolvedWebName,
       page1Heading: firstHeading.slice(0, 220),
-      doc_type: hasInternationalHeading ? "syllabus" : "other",
       docType: hasInternationalHeading ? "syllabus" : "other",
-      discoveryStatus: "unverified_manual_attachment",
+      reviewReason: "Public web PDF retrieved safely — review its source and contents before attaching (never marked Official Verified).",
+      recommendedPortalUrl: fetchedWeb.finalUrl,
       extractedCredentials: extractedCreds,
-      budgetStats: discoveryBudget.stats(),
     });
   }
 
@@ -5874,7 +6488,7 @@ export async function stageOfficialSyllabusPdf(
     if (localOnly && boardRes.reviewCandidate) {
       const review = boardRes.reviewCandidate;
       return finalizeDiscoveryResult({
-        staged: false, pendingReview: true, sourceUrl: review.sourceUrl,
+        staged: false, pendingReview: true, readabilityReviewOnly: true, sourceUrl: review.sourceUrl,
         ...(unscopedChoices.length ? {availableExams:unscopedChoices} : {}),
         sha256: review.sha256, sizeBytes: review.sizeBytes,
         recommendedPortalUrl: review.listingUrl, reason: review.reason, gateResult:review.gateResult,
@@ -6190,7 +6804,15 @@ export async function stageBinaryOfficialSyllabusPdf(
     };
   }
 
-  const normalizedSourceUrl = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(params.sourceUrl || ""));
+  const normalizedSourceUrl = sanitizeCanonicalUrl(upgradeAllowlistedHttpToHttps(params.sourceUrl || ""));
+  if (normalizedSourceUrl && isSpamOrCoachingUrl(normalizedSourceUrl)) {
+    return {
+      staged: false,
+      sourceUrl: normalizedSourceUrl,
+      failureReason: "doc_gate_rejected",
+      reason: "Coaching, aggregator, or social-media PDFs cannot be attached.",
+    };
+  }
   const isOfficialSource = Boolean(normalizedSourceUrl && isAllowlistedOfficialUrl(normalizedSourceUrl));
   const rawMethod = params.captureMethod || "admin_upload";
   // Pack 18.1 R2: Client-uploaded bytes (including webview_capture) are always admin_uploaded;
@@ -6237,7 +6859,7 @@ export async function stageBinaryOfficialSyllabusPdf(
     return finalizeDiscoveryResult({
       staged: false,
       ...(["DOCUMENT_READABILITY_GAP","UNSUPPORTED_DOCUMENT"].includes(gateRes.errorCode || "") ? {
-        pendingReview: true, sha256: validated.sha256, sizeBytes: validated.bytes.byteLength,
+        pendingReview: true, readabilityReviewOnly: true, sha256: validated.sha256, sizeBytes: validated.bytes.byteLength,
         discoveryStatus: "review_required",
       } : {}),
       sourceUrl: safeOfficialUrl,
@@ -6424,10 +7046,15 @@ export async function recheckExamAttachedSyllabus(
   }
 
   const localOnly = deps?.deterministicDiscovery === true;
-  const existingDoc = localOnly ? await lookupOfficialDocumentByStorageRef(db, storageRef) : null;
+  const strictLookup = await lookupOfficialDocumentByStorageRefStrict(db, storageRef);
+  if (strictLookup.status === "error") {
+    throw new CopilotError(503, "DOC_LOOKUP_FAILED", "Could not verify attached syllabus metadata. Retry shortly.");
+  }
+  const existingDoc = strictLookup.status === "found" ? strictLookup.doc : null;
+  const isReviewedAttachment = isReviewedUnverifiedDocument(existingDoc);
   const actualDigest = localOnly ? await sha256Hex(obj.body) : "";
   if (localOnly && (!existingDoc || actualDigest !== existingDoc.sha256 || existingDoc.revokedAt !== null || !existingDoc.isLatest ||
-      (existingDoc.captureMethod==="worker_fetch" && existingDoc.sourceUrl!==String(exam.official_syllabus_url||"")))) {
+      (!isReviewedAttachment && existingDoc.captureMethod==="worker_fetch" && existingDoc.sourceUrl!==String(exam.official_syllabus_url||"")))) {
     const gateResult: OfficialDocGateResult = { decision:"REJECT", approved:false,
       reason:"Stored PDF identity changed or the document was revoked. Rediscover its official source.",
       errorCode:"PDF_IDENTITY_MISMATCH", verifierVersion:LOCAL_VERIFIER_VERSION, sourceUrl:String(exam.official_syllabus_url || "") };
@@ -6457,7 +7084,7 @@ export async function recheckExamAttachedSyllabus(
     nowMs,
     classifier: deps?.classifyOfficialPdf,
     deterministic: localOnly,
-    manualEvidence:localOnly && existingDoc?.captureMethod!=="worker_fetch",
+    manualEvidence:localOnly && (isReviewedAttachment || existingDoc?.captureMethod!=="worker_fetch"),
     listingEvidence: savedListing,
   });
 
@@ -6466,7 +7093,7 @@ export async function recheckExamAttachedSyllabus(
   // failures are not global revocation evidence.
   const localRejection = localOnly && gateRes.decision !== "NEEDS_CONFIRM" ? await verifyOfficialSyllabusText({
     pdfBytes:obj.body,sourceUrl:String(exam.official_syllabus_url||""),target:{examName:String(exam.exam_name||"")},
-    listing:savedListing,manual:existingDoc?.captureMethod!=="worker_fetch"
+    listing:savedListing,manual:isReviewedAttachment || existingDoc?.captureMethod!=="worker_fetch"
   }) : null;
   const globalRejection=localRejection && (localRejection.errorCode==="LOCAL_PRESS_NOTE" ||
     localRejection.errorCode==="DOCUMENT_WITHDRAWN" && localRejection.restrictions?.some(r=>r.kind==="withdrawn"&&!r.variants.length));
@@ -6481,7 +7108,19 @@ export async function recheckExamAttachedSyllabus(
   const verifyJson = JSON.stringify({ ...(gateRes.classification || gateRes), ...(savedListing ? { listingEvidence: savedListing } : {}),
     ...(gateRes.scopeEvidence ? {scopeEvidence:gateRes.scopeEvidence, verifiedPdfSha256:actualDigest} : {}) });
   const revoked = gateRes.decision !== "NEEDS_CONFIRM";
-  if(localOnly && !globalRejection && !hasEligibleLocalProof(gateRes.verifierVersion,verifyJson,actualDigest,String(exam.official_syllabus_url||""),existingDoc?.captureMethod!=="worker_fetch")){
+  if (isReviewedAttachment && !revoked) {
+    return {
+      examId: exam.id,
+      rechecked: true,
+      revoked: false,
+      gateDecision: gateRes.decision,
+      reason: "Reviewed unverified attachment passed disqualification checks; remains unverified.",
+      docType: existingDoc?.docType || docType,
+      verifierVersion: REVIEW_POLICY_VERSION,
+      gateResult: gateRes,
+    };
+  }
+  if(localOnly && !globalRejection && !hasEligibleLocalProof(gateRes.verifierVersion,verifyJson,actualDigest,String(exam.official_syllabus_url||""),isReviewedAttachment || existingDoc?.captureMethod!=="worker_fetch")){
     return {examId:exam.id,rechecked:false,revoked:false,gateDecision:"REJECT",reason:"Current evidence not established.",docType,verifierVersion:gateRes.verifierVersion,gateResult:gateRes};
   }
 

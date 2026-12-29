@@ -649,9 +649,22 @@ test("EVE-4B-1.6 R1/R4/R5/R6/R7: Worker redirect manual, Unicode cache keys, glo
   assert.match(qUpsc, /UPSC CSE/i);
   assert.equal(await buildOfficialSearchCacheKey({ query: "TNPSC Group 2" }) !== await buildOfficialSearchCacheKey({ query: "TNPSC Group IIA" }), true);
 
-  // R7: Public web PDF staging requires review & NEVER mints verified_official
+  // R7: Public web PDF staging requires review with HMAC reviewToken & NEVER mints verified_official
+  const memBucket = new Map();
+  const mockR2 = {
+    put: async (k, v) => { memBucket.set(k, v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v)); },
+    get: async (k) => memBucket.has(k) ? { arrayBuffer: async () => memBucket.get(k).slice().buffer, httpMetadata: { contentType: "application/pdf" } } : null,
+    delete: async (ks) => { for (const k of Array.isArray(ks) ? ks : [ks]) memBucket.delete(k); },
+  };
   const webStage = await stageOfficialSyllabusPdf(
-    { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", GEMINI_OFFICIAL_VISUAL_FREE_ENABLED: "true", GEMINI_API_KEY_1: "must-not-call" },
+    {
+      DB: makeTestDb(),
+      EMOJI_BUCKET: mockR2,
+      STUDENT_JWT_SECRET: "synthetic-test-review-secret-key-0123456789",
+      FIREBASE_PROJECT_ID: "eve-test",
+      GEMINI_OFFICIAL_VISUAL_FREE_ENABLED: "true",
+      GEMINI_API_KEY_1: "must-not-call",
+    },
     ADMIN_USER,
     {
       examName: "SAT Digital",
@@ -667,6 +680,9 @@ test("EVE-4B-1.6 R1/R4/R5/R6/R7: Worker redirect manual, Unicode cache keys, glo
   );
   assert.equal(webStage.staged, false);
   assert.equal(webStage.pendingReview, true);
+  assert.equal(webStage.readabilityReviewOnly, false);
+  assert.ok(webStage.reviewToken && webStage.reviewToken.includes("."));
+  assert.equal(webStage.officialVerified, false);
   assert.equal(webStage.sourceKind, "web_source");
   assert.equal(webStage.verificationStatus, "admin_uploaded");
   assert.equal(webStage.documentStatus, "review_required");

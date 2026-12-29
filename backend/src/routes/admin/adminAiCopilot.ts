@@ -18,12 +18,16 @@ import {
 import {
   applySyllabusTopicsUpsert,
   commitSyllabusAttach,
+  extractSyllabusStorageRef,
   linkOfficialDocumentToTargets,
   listOfficialDocumentVersions,
   lookupOfficialDocumentByHash,
   lookupOfficialDocumentByStorageRef,
+  lookupOfficialDocumentByStorageRefStrict,
   isApprovedOfficialDocument,
   isHistoricalAttachmentReadable,
+  isPendingReviewStorageRef,
+  isReadableSyllabusDocument,
   OfficialCaptureMethod,
   recheckExamAttachedSyllabus,
   runSyllabusFetchPreview,
@@ -31,6 +35,7 @@ import {
   safeSyllabusFileName,
   stageBinaryOfficialSyllabusPdf,
   stageOfficialSyllabusPdf,
+  verifySyllabusReviewToken,
 } from "../../services/adminSyllabusCopilot";
 import {
   decidePendingSyllabusUpdate,
@@ -322,7 +327,10 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       const explicitUrl = String(reqObj.officialSyllabusUrl || "").trim();
       const explicitSourceKind = String(reqObj.sourceKind || "").trim();
       const isExplicitDirectPdf = Boolean(explicitUrl && /\.pdf(\?|$|#)/i.test(explicitUrl));
-      const isExplicitWebSource = explicitSourceKind === "web_source" || Boolean(explicitUrl && explicitUrl.length > 0 && reqObj.reviewedConfirm === true);
+      const isExplicitWebSource =
+        explicitSourceKind === "web_source" ||
+        reqObj.reviewedConfirm === true ||
+        Boolean(String(reqObj.reviewToken || "").trim());
       const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, {
         ...deps,
         deterministicDiscovery: true,
@@ -339,38 +347,75 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     }
   });
 
-  // Pack 10A: GET /api/admin/ai/syllabus-stage/preview (Admin-only preview of staged PDF in Media Vault)
+  // Pack 10A / Batch 1.7 R1-R3: GET /api/admin/ai/syllabus-stage/preview (Admin-only authorized preview)
   router.get("/syllabus-stage/preview", requirePermission("manage_exams"), async (c) => {
-    const keyParam = String(c.req.query("k") || "").trim();
-    if (
-      !keyParam ||
-      keyParam.length > 512 ||
-      keyParam.includes("..") ||
-      (!keyParam.startsWith("tg:") && !keyParam.startsWith("syllabi/"))
-    ) {
+    const rawKeyParam = String(c.req.query("k") || "").trim();
+    const keyParam = extractSyllabusStorageRef(rawKeyParam);
+    if (!keyParam) {
       return adminError(c, 400, "INVALID_STORAGE_REF", "Invalid staged syllabus storage reference.");
     }
     const safeName = safeSyllabusFileName(c.req.query("name") || "official-syllabus.pdf").replace(/"/g, "");
-    const approved = await lookupOfficialDocumentByStorageRef(c.env.DB,keyParam);
+    const reviewToken = String(c.req.query("reviewToken") || "").trim();
+    const user = c.get("user");
+    const userRecord = user as unknown as { isAdmin?: boolean; isOwner?: boolean; rights?: string[] } | undefined;
+    const hasManageExamsPermission = Boolean(
+      userRecord?.isOwner ||
+      (Array.isArray(userRecord?.rights)
+        ? userRecord.rights.includes("manage_exams")
+        : userRecord?.isAdmin)
+    );
+    const nowMs = deps?.now ? deps.now() : Date.now();
+
+    if (reviewToken || isPendingReviewStorageRef(keyParam)) {
+      const check = await verifySyllabusReviewToken(c.env, reviewToken, {
+        uid: String(user?.uid || ""),
+        hasManageExamsPermission,
+        nowMs,
+        storageRef: keyParam,
+      });
+      if (!check.ok) {
+        return adminError(c, check.code === "REVIEW_TOKEN_FORBIDDEN" ? 403 : 401, check.code, check.reason);
+      }
+      const object = await new AssetStorage(c.env).getObjectBytes(keyParam).catch(() => null);
+      if (!object || !object.body || object.body.byteLength < 5 || object.body.byteLength > MAX_PDF_BYTES) {
+        return adminError(c, 404, "PDF_UNAVAILABLE", "Pending review PDF bytes are unavailable.");
+      }
+      if ((await sha256Hex(object.body)).toLowerCase() !== check.payload.sha256.toLowerCase()) {
+        return adminError(c, 409, "PDF_IDENTITY_MISMATCH", "Pending review PDF bytes do not match their signed digest.");
+      }
+      return new Response(object.body.slice().buffer as ArrayBuffer, {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `inline; filename="${safeName}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    const strictLookup = await lookupOfficialDocumentByStorageRefStrict(c.env.DB, keyParam);
+    if (strictLookup.status === "error") {
+      return adminError(c, 503, "DOC_LOOKUP_FAILED", "Could not verify staged syllabus authorization. Retry shortly.");
+    }
+    if (strictLookup.status === "missing") {
+      return adminError(c, 404, "SYLLABUS_REF_NOT_FOUND", "Referenced syllabus PDF is not registered or authorized.");
+    }
+    const approved = strictLookup.doc;
     // Versioned proof must survive storage and cache boundaries. Only the
     // admin review path verifies the full bytes on read, not every student request.
-    if (approved && !isHistoricalAttachmentReadable(approved)) {
-      return adminError(c,409,"PDF_REVERIFICATION_REQUIRED","Stored syllabus is unavailable or revoked.");
+    if (!isReadableSyllabusDocument(approved)) {
+      return adminError(c, 409, "PDF_REVERIFICATION_REQUIRED", "Stored syllabus is unavailable or revoked.");
     }
-    // Historical review is deliberately read-only. Check actual bytes, but
-    // do not promote the record or allow it to enter automatic attachment.
-    if (approved) {
-      const object = await new AssetStorage(c.env).getObjectBytes(keyParam).catch(()=>null);
-      if (!object || object.body.byteLength > MAX_PDF_BYTES || await sha256Hex(object.body) !== approved.sha256)
-        return adminError(c,409,"PDF_IDENTITY_MISMATCH","Stored PDF bytes do not match their verified digest.");
-      return new Response(object.body.slice().buffer as ArrayBuffer,{headers:{
-        "Content-Type":"application/pdf","Content-Disposition":`inline; filename="${safeName}"`,"Cache-Control":"no-store"
-      }});
+    // Historical / reviewed preview is strictly read-only and digest-verified.
+    const object = await new AssetStorage(c.env).getObjectBytes(keyParam).catch(() => null);
+    if (!object || object.body.byteLength > MAX_PDF_BYTES || (await sha256Hex(object.body)).toLowerCase() !== approved.sha256.toLowerCase()) {
+      return adminError(c, 409, "PDF_IDENTITY_MISMATCH", "Stored PDF bytes do not match their verified digest.");
     }
-    return serveCachedStorageMedia(c, keyParam, {
-      notFoundMessage: "Staged syllabus PDF unavailable.",
-      fallbackContentType: "application/pdf",
-      contentDisposition: `inline; filename="${safeName}"`,
+    return new Response(object.body.slice().buffer as ArrayBuffer, {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${safeName}"`,
+        "Cache-Control": "no-store",
+      },
     });
   });
 

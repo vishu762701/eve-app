@@ -39,15 +39,21 @@ import { filterVisibleExamsForStudents, isExamRowVisibleToStudents } from "../ut
 import { loadExamAvatarMap, resolveTestAvatar } from "../util/avatarInheritance";
 import { VALID_EXAM_DIFFICULTIES } from "../util/difficultyEngine";
 import { computeStoredSyllabusHash, validateOfficialSyllabusUrl } from "../util/syllabusSync";
-import { MAX_PDF_BYTES, sha256Hex } from "../services/adminAiCopilot";
+import { isSpamOrCoachingUrl, MAX_PDF_BYTES, sha256Hex } from "../services/adminAiCopilot";
 import {
   buildExamSyllabusVaultPath,
   buildOfficialAssociationScope,
   checkScopedDocumentCompatibility,
   deleteCachedVaultSyllabusByHash,
+  extractSyllabusStorageRef,
   isApprovedOfficialDocument,
+  isAttachableSyllabusDocument,
+  isPendingReviewStorageRef,
+  isReadableSyllabusDocument,
+  isReviewedUnverifiedDocument,
   computeEditionRank,
   lookupOfficialDocumentByStorageRef,
+  lookupOfficialDocumentByStorageRefStrict,
   lookupOfficialDocumentsForExam,
   normalizePaperRole,
   OfficialDocumentRecord,
@@ -459,8 +465,10 @@ function buildExamAttachmentLinkStmt(
     officialYear: target.officialYear,
     pageRange: target.pageRange,
   });
-  // S2C R2: Client-supplied custom page ranges never establish verified_official.
+  // S2C R2 + Batch 1.7 R2: Client-supplied custom page ranges and reviewed attachments never establish verified_official.
   const linkVerStatus =
+    !isReviewedUnverifiedDocument(doc) &&
+    isApprovedOfficialDocument(doc) &&
     compat.compatible &&
     !compat.hasCustomUnverifiedPageRange &&
     doc.verificationStatus === "verified_official" &&
@@ -1402,7 +1410,10 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   if (syllabusText.length > 10_000) {
     return c.json({ success: false, error: "syllabus cannot exceed 10000 characters" }, 400);
   }
-  const rawSyllabusUrlInput = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim().slice(0, 500);
+  const rawSyllabusUrlInput = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim();
+  if (rawSyllabusUrlInput.length > 2048) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: "syllabusUrl cannot exceed 2048 characters" }, 400);
+  }
   const officialUrlRaw = body.officialSyllabusUrl ?? body.official_syllabus_url;
   const fallbackOfficialUrl =
     (officialUrlRaw === undefined || String(officialUrlRaw || "").trim() === "") &&
@@ -1802,20 +1813,39 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       // S2A R3: Sub-exams NEVER silently inherit unrelated parent syllabus text, outline, PDF, URL, hash, or timestamps!
       const sSyl = sObj.syllabus !== undefined ? String(sObj.syllabus || "").trim().slice(0, 10_000) : "";
       const sOut = sObj.syllabusOutline !== undefined ? String(sObj.syllabusOutline || "").trim().slice(0, 4000) : "";
-      const sRawUrl = String(sObj.syllabusUrl ?? sObj.syllabus_url ?? "").trim().slice(0, 500);
+      const sRawUrl = String(sObj.syllabusUrl ?? sObj.syllabus_url ?? "").trim();
+      if (sRawUrl.length > 2048) {
+        return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: `Sub-exam '${sName}': syllabusUrl cannot exceed 2048 characters` }, 400);
+      }
       const sRawOffUrl = sObj.officialSyllabusUrl !== undefined ? sObj.officialSyllabusUrl : sObj.official_syllabus_url;
       const sOffUrlCheck = validateOfficialSyllabusUrl(sRawOffUrl);
       if (!sOffUrlCheck.valid) return c.json({ success: false, error: `Sub-exam '${sName}': ${sOffUrlCheck.error}` }, 400);
+      if (sOffUrlCheck.url && isSpamOrCoachingUrl(sOffUrlCheck.url)) {
+        return c.json({ success: false, code: "DOC_GATE_REJECTED", error: `Sub-exam '${sName}': Coaching or aggregator URLs cannot be attached.` }, 400);
+      }
       const sSizeCheck = validateSyllabusSizeBytesInput(sObj.syllabusSizeBytes ?? sObj.syllabus_size_bytes);
       if (!sSizeCheck.valid) return c.json({ success: false, code: "INVALID_SYLLABUS_SIZE", error: `Sub-exam '${sName}': ${sSizeCheck.error}` }, 400);
       const sHashCheck = validateSyllabusHashInput(sObj.syllabusHash ?? sObj.syllabus_hash ?? sObj.sha256);
       if (!sHashCheck.valid) return c.json({ success: false, code: "INVALID_SYLLABUS_HASH", error: `Sub-exam '${sName}': ${sHashCheck.error}` }, 400);
       const sFileName = String(sObj.syllabusFileName ?? sObj.syllabus_file_name ?? "").trim().slice(0, 180);
       const sStagedRef = sRawUrl.startsWith("/api/admin/ai/syllabus-stage/preview?") ? extractSyllabusStorageRef(sRawUrl) : "";
-      const sDirectRef = !sStagedRef && isValidStoredSyllabusRef(sRawUrl) ? sRawUrl : "";
+      const sDirectRef = !sStagedRef && isValidStoredSyllabusRef(sRawUrl) ? extractSyllabusStorageRef(sRawUrl) : "";
       const sRef = sStagedRef || sDirectRef;
-      const sVaultDoc = sRef ? await lookupOfficialDocumentByStorageRef(db, sRef) : null;
-      if (sVaultDoc && !isApprovedOfficialDocument(sVaultDoc)) {
+      if (sRef && isPendingReviewStorageRef(sRef)) {
+        return c.json({ success: false, code: "REVIEW_CONFIRMATION_REQUIRED", error: `Sub-exam '${sName}': pending review document must be confirmed before attaching.` }, 400);
+      }
+      let sVaultDoc: OfficialDocumentRecord | null = null;
+      if (sRef) {
+        const sLookup = await lookupOfficialDocumentByStorageRefStrict(db, sRef);
+        if (sLookup.status === "error") {
+          return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: `Sub-exam '${sName}': could not verify syllabus document authorization.` }, 503);
+        }
+        if (sLookup.status === "missing") {
+          return c.json({ success: false, code: "DOC_GATE_REQUIRED", error: `Sub-exam '${sName}': syllabus reference must point to a registered, authorized document.` }, 400);
+        }
+        sVaultDoc = sLookup.doc;
+      }
+      if (sVaultDoc && !isAttachableSyllabusDocument(sVaultDoc)) {
         return c.json(
           {
             success: false,
@@ -1825,8 +1855,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           400
         );
       }
+      const sIsReviewedUnverified = isReviewedUnverifiedDocument(sVaultDoc);
       let sCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
-      if (sVaultDoc) {
+      if (sVaultDoc && !sIsReviewedUnverified) {
         sCompat = checkScopedDocumentCompatibility(sVaultDoc, {
           examName: sName,
           boardName: String(sObj.boardName ?? body.boardName ?? "").trim(),
@@ -1864,7 +1895,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         : sDirectRef;
       const sFinalFileName = sRef ? (sFileName || sVaultDoc?.fileName || "syllabus.pdf") : "";
       const sFinalSizeBytes = sRef ? (sVaultDoc && sVaultDoc.fileSizeBytes > 0 ? sVaultDoc.fileSizeBytes : sSizeCheck.value) : 0;
-      if (sVaultDoc && sOffUrlCheck.url && sVaultDoc.sourceUrl && sOffUrlCheck.url !== sVaultDoc.sourceUrl) {
+      if (sVaultDoc && !sIsReviewedUnverified && sOffUrlCheck.url && sVaultDoc.sourceUrl && sOffUrlCheck.url !== sVaultDoc.sourceUrl) {
         return c.json(
           {
             success: false,
@@ -1874,7 +1905,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           400
         );
       }
-      const sFinalOffUrl = sVaultDoc ? (sVaultDoc.sourceUrl || "") : sOffUrlCheck.url;
+      const sFinalOffUrl = sVaultDoc ? (sIsReviewedUnverified ? (sOffUrlCheck.url || sVaultDoc.sourceUrl || "") : (sVaultDoc.sourceUrl || "")) : sOffUrlCheck.url;
       const sHash = sVaultDoc?.sha256 || (sRef ? sHashCheck.value : await computeStoredSyllabusHash(sSyl, sOut));
       preparedSubExams.push({
         id: sId,
@@ -1947,11 +1978,27 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     ? extractSyllabusStorageRef(rawSyllabusUrlInput)
     : "";
   const directVaultRef = !stagedRef && isValidStoredSyllabusRef(rawSyllabusUrlInput)
-    ? rawSyllabusUrlInput
+    ? extractSyllabusStorageRef(rawSyllabusUrlInput)
     : "";
   const parentRef = stagedRef || directVaultRef;
-  const parentVaultDoc = parentRef ? await lookupOfficialDocumentByStorageRef(db, parentRef) : null;
-  if (parentVaultDoc && !isApprovedOfficialDocument(parentVaultDoc)) {
+  if (officialSyllabusUrl && isSpamOrCoachingUrl(officialSyllabusUrl)) {
+    return c.json({ success: false, code: "DOC_GATE_REJECTED", error: "Coaching or aggregator URLs cannot be attached." }, 400);
+  }
+  if (parentRef && isPendingReviewStorageRef(parentRef)) {
+    return c.json({ success: false, code: "REVIEW_CONFIRMATION_REQUIRED", error: "Pending review document must be confirmed before attaching." }, 400);
+  }
+  let parentVaultDoc: OfficialDocumentRecord | null = null;
+  if (parentRef) {
+    const parentLookup = await lookupOfficialDocumentByStorageRefStrict(db, parentRef);
+    if (parentLookup.status === "error") {
+      return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Could not verify syllabus document authorization." }, 503);
+    }
+    if (parentLookup.status === "missing") {
+      return c.json({ success: false, code: "DOC_GATE_REQUIRED", error: "Syllabus reference must point to a registered, authorized document." }, 400);
+    }
+    parentVaultDoc = parentLookup.doc;
+  }
+  if (parentVaultDoc && !isAttachableSyllabusDocument(parentVaultDoc)) {
     return c.json(
       {
         success: false,
@@ -1963,6 +2010,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       400
     );
   }
+  const parentIsReviewedUnverified = isReviewedUnverifiedDocument(parentVaultDoc);
   const parentYearInput =
     Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990
       ? Number(body.officialYear)
@@ -1978,7 +2026,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const parentLevelInput = String(body.level || "").trim();
   const parentPaperRoleInput = normalizePaperRole(String(body.paperRole ?? body.paper_role ?? ""));
   let parentCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
-  if (parentVaultDoc) {
+  if (parentVaultDoc && !parentIsReviewedUnverified) {
     parentCompat = checkScopedDocumentCompatibility(parentVaultDoc, {
       examName: name,
       boardName: parentBoardInput,
@@ -2018,7 +2066,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const resolvedParentSizeBytes = parentRef
     ? (parentVaultDoc && parentVaultDoc.fileSizeBytes > 0 ? parentVaultDoc.fileSizeBytes : syllabusSizeBytesInput)
     : syllabusSizeBytesInput;
-  if (parentVaultDoc && officialSyllabusUrl && parentVaultDoc.sourceUrl && officialSyllabusUrl !== parentVaultDoc.sourceUrl) {
+  if (parentVaultDoc && !parentIsReviewedUnverified && officialSyllabusUrl && parentVaultDoc.sourceUrl && officialSyllabusUrl !== parentVaultDoc.sourceUrl) {
     return c.json(
       {
         success: false,
@@ -2028,7 +2076,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       400
     );
   }
-  const resolvedParentOfficialUrl = parentVaultDoc ? (parentVaultDoc.sourceUrl || "") : officialSyllabusUrl;
+  const resolvedParentOfficialUrl = parentVaultDoc
+    ? (parentIsReviewedUnverified ? (officialSyllabusUrl || parentVaultDoc.sourceUrl || "") : (parentVaultDoc.sourceUrl || ""))
+    : officialSyllabusUrl;
   const effectiveSyllabusHash = parentVaultDoc?.sha256 || (parentRef ? stagedSyllabusShaInput : initialSyllabusHash);
   const parentOfficialSyllabusMeta = parentVaultDoc
     ? buildOfficialSyllabusMeta(parentVaultDoc, {
@@ -2679,6 +2729,9 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   }
   const hasSyllabusUrlUpdate = body.syllabusUrl !== undefined;
   const incomingPutSyllabusUrl = hasSyllabusUrlUpdate ? String(body.syllabusUrl ?? "").trim() : "";
+  if (incomingPutSyllabusUrl.length > 2048) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: "syllabusUrl cannot exceed 2048 characters" }, 400);
+  }
   const putStagedRef = incomingPutSyllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?")
     ? extractSyllabusStorageRef(incomingPutSyllabusUrl)
     : "";
@@ -2705,11 +2758,27 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, code: "INVALID_SYLLABUS_HASH", error: putHashCheck.error }, 400);
   }
   const putRef = putStagedRef || (putDirectVaultRef ? extractSyllabusStorageRef(putDirectVaultRef) : "");
-  const putVaultDoc = putRef ? await lookupOfficialDocumentByStorageRef(db, putRef) : null;
+  if (hasOfficialUrlUpdate && officialSyllabusUrl && isSpamOrCoachingUrl(officialSyllabusUrl)) {
+    return c.json({ success: false, code: "DOC_GATE_REJECTED", error: "Coaching or aggregator URLs cannot be attached." }, 400);
+  }
+  if (putRef && isPendingReviewStorageRef(putRef)) {
+    return c.json({ success: false, code: "REVIEW_CONFIRMATION_REQUIRED", error: "Pending review document must be confirmed before attaching." }, 400);
+  }
+  let putVaultDoc: OfficialDocumentRecord | null = null;
+  if (putRef) {
+    const putLookup = await lookupOfficialDocumentByStorageRefStrict(db, putRef);
+    if (putLookup.status === "error") {
+      return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Could not verify replacement syllabus authorization." }, 503);
+    }
+    if (putLookup.status === "missing") {
+      return c.json({ success: false, code: "DOC_GATE_REQUIRED", error: "Replacement must reference a registered, authorized syllabus document." }, 400);
+    }
+    putVaultDoc = putLookup.doc;
+  }
   if (putSyllabusIsValidVault && !putVaultDoc) {
     return c.json({ success: false, code: "DOC_GATE_REQUIRED", error: "Replacement must reference an approved syllabus document." }, 400);
   }
-  if (putVaultDoc && !isApprovedOfficialDocument(putVaultDoc)) {
+  if (putVaultDoc && !isAttachableSyllabusDocument(putVaultDoc)) {
     return c.json(
       {
         success: false,
@@ -2721,6 +2790,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       400
     );
   }
+  const putIsReviewedUnverified = isReviewedUnverifiedDocument(putVaultDoc);
   const putYearInput =
     Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990
       ? Number(body.officialYear)
@@ -2736,7 +2806,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const putLevelInput = body.level !== undefined ? String(body.level).trim() : "";
   const putPaperRoleInput = normalizePaperRole(String(body.paperRole ?? body.paper_role ?? ""));
   let putCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
-  if (putVaultDoc && putSyllabusIsValidVault) {
+  if (putVaultDoc && putSyllabusIsValidVault && !putIsReviewedUnverified) {
     putCompat = checkScopedDocumentCompatibility(putVaultDoc, {
       examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
       boardName: putBoardInput,
@@ -2774,7 +2844,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const boundSource = putVaultDoc?.sourceUrl || (existingVaultDoc
     ? String(existing.official_syllabus_url || existingVaultDoc.sourceUrl || "") : "");
   if (effectivePutVaultDoc) {
-    if (hasOfficialUrlUpdate && officialSyllabusUrl && boundSource && officialSyllabusUrl !== boundSource) {
+    if (!putIsReviewedUnverified && hasOfficialUrlUpdate && officialSyllabusUrl && boundSource && officialSyllabusUrl !== boundSource) {
       return c.json({ success: false, code: "OFFICIAL_SOURCE_MISMATCH",
         error: "officialSyllabusUrl conflicts with attached document source." }, 400);
     }
@@ -3522,10 +3592,17 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
     return c.json({ success: false, error: "Source syllabus changed; reload before reassigning" }, 409);
   }
   const sourceStorageRef = extractSyllabusStorageRef(url);
-  const approvedDoc = sourceStorageRef
-    ? await lookupOfficialDocumentByStorageRef(db, sourceStorageRef)
-    : null;
-  if (!isApprovedOfficialDocument(approvedDoc)) {
+  if (sourceStorageRef && isPendingReviewStorageRef(sourceStorageRef)) {
+    return c.json({ success: false, code: "REVIEW_CONFIRMATION_REQUIRED", error: "Pending review document cannot be reassigned." }, 400);
+  }
+  const sourceLookup = sourceStorageRef
+    ? await lookupOfficialDocumentByStorageRefStrict(db, sourceStorageRef)
+    : { status: "missing" as const };
+  if (sourceLookup.status === "error") {
+    return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Could not verify source syllabus authorization." }, 503);
+  }
+  const approvedDoc = sourceLookup.status === "found" ? sourceLookup.doc : null;
+  if (!isAttachableSyllabusDocument(approvedDoc)) {
     return c.json(
       {
         success: false,
@@ -3615,8 +3692,12 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     return c.json({ success: false, error: "Upload a syllabus PDF on the parent exam first" }, 400);
   }
   const ref = extractSyllabusStorageRef(parentUrl);
-  const approvedDoc = ref ? await lookupOfficialDocumentByStorageRef(db, ref) : null;
-  if (!isApprovedOfficialDocument(approvedDoc) || !approvedDoc) {
+  const shareLookup = ref ? await lookupOfficialDocumentByStorageRefStrict(db, ref) : { status: "missing" as const };
+  if (shareLookup.status === "error") {
+    return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Could not verify parent syllabus authorization." }, 503);
+  }
+  const approvedDoc = shareLookup.status === "found" ? shareLookup.doc : null;
+  if (!isAttachableSyllabusDocument(approvedDoc) || !approvedDoc) {
     return c.json(
       {
         success: false,
@@ -3819,24 +3900,6 @@ function validateSyllabusHashInput(raw: unknown): { valid: true; value: string }
   return { valid: true, value: s };
 }
 
-function extractSyllabusStorageRef(rawUrl: string): string {
-  const value = String(rawUrl || "").trim();
-  if (!value) return "";
-  if (value.startsWith("tg:")) return value;
-  if (value.startsWith("r2://")) return value.slice("r2://".length).replace(/^\/+/, "");
-  if (value.startsWith("syllabi/") && !value.includes("://")) return value;
-  if (value.includes("/syllabus")) {
-    try {
-      const parsed = new URL(value, "https://eve.local");
-      const keyParam = parsed.searchParams.get("k") || parsed.searchParams.get("ref");
-      if (keyParam && (keyParam.startsWith("tg:") || keyParam.startsWith("syllabi/"))) {
-        return keyParam;
-      }
-    } catch {}
-  }
-  return "";
-}
-
 export function isValidStoredSyllabusRef(rawUrl: string): boolean {
   const value = String(rawUrl || "").trim();
   if (!value) return false;
@@ -3858,59 +3921,64 @@ examRoutes.get("/:id/syllabus", async (c) => {
     return c.json({ success: false, error: "Exam not found" }, 404);
   }
   const defaultRef = extractSyllabusStorageRef(String(row.syllabus_url || ""));
-  const requestedRef = String(c.req.query("k") || c.req.query("ref") || "").trim();
-  const isSafeRef =
-    requestedRef !== "" &&
-    requestedRef.length <= 512 &&
-    !requestedRef.includes("..") &&
-    (requestedRef.startsWith("tg:") || requestedRef.startsWith("syllabi/"));
+  const rawRequestedRef = String(c.req.query("k") || c.req.query("ref") || "").trim();
+  const requestedRef = rawRequestedRef ? extractSyllabusStorageRef(rawRequestedRef) : "";
 
   let authorizedRef = "";
   let fileName = String(row.syllabus_file_name || "syllabus.pdf");
 
-  if (requestedRef) {
-    if (!isSafeRef) {
+  if (rawRequestedRef) {
+    if (!requestedRef || isPendingReviewStorageRef(requestedRef)) {
       return c.json({ success: false, error: "Invalid syllabus reference" }, 400);
     }
     if (defaultRef && requestedRef === defaultRef) {
-      const doc = await lookupOfficialDocumentByStorageRef(db, requestedRef);
-      if (doc && doc.revokedAt !== null) {
-        return c.json({ success: false, error: "Syllabus PDF has been revoked" }, 404);
+      const lookup = await lookupOfficialDocumentByStorageRefStrict(db, requestedRef);
+      if (lookup.status === "error") {
+        return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Syllabus authorization check failed" }, 503);
+      }
+      if (lookup.status === "found") {
+        if (lookup.doc.revokedAt !== null) {
+          return c.json({ success: false, error: "Syllabus PDF has been revoked" }, 404);
+        }
+        if (lookup.doc.fileName) fileName = lookup.doc.fileName;
       }
       authorizedRef = requestedRef;
-      if (doc?.fileName) fileName = doc.fileName;
     } else {
       // Strictly verify the requested storage ref is authorized/linked to THIS exam_id and NOT revoked!
       try {
         const linked = await db
           .prepare(
-            `SELECT d.storage_ref, d.file_name, d.doc_type, d.approved_at, d.revoked_at
+            `SELECT d.storage_ref, d.file_name, d.doc_type, d.approved_at, d.revoked_at,
+                    d.verification_status, d.verify_json, d.sha256, d.source_url, d.verifier_version
              FROM official_document_links l
              JOIN official_documents d ON d.id = l.document_id
              WHERE l.exam_id = ? AND d.storage_ref = ?
              LIMIT 1`
           )
           .bind(id, requestedRef)
-          .first<{ storage_ref?: string; file_name?: string; doc_type?: string; approved_at?: number | null; revoked_at?: number | null }>();
+          .first<any>();
         if (!linked || !linked.storage_ref) {
           return c.json({ success: false, error: "Syllabus PDF not found for this exam" }, 404);
         }
-        if (
-          linked.revoked_at !== null && linked.revoked_at !== undefined ||
-          linked.approved_at === null || linked.approved_at === undefined ||
-          (linked.doc_type !== "syllabus" && linked.doc_type !== "notification_with_syllabus")
-        ) {
+        const linkedRecord = await lookupOfficialDocumentByStorageRefStrict(db, String(linked.storage_ref));
+        if (linkedRecord.status === "error") {
+          return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Syllabus authorization check failed" }, 503);
+        }
+        if (linkedRecord.status !== "found" || !isReadableSyllabusDocument(linkedRecord.doc)) {
           return c.json({ success: false, error: "Syllabus PDF is unavailable or revoked" }, 404);
         }
         authorizedRef = String(linked.storage_ref);
         if (linked.file_name) fileName = String(linked.file_name);
       } catch {
-        return c.json({ success: false, error: "Syllabus PDF not found for this exam" }, 404);
+        return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Syllabus authorization check failed" }, 503);
       }
     }
-  } else if (defaultRef) {
-    const doc = await lookupOfficialDocumentByStorageRef(db, defaultRef);
-    if (doc && doc.revokedAt !== null) {
+  } else if (defaultRef && !isPendingReviewStorageRef(defaultRef)) {
+    const lookup = await lookupOfficialDocumentByStorageRefStrict(db, defaultRef);
+    if (lookup.status === "error") {
+      return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Syllabus authorization check failed" }, 503);
+    }
+    if (lookup.status === "found" && lookup.doc.revokedAt !== null) {
       return c.json({ success: false, error: "Syllabus PDF has been revoked" }, 404);
     }
     authorizedRef = defaultRef;
