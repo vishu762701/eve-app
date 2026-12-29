@@ -434,6 +434,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private final List<String> stagedCredentialConflicts = new ArrayList<>();
     @Nullable private java.io.File cachedStagedPdfFile;
     @Nullable private LinearLayout stagedPdfBar;
+    @Nullable private ImageView stagedPdfCheckIcon;
     @Nullable private LinearLayout stagedPdfActionRow;
     @Nullable private RadialProgressView stagedPdfSpinner;
     @Nullable private TextView stagedPdfStatusView;
@@ -441,6 +442,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Nullable private TextView stagedPdfRemoveBtn;
     @Nullable private TextView stagedPdfChangePaperBtn;
     @Nullable private TextView stagedPdfChangeSubjectBtn;
+    private boolean lastTopSyllabusBarVisible = false;
     private boolean viewingStagedPdf = false;
     private String lastAutoFilledName = "";
     private String lastAutoFilledPrompt = "";
@@ -2681,13 +2683,27 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     refreshAvatarPreview();
                     persistDraftSafely();
                     if (mode == MODE_CREATE_EXAM) {
-                        boolean hasText = s != null && s.toString().trim().length() > 0;
+                        String curText = s != null ? s.toString() : "";
+                        boolean hasText = curText.trim().length() > 0;
                         if (suggestClearBtn != null) {
                             suggestClearBtn.setVisibility(hasText ? View.VISIBLE : View.GONE);
                         }
                         syncNameFieldTrailingSpace();
+                        if (!suppressSuggestSearch && !suppressDraftSave
+                                && EveAdminExamEditorHelper.shouldInvalidateIdentityOnNameEdit(
+                                        linkedOfficialName, lastAutoFilledName, curText)) {
+                            invalidateIdentityStateOnNameChange(curText);
+                        }
                         if (!suppressSuggestSearch && !linkedExamActive) {
-                            scheduleExamSuggest(s != null ? s.toString() : "");
+                            scheduleExamSuggest(curText);
+                        }
+                        boolean shouldShowTop = isTopSyllabusBarActive();
+                        if (shouldShowTop != lastTopSyllabusBarVisible) {
+                            lastTopSyllabusBarVisible = shouldShowTop;
+                            if (shouldShowTop) {
+                                expandSyllabus = true;
+                            }
+                            updateList();
                         }
                     }
                 }
@@ -3178,9 +3194,21 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             }
                             return;
                         }
+                        String labelText = result != null && result.isFallback
+                                ? EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
+                                        result.httpStatus,
+                                        "",
+                                        result.diagEndpoint,
+                                        result.diagErrorCode,
+                                        result.diagRequestId,
+                                        result.diagConfiguredKeyCount)
+                                : "";
                         onlineSearchHasRenderedResults = true;
                         lastRenderedOnlineQuery = normQuery;
                         renderExamSuggestions(result, true);
+                        if (!labelText.isEmpty()) {
+                            showSuggestStatus(labelText, true);
+                        }
                     }
 
                     @Override
@@ -3192,7 +3220,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 lastCompletedSuggestResult != null ? lastCompletedSuggestResult.suggestions.size() : 0,
                                 renderedExamCardCount, httpStatus, "identity_err");
                         // Non-destructive: preserve valid Exam Cards on 429/503/network errors!
-                        String honest = EveExamDiscoveryCoordinator.classifyHonestError(httpStatus, message);
+                        String honest = EveExamDiscoveryCoordinator.classifyHonestErrorWithDiagnostics(
+                                httpStatus, message, "/exam-suggest", httpStatus == 503 ? "SERVICE_UNAVAILABLE" : "", "", -1);
                         if (httpStatus != 401 && httpStatus != 403
                                 && EveExamDiscoveryCoordinator.shouldPreserveCardsOnOnlineFailure(
                                 renderedExamCardCount, lastRenderedCatalogQuery, normQuery)) {
@@ -3411,16 +3440,16 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 badge.setPadding(dp(6), dp(2), dp(6), dp(2));
                 badge.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(accent, 0.14f)));
                 titleRow.addView(badge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
-            } else if (item.isVerified) {
-                int green = Theme.getColor(Theme.key_windowBackgroundWhiteGreenText, rp);
-                TextView verBadge = new TextView(context);
-                verBadge.setText("Official");
-                verBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
-                verBadge.setTypeface(AndroidUtilities.bold());
-                verBadge.setTextColor(green);
-                verBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
-                verBadge.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(green, 0.14f)));
-                titleRow.addView(verBadge, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
+            } else {
+                String cardBadgeStatus = item.isVerified
+                        ? "verified_official"
+                        : (item.isIdentityVerified()
+                                ? "verified_official"
+                                : (item.isIdentityIssuerBacked() ? "issuer_backed" : "unverified"));
+                EveAdminExamEditorHelper.VerificationBadgeVisual badgeVis =
+                        EveAdminExamEditorHelper.resolveVerificationBadgeVisual(cardBadgeStatus, "", "");
+                titleRow.addView(buildVerificationCheckPill(context, badgeVis, rp),
+                        LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
             }
             row.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
@@ -3551,14 +3580,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     }
                     return;
                 }
-                // EVE-4B Batch 2.1 (R3): NEVER overwrite the canonical Exam Name dropdown with raw web/portal/PDF rows.
-                // Present official/web document leads via the native choice picker dialog instead.
+                // EVE-4B Batch 2.2 (R4/R6): NEVER open raw-lead "Official sources" AlertDialog popups.
+                // Render official/issuer-backed leads as native Telegram-style inline identity cards directly under Exam Name.
                 onlineSearchHasRenderedResults = true;
-                String banner = parsed.leadObjects.size() + " source(s) found"
-                        + (parsed.cached ? " (cached)" : "")
-                        + " \u2014 pick a source to verify";
-                showSuggestStatus(banner, false);
-                showOfficialSearchSourcePickerDialog(clean, parsed.leadObjects, snap, oSeq);
+                renderOfficialIssuerInlineCards(clean, parsed.leadObjects, snap, oSeq);
             }
 
             @Override
@@ -3660,89 +3685,188 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     }
 
     /**
-     * EVE-4B Batch 2.1 (R3): Present raw web/portal/PDF leads in a dedicated native choice picker
-     * instead of overwriting the canonical Exam Name dropdown.
+     * EVE-4B Batch 2.2 (R4/R6/R8): Render verified/issuer-backed official leads as native
+     * Telegram-style inline cards directly under Exam Name (replacing the old "Official sources"
+     * AlertDialog popup and stripping all raw [Web Page] coaching / [Unverified PDF] rows).
      */
-    private void showOfficialSearchSourcePickerDialog(
+    private void renderOfficialIssuerInlineCards(
             @NonNull String cleanQuery,
             @NonNull List<JSONObject> leadObjects,
             @NonNull EveAdminExamEditorHelper.CallbackSnapshot snap,
             int expectedSeq) {
-        if (destroyed || leadObjects.isEmpty()) return;
+        if (destroyed || suggestionsContainer == null || leadObjects.isEmpty()) return;
         lastRenderedOnlineQuery = EveExamDiscoveryCoordinator.normalizeQuery(cleanQuery);
-        List<String> labels = new ArrayList<>();
-        final List<JSONObject> validLeads = new ArrayList<>();
-        java.util.Map<String, JSONObject> byLabel = new java.util.LinkedHashMap<>();
+        Context context = suggestionsContainer.getContext();
+        Theme.ResourcesProvider rp = getResourceProvider();
+        int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp);
+        int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, rp);
+        int whiteBg = Theme.getColor(Theme.key_windowBackgroundWhite, rp);
+
+        List<JSONObject> officialOnly = new ArrayList<>();
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
         for (JSONObject candidate : leadObjects) {
             if (candidate == null) continue;
             String url = candidate.optString("url", "").trim();
             if (url.isEmpty()) continue;
+            boolean allowlisted = candidate.optBoolean("isOfficialAllowlisted", false);
             String title = candidate.optString("title", "").trim();
+            String badge = candidate.optString("badgeLabel", "");
+            if (!allowlisted || EveAdminExamEditorHelper.isRawWebLeadForDropdown(badge, title, url)) {
+                continue;
+            }
             String host = candidate.optString("host", "").trim();
-            String badge = candidate.optString("badgeLabel",
-                    candidate.optBoolean("isOfficialAllowlisted", false)
-                            ? (candidate.optBoolean("isPdf", false) ? "[Unverified PDF]" : "[Official Host]")
-                            : (candidate.optBoolean("isPdf", false) ? "[Web PDF]" : "[Web Page]"));
-            String label = (!title.isEmpty() ? title : host) + " " + badge;
-            if (byLabel.containsKey(label)) {
-                label = label + " \u00b7 " + host;
-            }
-            if (byLabel.containsKey(label)) {
-                int dupIdx = 2;
-                String baseLabel = label;
-                while (byLabel.containsKey(baseLabel + " #" + dupIdx)) {
-                    dupIdx++;
-                }
-                label = baseLabel + " #" + dupIdx;
-            }
-            byLabel.put(label, candidate);
-            labels.add(label);
-            validLeads.add(candidate);
+            String normKey = (host + "|" + title).toLowerCase(Locale.US);
+            if (!seenKeys.add(normKey)) continue;
+            officialOnly.add(candidate);
+            if (officialOnly.size() >= EveAdminModels.AiExamSuggestResult.MAX_IDENTITY_CARDS) break;
         }
-        if (labels.isEmpty()) return;
-        showRecycledChoicePickerDialog("Official sources", "Search sources…", labels, "", selectedLabel -> {
-            if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq) || expectedSeq != onlineSearchRequestSeq) return;
-            JSONObject candidate = byLabel.get(selectedLabel);
-            if (candidate == null) return;
-            String title = candidate.optString("title", "").trim();
-            String url = candidate.optString("url", "").trim();
-            String categoryHint = candidate.optString("inferredCategory", "").trim();
-            boolean isPdf = candidate.optBoolean("isPdf", false) || url.toLowerCase(Locale.US).contains(".pdf");
-            String selCat = !categoryHint.isEmpty()
-                    ? categoryHint
-                    : EveExamDiscoveryCoordinator.inferCategoryFromIdentity(title);
-            if (!isFieldManual("category") && !selCat.isEmpty()) {
-                suppressDraftSave = true;
-                try {
-                    if (categoryInput != null) categoryInput.setText(selCat);
-                    else initialCategory = selCat;
-                    markFieldOwner("category", "auto");
-                } finally {
-                    suppressDraftSave = false;
-                }
+        suggestionsContainer.removeAllViews();
+        if (officialOnly.isEmpty()) {
+            showSuggestStatus("No official issuer sources found \u2014 coaching/web pages filtered.", true);
+            suggestionsContainer.addView(buildExplicitOfficialSearchRow(context, cleanQuery, rp));
+            suggestionsContainer.setVisibility(View.VISIBLE);
+            return;
+        }
+        renderedExamCardCount = officialOnly.size();
+        for (int i = 0; i < officialOnly.size(); i++) {
+            final JSONObject candidate = officialOnly.get(i);
+            final String title = candidate.optString("title", "").trim();
+            final String url = candidate.optString("url", "").trim();
+            final String host = candidate.optString("host", "").trim();
+            final String categoryHint = candidate.optString("inferredCategory", "").trim();
+            final String boardHint = candidate.optString("boardName", "").trim();
+            final int cycleYear = candidate.optInt("cycleYear", 0);
+            final boolean isPdf = candidate.optBoolean("isPdf", false) || url.toLowerCase(Locale.US).contains(".pdf");
+
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(Theme.createRoundRectDrawable(dp(9), whiteBg));
+            row.setClickable(true);
+            row.setFocusable(true);
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                row.setForeground(Theme.getSelectorDrawable(false));
             }
-            linkedConductingBoard = candidate.optString("boardName", linkedConductingBoard).trim();
-            String typedIdentity = !cleanQuery.isEmpty() ? cleanQuery : currentTargetExamName();
-            linkedOfficialName = !typedIdentity.isEmpty() ? typedIdentity : title;
-            hideSuggestionsUi();
-            if (!isPdf && !EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView(url)) {
-                Activity act = getParentActivity();
-                if (act != null && url.startsWith("https://")) {
-                    Browser.openUrl(act, url);
-                }
-                return;
+
+            LinearLayout titleRow = new LinearLayout(context);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView titleTv = new TextView(context);
+            titleTv.setText(!title.isEmpty() ? title : host);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+            titleTv.setTypeface(AndroidUtilities.bold());
+            titleTv.setTextColor(black);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            titleRow.addView(titleTv, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+            titleRow.addView(buildVerificationCheckPill(context, EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE, rp),
+                    LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 6, 0, 0, 0));
+            row.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+            StringBuilder subSb = new StringBuilder();
+            if (!boardHint.isEmpty()) subSb.append(boardHint);
+            else if (!host.isEmpty()) subSb.append(host);
+            if (cycleYear >= 1990) {
+                if (subSb.length() > 0) subSb.append(" \u2022 ");
+                subSb.append(cycleYear);
             }
-            stagedActionableState = EveExamDiscoveryCoordinator.STATE_FETCHING_DOCUMENT;
-            showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), false);
-            List<String> singleLead = Collections.singletonList(url);
-            startStageOfficialSyllabusPdf(
-                    isPdf ? url : "",
-                    isPdf ? "" : url,
-                    !title.isEmpty() ? title : linkedOfficialName,
-                    singleLead,
-                    linkedOfficialName,
-                    null);
-        });
+            if (!categoryHint.isEmpty()) {
+                if (subSb.length() > 0) subSb.append(" \u2022 ");
+                subSb.append(categoryHint);
+            }
+            if (subSb.length() > 0) {
+                TextView subTv = new TextView(context);
+                subTv.setText(subSb.toString());
+                subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                subTv.setTextColor(gray);
+                subTv.setMaxLines(1);
+                subTv.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
+            }
+
+            row.setOnClickListener(v -> {
+                if (isCallbackSnapshotStale(snap, onlineSearchRequestSeq) || expectedSeq != onlineSearchRequestSeq) return;
+                String selCat = !categoryHint.isEmpty()
+                        ? categoryHint
+                        : EveExamDiscoveryCoordinator.inferCategoryFromIdentity(title);
+                if (!isFieldManual("category") && !selCat.isEmpty()) {
+                    suppressDraftSave = true;
+                    try {
+                        if (categoryInput != null) categoryInput.setText(selCat);
+                        else initialCategory = selCat;
+                        markFieldOwner("category", "auto");
+                    } finally {
+                        suppressDraftSave = false;
+                    }
+                }
+                if (cycleYear >= 1990) selectedOfficialYear = cycleYear;
+                linkedConductingBoard = !boardHint.isEmpty() ? boardHint : linkedConductingBoard;
+                String typedIdentity = !cleanQuery.isEmpty() ? cleanQuery : currentTargetExamName();
+                linkedOfficialName = !typedIdentity.isEmpty() ? typedIdentity : title;
+                expandSyllabus = true;
+                hideSuggestionsUi();
+                updateList();
+                if (!isPdf && !EveExamDiscoveryCoordinator.shouldOpenInOfficialPortalWebView(url)) {
+                    Activity act = getParentActivity();
+                    if (act != null && url.startsWith("https://")) {
+                        Browser.openUrl(act, url);
+                    }
+                    return;
+                }
+                stagedActionableState = EveExamDiscoveryCoordinator.STATE_FETCHING_DOCUMENT;
+                showSuggestStatus(EveExamDiscoveryCoordinator.describeActionableState(stagedActionableState, ""), false);
+                List<String> singleLead = Collections.singletonList(url);
+                startStageOfficialSyllabusPdf(
+                        isPdf ? url : "",
+                        isPdf ? "" : url,
+                        !title.isEmpty() ? title : linkedOfficialName,
+                        singleLead,
+                        linkedOfficialName,
+                        null);
+            });
+            suggestionsContainer.addView(row, LayoutHelper.createLinear(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, i == officialOnly.size() - 1 ? 0 : 6));
+        }
+        suggestionsContainer.addView(buildExplicitOfficialSearchRow(context, cleanQuery, rp));
+        suggestionsContainer.setBackground(Theme.createRoundRectDrawable(
+                dp(12), Theme.getColor(Theme.key_windowBackgroundGray, rp)));
+        suggestionsContainer.setVisibility(View.VISIBLE);
+        showSuggestStatus(officialOnly.size() + " official issuer match(es) \u2014 tap to verify syllabus", false);
+    }
+
+    /**
+     * EVE-4B Batch 2.2 (R8): Crisp native Telegram checkmark pill badge
+     * (Green = Verified Official, Blue = Official/Issuer-Backed, Red = Unverified).
+     */
+    private View buildVerificationCheckPill(
+            @NonNull Context context,
+            @NonNull EveAdminExamEditorHelper.VerificationBadgeVisual visual,
+            @Nullable Theme.ResourcesProvider rp) {
+        int colorKey = visual == EveAdminExamEditorHelper.VerificationBadgeVisual.VERIFIED_GREEN
+                ? Theme.key_windowBackgroundWhiteGreenText
+                : (visual == EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE
+                        ? Theme.key_windowBackgroundWhiteBlueText
+                        : Theme.key_text_RedBold);
+        int tint = Theme.getColor(colorKey, rp);
+        LinearLayout pill = new LinearLayout(context);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(5), dp(2), dp(6), dp(2));
+        pill.setBackground(Theme.createRoundRectDrawable(dp(6), Theme.multAlpha(tint, 0.14f)));
+
+        ImageView icon = new ImageView(context);
+        icon.setImageResource(R.drawable.msg_select);
+        icon.setColorFilter(tint);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        pill.addView(icon, LayoutHelper.createLinear(12, 12, 0, 0, 3, 0));
+
+        TextView label = new TextView(context);
+        label.setText(EveAdminExamEditorHelper.resolveVerificationVisualLabel(visual));
+        label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f);
+        label.setTypeface(AndroidUtilities.bold());
+        label.setTextColor(tint);
+        pill.addView(label, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        return pill;
     }
 
     /**
@@ -3829,6 +3953,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 selectedStage = ""; selectedPaper = ""; selectedPaperRole = "";
                 selectedSubject = ""; selectedSectionLabel = ""; selectedOfficialYear = 0;
             }
+            if (item.officialYear >= 1990) {
+                selectedOfficialYear = item.officialYear;
+            }
             linkedConductingBoard = item.conductingBoard;
             linkedOfficialName = item.officialName;
             linkedOfficialVerified = false;
@@ -3836,6 +3963,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             linkedExamActive = false;
             expandSyllabus = true;
             updateLinkedCredentialBar();
+            updateList();
             // EVE-4B Batch 2.1 (R3): Enforce requiresScopeSelection() — never start staging on an ambiguous family!
             if (item.requiresScopeSelection()) {
                 final List<String> variants = item.getPaperVariants();
@@ -4250,10 +4378,84 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             // Official verification never survives a scope change until server re-verifies the new scope.
             linkedOfficialVerified = false;
             linkedVerificationStatus = "unverified";
+            selectedOfficialYear = 0;
         } finally {
             suppressTimeSync = false;
             suppressDraftSave = false;
         }
+    }
+
+    /**
+     * EVE-4B Batch 2.2 (R9): Centralized state invalidation when Exam Name is cleared or edited
+     * to a different exam. Clears previous auto-owned Category, selectedOfficialYear, verification
+     * state, staged attachment, and stale async callbacks — while preserving deliberate manual user edits.
+     */
+    private void invalidateIdentityStateOnNameChange(@NonNull String newRawName) {
+        cancelPendingSuggest();
+        selectionGeneration++;
+        lookupSeq++;
+        stagedPdfSeq++;
+        aiLookupInFlight = false;
+        linkedExamActive = false;
+        linkedOfficialName = "";
+        linkedConductingBoard = "";
+        linkedOfficialVerified = false;
+        linkedVerificationStatus = "unverified";
+        linkedCaptureMethod = "";
+        selectedOfficialYear = 0;
+        lastAutoFilledName = "";
+        lastRenderedOnlineQuery = "";
+        onlineSearchHasRenderedResults = false;
+        activeBundleSubExams.clear();
+        selectedDepartment = "";
+        selectedPost = "";
+        selectedLevel = "";
+        selectedStage = "";
+        selectedPaper = "";
+        selectedPaperRole = "";
+        selectedSubject = "";
+        selectedSectionLabel = "";
+        stagedSyllabusPageRange = "";
+        availableDiscoveryPapers.clear();
+        availableDiscoverySubjects.clear();
+        stagedSourceUrls.clear();
+        pendingDeviceFallbackOfficialUrl = null;
+        pendingDeviceFallbackPdfBytes = null;
+        pendingReviewResult = null;
+        pendingReviewSnap = null;
+        reopenReviewAfterPreview = false;
+
+        suppressDraftSave = true;
+        try {
+            if (!isFieldManual("category")) {
+                if (categoryInput != null) categoryInput.setText("");
+                initialCategory = "";
+                markFieldOwner("category", "none");
+            }
+        } finally {
+            suppressDraftSave = false;
+        }
+        clearAutoOwnedFieldsOnScopeChange();
+        discardStagedSyllabusPdf(true);
+        hideAiFillBanner();
+        updateLinkedCredentialBar();
+    }
+
+    private boolean isTopSyllabusBarActive() {
+        String curName = nameInput != null && nameInput.getText() != null
+                ? nameInput.getText().toString().trim()
+                : initialName.trim();
+        boolean hasPdf = (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus)
+                || (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus);
+        boolean hasSuggestions = suggestionsContainer != null && suggestionsContainer.getVisibility() == View.VISIBLE;
+        return EveAdminExamEditorHelper.shouldShowTopSyllabusBar(
+                mode == MODE_CREATE_EXAM,
+                curName,
+                linkedExamActive,
+                hasPdf,
+                stagingSyllabusBusy || recheckSyllabusBusy,
+                !stagedSyllabusStatusNote.isEmpty(),
+                hasSuggestions);
     }
 
     private boolean isCallbackSnapshotStale(@NonNull EveAdminExamEditorHelper.CallbackSnapshot snap, int currentOpSeq) {
@@ -5535,6 +5737,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (stagingSyllabusBusy || recheckSyllabusBusy) {
             stagedPdfBar.setVisibility(View.VISIBLE);
             if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.VISIBLE);
+            if (stagedPdfCheckIcon != null) stagedPdfCheckIcon.setVisibility(View.GONE);
             if (stagedPdfViewBtn != null) stagedPdfViewBtn.setVisibility(View.GONE);
             if (stagedPdfRemoveBtn != null) stagedPdfRemoveBtn.setVisibility(View.GONE);
             if (stagedPdfActionRow != null) stagedPdfActionRow.setVisibility(View.GONE);
@@ -5549,6 +5752,19 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!stagedSyllabusUrl.isEmpty()) {
             stagedPdfBar.setVisibility(View.VISIBLE);
             if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.GONE);
+            if (stagedPdfCheckIcon != null) {
+                EveAdminExamEditorHelper.VerificationBadgeVisual badgeVis =
+                        EveAdminExamEditorHelper.resolveVerificationBadgeVisual(
+                                stagedVerificationStatus, stagedCaptureMethod, stagedMirrorSourceUrl);
+                int iconColorKey = badgeVis == EveAdminExamEditorHelper.VerificationBadgeVisual.VERIFIED_GREEN
+                        ? Theme.key_windowBackgroundWhiteGreenText
+                        : (badgeVis == EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE
+                                ? Theme.key_windowBackgroundWhiteBlueText
+                                : Theme.key_text_RedBold);
+                stagedPdfCheckIcon.setImageResource(R.drawable.msg_select);
+                stagedPdfCheckIcon.setColorFilter(Theme.getColor(iconColorKey, rp));
+                stagedPdfCheckIcon.setVisibility(View.VISIBLE);
+            }
             if (stagedPdfViewBtn != null) {
                 stagedPdfViewBtn.setVisibility(View.VISIBLE);
                 stagedPdfViewBtn.setText(viewingStagedPdf ? "Opening..." : "View");
@@ -5619,6 +5835,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (!stagedSyllabusStatusNote.isEmpty()) {
             stagedPdfBar.setVisibility(View.VISIBLE);
             if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.GONE);
+            if (stagedPdfCheckIcon != null) stagedPdfCheckIcon.setVisibility(View.GONE);
             boolean needsPaper = "paper_selection_required".equals(stagedDiscoveryStatus) && !availableDiscoveryPapers.isEmpty();
             boolean needsSubject = "subject_selection_required".equals(stagedDiscoveryStatus) && !availableDiscoverySubjects.isEmpty();
             boolean canRetry = "retryable_provider_failure".equals(stagedDiscoveryStatus)
@@ -6211,6 +6428,12 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedPdfSpinner.setVisibility(View.GONE);
         stagedPdfBar.addView(stagedPdfSpinner, LayoutHelper.createLinear(20, 20, 0, 0, 8, 0));
 
+        stagedPdfCheckIcon = new ImageView(context);
+        stagedPdfCheckIcon.setImageResource(R.drawable.msg_select);
+        stagedPdfCheckIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        stagedPdfCheckIcon.setVisibility(View.GONE);
+        stagedPdfBar.addView(stagedPdfCheckIcon, LayoutHelper.createLinear(18, 18, 0, 0, 8, 0));
+
         stagedPdfStatusView = new TextView(context);
         stagedPdfStatusView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.2f);
         stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
@@ -6784,6 +7007,58 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 "Pick DP / Telegram Emoji",
                 pendingAvatarBytes != null ? "Custom avatar queued for upload" : (!avatarEmoji.isEmpty() ? "Emoji avatar active" : "Photo, camera, or animated Telegram emoji"),
                 pendingAvatarRemoved ? "Removed" : (pendingAvatarBytes != null ? "Ready" : "Choose")));
+
+        // EVE-4B Batch 2.2 (R7): Context-sensitive top-inline Syllabus PDF & Official Link bar
+        // placed directly underneath Exam Name (reusing existing controls — zero duplicates!).
+        // Stays hidden on blank initial New Exam screen; expands automatically while active.
+        boolean showTopSyllabusBar = isTopSyllabusBarActive();
+        lastTopSyllabusBarVisible = showTopSyllabusBar;
+        if (showTopSyllabusBar) {
+            String topStagedLabel = "";
+            if (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus) {
+                String namePart = !stagedSyllabusFileName.isEmpty() ? stagedSyllabusFileName : "Official Syllabus.pdf";
+                String sizePart = stagedSyllabusSizeBytes > 0L
+                        ? (" (" + AndroidUtilities.formatFileSize(stagedSyllabusSizeBytes) + ")")
+                        : "";
+                EveAdminExamEditorHelper.VerificationBadgeVisual topVis =
+                        EveAdminExamEditorHelper.resolveVerificationBadgeVisual(
+                                stagedVerificationStatus, stagedCaptureMethod, stagedMirrorSourceUrl);
+                topStagedLabel = (topVis == EveAdminExamEditorHelper.VerificationBadgeVisual.VERIFIED_GREEN
+                        ? "\u2713 Verified Official: "
+                        : (topVis == EveAdminExamEditorHelper.VerificationBadgeVisual.OFFICIAL_BLUE
+                                ? "\u2713 Official PDF: "
+                                : "Unverified PDF: ")) + namePart + sizePart;
+            }
+            String topSylStatus = !topStagedLabel.isEmpty() ? topStagedLabel
+                    : (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus ? initialSyllabusFileName : "No PDF attached");
+            if (syllabusCard != null) {
+                items.add(UItem.asCustom(ID_SYLLABUS_CARD, syllabusCard));
+            }
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_SYLLABUS_PDF,
+                    IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
+                    R.drawable.msg_link,
+                    "Upload Syllabus PDF",
+                    topSylStatus,
+                    !stagedSyllabusUrl.isEmpty() || !initialSyllabusFileName.isEmpty() ? "Replace" : "Pick PDF"));
+            String topEditorName = !linkedOfficialName.isEmpty()
+                    ? linkedOfficialName
+                    : (nameInput != null && nameInput.getText() != null
+                            ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                            : "");
+            String topResolvedPortalUrl = resolveInAppPortal(topEditorName);
+            String topPortalSub = !topResolvedPortalUrl.isEmpty()
+                    ? topResolvedPortalUrl
+                    : "Browse official .gov.in portal & auto-catch PDF";
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_OPEN_OFFICIAL_SITE,
+                    IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
+                    R.drawable.msg_openin,
+                    "Open Official Site",
+                    topPortalSub,
+                    "Open"));
+        }
+
         items.add(UItem.asShadow(mode == MODE_CREATE_SUB_EXAM
                 ? "Sub-exams start with all parent defaults and can override any rule."
                 : "Exam names support Telegram emojis and custom DP."));
@@ -6838,49 +7113,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
         items.add(UItem.asShadow(null));
 
-        // 5. Syllabus & Target Exam Date (Available on Create & Edit)
-        items.add(UItem.asHeader("Syllabus & Target Exam Date"));
-        String stagedLabel = "";
-        if (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus) {
-            String namePart = !stagedSyllabusFileName.isEmpty() ? stagedSyllabusFileName : "Official Syllabus.pdf";
-            String sizePart = stagedSyllabusSizeBytes > 0L
-                    ? (" (" + AndroidUtilities.formatFileSize(stagedSyllabusSizeBytes) + ")")
-                    : "";
-            stagedLabel = ("verified_official".equals(stagedVerificationStatus) && "worker_fetch".equals(stagedCaptureMethod)
-                    ? "Official PDF ready: " : "PDF ready for review: ") + namePart + sizePart;
-        }
-        String sylStatus = !stagedLabel.isEmpty() ? stagedLabel
-                : (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus ? initialSyllabusFileName : "No PDF attached");
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SYLLABUS_TOGGLE,
-                IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_view_file,
-                expandSyllabus ? "Hide Syllabus URL & Outline" : "Edit Syllabus URL & Outline",
-                sylStatus + (targetExamDate.isEmpty() ? "" : (" \u2022 Exam: " + targetExamDate)),
-                expandSyllabus ? "Hide" : "Edit"));
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_SYLLABUS_PDF,
-                IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
-                R.drawable.msg_link,
-                "Upload Syllabus PDF",
-                sylStatus,
-                !stagedSyllabusUrl.isEmpty() || !initialSyllabusFileName.isEmpty() ? "Replace" : "Pick PDF"));
-        String currentEditorName = !linkedOfficialName.isEmpty()
-                ? linkedOfficialName
-                : (nameInput != null && nameInput.getText() != null
-                        ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
-                        : "");
-        String resolvedPortalUrl = resolveInAppPortal(currentEditorName);
-        String portalSub = !resolvedPortalUrl.isEmpty()
-                ? resolvedPortalUrl
-                : "Browse official .gov.in portal & auto-catch PDF";
-        items.add(SettingsActivity.SettingCell.Factory.of(
-                ID_OPEN_OFFICIAL_SITE,
-                IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom,
-                R.drawable.msg_openin,
-                "Open Official Site",
-                portalSub,
-                "Open"));
+        // 5. Target Exam Date (Syllabus PDF & Official Link controls relocated right below Exam Name)
+        items.add(UItem.asHeader("Target Exam Date"));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_TARGET_DATE,
                 IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
@@ -6888,9 +7122,6 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 "Target Exam Date (Optional)",
                 targetExamDate.isEmpty() ? "Optional countdown date (YYYY-MM-DD)" : targetExamDate,
                 targetExamDate.isEmpty() ? "Not set" : targetExamDate));
-        if (expandSyllabus && syllabusCard != null) {
-            items.add(UItem.asCustom(ID_SYLLABUS_CARD, syllabusCard));
-        }
         items.add(UItem.asShadow(null));
 
         // 6. Access Rules, Visibility & Module Toggles

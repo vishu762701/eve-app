@@ -931,6 +931,116 @@ public final class EveAdminExamEditorHelper {
         return "Unverified";
     }
 
+    /** EVE-4B Batch 2.2 (R8): Crisp visual badge state for verified vs unverified indicators. */
+    public enum VerificationBadgeVisual {
+        VERIFIED_GREEN,
+        OFFICIAL_BLUE,
+        UNVERIFIED_RED
+    }
+
+    @NonNull
+    public static VerificationBadgeVisual resolveVerificationBadgeVisual(
+            @Nullable String verificationStatus,
+            @Nullable String captureMethod,
+            @Nullable String mirrorSourceUrl) {
+        if (mirrorSourceUrl != null && !mirrorSourceUrl.trim().isEmpty()) {
+            return VerificationBadgeVisual.UNVERIFIED_RED;
+        }
+        String norm = verificationStatus != null ? verificationStatus.trim().toLowerCase(java.util.Locale.US) : "";
+        String cap = captureMethod != null ? captureMethod.trim().toLowerCase(java.util.Locale.US) : "";
+        if ("verified_official".equals(norm)) {
+            return "webview_capture".equals(cap)
+                    ? VerificationBadgeVisual.OFFICIAL_BLUE
+                    : VerificationBadgeVisual.VERIFIED_GREEN;
+        }
+        if ("issuer_backed".equals(norm)) {
+            return VerificationBadgeVisual.OFFICIAL_BLUE;
+        }
+        return VerificationBadgeVisual.UNVERIFIED_RED;
+    }
+
+    @NonNull
+    public static String resolveVerificationVisualLabel(@NonNull VerificationBadgeVisual visual) {
+        if (visual == VerificationBadgeVisual.VERIFIED_GREEN) return "Verified";
+        if (visual == VerificationBadgeVisual.OFFICIAL_BLUE) return "Official";
+        return "Unverified";
+    }
+
+    /**
+     * EVE-4B Batch 2.2 (R7): Context-sensitive visibility for the top-inline PDF/Link/Status bar.
+     * Keeps the blank initial New Exam screen uncluttered; reveals immediately (never collapsed)
+     * when actively searching/selecting an exam or when a PDF is staged/attached.
+     */
+    public static boolean shouldShowTopSyllabusBar(
+            boolean isCreateMode,
+            @Nullable String examName,
+            boolean linkedActive,
+            boolean hasStagedOrExistingPdf,
+            boolean stagingBusy,
+            boolean hasStatusNote,
+            boolean hasSuggestions) {
+        if (hasStagedOrExistingPdf || stagingBusy || hasStatusNote || linkedActive || hasSuggestions) {
+            return true;
+        }
+        if (!isCreateMode) {
+            return true;
+        }
+        return examName != null && examName.trim().length() >= 2;
+    }
+
+    /**
+     * EVE-4B Batch 2.2 (R9): Determines when an Exam Name edit/clear must centrally invalidate
+     * previous auto-owned Category, selectedOfficialYear, verification state, staged attachment,
+     * and stale in-flight async callbacks (while preserving deliberate manual user edits).
+     */
+    public static boolean shouldInvalidateIdentityOnNameEdit(
+            @Nullable String previousLinkedName,
+            @Nullable String previousAutoFilledName,
+            @Nullable String currentName) {
+        String prevLinked = normalizeIdentityCompare(previousLinkedName);
+        String prevAuto = normalizeIdentityCompare(previousAutoFilledName);
+        String cur = normalizeIdentityCompare(currentName);
+        if (cur.isEmpty()) {
+            return !prevLinked.isEmpty() || !prevAuto.isEmpty();
+        }
+        if (!prevLinked.isEmpty()) {
+            return !cur.equals(prevLinked) && (prevAuto.isEmpty() || !cur.equals(prevAuto));
+        }
+        if (!prevAuto.isEmpty()) {
+            return !cur.equals(prevAuto);
+        }
+        return false;
+    }
+
+    @NonNull
+    private static String normalizeIdentityCompare(@Nullable String raw) {
+        if (raw == null) return "";
+        return raw.replaceAll("\\s+", " ").trim().toLowerCase(java.util.Locale.US);
+    }
+
+    /**
+     * EVE-4B Batch 2.2 (R4/R6): Reject raw web/coaching/unverified PDF lead badges from ever
+     * rendering inside the Exam Name inline identity dropdown.
+     */
+    public static boolean isRawWebLeadForDropdown(
+            @Nullable String badgeLabel,
+            @Nullable String title,
+            @Nullable String url) {
+        String b = badgeLabel != null ? badgeLabel.trim().toLowerCase(java.util.Locale.US) : "";
+        String t = title != null ? title.trim().toLowerCase(java.util.Locale.US) : "";
+        if (b.contains("web page") || b.contains("web pdf") || b.contains("unverified pdf")) return true;
+        if (t.contains("[web page]") || t.contains("[web pdf]") || t.contains("[unverified pdf]")) return true;
+        if (url != null) {
+            String u = url.trim().toLowerCase(java.util.Locale.US);
+            if (u.contains("sarkariresult") || u.contains("testbook.com") || u.contains("adda247.com")
+                    || u.contains("byjus.com") || u.contains("toppr.com") || u.contains("jagranjosh.com")
+                    || u.contains("shiksha.com") || u.contains("careers360.com")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @NonNull
     public static String formatDocTypeLabel(@Nullable String docType) {
         String clean = docType != null ? docType.trim().toLowerCase(java.util.Locale.US) : "";
