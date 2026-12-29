@@ -3089,8 +3089,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (suppressSuggestSearch || linkedExamActive) {
             return;
         }
-        if (nameInput != null && nameInput.getEditText() != null && nameInput.getEditText().getText() instanceof android.text.Spanned) {
-            android.text.Spanned sp = (android.text.Spanned) nameInput.getEditText().getText();
+        if (nameInput != null && nameInput.getEditText() != null && nameInput.getEditText().getText() instanceof android.text.Spannable) {
+            android.text.Spannable sp = (android.text.Spannable) nameInput.getEditText().getText();
             if (android.view.inputmethod.BaseInputConnection.getComposingSpanStart(sp) != -1) {
                 return;
             }
