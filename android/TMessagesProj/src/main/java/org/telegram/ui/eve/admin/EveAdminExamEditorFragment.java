@@ -5486,7 +5486,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         if (canConfirmAttach) {
             final String displayName = !result.syllabusFileName.isEmpty() ? result.syllabusFileName : "review-syllabus.pdf";
             final String host = !result.getSourceHost().isEmpty() ? result.getSourceHost() : result.sourceUrl;
-            final String sizeLabel = result.sizeBytes > 0 ? EvePdfHelper.formatBytes(result.sizeBytes) : "Unknown size";
+            final String sizeLabel = result.sizeBytes > 0 ? AndroidUtilities.formatFileSize(result.sizeBytes) : "Unknown size";
             final String shaShort = result.sha256.substring(0, 12);
             final String headingLine = !result.page1Heading.isEmpty() ? ("\nHeading: " + result.page1Heading) : "";
             final String statusLabel = !result.reason.isEmpty()
