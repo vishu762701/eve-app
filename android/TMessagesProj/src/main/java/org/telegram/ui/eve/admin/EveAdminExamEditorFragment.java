@@ -598,9 +598,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
 
         selectedNeg = initialNeg;
-        customNegVisible = !isPresetValue(NEG_PRESETS, initialNeg);
+        customNegVisible = !initialNeg.isEmpty() && !isPresetValue(NEG_PRESETS, initialNeg);
         selectedBlank = initialBlank;
-        customBlankVisible = !isPresetValue(BLANK_PRESETS, initialBlank);
+        customBlankVisible = !initialBlank.isEmpty() && !isPresetValue(BLANK_PRESETS, initialBlank);
         selectedPublishMode = initialPublishMode;
         selectedLanguage = initialLanguage;
     }
