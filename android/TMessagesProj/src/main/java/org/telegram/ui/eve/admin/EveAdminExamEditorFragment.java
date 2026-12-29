@@ -3687,7 +3687,14 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             if (byLabel.containsKey(label)) {
                 label = label + " \u00b7 " + host;
             }
-            if (byLabel.containsKey(label)) continue;
+            if (byLabel.containsKey(label)) {
+                int dupIdx = 2;
+                String baseLabel = label;
+                while (byLabel.containsKey(baseLabel + " #" + dupIdx)) {
+                    dupIdx++;
+                }
+                label = baseLabel + " #" + dupIdx;
+            }
             byLabel.put(label, candidate);
             labels.add(label);
             validLeads.add(candidate);

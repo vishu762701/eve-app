@@ -1150,7 +1150,36 @@ export function buildOfficialAssociationScope(target: OfficialAssociationTarget)
   };
 }
 
-function parseMetaFromVerifyJson(verifyJson: string): {
+function buildOutlineScopeKey(scope: {
+  paper?: string;
+  subject?: string;
+  post?: string;
+  stage?: string;
+  paperRole?: string;
+  syllabusPageRange?: string;
+}): string {
+  const norm = (v?: string) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+  return [
+    `p:${norm(scope.paper)}`,
+    `s:${norm(scope.subject)}`,
+    `po:${norm(scope.post)}`,
+    `st:${norm(scope.stage)}`,
+    `pr:${norm(scope.paperRole)}`,
+    `pg:${norm(scope.syllabusPageRange)}`,
+  ].join("|");
+}
+
+function parseMetaFromVerifyJson(
+  verifyJson: string,
+  requestedScope?: {
+    paper?: string;
+    subject?: string;
+    post?: string;
+    stage?: string;
+    paperRole?: string;
+    syllabusPageRange?: string;
+  }
+): {
   department: string;
   post: string;
   level: string;
@@ -1189,18 +1218,59 @@ function parseMetaFromVerifyJson(verifyJson: string): {
       rawCreds && typeof rawCreds === "object" && rawCreds.factSource === "pdf_extracted"
         ? (rawCreds as ExtractedWrittenExamCredentials)
         : undefined;
-    const outline = String(parsed?.syllabusOutline || "").trim().slice(0, 4000);
+    const docPaper = String(parsed?.paper || "").trim();
+    const docSubject = String(parsed?.subject || "").trim();
+    const docPost = String(parsed?.post || "").trim();
+    const docStage = String(parsed?.stage || "").trim();
+    const docPaperRole = String(parsed?.paperRole || parsed?.paper_role || "").trim();
+    let outline = String(parsed?.syllabusOutline || "").trim().slice(0, 4000);
+    let outlinePages = String(parsed?.syllabusOutlinePages || "").trim().slice(0, 40);
+    if (requestedScope) {
+      const reqKey = buildOutlineScopeKey(requestedScope);
+      const byScope = parsed?.syllabusOutlinesByScope;
+      let scopedEntry =
+        byScope && typeof byScope === "object" && !Array.isArray(byScope) ? byScope[reqKey] : null;
+      if (
+        (!scopedEntry || typeof scopedEntry !== "object" || !String(scopedEntry.outline || "").trim()) &&
+        !String(requestedScope.syllabusPageRange || "").trim() &&
+        byScope && typeof byScope === "object" && !Array.isArray(byScope)
+      ) {
+        const prefix = reqKey.replace(/\|pg:.*$/, "|pg:");
+        const matchingKey = Object.keys(byScope).find((k) => k.startsWith(prefix));
+        if (matchingKey) scopedEntry = byScope[matchingKey];
+      }
+      if (scopedEntry && typeof scopedEntry === "object" && String(scopedEntry.outline || "").trim()) {
+        outline = String(scopedEntry.outline).trim().slice(0, 4000);
+        outlinePages = String(scopedEntry.pages || "").trim().slice(0, 40);
+      } else {
+        const normCmp = (v?: string) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+        const reqPaper = normCmp(requestedScope.paper);
+        const reqSubject = normCmp(requestedScope.subject);
+        const reqPost = normCmp(requestedScope.post);
+        const reqStage = normCmp(requestedScope.stage);
+        const reqRange = normCmp(requestedScope.syllabusPageRange);
+        const conflicts =
+          (reqPaper && normCmp(docPaper) && reqPaper !== normCmp(docPaper)) ||
+          (reqSubject && normCmp(docSubject) && reqSubject !== normCmp(docSubject)) ||
+          (reqPost && normCmp(docPost) && reqPost !== normCmp(docPost)) ||
+          (reqStage && normCmp(docStage) && reqStage !== normCmp(docStage)) ||
+          (reqRange && normCmp(outlinePages) && reqRange !== normCmp(outlinePages));
+        if (conflicts) {
+          outline = "";
+          outlinePages = "";
+        }
+      }
+    }
     const outlineStatus: "extracted" | "unavailable" = outline ? "extracted" : "unavailable";
-    const outlinePages = String(parsed?.syllabusOutlinePages || "").trim().slice(0, 40);
     return {
       department: String(parsed?.department || "").trim(),
-      post: String(parsed?.post || "").trim(),
+      post: docPost,
       level: String(parsed?.level || "").trim(),
-      stage: String(parsed?.stage || "").trim(),
-      paperRole: String(parsed?.paperRole || parsed?.paper_role || "").trim(),
+      stage: docStage,
+      paperRole: docPaperRole,
       sectionLabel: String(parsed?.sectionLabel || parsed?.section_label || "").trim(),
-      subject: String(parsed?.subject || "").trim(),
-      paper: String(parsed?.paper || "").trim(),
+      subject: docSubject,
+      paper: docPaper,
       issueDate: String(parsed?.issue_date || "").trim(),
       page1Heading: String(parsed?.page1_heading || "").trim(),
       syllabusOutline: outline,
@@ -2519,7 +2589,58 @@ export async function upsertOfficialDocument(
       : existing?.officialYear ?? null;
 
   const docType = String(params.docType ?? existing?.docType ?? "unchecked").trim() || "unchecked";
-  const verifyJson = params.verifyJson !== undefined ? String(params.verifyJson) : String(existing?.verifyJson || "");
+  let verifyJson = params.verifyJson !== undefined ? String(params.verifyJson) : String(existing?.verifyJson || "");
+  let mergedScopedOutlinesOnly = false;
+  if (
+    existing?.verifyJson &&
+    existing.revokedAt === null &&
+    params.verifyJson &&
+    params.verifyJson !== existing.verifyJson
+  ) {
+    try {
+      const existingObj = JSON.parse(existing.verifyJson);
+      const incomingObj = JSON.parse(params.verifyJson);
+      const incomingMap = incomingObj?.syllabusOutlinesByScope;
+      if (incomingMap && typeof incomingMap === "object" && !Array.isArray(incomingMap) && Object.keys(incomingMap).length > 0) {
+        const mergedMap: Record<string, { outline: string; pages: string }> =
+          existingObj?.syllabusOutlinesByScope &&
+          typeof existingObj.syllabusOutlinesByScope === "object" &&
+          !Array.isArray(existingObj.syllabusOutlinesByScope)
+            ? { ...existingObj.syllabusOutlinesByScope }
+            : {};
+        let added = false;
+        for (const [k, v] of Object.entries(incomingMap)) {
+          if (v && typeof v === "object" && String((v as any).outline || "").trim()) {
+            const nextOutline = String((v as any).outline).trim().slice(0, 4000);
+            const nextPages = String((v as any).pages || "").trim().slice(0, 40);
+            if (!mergedMap[k] || mergedMap[k].outline !== nextOutline || mergedMap[k].pages !== nextPages) {
+              mergedMap[k] = { outline: nextOutline, pages: nextPages };
+              added = true;
+            }
+          }
+        }
+        const keys = Object.keys(mergedMap);
+        if (keys.length > 12) {
+          for (const dropKey of keys.slice(0, keys.length - 12)) {
+            delete mergedMap[dropKey];
+          }
+        }
+        if (added) {
+          const existingIsCanonical =
+            existing.verificationStatus === "verified_official" && isApprovedOfficialDocument(existing);
+          const incomingIsVerified =
+            params.verificationStatus === "verified_official" &&
+            (params.captureMethod || "admin_upload") === "worker_fetch";
+          if (!existingIsCanonical || incomingIsVerified) {
+            verifyJson = JSON.stringify({ ...existingObj, syllabusOutlinesByScope: mergedMap });
+            mergedScopedOutlinesOnly = true;
+          }
+        }
+      }
+    } catch {
+      // Keep original verifyJson untouched on malformed JSON.
+    }
+  }
   const verifierVersion =
     params.verifierVersion !== undefined ? String(params.verifierVersion) : String(existing?.verifierVersion || "");
   const approvedAt =
@@ -2616,7 +2737,7 @@ export async function upsertOfficialDocument(
            vault_message_id = CASE WHEN official_documents.vault_message_id != '' THEN official_documents.vault_message_id WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
            storage_ref = CASE WHEN official_documents.storage_ref != '' THEN official_documents.storage_ref ELSE excluded.storage_ref END,
            doc_type = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.doc_type WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.doc_type WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
-           verify_json = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.verify_json WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.verify_json WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verify_json WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
+           verify_json = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.verify_json WHEN ${mergedScopedOutlinesOnly ? "1 = 1" : "0 = 1"} THEN excluded.verify_json WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.verify_json WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verify_json WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
            verifier_version = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.verifier_version WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.verifier_version WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verifier_version WHEN official_documents.verifier_version != '' THEN official_documents.verifier_version WHEN excluded.verifier_version != '' THEN excluded.verifier_version ELSE official_documents.verifier_version END,
            approved_at = COALESCE(official_documents.approved_at, excluded.approved_at),
            revoked_at = COALESCE(official_documents.revoked_at, excluded.revoked_at),
@@ -5491,6 +5612,14 @@ export async function stageOfficialSyllabusPdf(
     const resolvedStage = parsed.data.stage || "";
     const resolvedPaperRole = (parsed.data.paperRole || "") as PaperRole;
     const resolvedSectionLabel = parsed.data.sectionLabel || "";
+    const outlineScopeKey = buildOutlineScopeKey({
+      paper: parsed.data.paper || gateRes.paper || "",
+      subject: parsed.data.subject || gateRes.subject || "",
+      post: resolvedPost,
+      stage: resolvedStage,
+      paperRole: resolvedPaperRole,
+      syllabusPageRange: derivedPageRange,
+    });
     const verifyPayload = {
       ...(gateRes.classification || gateRes),
       ...(gateRes.scopeEvidence ? { scopeEvidence: gateRes.scopeEvidence, verifiedPdfSha256: sha256 } : {}),
@@ -5506,7 +5635,16 @@ export async function stageOfficialSyllabusPdf(
       ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
       ...(opts?.adapterId ? { adapterId: opts.adapterId } : {}),
       ...(extractedCredentials ? { extractedCredentials } : {}),
-      ...(syllabusOutline ? { syllabusOutline, syllabusOutlineStatus, syllabusOutlinePages } : {}),
+      ...(syllabusOutline
+        ? {
+            syllabusOutline,
+            syllabusOutlineStatus,
+            syllabusOutlinePages,
+            syllabusOutlinesByScope: {
+              [outlineScopeKey]: { outline: syllabusOutline, pages: syllabusOutlinePages },
+            },
+          }
+        : {}),
     };
     if (localOnly && opts?.captureMethod==="worker_fetch" &&
         !hasEligibleLocalProof(gateRes.verifierVersion,JSON.stringify(verifyPayload),sha256,resolvedOfficialUrl)) {
@@ -5795,7 +5933,14 @@ export async function stageOfficialSyllabusPdf(
         ))) {
       const stagedUrl =
         `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(existingDoc.storageRef)}&name=${encodeURIComponent(existingDoc.fileName)}`;
-      const vjMeta = parseMetaFromVerifyJson(existingDoc.verifyJson);
+      const vjMeta = parseMetaFromVerifyJson(existingDoc.verifyJson, {
+        paper: parsed.data.paper || existingDoc.paper || "",
+        subject: parsed.data.subject || existingDoc.subject || "",
+        post: parsed.data.post || "",
+        stage: parsed.data.stage || "",
+        paperRole: parsed.data.paperRole || "",
+        syllabusPageRange: parsed.data.syllabusPageRange || "",
+      });
       return finalizeDiscoveryResult({
         staged: true,
         documentId: existingDoc.id,

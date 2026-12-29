@@ -1036,3 +1036,187 @@ test("B2.1-R9-4 & R9-5: Scoped syllabusOutline extraction excludes unrelated pag
   assert.ok(policeHints.some((h) => h.officialName.includes("Constable")));
   assert.ok(policeHints.some((h) => h.officialName.includes("Sub Inspector")));
 });
+
+test("B2.1-REVIEW-1: Distinct opaque-UUID PDFs on same official host survive visual dedup", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_780_500_000_000;
+  seedAdmins(sqlite, now);
+  const env = makeEnv(d1);
+  const urlA = "https://rpsc.rajasthan.gov.in/Static/Syllabus/11111111-1111-4111-8111-111111111111.pdf";
+  const urlB = "https://rpsc.rajasthan.gov.in/Static/Syllabus/22222222-2222-4222-8222-222222222222.pdf";
+  const res = await searchOfficialExamSources({
+    db: d1,
+    env,
+    user: OWNER,
+    request: { query: "RPSC syllabus", boardName: "RPSC" },
+    nowMs: now,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            { url: urlA, title: "11111111-1111-4111-8111-111111111111.pdf", content: "Official doc A", score: 0.9 },
+            { url: urlB, title: "22222222-2222-4222-8222-222222222222.pdf", content: "Official doc B", score: 0.85 },
+          ],
+          usage: { credits: 1 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      ),
+  });
+  assert.equal(res.status, "ok");
+  const pdfUrls = res.leads.filter((l) => l.isPdf).map((l) => l.url);
+  assert.ok(pdfUrls.includes(urlA), "First opaque-UUID PDF must be preserved");
+  assert.ok(pdfUrls.includes(urlB), "Second opaque-UUID PDF must NOT collapse into first PDF's fallback title");
+});
+
+test("B2.1-REVIEW-2: Spoofed substring hostname never confirms JEE Main delegated CDN delivery", async () => {
+  const jeeMainPdf = readableFixturePdf("NTA", 2026, "", 1, {
+    pageTexts: [[
+      "National Testing Agency",
+      "Syllabus for JEE (Main) Paper 1",
+      "Physics and measurement dimensional analysis significant figures errors",
+      "Kinematics straight line motion projectile motion relative velocity vectors",
+      "Thermodynamics oscillations electrostatics optics semiconductors mechanics",
+      "UNIT 1: Physics and Measurement",
+    ]],
+  });
+  for (const spoofUrl of [
+    "https://evil-jeemain.nta.nic.in.example/syllabus",
+    "https://not-jeemain.nta.nic.in/syllabus",
+  ]) {
+    const res = await verifyOfficialSyllabusText({
+      pdfBytes: jeeMainPdf,
+      sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/syllabus.pdf",
+      target: { examName: "JEE Main 2026", boardName: "NTA", officialYear: 2026, requireExactExamIdentity: true },
+      listing: { url: spoofUrl, title: "Syllabus 2026" },
+    });
+    assert.equal(res.approved, false, `Spoofed listing host ${spoofUrl} must be rejected`);
+  }
+});
+
+test("B2.1-REVIEW-3: Shared PDF across Paper 1 and Paper 2 isolates syllabusOutline per paper on Vault reuse", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = 1_780_600_000_000;
+  seedAdmins(sqlite, now);
+  const sharedPdf = readableFixturePdf("NTA", 2026, "", 2, {
+    pageTexts: [
+      [
+        "National Testing Agency",
+        "Syllabus for JEE (Main) Examination 2026 Paper 1",
+        "UNIT 1: Physics and Measurement",
+        "Kinematics, Gravitation, Electrostatics, Optics, Semiconductors",
+        "Mathematics: Matrices, Determinants, Calculus, Vectors, Probability",
+      ],
+      [
+        "National Testing Agency",
+        "Syllabus for JEE (Main) Examination 2026 Paper 2",
+        "UNIT 1: Architecture and Drawing Aptitude",
+        "Geometry trigonometry algebra calculus coordinates and matrices for architecture",
+        "History of architecture painting culture buildings and visual composition",
+        "Three dimensional visualization perspective geometry and spatial mathematics",
+      ],
+    ],
+  });
+  const sharedSha = await sha256Hex(sharedPdf);
+  const stored = new Map();
+  const env = makeEnv(d1, {
+    EMOJI_BUCKET: {
+      async put(key, val) {
+        const bytes = val instanceof ArrayBuffer ? new Uint8Array(val) : new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+        stored.set(key, bytes.slice());
+      },
+      async get(key) {
+        const b = stored.get(key);
+        if (!b) return null;
+        return { async arrayBuffer() { return b.slice().buffer; } };
+      },
+    },
+  });
+
+  const p1 = await verifyOfficialSyllabusText({
+    pdfBytes: sharedPdf,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/jee_both.pdf",
+    target: { examName: "JEE Main 2026 Paper 1", boardName: "NTA", paper: "Paper 1", officialYear: 2026, requireExactExamIdentity: true },
+    listing: { url: "https://jeemain.nta.nic.in/", title: "Syllabus 2026 Paper 1" },
+  });
+  const p2 = await verifyOfficialSyllabusText({
+    pdfBytes: sharedPdf,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/jee_both.pdf",
+    target: { examName: "JEE Main 2026 Paper 2", boardName: "NTA", paper: "Paper 2", officialYear: 2026, requireExactExamIdentity: true },
+    listing: { url: "https://jeemain.nta.nic.in/", title: "Syllabus 2026 Paper 2" },
+  });
+  assert.equal(p1.approved, true, JSON.stringify(p1));
+  assert.equal(p2.approved, true, JSON.stringify(p2));
+
+  const p1Key = "p:paper 1|s:|po:|st:|pr:|pg:1";
+  const p2Key = "p:paper 2|s:|po:|st:|pr:|pg:2";
+  const savedP1 = await upsertOfficialDocument(d1, {
+    sha256: sharedSha,
+    storageRef: "tg:shared_jee",
+    fileName: "jee_both.pdf",
+    fileSizeBytes: sharedPdf.byteLength,
+    boardName: "NTA",
+    examName: "JEE Main 2026 Paper 1",
+    officialYear: 2026,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/jee_both.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    syllabusPageRange: "1",
+    docType: p1.doc_type,
+    verifierVersion: p1.verifierVersion,
+    approvedAt: now,
+    paper: "Paper 1",
+    verifyJson: JSON.stringify({
+      ...p1.classification,
+      scopeEvidence: p1.scopeEvidence,
+      verifiedPdfSha256: sharedSha,
+      syllabus_pages: p1.syllabus_pages,
+      paper: "Paper 1",
+      syllabusOutline: p1.syllabusOutline,
+      syllabusOutlineStatus: p1.syllabusOutlineStatus,
+      syllabusOutlinePages: p1.syllabusOutlinePages,
+      syllabusOutlinesByScope: { [p1Key]: { outline: p1.syllabusOutline, pages: p1.syllabusOutlinePages } },
+    }),
+    nowMs: now,
+  });
+  assert.ok(savedP1);
+
+  const savedP2 = await upsertOfficialDocument(d1, {
+    sha256: sharedSha,
+    storageRef: "tg:shared_jee",
+    fileName: "jee_both.pdf",
+    fileSizeBytes: sharedPdf.byteLength,
+    boardName: "NTA",
+    examName: "JEE Main 2026 Paper 2",
+    officialYear: 2026,
+    sourceUrl: "https://cdnbbsr.s3waas.gov.in/s3f8/uploads/2026/01/jee_both.pdf",
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    syllabusPageRange: "2",
+    docType: p2.doc_type,
+    verifierVersion: p2.verifierVersion,
+    approvedAt: now + 1,
+    paper: "Paper 2",
+    verifyJson: JSON.stringify({
+      ...p2.classification,
+      scopeEvidence: p2.scopeEvidence,
+      verifiedPdfSha256: sharedSha,
+      syllabus_pages: p2.syllabus_pages,
+      paper: "Paper 2",
+      syllabusOutline: p2.syllabusOutline,
+      syllabusOutlineStatus: p2.syllabusOutlineStatus,
+      syllabusOutlinePages: p2.syllabusOutlinePages,
+      syllabusOutlinesByScope: { [p2Key]: { outline: p2.syllabusOutline, pages: p2.syllabusOutlinePages } },
+    }),
+    nowMs: now + 1,
+  });
+  assert.ok(savedP2);
+
+  // Confirm stored verify_json merged BOTH scoped outlines without wiping Paper 1's outline or proof!
+  const storedJson = JSON.parse(sqlite.prepare("SELECT verify_json FROM official_documents WHERE sha256 = ?").get(sharedSha).verify_json);
+  assert.equal(storedJson.verifiedPdfSha256, sharedSha);
+  assert.match(storedJson.syllabusOutlinesByScope[p1Key].outline, /Physics and Measurement/);
+  assert.doesNotMatch(storedJson.syllabusOutlinesByScope[p1Key].outline, /Architecture and Drawing/);
+  assert.match(storedJson.syllabusOutlinesByScope[p2Key].outline, /Architecture and Drawing/);
+  assert.doesNotMatch(storedJson.syllabusOutlinesByScope[p2Key].outline, /Physics and Measurement/);
+  assert.ok(storedJson.syllabusOutlinesByScope[p2Key].pages === "2");
+});

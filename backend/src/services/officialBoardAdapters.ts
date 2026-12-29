@@ -421,17 +421,19 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     ],
     boardPriorityScore: (url, contextText, target) => {
       const targetLower = `${target.examName || ""} ${target.boardName || ""}`.toLowerCase();
-      const urlLower = url.toLowerCase();
+      let urlHost = "";
+      try { urlHost = new URL(url).hostname.toLowerCase(); } catch { urlHost = ""; }
+      const matchesHost = (d: string) => urlHost === d || urlHost.endsWith("." + d);
       const isJeeAdv = /\bjee\s*adv(?:ance|anced)?\b/.test(targetLower);
       let boost = 0;
       if (isJeeAdv) {
-        if (urlLower.includes("jeeadv.ac.in")) boost += 95;
-        if (urlLower.includes("jeemain.nta.nic.in")) boost -= 80;
+        if (matchesHost("jeeadv.ac.in")) boost += 95;
+        if (matchesHost("jeemain.nta.nic.in")) boost -= 80;
       } else if (/\bjee\b/.test(targetLower)) {
-        if (urlLower.includes("jeemain.nta.nic.in")) boost += 95;
-        if (urlLower.includes("jeeadv.ac.in")) boost -= 80;
+        if (matchesHost("jeemain.nta.nic.in")) boost += 95;
+        if (matchesHost("jeeadv.ac.in")) boost -= 80;
       }
-      if (/\bneet\b/.test(targetLower) && urlLower.includes("neet.nta.nic.in")) boost += 95;
+      if (/\bneet\b/.test(targetLower) && matchesHost("neet.nta.nic.in")) boost += 95;
       if (/\b(information bulletin|syllabus)\b/i.test(contextText)) boost += 25;
       return boost;
     },
@@ -1478,18 +1480,19 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     if (!listingUrl) return false;
     let host = "";
     try { host = new URL(listingUrl).hostname.toLowerCase(); } catch { return false; }
+    const matchesHost = (d: string) => host === d || host.endsWith("." + d);
     const targetLower = targetExamName.toLowerCase();
     const titleLower = title.toLowerCase();
     if (!/\bsyllab(?:us|i)\b|\bcurriculum\b|\binformation\s+bulletin\b|पाठ्यक्रम/iu.test(title)) return false;
-    if (host.includes("jeemain.nta.nic.in") && /\bjee\b/.test(targetLower) && !/\bjee\s*adv/.test(targetLower)) {
+    if (matchesHost("jeemain.nta.nic.in") && /\bjee\b/.test(targetLower) && !/\bjee\s*adv/.test(targetLower)) {
       if (/\bjee\s*adv/.test(titleLower) || /\bneet\b/.test(titleLower)) return false;
       return true;
     }
-    if (host.includes("jeeadv.ac.in") && /\bjee\s*adv/.test(targetLower)) {
+    if (matchesHost("jeeadv.ac.in") && /\bjee\s*adv/.test(targetLower)) {
       if (/\bjee\s*main/.test(titleLower) || /\bneet\b/.test(titleLower)) return false;
       return true;
     }
-    if (host.includes("neet.nta.nic.in") && /\bneet\b/.test(targetLower)) {
+    if (matchesHost("neet.nta.nic.in") && /\bneet\b/.test(targetLower)) {
       if (/\bjee\b/.test(titleLower)) return false;
       return true;
     }

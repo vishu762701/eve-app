@@ -753,12 +753,23 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
   const seenVisualKey = new Set<string>();
   const hostCounts = new Map<string, number>();
   const deduped: OfficialSearchLead[] = [];
+  const isSyntheticFallbackPdfTitle = (title: string, host: string): boolean => {
+    const t = String(title || "").trim().toLowerCase();
+    const h = String(host || "").trim().toLowerCase();
+    return (
+      t === "unverified pdf document" ||
+      (h.length > 0 && t === `pdf document (${h})`)
+    );
+  };
   for (const lead of leads) {
     const normTitle = normalizeUnicodeScopeToken(lead.title);
+    const hasSyntheticTitle = lead.isPdf && isSyntheticFallbackPdfTitle(lead.title, lead.host);
     const visualKey = lead.isPdf
-      ? `${lead.host}::pdf::${normTitle}::${(lead.scopeLabels || []).join("|")}::${lead.cycleYear || ""}`
+      ? (hasSyntheticTitle
+          ? `${lead.host}::pdf_url::${lead.url}`
+          : `${lead.host}::pdf::${normTitle}::${(lead.scopeLabels || []).join("|")}::${lead.cycleYear || ""}`)
       : `${lead.host}::portal::${normTitle}`;
-    if (normTitle.length >= 4 && seenVisualKey.has(visualKey)) continue;
+    if ((hasSyntheticTitle || normTitle.length >= 4) && seenVisualKey.has(visualKey)) continue;
     // Also collapse repeated generic portal titles on the same host (e.g. "RPSC | Syllabus").
     if (!lead.isPdf && isGenericPortalTitle(lead.title)) {
       const genericKey = `${lead.host}::generic_portal`;

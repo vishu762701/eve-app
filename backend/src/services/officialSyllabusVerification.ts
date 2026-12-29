@@ -653,14 +653,15 @@ export async function verifyOfficialSyllabusText(params: {
     let listingHostConfirmsExam = false;
     try {
       const lHost = new URL(listing.url).hostname.toLowerCase();
+      const matchesHost = (d: string) => lHost === d || lHost.endsWith("." + d);
       const tLower = targetLabel.toLowerCase();
       const lLower = listed.toLowerCase();
       if (SYLLABUS.test(listed)) {
-        if (lHost.includes("jeemain.nta.nic.in") && /\bjee\b/.test(tLower) && !/\bjee\s*adv/.test(tLower) && !/\bjee\s*adv/.test(lLower) && !/\bneet\b/.test(lLower)) {
+        if (matchesHost("jeemain.nta.nic.in") && /\bjee\b/.test(tLower) && !/\bjee\s*adv/.test(tLower) && !/\bjee\s*adv/.test(lLower) && !/\bneet\b/.test(lLower)) {
           listingHostConfirmsExam = true;
-        } else if (lHost.includes("jeeadv.ac.in") && /\bjee\s*adv/.test(tLower) && !/\bjee\s*main/.test(lLower) && !/\bneet\b/.test(lLower)) {
+        } else if (matchesHost("jeeadv.ac.in") && /\bjee\s*adv/.test(tLower) && !/\bjee\s*main/.test(lLower) && !/\bneet\b/.test(lLower)) {
           listingHostConfirmsExam = true;
-        } else if (lHost.includes("neet.nta.nic.in") && /\bneet\b/.test(tLower) && !/\bjee\b/.test(lLower)) {
+        } else if (matchesHost("neet.nta.nic.in") && /\bneet\b/.test(tLower) && !/\bjee\b/.test(lLower)) {
           listingHostConfirmsExam = true;
         }
       }

@@ -961,7 +961,7 @@ public class EvePhase3ClosureTest {
     }
 
     @Test
-    public void p3_4a_r1_directorySeedRetainsFullTypedQueryAndAuthorityContext() throws Exception {
+    public void p3_4a_r1_directorySeedNeverEchoesTypedQueryAsSelectableCard() throws Exception {
         org.json.JSONObject root = new org.json.JSONObject(
                 "{\"success\":true,\"data\":{\"matches\":[{"
                         + "\"id\":\"dir_tnpsc\","
@@ -974,14 +974,16 @@ public class EvePhase3ClosureTest {
                         + "\"requiresScopeSelection\":true"
                         + "}],\"authorities\":[]}}");
         EveAdminModels.CatalogSearchResult res = EveAdminModels.CatalogSearchResult.fromJson("TNPSC Group 2", root);
+        // EVE-4B Batch 2.1 (R3): directory_seed must NEVER emit a fake selectable exam card echoing raw typed text.
         EveAdminModels.AiExamSuggestResult suggest = res.toSuggestResult();
-        assertEquals(1, suggest.suggestions.size());
-        EveAdminModels.AiExamSuggestionItem item = suggest.suggestions.get(0);
-        assertEquals("TNPSC Group 2", item.officialName);
-        assertEquals("Tamil Nadu Public Service Commission (TNPSC)", item.conductingBoard);
-        assertFalse(item.isBundle);
-        assertFalse(item.isVerified);
-        assertEquals("https://www.tnpsc.gov.in/English/Syllabus.html", item.officialWebsiteUrl);
+        assertEquals(0, suggest.suggestions.size());
+        // Raw authority seed metadata remains available on CatalogSearchResult.matches for portal lookup.
+        assertEquals(1, res.matches.size());
+        EveAdminModels.CatalogSearchMatch rawMatch = res.matches.get(0);
+        assertEquals("Tamil Nadu Public Service Commission (TNPSC)", rawMatch.boardName);
+        assertEquals("directory_seed", rawMatch.sourceCategory);
+        assertTrue(rawMatch.requiresScopeSelection);
+        assertEquals("https://www.tnpsc.gov.in/English/Syllabus.html", rawMatch.portalSeedUrl);
     }
 
     @Test
