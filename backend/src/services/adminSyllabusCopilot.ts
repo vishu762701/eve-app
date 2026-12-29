@@ -106,7 +106,7 @@ import {
 import { unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
 import { LOCAL_VERIFIER_VERSION, postScopeVariants, hasEligibleLocalProof, verifyOfficialSyllabusText } from "./officialSyllabusVerification";
 import { discoverSyllabusFromTrustedMirror } from "./officialMirrorDiscovery";
-import { discoverAuthorityExamChoices, discoverDirectoryAuthority, isAuthorityOnlyQuery, searchOfficialExamSources } from "./officialExamDiscovery";
+import { discoverAuthorityExamChoices, discoverDirectoryAuthority, isAuthorityOnlyQuery, normalizeRestrictHost, searchOfficialExamSources } from "./officialExamDiscovery";
 import {
   ExtractedWrittenExamCredentials,
   extractPagesFromPdfBytes,
@@ -4513,6 +4513,18 @@ export interface StageSyllabusResult {
   sourceHost?: string;
   officialVerified?: boolean;
   candidateMatches?: Array<{ url: string; fileName?: string; reason?: string }>;
+  deviceFetchUrls?: string[];
+  recoveryCandidates?: Array<{
+    candidateId: string;
+    url: string;
+    title: string;
+    host: string;
+    isDirectPdfHint: boolean;
+    sourceListingUrl: string;
+    scopeLabel: string;
+    transportOutcome: string;
+  }>;
+  hostRecoveryUsed?: boolean;
   budgetStats?: DiscoveryBudgetStats;
   failureReason?: string;
   reason?: string;
@@ -6214,11 +6226,26 @@ export async function stageOfficialSyllabusPdf(
         const reasonCode = classifyFetchFailureReason(err);
         // On eligible upstream transport error for an explicitly selected direct PDF, return immediately
         // so Android performs strict direct-only device fetch (no unrelated candidate substitution!).
+        const directHost = extractSourceHost(explicitSelectedPdfUrl);
+        const directCandId = (await sha256Hex(explicitSelectedPdfUrl)).slice(0, 16);
         return finalizeDiscoveryResult({
           staged: false,
           sourceUrl: explicitSelectedPdfUrl,
           officialSyllabusUrl: explicitSelectedPdfUrl,
           recommendedPortalUrl: defaultPortalUrl || explicitSelectedPdfUrl,
+          deviceFetchUrls: [explicitSelectedPdfUrl],
+          recoveryCandidates: [
+            {
+              candidateId: directCandId,
+              url: explicitSelectedPdfUrl,
+              title: parsed.data.fileName || parsed.data.examName || directHost,
+              host: directHost,
+              isDirectPdfHint: true,
+              sourceListingUrl: defaultPortalUrl || explicitSelectedPdfUrl,
+              scopeLabel: [parsed.data.post, parsed.data.paper, parsed.data.officialYear ? String(parsed.data.officialYear) : ""].filter(Boolean).join(" · "),
+              transportOutcome: reasonCode,
+            },
+          ],
           budgetStats: discoveryBudget.stats(),
           failureReason: reasonCode,
           reason: err instanceof CopilotError ? err.message : `Could not fetch selected official PDF (${reasonCode}).`,
@@ -6581,17 +6608,53 @@ export async function stageOfficialSyllabusPdf(
     if (dStage) return dStage;
   }
 
-  // Tier 2D-Tavily (EVE-4B R1): Explicit plugin-free Tavily official discovery inside deterministic v5 mode.
-  // Runs ONCE per stage operation only when no local/Vault/explicit/adapter candidate succeeded (zero double-billing!).
+  // Tier 2D-Tavily (EVE-4B R1 + Batch 1.7 R6/R7):
+  // - For an explicitly selected portal URL: run AT MOST ONE selected-host Tavily recovery search
+  //   (include_domains=[host], include_domains_mode="restrict") on eligible transport failure or zero usable docs.
+  //   Replaces generic late Tavily discovery for the selected-portal flow only.
+  // - For name-only discovery (no explicit portal): keeps ordinary universal Tavily fallback.
+  const explicitSelectedPortalUrl = (() => {
+    const raw = sanitizeCanonicalUrl(
+      upgradeAllowlistedHttpToHttps(parsed.data.officialWebsiteUrl || parsed.data.officialSyllabusUrl || ""),
+      { httpsOnly: true }
+    );
+    if (!raw || !isAllowlistedOfficialUrl(raw) || /\.pdf(\?|$|#)/i.test(raw)) return "";
+    return raw;
+  })();
+  const selectedPortalHost = explicitSelectedPortalUrl
+    ? normalizeRestrictHost(extractSourceHost(explicitSelectedPortalUrl))
+    : "";
+  const failureCode = String(bestFailureReason || "");
+  const isEligibleForHostRecovery =
+    !lastRejectedGateRes &&
+    failureCode !== "doc_gate_rejected" &&
+    failureCode !== "needs_paper" &&
+    failureCode !== "needs_subject" &&
+    failureCode !== "provider_limit_reached" &&
+    (!failureCode ||
+      failureCode === "timeout" ||
+      failureCode === "http_403_waf" ||
+      failureCode === "http_5xx" ||
+      failureCode === "network_error" ||
+      failureCode === "ssl_error" ||
+      failureCode === "non_pdf_html" ||
+      failureCode === "http_404");
+  let hostRecoveryUsed = false;
+  let hostRecoveryCandidates: NonNullable<StageSyllabusResult["recoveryCandidates"]> = [];
+  let hostDeviceFetchUrls: string[] = [];
+
   if (
     allowOnlineDiscovery &&
     !budgetExhausted &&
     !discoveryBudget.isExhausted() &&
     parsed.data.examName &&
     parsed.data.examName.trim().length >= 2 &&
-    !officialSearchUsed
+    !officialSearchUsed &&
+    (!selectedPortalHost || isEligibleForHostRecovery)
   ) {
     officialSearchUsed = true;
+    const useHostRecovery = Boolean(selectedPortalHost);
+    if (useHostRecovery) hostRecoveryUsed = true;
     const onlineRes = await searchOfficialExamSources({
       db: env.DB,
       env,
@@ -6606,6 +6669,9 @@ export async function stageOfficialSyllabusPdf(
         paper: parsed.data.paper,
         subject: parsed.data.subject,
         officialYear: parsed.data.officialYear ?? null,
+        ...(useHostRecovery
+          ? { searchPurpose: "host_recovery" as const, restrictHost: selectedPortalHost }
+          : {}),
       },
       fetchImpl,
       nowMs,
@@ -6616,15 +6682,45 @@ export async function stageOfficialSyllabusPdf(
     if (onlineRes.recommendedPortalUrl && !boardRecommendedUrl) {
       boardRecommendedUrl = onlineRes.recommendedPortalUrl;
     }
-    const tavilyCandidates = [...onlineRes.officialPdfUrls, ...onlineRes.officialPageUrls].filter(
-      (u) => !boardAttempted.has(u) && isAllowlistedOfficialUrl(u) && !checkPreAiDenyList({ url: u }).denied
-    );
+    const candidateLeads = (onlineRes.leads || []).filter((l) => {
+      if (!l.url || isSpamOrCoachingUrl(l.url) || checkPreAiDenyList({ url: l.url }).denied) return false;
+      if (useHostRecovery) {
+        const lh = extractSourceHost(l.url);
+        return lh === selectedPortalHost || lh.endsWith("." + selectedPortalHost);
+      }
+      return isAllowlistedOfficialUrl(l.url);
+    });
+    const tavilyCandidates = candidateLeads
+      .map((l) => l.url)
+      .filter((u) => !boardAttempted.has(u) && isAllowlistedOfficialUrl(u));
     for (const tUrl of tavilyCandidates.slice(0, 4)) {
       if (budgetExhausted || discoveryBudget.isExhausted()) break;
       const tStage = await tryDirectOfficialCandidate(tUrl);
       if (tStage) {
-        return { ...tStage, officialSearchUsed, officialSearchCached, officialSearchStatus };
+        return { ...tStage, officialSearchUsed, officialSearchCached, officialSearchStatus, hostRecoveryUsed };
       }
+    }
+    // R7: Collect bounded sanitized typed candidates for Android direct device recovery / BottomSheet picker.
+    const seenRec = new Set<string>();
+    const transportLabel = bestFailureReason || "zero_usable_documents";
+    const scopeLabel = [parsed.data.post, parsed.data.subject, parsed.data.paper, parsed.data.officialYear ? String(parsed.data.officialYear) : ""]
+      .filter(Boolean)
+      .join(" · ");
+    for (const lead of candidateLeads) {
+      if (seenRec.has(lead.url) || hostRecoveryCandidates.length >= 6) continue;
+      if (!lead.isPdf && !useHostRecovery) continue;
+      seenRec.add(lead.url);
+      hostDeviceFetchUrls.push(lead.url);
+      hostRecoveryCandidates.push({
+        candidateId: lead.candidateId || (await sha256Hex(lead.url)).slice(0, 16),
+        url: lead.url,
+        title: (lead.title || lead.host).slice(0, 180),
+        host: lead.host,
+        isDirectPdfHint: lead.isPdf,
+        sourceListingUrl: explicitSelectedPortalUrl || boardRecommendedUrl || defaultPortalUrl || "",
+        scopeLabel: lead.scopeLabels?.length ? lead.scopeLabels.join(" · ") : scopeLabel,
+        transportOutcome: transportLabel,
+      });
     }
     if (
       (onlineRes.status === "provider_limit_reached" || onlineRes.status === "quota_exceeded") &&
@@ -6636,6 +6732,9 @@ export async function stageOfficialSyllabusPdf(
         officialSearchUsed,
         officialSearchCached,
         officialSearchStatus,
+        hostRecoveryUsed,
+        ...(hostDeviceFetchUrls.length ? { deviceFetchUrls: hostDeviceFetchUrls } : {}),
+        ...(hostRecoveryCandidates.length ? { recoveryCandidates: hostRecoveryCandidates } : {}),
         recommendedPortalUrl: boardRecommendedUrl || defaultPortalUrl || undefined,
         budgetStats: discoveryBudget.stats(),
         discoveryStatus: "retryable_provider_failure",
@@ -6756,7 +6855,15 @@ export async function stageOfficialSyllabusPdf(
   if (rejectedGateRes && bestFailureReason === "doc_gate_rejected") {
     return { ...rejectedGateRes, officialSearchUsed, officialSearchCached, officialSearchStatus };
   }
-  return { ...mirrorOutcome, officialSearchUsed, officialSearchCached, officialSearchStatus };
+  return {
+    ...mirrorOutcome,
+    officialSearchUsed,
+    officialSearchCached,
+    officialSearchStatus,
+    hostRecoveryUsed,
+    ...(hostDeviceFetchUrls.length ? { deviceFetchUrls: hostDeviceFetchUrls } : {}),
+    ...(hostRecoveryCandidates.length ? { recoveryCandidates: hostRecoveryCandidates } : {}),
+  };
 }
 
 /**

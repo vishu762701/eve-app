@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "a5a9d761bc85f0e2428682d6f8df155f49e91a3464ff6c0abc61ce50ad8e128b"
+      "eve_sha256": "2df9818914d588adb4d89744a587fff0908ad0d22ce6a5cb82e6d49c9d4eb559"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -25014,7 +25014,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "68345265edcb61fedf8a9fb411990194f0bca7227ed6873edb1bd4326455bbe1"
+      "eve_sha256": "fe5575bd123cf0094e92d34a877ff38a18efce461ff44ad11f6912ae0706ef32"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
@@ -25486,7 +25486,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "31016798c4458071795af31fb65436193a298fa1de04df2eb20aa5f108acca2b"
+      "eve_sha256": "bcce054637b5411ae2b4619dfd7c470156bed510c04d145d1fd4bc6d6b61f0dd"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EvePdfOcr.java",

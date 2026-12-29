@@ -4,8 +4,11 @@
 import {
   fetchOfficialUrlSafe,
   isAllowlistedOfficialUrl,
+  isSafePublicHttpsHost,
+  isSpamOrCoachingHost,
   sanitizePublicHttpsUrl,
   sha256Hex,
+  SPAM_OR_COACHING_HOSTS,
   upgradeAllowlistedHttpToHttps,
 } from "./adminAiCopilot";
 import { normalizeCatalogQuery, resolveMatchingAuthorities } from "./officialExamCatalog";
@@ -33,6 +36,7 @@ export interface DirectoryAuthorityEvidence {
 // Bumped in EVE-4B-BATCH-1.6 to invalidate pre-universal cached entries.
 export const OFFICIAL_SEARCH_POLICY_VERSION = "tavily-universal-v3";
 export const OFFICIAL_SEARCH_CACHE_KIND = "official_search";
+export const HOST_RECOVERY_CACHE_KIND = "official_host_recovery";
 export const OFFICIAL_SEARCH_ENDPOINT = "/api/admin/ai/official-search";
 
 // R5: 24-hour positive D1 cache TTL; empty/transient <= 60s.
@@ -49,41 +53,6 @@ export const TAVILY_COOLDOWN_AUTH_MS = 15 * 60 * 1000;     // 15m
 export const TAVILY_COOLDOWN_429_DEFAULT_MS = 60 * 1000;   // 60s
 export const TAVILY_COOLDOWN_432_MS = 24 * 60 * 60 * 1000; // 24h plan/workspace exhaustion
 export const TAVILY_COOLDOWN_5XX_MS = 60 * 1000;           // 60s
-
-const SPAM_OR_COACHING_HOSTS = [
-  "adda247.com",
-  "testbook.com",
-  "unacademy.com",
-  "byjus.com",
-  "oliveboard.in",
-  "gradeup.co",
-  "toppr.com",
-  "jagranjosh.com",
-  "shiksha.com",
-  "collegedunia.com",
-  "careers360.com",
-  "embibe.com",
-  "prepp.in",
-  "pw.live",
-  "utkarsh.com",
-  "sarkariresult.com",
-  "freejobalert.com",
-  "indiatoday.in",
-  "timesofindia.indiatimes.com",
-  "hindustantimes.com",
-  "youtube.com",
-  "youtu.be",
-  "facebook.com",
-  "instagram.com",
-  "linkedin.com",
-  "twitter.com",
-  "x.com",
-  "t.me",
-  "telegram.me",
-  "reddit.com",
-  "quora.com",
-  "pinterest.com",
-] as const;
 
 export type TavilyKeySlot = "tavily_1" | "tavily_2" | "tavily_default";
 
@@ -104,6 +73,8 @@ export interface OfficialSearchRequest {
   officialYear?: number | null;
   forceRefresh?: boolean;
   maxResults?: number;
+  searchPurpose?: "universal" | "host_recovery";
+  restrictHost?: string;
 }
 
 export type OfficialLeadResultType =
@@ -285,11 +256,25 @@ function extractScopeLabels(text: string): string[] {
 /**
  * Deterministic Unicode-safe cache key preserving exact authority, group, grade, paper, and post.
  */
+export function normalizeRestrictHost(rawHost: string | undefined | null): string {
+  const host = String(rawHost || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!host || !isSafePublicHttpsHost(host) || isSpamOrCoachingHost(host)) return "";
+  // Reject bare public suffixes / single-label hosts.
+  if (!host.includes(".") || /^(?:gov|edu|org|com|net|ac|co|in|uk|jp|au)$/.test(host)) return "";
+  if (/^(?:gov|nic|edu|ac|org|co)\.[a-z]{2}$/.test(host)) return "";
+  return host;
+}
+
 export async function buildOfficialSearchCacheKey(req: OfficialSearchRequest): Promise<string> {
   const normQuery = normalizeUnicodeScopeToken(req.query);
   const authorityToken = canonicalBoard(req.boardName || req.query) || normalizeUnicodeScopeToken(req.boardName);
+  const restrictHost = req.searchPurpose === "host_recovery" ? normalizeRestrictHost(req.restrictHost) : "";
+  const purpose = req.searchPurpose === "host_recovery" && restrictHost ? "host_recovery" : "universal";
+  const cacheKind = purpose === "host_recovery" ? HOST_RECOVERY_CACHE_KIND : OFFICIAL_SEARCH_CACHE_KIND;
   const tuple = [
     OFFICIAL_SEARCH_POLICY_VERSION,
+    purpose,
+    restrictHost,
     normQuery,
     authorityToken,
     req.officialYear && Number.isInteger(req.officialYear) ? String(req.officialYear) : "",
@@ -301,7 +286,7 @@ export async function buildOfficialSearchCacheKey(req: OfficialSearchRequest): P
     normalizeUnicodeScopeToken(req.subject),
   ];
   const digest = await sha256Hex(JSON.stringify(tuple));
-  return `${OFFICIAL_SEARCH_CACHE_KIND}:${OFFICIAL_SEARCH_POLICY_VERSION}:${digest}`;
+  return `${cacheKind}:${OFFICIAL_SEARCH_POLICY_VERSION}:${digest}`;
 }
 
 /**
@@ -353,11 +338,6 @@ export function buildTavilySearchQuery(req: OfficialSearchRequest): string {
   const hasSyllabusWord = /\b(syllab(?:us|i)|curriculum|specification|outline|handbook|blueprint)\b|पाठ्यक्रम|試験範囲/iu.test(base);
   const parts = [base, ...extraAliasTokens, hasSyllabusWord ? "pdf" : "syllabus official pdf"];
   return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 240);
-}
-
-function isSpamOrCoachingHost(host: string): boolean {
-  const h = host.toLowerCase();
-  return SPAM_OR_COACHING_HOSTS.some((blocked) => h === blocked || h.endsWith("." + blocked));
 }
 
 function isAcademicOrGovHost(host: string): boolean {
@@ -444,7 +424,8 @@ async function recordOfficialSearchUsage(
 async function readCachedOfficialSearch(
   db: D1Database | undefined,
   cacheKey: string,
-  nowMs: number
+  nowMs: number,
+  cacheKind: string = OFFICIAL_SEARCH_CACHE_KIND
 ): Promise<OfficialSearchResult | null> {
   if (!db) return null;
   try {
@@ -453,7 +434,7 @@ async function readCachedOfficialSearch(
         `SELECT response_json, expires_at FROM ai_copilot_cache
          WHERE cache_key = ? AND kind = ? AND prompt_version = ? LIMIT 1`
       )
-      .bind(cacheKey, OFFICIAL_SEARCH_CACHE_KIND, OFFICIAL_SEARCH_POLICY_VERSION)
+      .bind(cacheKey, cacheKind, OFFICIAL_SEARCH_POLICY_VERSION)
       .first<{ response_json?: string; expires_at?: number }>();
     if (!row || !row.response_json || Number(row.expires_at || 0) <= nowMs) return null;
     const parsed = JSON.parse(row.response_json) as Partial<OfficialSearchResult>;
@@ -471,7 +452,8 @@ async function writeCachedOfficialSearch(
   cacheKey: string,
   result: OfficialSearchResult,
   ttlMs: number,
-  nowMs: number
+  nowMs: number,
+  cacheKind: string = OFFICIAL_SEARCH_CACHE_KIND
 ): Promise<void> {
   if (!db || ttlMs <= 0) return;
   try {
@@ -485,9 +467,9 @@ async function writeCachedOfficialSearch(
       )
       .bind(
         cacheKey,
-        OFFICIAL_SEARCH_CACHE_KIND,
+        cacheKind,
         JSON.stringify({ ...sharedPayload, cached: false }),
-        "tavily-universal",
+        cacheKind === HOST_RECOVERY_CACHE_KIND ? "tavily-host-recovery" : "tavily-universal",
         OFFICIAL_SEARCH_POLICY_VERSION,
         nowMs,
         nowMs + ttlMs
@@ -658,6 +640,9 @@ export async function searchOfficialExamSources(params: {
   const fetchImpl = params.fetchImpl ?? fetch;
   const req = params.request;
   const cleanQuery = String(req.query || "").trim();
+  const validatedRestrictHost = req.searchPurpose === "host_recovery" ? normalizeRestrictHost(req.restrictHost) : "";
+  const isHostRecovery = req.searchPurpose === "host_recovery" && Boolean(validatedRestrictHost);
+  const cacheKind = isHostRecovery ? HOST_RECOVERY_CACHE_KIND : OFFICIAL_SEARCH_CACHE_KIND;
   const searchQueryUsed = buildTavilySearchQuery(req);
   const cacheKey = await buildOfficialSearchCacheKey(req);
 
@@ -700,14 +685,14 @@ export async function searchOfficialExamSources(params: {
 
   // 1. Check D1 cache first (zero Tavily credit spend; never bypass quota on forceRefresh)
   if (!req.forceRefresh) {
-    const cached = await readCachedOfficialSearch(params.db, cacheKey, nowMs);
+    const cached = await readCachedOfficialSearch(params.db, cacheKey, nowMs, cacheKind);
     if (cached) return cached;
   }
 
   // 2. Single-flight deduplication across concurrent identical requests
   return officialSearchCoalescer.run(cacheKey, async () => {
     if (!req.forceRefresh) {
-      const cachedInner = await readCachedOfficialSearch(params.db, cacheKey, nowMs);
+      const cachedInner = await readCachedOfficialSearch(params.db, cacheKey, nowMs, cacheKind);
       if (cachedInner) return cachedInner;
     }
 
@@ -791,6 +776,10 @@ export async function searchOfficialExamSources(params: {
             include_raw_content: false,
             include_images: false,
             include_usage: true,
+            exclude_domains: [...SPAM_OR_COACHING_HOSTS],
+            ...(isHostRecovery
+              ? { include_domains: [validatedRestrictHost], include_domains_mode: "restrict" }
+              : {}),
           }),
           signal: controller.signal,
         });
@@ -885,7 +874,8 @@ export async function searchOfficialExamSources(params: {
         cacheKey,
         okResult,
         leads.length > 0 ? OFFICIAL_SEARCH_POSITIVE_TTL_MS : OFFICIAL_SEARCH_NO_RESULT_TTL_MS,
-        nowMs
+        nowMs,
+        cacheKind
       );
       return okResult;
     }
@@ -898,7 +888,7 @@ export async function searchOfficialExamSources(params: {
           : "Search provider is temporarily rate-limited. Retry shortly or open the portal.",
         { errorCode: "PROVIDER_LIMIT_REACHED", quota, retryable: !sawPlanExhausted }
       );
-      await writeCachedOfficialSearch(params.db, cacheKey, limitRes, OFFICIAL_SEARCH_TRANSIENT_TTL_MS, nowMs);
+      await writeCachedOfficialSearch(params.db, cacheKey, limitRes, OFFICIAL_SEARCH_TRANSIENT_TTL_MS, nowMs, cacheKind);
       return limitRes;
     }
 
@@ -915,7 +905,7 @@ export async function searchOfficialExamSources(params: {
         retryable: sawTransient && !sawRedirect,
       }
     );
-    await writeCachedOfficialSearch(params.db, cacheKey, failRes, OFFICIAL_SEARCH_TRANSIENT_TTL_MS, nowMs);
+    await writeCachedOfficialSearch(params.db, cacheKey, failRes, OFFICIAL_SEARCH_TRANSIENT_TTL_MS, nowMs, cacheKind);
     return failRes;
   }).promise;
 }

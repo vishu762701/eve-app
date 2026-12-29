@@ -725,7 +725,6 @@ public final class EvePdfHelper {
             if (u == null) continue;
             String upgraded = upgradeAllowlistedHttpToHttps(u.trim());
             if (isAllowlistedOfficialUrl(upgraded)
-                    && upgraded.toLowerCase(Locale.US).contains(".pdf")
                     && seen.add(upgraded)) {
                 directOnly.add(upgraded);
             }
@@ -1158,6 +1157,73 @@ public final class EvePdfHelper {
         return fetchAllowlistedDocBounded(startUrl, deadlineNanos, null);
     }
 
+    private static boolean isPublicResolvableHttpsUri(@NonNull URI uri) {
+        String scheme = uri.getScheme();
+        if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        if (uri.getRawUserInfo() != null && !uri.getRawUserInfo().isEmpty()) {
+            return false;
+        }
+        int port = uri.getPort();
+        if (port != -1 && port != 443) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            return false;
+        }
+        String cleanHost = host.trim().toLowerCase(Locale.US);
+        while (cleanHost.endsWith(".")) {
+            cleanHost = cleanHost.substring(0, cleanHost.length() - 1);
+        }
+        if (cleanHost.isEmpty() || !cleanHost.contains(".") || cleanHost.contains("..")) {
+            return false;
+        }
+        if ("localhost".equals(cleanHost)
+                || cleanHost.endsWith(".localhost")
+                || cleanHost.endsWith(".local")
+                || cleanHost.endsWith(".internal")
+                || "metadata.google.internal".equals(cleanHost)
+                || "metadata.goog".equals(cleanHost)) {
+            return false;
+        }
+        // Reject raw IPv4/IPv6 literals.
+        if (cleanHost.contains(":") || cleanHost.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
+            return false;
+        }
+        try {
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(cleanHost);
+            if (addrs == null || addrs.length == 0) {
+                return false;
+            }
+            for (java.net.InetAddress addr : addrs) {
+                if (addr.isAnyLocalAddress()
+                        || addr.isLoopbackAddress()
+                        || addr.isLinkLocalAddress()
+                        || addr.isSiteLocalAddress()
+                        || addr.isMulticastAddress()) {
+                    return false;
+                }
+                byte[] raw = addr.getAddress();
+                if (raw.length == 4) {
+                    int b0 = raw[0] & 0xFF;
+                    int b1 = raw[1] & 0xFF;
+                    if (b0 == 0 || b0 == 10 || b0 == 127
+                            || (b0 == 169 && b1 == 254)
+                            || (b0 == 172 && b1 >= 16 && b1 <= 31)
+                            || (b0 == 192 && b1 == 168)
+                            || (b0 == 100 && b1 >= 64 && b1 <= 127)) {
+                        return false;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+        return true;
+    }
+
     @Nullable
     private static RawHttpDoc fetchAllowlistedDocBounded(
             @NonNull String startUrl,
@@ -1171,7 +1237,7 @@ public final class EvePdfHelper {
             return null;
         }
         HttpURLConnection conn = null;
-        for (int hop = 0; hop <= 4; hop++) {
+        for (int hop = 0; hop <= 3; hop++) {
             if (handle != null && handle.isCancelled()) {
                 return null;
             }
@@ -1181,15 +1247,18 @@ public final class EvePdfHelper {
                 return null;
             }
             URI currentUri = new URI(current);
+            if (!isPublicResolvableHttpsUri(currentUri)) {
+                return null;
+            }
             String origin = currentUri.getScheme() + "://" + currentUri.getHost() + "/";
             conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(connectTimeout);
             conn.setReadTimeout(readTimeout);
             conn.setInstanceFollowRedirects(false);
-            conn.setRequestProperty("Accept", "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/pdf,application/octet-stream;q=0.9,*/*;q=0.5");
             conn.setRequestProperty("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8");
-            conn.setRequestProperty("Upgrade-Insecure-Requests", "1");
             conn.setRequestProperty("Referer", origin);
             conn.setRequestProperty("User-Agent", BROWSER_USER_AGENT);
             try {
@@ -1198,11 +1267,14 @@ public final class EvePdfHelper {
                     return null;
                 }
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    if (hop >= 3) {
+                        return null;
+                    }
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) {
                         return null;
                     }
-                    String nextRaw = new URI(current).resolve(loc.trim().replace(" ", "%20")).toString();
+                    String nextRaw = currentUri.resolve(loc.trim().replace(" ", "%20")).toString();
                     String next = upgradeAllowlistedHttpToHttps(nextRaw);
                     if (!isAllowlistedOfficialUrl(next)) {
                         return null;

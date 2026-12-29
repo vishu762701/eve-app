@@ -1600,8 +1600,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                             final EvePdfHelper.StreamReadHandle lookupFallbackHandle = new EvePdfHelper.StreamReadHandle();
                             replaceActiveDeviceFallbackHandle(lookupFallbackHandle);
                             EvePdfHelper.runOnPdfIoExecutor(() -> {
-                                EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchOfficialPdfFromDevice(
-                                        eligibleUrls, null, EvePdfHelper.DEVICE_FETCH_TOTAL_BUDGET_MS, lookupFallbackHandle);
+                                EvePdfHelper.ClientFetchedPdf fetched = EvePdfHelper.fetchDirectOfficialPdfFromDevice(
+                                        eligibleUrls, EvePdfHelper.DEVICE_FETCH_TOTAL_BUDGET_MS, lookupFallbackHandle);
                                 clearActiveDeviceFallbackHandleIfMatches(lookupFallbackHandle);
                                 if (lookupFallbackHandle.isCancelled()) {
                                     AndroidUtilities.runOnUIThread(() -> {
@@ -4924,9 +4924,77 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         boolean isGateReject = needsSelection
                                 || "doc_gate_rejected".equalsIgnoreCase(serverFailReason)
                                 || "invalid_or_mismatched_document".equals(discStatus);
-                        // R18/EVE-P3-4A R3: Trigger device fallback strictly for eligible portal retrieval failures,
-                        // filtering out denied press-note/result/answer-key URLs before consuming device budget.
-                        List<String> eligibleFallbackUrls = filterAllowlistedEligibleFallbackUrls(candidateUrls);
+                        // R7/R8/R9: Consume typed Worker recoveryCandidates & deviceFetchUrls (supporting extensionless PDFs).
+                        List<EveAdminModels.StagedSyllabusResult.RecoveryCandidate> typedCandidates =
+                                result != null ? result.getRecoveryCandidates() : Collections.emptyList();
+                        List<EveAdminModels.StagedSyllabusResult.RecoveryCandidate> eligibleTyped = new ArrayList<>();
+                        for (EveAdminModels.StagedSyllabusResult.RecoveryCandidate rc : typedCandidates) {
+                            if (rc != null && !rc.url.isEmpty() && EvePdfHelper.isAllowlistedOfficialUrl(rc.url)
+                                    && rc.url.startsWith("https://")) {
+                                eligibleTyped.add(rc);
+                            }
+                        }
+                        if (!isGateReject && !hasPreFetchedPdf && eligibleTyped.size() >= 2
+                                && EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(serverFailReason, 200)) {
+                            stagingSyllabusBusy = false;
+                            stagedInFlightKey = "";
+                            stagedRecommendedPortalUrl = result != null ? result.recommendedPortalUrl : "";
+                            stagedSyllabusStatusNote = "Multiple official documents found — choose one to verify.";
+                            updateStagedPdfBarUi();
+                            final List<String> labels = new ArrayList<>(eligibleTyped.size());
+                            final java.util.Map<String, EveAdminModels.StagedSyllabusResult.RecoveryCandidate> byLabel =
+                                    new java.util.LinkedHashMap<>();
+                            for (EveAdminModels.StagedSyllabusResult.RecoveryCandidate rc : eligibleTyped) {
+                                String titlePart = !rc.title.isEmpty() ? rc.title : rc.host;
+                                String metaPart = !rc.scopeLabel.isEmpty() ? (rc.scopeLabel + " · " + rc.host) : rc.host;
+                                String label = titlePart + " (" + metaPart + ")";
+                                // Disambiguate identical titles with stable candidateId suffix.
+                                if (byLabel.containsKey(label)) {
+                                    String shortId = rc.candidateId.length() > 6 ? rc.candidateId.substring(0, 6) : rc.candidateId;
+                                    label = label + " [" + shortId + "]";
+                                }
+                                labels.add(label);
+                                byLabel.put(label, rc);
+                            }
+                            showRecycledChoicePickerDialog("Select Official Document", "Filter documents…",
+                                    labels, "", chosen -> {
+                                        if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
+                                        EveAdminModels.StagedSyllabusResult.RecoveryCandidate picked = byLabel.get(chosen);
+                                        if (picked == null) return;
+                                        final int nextSeq = ++stagedPdfSeq;
+                                        final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(nextSeq);
+                                        stagingSyllabusBusy = true;
+                                        updateStagedPdfBarUi();
+                                        attemptDeviceIndiaIpSyllabusFallback(
+                                                pickSnap,
+                                                Collections.singletonList(picked.url),
+                                                !picked.sourceListingUrl.isEmpty() ? picked.sourceListingUrl : webUrl,
+                                                effectiveExamName,
+                                                safeFileName,
+                                                serverFailReason,
+                                                identitySnapshot);
+                                    });
+                            return;
+                        }
+                        List<String> mergedFallbackPool = new ArrayList<>();
+                        if (eligibleTyped.size() == 1) {
+                            mergedFallbackPool.add(eligibleTyped.get(0).url);
+                        }
+                        if (result != null && !result.getDeviceFetchUrls().isEmpty()) {
+                            for (String u : result.getDeviceFetchUrls()) {
+                                if (u != null && !u.trim().isEmpty() && !mergedFallbackPool.contains(u.trim())) {
+                                    mergedFallbackPool.add(u.trim());
+                                }
+                            }
+                        }
+                        for (String u : candidateUrls) {
+                            if (u != null && !u.trim().isEmpty() && !mergedFallbackPool.contains(u.trim())) {
+                                mergedFallbackPool.add(u.trim());
+                            }
+                        }
+                        List<String> eligibleFallbackUrls = filterAllowlistedEligibleFallbackUrls(
+                                mergedFallbackPool,
+                                result != null && !result.getDeviceFetchUrls().isEmpty());
                         if (!isGateReject && !hasPreFetchedPdf && !eligibleFallbackUrls.isEmpty()
                                 && EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback(serverFailReason, 200)) {
                             attemptDeviceIndiaIpSyllabusFallback(stageSnap, eligibleFallbackUrls, webUrl, effectiveExamName, safeFileName, serverFailReason, identitySnapshot);
@@ -5042,6 +5110,13 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     @NonNull
     private static List<String> filterAllowlistedEligibleFallbackUrls(@NonNull List<String> urls) {
+        return filterAllowlistedEligibleFallbackUrls(urls, false);
+    }
+
+    @NonNull
+    private static List<String> filterAllowlistedEligibleFallbackUrls(
+            @NonNull List<String> urls,
+            boolean allowExtensionlessServerCandidates) {
         List<String> upgraded = new ArrayList<>(urls.size());
         for (String u : urls) {
             if (u == null) continue;
@@ -5051,7 +5126,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         List<String> nonDenied = EveExamDiscoveryCoordinator.filterEligibleFallbackUrls(upgraded);
         List<String> allowlisted = new ArrayList<>();
         for (String u : nonDenied) {
-            if (EvePdfHelper.isAllowlistedOfficialUrl(u) && EveExamDiscoveryCoordinator.isDirectDocumentUrl(u)) {
+            if (EvePdfHelper.isAllowlistedOfficialUrl(u)
+                    && (allowExtensionlessServerCandidates || EveExamDiscoveryCoordinator.isDirectDocumentUrl(u))) {
                 allowlisted.add(u);
             }
         }

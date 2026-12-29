@@ -3232,6 +3232,61 @@ public final class EveAdminModels {
         public String getSourceKind() { return sourceKind; }
         private boolean officialVerified;
         public boolean isOfficialVerified() { return officialVerified; }
+        public static final class RecoveryCandidate {
+            public final String candidateId;
+            public final String url;
+            public final String title;
+            public final String host;
+            public final boolean isDirectPdfHint;
+            public final String sourceListingUrl;
+            public final String scopeLabel;
+            public final String transportOutcome;
+
+            public RecoveryCandidate(
+                    @Nullable String candidateId,
+                    @Nullable String url,
+                    @Nullable String title,
+                    @Nullable String host,
+                    boolean isDirectPdfHint,
+                    @Nullable String sourceListingUrl,
+                    @Nullable String scopeLabel,
+                    @Nullable String transportOutcome) {
+                this.candidateId = candidateId != null ? candidateId.trim() : "";
+                this.url = url != null ? url.trim() : "";
+                this.title = title != null ? title.trim() : "";
+                this.host = host != null ? host.trim().toLowerCase(Locale.US) : "";
+                this.isDirectPdfHint = isDirectPdfHint;
+                this.sourceListingUrl = sourceListingUrl != null ? sourceListingUrl.trim() : "";
+                this.scopeLabel = scopeLabel != null ? scopeLabel.trim() : "";
+                this.transportOutcome = transportOutcome != null ? transportOutcome.trim() : "";
+            }
+
+            @Nullable
+            public static RecoveryCandidate fromJson(@Nullable JSONObject o) {
+                if (o == null) return null;
+                String url = EveAdminSystemModels.clean(o, "url", "");
+                if (url.isEmpty() || !url.startsWith("https://")) return null;
+                String candId = EveAdminSystemModels.clean(o, "candidateId", "");
+                String host = EveAdminSystemModels.clean(o, "host", "");
+                String title = EveAdminSystemModels.clean(o, "title", host);
+                return new RecoveryCandidate(
+                        candId,
+                        url,
+                        title,
+                        host,
+                        o.optBoolean("isDirectPdfHint", false),
+                        EveAdminSystemModels.clean(o, "sourceListingUrl", ""),
+                        EveAdminSystemModels.clean(o, "scopeLabel", ""),
+                        EveAdminSystemModels.clean(o, "transportOutcome", ""));
+            }
+        }
+
+        private List<String> deviceFetchUrls = Collections.emptyList();
+        private List<RecoveryCandidate> recoveryCandidates = Collections.emptyList();
+        private boolean hostRecoveryUsed;
+        public List<String> getDeviceFetchUrls() { return deviceFetchUrls; }
+        public List<RecoveryCandidate> getRecoveryCandidates() { return recoveryCandidates; }
+        public boolean isHostRecoveryUsed() { return hostRecoveryUsed; }
         private List<String> availableExams = Collections.emptyList();
         public List<String> getAvailableExams() { return availableExams; }
         private String examIdentityStatus = "unavailable";
@@ -3611,6 +3666,19 @@ public final class EveAdminModels {
                     availPapers,
                     ExtractedWrittenCredentials.fromJson(o.optJSONObject("extractedCredentials")));
             parsedResult.availableExams = Collections.unmodifiableList(parseStringList(o.optJSONArray("availableExams")));
+            parsedResult.deviceFetchUrls = Collections.unmodifiableList(parseStringList(o.optJSONArray("deviceFetchUrls")));
+            List<RecoveryCandidate> recList = new ArrayList<>();
+            JSONArray recArr = o.optJSONArray("recoveryCandidates");
+            if (recArr != null) {
+                for (int i = 0; i < recArr.length(); i++) {
+                    RecoveryCandidate rc = RecoveryCandidate.fromJson(recArr.optJSONObject(i));
+                    if (rc != null) {
+                        recList.add(rc);
+                    }
+                }
+            }
+            parsedResult.recoveryCandidates = Collections.unmodifiableList(recList);
+            parsedResult.hostRecoveryUsed = o.optBoolean("hostRecoveryUsed", false);
             parsedResult.pendingReview = o.optBoolean("pendingReview", false) && !parsedResult.staged;
             parsedResult.readabilityReviewOnly = o.optBoolean("readabilityReviewOnly", false);
             parsedResult.reviewToken = EveAdminSystemModels.clean(o, "reviewToken", "");
