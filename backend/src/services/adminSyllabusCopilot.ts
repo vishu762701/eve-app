@@ -36,6 +36,7 @@ import {
   fetchPublicHttpsDocumentSafe,
   GeminiKeySlot,
   isAllowlistedOfficialUrl,
+  isDelegatedOfficialCdnUrl,
   sanitizePublicHttpsUrl,
   isBareHomepageUrl,
   isGoogleGroundingRedirectUrl,
@@ -111,7 +112,7 @@ import {
 } from "./officialBoardAdapters";
 
 import { unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
-import { LOCAL_VERIFIER_VERSION, postScopeVariants, hasEligibleLocalProof, verifyOfficialSyllabusText } from "./officialSyllabusVerification";
+import { LOCAL_VERIFIER_VERSION, postScopeVariants, hasEligibleLocalProof, verifyOfficialSyllabusText, extractScopedSyllabusOutline } from "./officialSyllabusVerification";
 import { discoverSyllabusFromTrustedMirror } from "./officialMirrorDiscovery";
 import { discoverAuthorityExamChoices, discoverDirectoryAuthority, isAuthorityOnlyQuery, normalizeRestrictHost, searchOfficialExamSources } from "./officialExamDiscovery";
 import {
@@ -1160,6 +1161,9 @@ function parseMetaFromVerifyJson(verifyJson: string): {
   paper: string;
   issueDate: string;
   page1Heading: string;
+  syllabusOutline: string;
+  syllabusOutlineStatus: "extracted" | "unavailable";
+  syllabusOutlinePages: string;
   extractedCredentials?: ExtractedWrittenExamCredentials;
 } {
   const empty = {
@@ -1173,6 +1177,9 @@ function parseMetaFromVerifyJson(verifyJson: string): {
     paper: "",
     issueDate: "",
     page1Heading: "",
+    syllabusOutline: "",
+    syllabusOutlineStatus: "unavailable" as const,
+    syllabusOutlinePages: "",
   };
   if (!verifyJson) return empty;
   try {
@@ -1182,6 +1189,9 @@ function parseMetaFromVerifyJson(verifyJson: string): {
       rawCreds && typeof rawCreds === "object" && rawCreds.factSource === "pdf_extracted"
         ? (rawCreds as ExtractedWrittenExamCredentials)
         : undefined;
+    const outline = String(parsed?.syllabusOutline || "").trim().slice(0, 4000);
+    const outlineStatus: "extracted" | "unavailable" = outline ? "extracted" : "unavailable";
+    const outlinePages = String(parsed?.syllabusOutlinePages || "").trim().slice(0, 40);
     return {
       department: String(parsed?.department || "").trim(),
       post: String(parsed?.post || "").trim(),
@@ -1193,6 +1203,9 @@ function parseMetaFromVerifyJson(verifyJson: string): {
       paper: String(parsed?.paper || "").trim(),
       issueDate: String(parsed?.issue_date || "").trim(),
       page1Heading: String(parsed?.page1_heading || "").trim(),
+      syllabusOutline: outline,
+      syllabusOutlineStatus: outlineStatus,
+      syllabusOutlinePages: outlinePages,
       ...(extractedCredentials ? { extractedCredentials } : {}),
     };
   } catch {
@@ -4769,6 +4782,9 @@ export interface StageSyllabusResult {
   department?: string;
   syllabus_pages?: [number, number];
   topic_samples?: Array<{ page: number; text: string }>;
+  syllabusOutline?: string;
+  syllabusOutlineStatus?: "extracted" | "unavailable";
+  syllabusOutlinePages?: string;
   extractedCredentials?: ExtractedWrittenExamCredentials;
 }
 
@@ -5462,6 +5478,18 @@ export async function stageOfficialSyllabusPdf(
       paper: parsed.data.paper || gateRes.paper || undefined,
       subject: parsed.data.subject || gateRes.subject || undefined,
     });
+    let syllabusOutline = String(gateRes.syllabusOutline || "").trim().slice(0, 4000);
+    let syllabusOutlineStatus: "extracted" | "unavailable" = syllabusOutline ? "extracted" : "unavailable";
+    let syllabusOutlinePages = String(gateRes.syllabusOutlinePages || "").trim();
+    if (!syllabusOutline) {
+      const outlinePageRes = await extractPagesFromPdfBytes(pdfBytes, { maxPages: 40, maxTotalChars: 240_000 }).catch(() => null);
+      if (outlinePageRes && outlinePageRes.pages.length > 0) {
+        const extractedOutline = extractScopedSyllabusOutline(outlinePageRes.pages, gateRes.syllabus_pages || null, 4000);
+        syllabusOutline = extractedOutline.outline;
+        syllabusOutlineStatus = extractedOutline.status;
+        syllabusOutlinePages = extractedOutline.pages;
+      }
+    }
     const resolvedPost = parsed.data.post || (gateRes.scopeEvidence ? (gateRes.post || "") : (detectPosts(parsed.data.examName || "")[0] || ""));
     const resolvedLevel = parsed.data.level || extractQualificationLevel(parsed.data.examName || "");
     const resolvedStage = parsed.data.stage || "";
@@ -5482,6 +5510,7 @@ export async function stageOfficialSyllabusPdf(
       ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
       ...(opts?.adapterId ? { adapterId: opts.adapterId } : {}),
       ...(extractedCredentials ? { extractedCredentials } : {}),
+      ...(syllabusOutline ? { syllabusOutline, syllabusOutlineStatus, syllabusOutlinePages } : {}),
     };
     if (localOnly && opts?.captureMethod==="worker_fetch" &&
         !hasEligibleLocalProof(gateRes.verifierVersion,JSON.stringify(verifyPayload),sha256,resolvedOfficialUrl)) {
@@ -5607,6 +5636,9 @@ export async function stageOfficialSyllabusPdf(
           department: gateMeta.department,
           syllabus_pages: gateRes.syllabus_pages,
           topic_samples: gateRes.topic_samples,
+          syllabusOutline,
+          syllabusOutlineStatus,
+          syllabusOutlinePages,
           ...(extractedCredentials ? { extractedCredentials } : {}),
         });
       }
@@ -5680,6 +5712,9 @@ export async function stageOfficialSyllabusPdf(
       department: gateMeta.department,
       syllabus_pages: gateRes.syllabus_pages,
       topic_samples: gateRes.topic_samples,
+      syllabusOutline,
+      syllabusOutlineStatus,
+      syllabusOutlinePages,
       ...(extractedCredentials ? { extractedCredentials } : {}),
     });
   };
@@ -5792,6 +5827,9 @@ export async function stageOfficialSyllabusPdf(
         subject: existingDoc.subject,
         paper: existingDoc.paper,
         department: existingDoc.department,
+        syllabusOutline: vjMeta.syllabusOutline,
+        syllabusOutlineStatus: vjMeta.syllabusOutlineStatus,
+        syllabusOutlinePages: vjMeta.syllabusOutlinePages,
         ...(vjMeta.extractedCredentials ? { extractedCredentials: vjMeta.extractedCredentials } : {}),
       });
     }
@@ -6718,7 +6756,8 @@ export async function stageOfficialSyllabusPdf(
         continue;
       }
       const lHost = new URL(lPage.finalUrl).hostname.toLowerCase();
-      if (!localIssuers.some((a) => a.officialHosts.some((h) => (lHost === h || lHost.endsWith("." + h)) && (selectedHost === h || selectedHost.endsWith("." + h))))) {
+      const isSelectedDelegatedCdn = isDelegatedOfficialCdnUrl(prefetchedSelectedPdf.url);
+      if (!localIssuers.some((a) => a.officialHosts.some((h) => (lHost === h || lHost.endsWith("." + h)) && (isSelectedDelegatedCdn || selectedHost === h || selectedHost.endsWith("." + h))))) {
         listingEmptyOrUnparseable++;
         continue;
       }

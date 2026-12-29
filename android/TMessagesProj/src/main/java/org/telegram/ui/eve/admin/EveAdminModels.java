@@ -3258,6 +3258,12 @@ public final class EveAdminModels {
         public String getSourceKind() { return sourceKind; }
         private boolean officialVerified;
         public boolean isOfficialVerified() { return officialVerified; }
+        private String syllabusOutline = "";
+        public String getSyllabusOutline() { return syllabusOutline; }
+        private String syllabusOutlineStatus = "unavailable";
+        public String getSyllabusOutlineStatus() { return syllabusOutlineStatus; }
+        private String syllabusOutlinePages = "";
+        public String getSyllabusOutlinePages() { return syllabusOutlinePages; }
         public static final class RecoveryCandidate {
             public final String candidateId;
             public final String url;
@@ -3712,6 +3718,12 @@ public final class EveAdminModels {
             parsedResult.sourceHost = EveAdminSystemModels.clean(o, "sourceHost", "");
             parsedResult.sourceKind = EveAdminSystemModels.clean(o, "sourceKind", "");
             parsedResult.officialVerified = o.optBoolean("officialVerified", parsedResult.isAuthoritativelyVerified());
+            String rawOutline = EveAdminSystemModels.clean(o, "syllabusOutline", "");
+            if (rawOutline.length() > 4000) rawOutline = rawOutline.substring(0, 4000).trim();
+            parsedResult.syllabusOutline = rawOutline;
+            parsedResult.syllabusOutlineStatus = EveAdminSystemModels.clean(o, "syllabusOutlineStatus",
+                    rawOutline.isEmpty() ? "unavailable" : "extracted");
+            parsedResult.syllabusOutlinePages = EveAdminSystemModels.clean(o, "syllabusOutlinePages", "");
             parsedResult.examIdentityStatus = EveAdminSystemModels.clean(o, "examIdentityStatus",
                     parsedResult.staged ? "resolved" : "unavailable");
             String fallbackDocStatus = parsedResult.isAuthoritativelyVerified()

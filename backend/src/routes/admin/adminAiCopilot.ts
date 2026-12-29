@@ -11,6 +11,7 @@ import {
   CopilotError,
   inspectOfficialPdfMetadata,
   MAX_PDF_BYTES,
+  resolveGeminiKeys,
   sha256Hex,
   runAdminExamLookup,
   runAdminExamSuggest,
@@ -186,7 +187,44 @@ async function readBoundedJsonBody(c: Context<AdminAppEnv>): Promise<{ ok: true;
   }
 }
 
-function handleCopilotRouteError(c: Context<AdminAppEnv>, err: any, fallbackLabel: string) {
+function buildSanitizedCopilotDiagnostics(
+  c: Context<AdminAppEnv>,
+  params: {
+    endpoint: string;
+    startedMs: number;
+    errorCode?: string;
+    fallbackCount?: number;
+    stageTimings?: Record<string, number>;
+  }
+) {
+  let configuredKeyCount = 0;
+  try {
+    configuredKeyCount = resolveGeminiKeys(c.env).length;
+  } catch {
+    configuredKeyCount = 0;
+  }
+  const requestId =
+    String(c.req.header("cf-ray") || c.req.header("x-request-id") || "").trim().slice(0, 64) ||
+    crypto.randomUUID().slice(0, 12);
+  const workerVersion = String(c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "").trim().slice(0, 64);
+  return {
+    endpoint: params.endpoint,
+    requestId,
+    workerVersion,
+    errorCode: String(params.errorCode || "").trim().slice(0, 64),
+    configuredKeyCount,
+    elapsedMs: Math.max(0, Date.now() - params.startedMs),
+    fallbackCount: Math.max(0, Number(params.fallbackCount || 0)),
+    ...(params.stageTimings ? { stageTimings: params.stageTimings } : {}),
+  };
+}
+
+function handleCopilotRouteError(
+  c: Context<AdminAppEnv>,
+  err: any,
+  fallbackLabel: string,
+  diag?: { endpoint: string; startedMs: number }
+) {
   if (err instanceof CopilotError) {
     if (err.headers) {
       for (const [k, v] of Object.entries(err.headers)) {
@@ -194,16 +232,32 @@ function handleCopilotRouteError(c: Context<AdminAppEnv>, err: any, fallbackLabe
       }
     }
     const outcome = classifyRetryableOutcome({ status: err.status, code: err.code });
+    const diagnostics = diag
+      ? buildSanitizedCopilotDiagnostics(c, {
+          endpoint: diag.endpoint,
+          startedMs: diag.startedMs,
+          errorCode: err.code,
+        })
+      : undefined;
     return adminError(c, err.status, err.code, err.message, {
       ...(err.extra || {}),
       retryable: err.extra?.retryable !== undefined ? Boolean(err.extra.retryable) : outcome.retryable,
       category: outcome.category,
+      ...(diagnostics ? { diagnostics } : {}),
     });
   }
   console.error(`Admin AI Copilot error (${fallbackLabel})`, { name: err?.name });
+  const diagnostics = diag
+    ? buildSanitizedCopilotDiagnostics(c, {
+        endpoint: diag.endpoint,
+        startedMs: diag.startedMs,
+        errorCode: "AI_COPILOT_ERROR",
+      })
+    : undefined;
   return adminError(c, 500, "AI_COPILOT_ERROR", `${fallbackLabel} failed unexpectedly. Please retry.`, {
     retryable: true,
     category: "provider_error",
+    ...(diagnostics ? { diagnostics } : {}),
   });
 }
 
@@ -221,14 +275,29 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
 
   // Pack 8C: POST /api/admin/ai/exam-suggest (Fast Live Online Autocomplete, Preview Only)
   router.post("/exam-suggest", requirePermission("manage_exams"), async (c) => {
+    const startedMs = Date.now();
     const parsed = await readBoundedJsonBody(c);
     if (!parsed.ok) return parsed.response;
     try {
       const result = await runAdminExamSuggest(c.env.DB, c.env, c.get("user"), parsed.body, deps);
+      const isFallback = Boolean(result.aiEnrichmentStatus && result.aiEnrichmentStatus !== "ok" && result.aiEnrichmentStatus !== "cache_hit");
+      const diagnostics = buildSanitizedCopilotDiagnostics(c, {
+        endpoint: "/exam-suggest",
+        startedMs,
+        errorCode: isFallback ? (result.aiEnrichmentStatus || "fallback") : "",
+        fallbackCount: isFallback ? 1 : 0,
+        stageTimings: { totalMs: Math.max(0, Date.now() - startedMs) },
+      });
       c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: result });
+      return c.json({
+        success: true,
+        data: {
+          ...result,
+          diagnostics: result.diagnostics ? { ...result.diagnostics, ...diagnostics } : diagnostics,
+        },
+      });
     } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Exam suggestions");
+      return handleCopilotRouteError(c, err, "Exam suggestions", { endpoint: "/exam-suggest", startedMs });
     }
   });
 
@@ -247,6 +316,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
 
   // Pack 10A/18: POST /api/admin/ai/syllabus-stage (Pre-create PDF staging — multipart/form-data, raw PDF, or JSON/base64)
   router.post("/syllabus-stage", requirePermission("manage_exams"), async (c) => {
+    const startedMs = Date.now();
     const rawContentType = String(c.req.header("content-type") || "");
     const contentType = rawContentType.toLowerCase();
     try {
@@ -341,10 +411,19 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         allowVisualVerification: isExplicitWebSource ? false : deps?.allowVisualVerification,
         allowMirrorFallback: false,
       });
+      const diagnostics = buildSanitizedCopilotDiagnostics(c, {
+        endpoint: "/syllabus-stage",
+        startedMs,
+        errorCode: result.staged ? "" : (result.failureReason || result.reviewReasonCode || ""),
+        stageTimings: {
+          totalMs: Math.max(0, Date.now() - startedMs),
+          ...(result.budgetStats?.elapsedMs !== undefined ? { discoveryMs: result.budgetStats.elapsedMs } : {}),
+        },
+      });
       c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: result });
+      return c.json({ success: true, data: { ...result, diagnostics } });
     } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Syllabus staging");
+      return handleCopilotRouteError(c, err, "Syllabus staging", { endpoint: "/syllabus-stage", startedMs });
     }
   });
 
@@ -741,6 +820,12 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         outcome: result.status,
         workerVersion: c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "",
       });
+      const diagnostics = buildSanitizedCopilotDiagnostics(c, {
+        endpoint: "/official-search",
+        startedMs,
+        errorCode: result.status === "ok" ? "" : result.status,
+        stageTimings: { totalMs: Math.max(0, Date.now() - startedMs) },
+      });
       c.header("Cache-Control", "no-store");
       return c.json({
         success: true,
@@ -748,6 +833,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
           ...result,
           actionableState,
           trace,
+          diagnostics,
         },
       });
     } catch (err: any) {

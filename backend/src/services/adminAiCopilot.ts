@@ -1435,16 +1435,41 @@ export function extractCandidateSubPageUrlsFromHtml(
     .map(([url]) => url);
 }
 
+export const DELEGATED_OFFICIAL_CDN_HOSTS = ["cdnbbsr.s3waas.gov.in"] as const;
+
+export function isDelegatedOfficialCdnHost(rawHost: string | undefined | null): boolean {
+  const host = String(rawHost || "").trim().toLowerCase().replace(/\.$/, "");
+  if (!host) return false;
+  return host === "s3waas.gov.in" || host.endsWith(".s3waas.gov.in");
+}
+
+export function isDelegatedOfficialCdnUrl(rawUrl: string | undefined | null): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    return parsed.protocol === "https:" && isDelegatedOfficialCdnHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchOfficialUrlSafe(
   rawUrl: string,
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = OFFICIAL_FETCH_TIMEOUT_MS,
-  authorityHosts?: readonly string[]
+  authorityHosts?: readonly string[],
+  allowDelegatedCdn: boolean = false
 ): Promise<FetchedOfficialDocument> {
   const validateForAuthority = (url: string) => {
     const parsed = validateOfficialUrl(url);
-    if (authorityHosts && !authorityHosts.some(h => parsed.hostname === h || parsed.hostname.endsWith("." + h))) {
-      throw new CopilotError(400, "AUTHORITY_REDIRECT_MISMATCH", "Official source left the validated issuing authority.");
+    if (authorityHosts) {
+      const hostMatchesAuthority = authorityHosts.some(
+        (h) => parsed.hostname === h || parsed.hostname.endsWith("." + h)
+      );
+      const allowedViaDelegatedCdn =
+        allowDelegatedCdn && isDelegatedOfficialCdnHost(parsed.hostname);
+      if (!hostMatchesAuthority && !allowedViaDelegatedCdn) {
+        throw new CopilotError(400, "AUTHORITY_REDIRECT_MISMATCH", "Official source left the validated issuing authority.");
+      }
     }
     return parsed.toString();
   };

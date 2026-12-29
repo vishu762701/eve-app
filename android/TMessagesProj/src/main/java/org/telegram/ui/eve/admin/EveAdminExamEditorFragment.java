@@ -4920,6 +4920,36 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
         // R5: Always clear stale removal flag after a successful replacement or review attach.
         clearPendingSyllabus = false;
+        // EVE-4B Batch 2.1 (R6): Auto-fill Syllabus Outline & Category from verified extraction
+        // while strictly preserving any manual user edits.
+        String extractedOutline = result.getSyllabusOutline();
+        if (extractedOutline != null && !extractedOutline.trim().isEmpty()
+                && syllabusOutlineInput != null && !isFieldManual("syllabusOutline")) {
+            String cleanOutline = extractedOutline.trim();
+            if (cleanOutline.length() > 4000) cleanOutline = cleanOutline.substring(0, 4000).trim();
+            suppressDraftSave = true;
+            try {
+                syllabusOutlineInput.setText(cleanOutline);
+                lastAutoFilledOutline = cleanOutline;
+                markFieldOwner("syllabusOutline", result.isAuthoritativelyVerified() ? "pdf_verified" : "auto");
+            } finally {
+                suppressDraftSave = false;
+            }
+        }
+        if (!isFieldManual("category") && TextUtils.isEmpty(textOr(categoryInput, initialCategory))) {
+            String inferredCat = EveExamDiscoveryCoordinator.inferCategoryFromIdentity(
+                    effectiveExamName + " " + linkedConductingBoard + " " + result.boardName);
+            if (!inferredCat.isEmpty()) {
+                suppressDraftSave = true;
+                try {
+                    if (categoryInput != null) categoryInput.setText(inferredCat);
+                    else initialCategory = inferredCat;
+                    markFieldOwner("category", "auto");
+                } finally {
+                    suppressDraftSave = false;
+                }
+            }
+        }
         stagedAttachedScopeKey = buildCurrentIdentityRequest().buildRequestKey(currentTargetExamName(), "");
         applyExtractedPdfCredentials(result);
         updateVerificationStatusAndRefreshUi(stagedVerificationStatus, stagedCaptureMethod);
@@ -5599,7 +5629,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     stagedPdfViewBtn.setText(LocaleController.getString(R.string.EveSyllabusRetry));
                     stagedPdfViewBtn.setOnClickListener(v -> {
                         String effName = currentTargetExamName();
-                        startStageOfficialSyllabusPdf(stagedOfficialSyllabusUrl, "", effName, new ArrayList<>(stagedSourceUrls), effName, null);
+                        String retryWebsiteUrl = !stagedRecommendedPortalUrl.isEmpty()
+                                ? stagedRecommendedPortalUrl
+                                : resolveInAppPortal(effName);
+                        startStageOfficialSyllabusPdf(stagedOfficialSyllabusUrl, retryWebsiteUrl, effName, new ArrayList<>(stagedSourceUrls), effName, null);
                     });
                 } else if (!resolveInAppPortal(currentTargetExamName()).isEmpty()
                         && !"unauthorized".equals(stagedFailureReason) && !"forbidden".equals(stagedFailureReason)

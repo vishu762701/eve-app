@@ -19,6 +19,7 @@ import {
   extractStageToken,
   GEMINI_FETCH_TIMEOUT_MS,
   isAllowlistedOfficialUrl,
+  isDelegatedOfficialCdnUrl,
   isKeyModelCoolingDown,
   isModelUnavailableResponse,
   markKeyModelCooldown,
@@ -124,6 +125,9 @@ export interface OfficialDocGateResult {
   restrictions?: import("./officialSyllabusVerification").SyllabusRestriction[];
   unreadablePages?: number[];
   scopeEvidence?: { variants: string[]; excluded?: string[]; shared: boolean; heading: string; restrictions?: import("./officialSyllabusVerification").SyllabusRestriction[]; reviewedPages?: number[]; sourceUrl?: string; origin?:"manual_review"|"official_source"; cycle?:number; pageCount?:number; coverage?: {page:number;chars:number;textSha256:string;method:"text"|"visual"|"blank"}[]; method: "legacy_language_glossary" | "readable_curriculum" };
+  syllabusOutline?: string;
+  syllabusOutlineStatus?: "extracted" | "unavailable";
+  syllabusOutlinePages?: string;
   listingEvidence?: OfficialListingEvidence;
   directoryEvidence?: import("./officialExamDiscovery").DirectoryAuthorityEvidence;
 }
@@ -1404,7 +1408,8 @@ async function tryTrustedVisual(
     const listingMatches = issuers.some((a) =>
       a.officialHosts.some((h) => listingHost === h || listingHost.endsWith("." + h))
     );
-    if (!hasApprovedDigest && (!hostMatchesAuthority || !listingMatches)) {
+    const allowedViaDelegatedCdn = listingMatches && isDelegatedOfficialCdnUrl(source);
+    if (!hasApprovedDigest && (!listingMatches || (!hostMatchesAuthority && !allowedViaDelegatedCdn))) {
       return local;
     }
   } else if (!hasApprovedDigest && !hostMatchesAuthority) {

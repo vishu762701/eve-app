@@ -18,6 +18,7 @@ import {
   fetchOfficialUrlSafe,
   isAllowlistedOfficialHost,
   isAllowlistedOfficialUrl,
+  isDelegatedOfficialCdnUrl,
   MAX_PDF_BYTES,
   OFFICIAL_FETCH_TIMEOUT_MS,
   pickMoreSpecificFailureReason,
@@ -410,9 +411,9 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
     canonicalBoardId: "nta",
     officialHosts: ["nta.ac.in", "jeemain.nta.nic.in", "jeeadv.ac.in", "neet.nta.nic.in", "exams.nta.ac.in"],
     listingUrls: [
-      "https://jeeadv.ac.in/",
       "https://jeemain.nta.nic.in/",
       "https://neet.nta.nic.in/",
+      "https://jeeadv.ac.in/",
       "https://nta.ac.in/",
     ],
     matchKeywords: [
@@ -423,9 +424,14 @@ export const OFFICIAL_BOARD_ADAPTERS: readonly OfficialBoardAdapter[] = [
       const urlLower = url.toLowerCase();
       const isJeeAdv = /\bjee\s*adv(?:ance|anced)?\b/.test(targetLower);
       let boost = 0;
-      if (isJeeAdv && urlLower.includes("jeeadv.ac.in")) boost += 85;
-      if (!isJeeAdv && /\bjee\b/.test(targetLower) && urlLower.includes("jeemain.nta.nic.in")) boost += 55;
-      if (/\bneet\b/.test(targetLower) && urlLower.includes("neet.nta.nic.in")) boost += 55;
+      if (isJeeAdv) {
+        if (urlLower.includes("jeeadv.ac.in")) boost += 95;
+        if (urlLower.includes("jeemain.nta.nic.in")) boost -= 80;
+      } else if (/\bjee\b/.test(targetLower)) {
+        if (urlLower.includes("jeemain.nta.nic.in")) boost += 95;
+        if (urlLower.includes("jeeadv.ac.in")) boost -= 80;
+      }
+      if (/\bneet\b/.test(targetLower) && urlLower.includes("neet.nta.nic.in")) boost += 95;
       if (/\b(information bulletin|syllabus)\b/i.test(contextText)) boost += 25;
       return boost;
     },
@@ -1328,6 +1334,13 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     }
   }
 
+  // Prioritize known exam-specific/syllabus listings ahead of generic homepages.
+  listingCandidates.sort((a, b) => {
+    const scoreA = a.adapter.boardPriorityScore ? a.adapter.boardPriorityScore(a.url, "", params.targetExam) : 0;
+    const scoreB = b.adapter.boardPriorityScore ? b.adapter.boardPriorityScore(b.url, "", params.targetExam) : 0;
+    return scoreB - scoreA;
+  });
+
   let bestFailure: FetchFailureReason | undefined;
   let lastRejectReason = "";
   const discoveredSubjects = new Set<string>();
@@ -1392,11 +1405,11 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     });
 
     if (localOnly && ["DOCUMENT_READABILITY_GAP","UNSUPPORTED_DOCUMENT"].includes(gateRes.errorCode || "") && listingEvidence &&
-        listingScopeMatches(listingEvidence.title, adapter) && isAllowlistedOfficialUrl(fetchedPdf.finalUrl) &&
+        listingScopeMatches(listingEvidence.title, adapter, listingEvidence.url) && isAllowlistedOfficialUrl(fetchedPdf.finalUrl) &&
         adapter.officialHosts.some(h => {
           const host = new URL(fetchedPdf.finalUrl).hostname;
           const listingHost = new URL(listingEvidence.url).hostname;
-          return (host === h || host.endsWith("." + h)) &&
+          return ((host === h || host.endsWith("." + h)) || isDelegatedOfficialCdnUrl(fetchedPdf.finalUrl)) &&
             (listingHost === h || listingHost.endsWith("." + h));
         })) {
       // Fetched bytes remain unverified. Return a digest-bound review candidate.
@@ -1459,17 +1472,40 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     return null;
   };
 
-  const listingScopeMatches = (title: string, adapter?: OfficialBoardAdapter) => {
+  const isExamSpecificListingMatch = (listingUrl: string | undefined, targetExamName: string, title: string): boolean => {
+    if (!listingUrl) return false;
+    let host = "";
+    try { host = new URL(listingUrl).hostname.toLowerCase(); } catch { return false; }
+    const targetLower = targetExamName.toLowerCase();
+    const titleLower = title.toLowerCase();
+    if (!/\bsyllab(?:us|i)\b|\bcurriculum\b|\binformation\s+bulletin\b|पाठ्यक्रम/iu.test(title)) return false;
+    if (host.includes("jeemain.nta.nic.in") && /\bjee\b/.test(targetLower) && !/\bjee\s*adv/.test(targetLower)) {
+      if (/\bjee\s*adv/.test(titleLower) || /\bneet\b/.test(titleLower)) return false;
+      return true;
+    }
+    if (host.includes("jeeadv.ac.in") && /\bjee\s*adv/.test(targetLower)) {
+      if (/\bjee\s*main/.test(titleLower) || /\bneet\b/.test(titleLower)) return false;
+      return true;
+    }
+    if (host.includes("neet.nta.nic.in") && /\bneet\b/.test(targetLower)) {
+      if (/\bjee\b/.test(titleLower)) return false;
+      return true;
+    }
+    return false;
+  };
+
+  const listingScopeMatches = (title: string, adapter?: OfficialBoardAdapter, listingUrl?: string) => {
     const target = params.targetExam;
     const intended=postScopeVariants([target.examName,target.post].join(" "));
     if(localOnly && collectSyllabusRestrictions([{pageNumber:0,text:title}]).some(r=>!r.variants.length||intended.some(v=>r.variants.includes(v)))) return false;
     const requested = detectPosts([target.examName, target.post].join(" "));
     const listed = detectPosts(title);
-    if (requested.length && !requested.every(p => listed.includes(p))) return false;
+    const examSpecificHostMatch = isExamSpecificListingMatch(listingUrl, target.examName || "", title);
+    if (requested.length && !requested.every(p => listed.includes(p)) && !examSpecificHostMatch) return false;
     const requestedStage = extractStageToken(target.stage || target.examName);
     const listedStage = extractStageToken(title);
     if (requestedStage && listedStage && requestedStage !== listedStage) return false;
-    if (!requested.length) {
+    if (!requested.length && !examSpecificHostMatch) {
       // An unknown post cannot be established by issuer-only keywords. Require
       // exact non-issuer words before even offering a review candidate.
       const authorityTokens = new Set([target.boardName, adapter?.displayName, adapter?.canonicalBoardId,
@@ -1500,9 +1536,9 @@ export async function discoverSyllabusFromBoardAdapter(params: {
 
   let latestObservedCycle = 0;
   const observedRevisedScopes=new Set<string>();
-  const scopedCandidates = (rows: BoardPdfLinkCandidate[], adapter: OfficialBoardAdapter) => {
+  const scopedCandidates = (rows: BoardPdfLinkCandidate[], adapter: OfficialBoardAdapter, listingUrl?: string) => {
     if (!localOnly) return rows;
-    const matches = rows.filter(row => listingScopeMatches(row.contextText, adapter));
+    const matches = rows.filter(row => listingScopeMatches(row.contextText, adapter, listingUrl));
     const explicitCycle = params.targetExam.officialYear || extractCycleYear(params.targetExam.examName || "");
     if (!explicitCycle) {
       latestObservedCycle = Math.max(latestObservedCycle, ...matches.map(row => extractListedExamYear(row.contextText)), 0);
@@ -1528,7 +1564,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     listingEvidence?: { url: string; title: string }
   ): Promise<BoardAdapterDiscoveryResult | null> => {
     if (!budget.canFetchDoc() || !canVerify(budget)) return null;
-    if (localOnly && (!listingEvidence || !listingScopeMatches(listingEvidence.title, adapter))) return null;
+    if (localOnly && (!listingEvidence || !listingScopeMatches(listingEvidence.title, adapter, listingEvidence.url))) return null;
     const requestedLanguage = detectExplicitEditionLanguage(params.targetExam.examName);
     const listedLanguage = detectExplicitEditionLanguage(pdfUrl, listingEvidence?.title || "");
     if (localOnly && requestedLanguage && listedLanguage !== requestedLanguage) return null;
@@ -1543,7 +1579,22 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     attemptedUrls.push(pdfUrl);
 
     try {
-      const fetchedPdf = await fetchOfficialUrlSafe(pdfUrl, fetchImpl, reqTimeout, localOnly ? adapter.officialHosts : undefined);
+      const hasValidatedListingHost = Boolean(
+        listingEvidence?.url &&
+        adapter.officialHosts.some((h) => {
+          try {
+            const lh = new URL(listingEvidence.url).hostname.toLowerCase();
+            return lh === h || lh.endsWith("." + h);
+          } catch { return false; }
+        })
+      );
+      const fetchedPdf = await fetchOfficialUrlSafe(
+        pdfUrl,
+        fetchImpl,
+        reqTimeout,
+        localOnly ? adapter.officialHosts : undefined,
+        hasValidatedListingHost
+      );
       return await evaluatePrefetchedPdf(fetchedPdf, adapter, fileNameHint, listingEvidence);
     } catch (err: any) {
       bestFailure = pickMoreSpecificFailureReason(bestFailure, classifyFetchFailureReason(err));
@@ -1656,7 +1707,7 @@ export async function discoverSyllabusFromBoardAdapter(params: {
       }
 
       const extracted = entry.extracted;
-      if (localOnly) extracted.pdfCandidates = scopedCandidates(extracted.pdfCandidates, adapter);
+      if (localOnly) extracted.pdfCandidates = scopedCandidates(extracted.pdfCandidates, adapter, entry.listingUrl);
       for (const s of extracted.discoveredSubjects) discoveredSubjects.add(s);
 
       const choice = stageChoice(extracted.pdfCandidates, adapter) || paperChoice(extracted.pdfCandidates, adapter);

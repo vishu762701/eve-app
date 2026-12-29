@@ -1,7 +1,7 @@
 // EVE-P3-4A: deterministic verification of server-read page evidence.
 // Never uses a network model, a filename, or caller-provided OCR as proof.
 import { extractPagesFromPdfBytes, type PdfPagesExtractionResult } from "../util/pdfText";
-import { extractPaperNumbers, extractStageToken, isAllowlistedOfficialUrl, sha256Hex } from "./adminAiCopilot";
+import { extractPaperNumbers, extractStageToken, isAllowlistedOfficialUrl, isDelegatedOfficialCdnUrl, sha256Hex } from "./adminAiCopilot";
 import { expandExamSearchTokens, unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
 import { resolveMatchingAuthorities, normalizeCatalogQuery } from "./officialExamCatalog";
 import {
@@ -58,6 +58,79 @@ function clean(text: string): string {
 
 function cycles(text: string): number[] {
   return [...new Set(Array.from(text.matchAll(/(?:\b(?:exam(?:ination)?|recruitment)\b|भर्ती|परीक्षा)[\s,:–—._-]{0,8}(19\d{2}|20\d{2})\b/giu), m => Number(m[1])))];
+}
+
+function standaloneYears(text: string): number[] {
+  return [...new Set(Array.from(clean(text).matchAll(/\b(19\d{2}|20\d{2})\b/g), m => Number(m[1])).filter(y => y >= 1990 && y <= 2100))];
+}
+
+/**
+ * EVE-4B Batch 2.1 (R6): Extract a clean, deduplicated, <=4000-char Syllabus Outline
+ * strictly from verified applicable physical pages (excluding instructions, eligibility,
+ * exam pattern, and unrelated papers). Never fabricates topics when extraction fails.
+ */
+export function extractScopedSyllabusOutline(
+  pages: ReadonlyArray<{ pageNumber: number; text: string }>,
+  verifiedRange: readonly [number, number] | null | undefined,
+  maxChars: number = 4000
+): { outline: string; status: "extracted" | "unavailable"; pages: string } {
+  if (!pages.length) return { outline: "", status: "unavailable", pages: "" };
+  const startPage = verifiedRange && verifiedRange.length === 2 ? Math.max(1, verifiedRange[0]) : 1;
+  const endPage = verifiedRange && verifiedRange.length === 2 ? Math.max(startPage, verifiedRange[1]) : pages[pages.length - 1].pageNumber;
+  const scoped = pages.filter((p) => p.pageNumber >= startPage && p.pageNumber <= endPage);
+  if (!scoped.length) return { outline: "", status: "unavailable", pages: "" };
+
+  const SKIP_META_LINE = /^(?:note|notes|instruction|instructions|general instructions|eligibility|age limit|application fee|important dates?|how to apply|scheme of (?:the )?exam(?:ination)?|pattern of (?:question )?paper|exam(?:ination)? pattern|duration|maximum marks|total marks|negative marking|passing marks|minimum qualifying|page \d+|\d+\s*(?:of|\/)\s*\d+|copyright|all rights reserved|disclaimer|http)/iu;
+  const HEADING_OR_UNIT = /^(?:unit|module|section|part|chapter|paper|subject|इकाई|भाग|खंड)[\s:–—._-]*(?:[ivx]+|\d+|[a-z])?\b/iu;
+
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  let charCount = 0;
+
+  for (const page of scoped) {
+    const rawLines = String(page.text || "").split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+    // Stop before explicit exam pattern / marking scheme block if present.
+    const patternIdx = rawLines.findIndex((line, i) =>
+      /\b(?:pattern\s+of\s+(?:question\s+)?paper|marking\s+scheme|scheme\s+of\s+examination|negative\s+marking)\b/iu.test(
+        [line, rawLines[i + 1] || ""].join(" ")
+      )
+    );
+    const bodyLines = patternIdx >= 0 ? rawLines.slice(0, patternIdx) : rawLines;
+
+    for (const line of bodyLines) {
+      if (line.length < 4 || line.length > 260) continue;
+      if (SKIP_META_LINE.test(line)) continue;
+      if (/^[\d\s.,;:()\-–—/]+$/.test(line)) continue;
+      const isUnit = HEADING_OR_UNIT.test(line);
+      const hasTopicSubstance = line.split(/\s+/).length >= 2 || isUnit || line.includes(":") || line.includes(",");
+      if (!hasTopicSubstance) continue;
+      const key = line.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+      if (!key || key.length < 4 || seen.has(key)) continue;
+      const nextLen = charCount + (kept.length ? 1 : 0) + line.length;
+      if (nextLen > maxChars) {
+        const remaining = maxChars - charCount - (kept.length ? 1 : 0);
+        if (remaining > 24 && kept.length < 2) {
+          kept.push(line.slice(0, remaining).trimEnd());
+        }
+        charCount = maxChars;
+        break;
+      }
+      seen.add(key);
+      kept.push(line);
+      charCount = nextLen;
+    }
+    if (charCount >= maxChars) break;
+  }
+
+  if (kept.length < 2) {
+    return { outline: "", status: "unavailable", pages: "" };
+  }
+  const pageLabel = startPage === endPage ? `${startPage}` : `${startPage}-${endPage}`;
+  return {
+    outline: kept.join("\n").slice(0, maxChars).trim(),
+    status: "extracted",
+    pages: pageLabel,
+  };
 }
 
 function authorityMatches(host: string, authority: { officialHosts: readonly string[] }): boolean {
@@ -417,7 +490,8 @@ export async function verifyOfficialSyllabusText(params: {
     return reject("APPLICABILITY_CONFLICT","Multiple papers require explicit contiguous page headings and a selected paper.");
   const targetAuthorities = resolveMatchingAuthorities(target.boardName || target.examName);
   const documentAuthorities = resolveMatchingAuthorities(head);
-  let issuer = documentAuthorities.find(d => authorityMatches(host, d) &&
+  const isDelegatedCdn = isDelegatedOfficialCdnUrl(sourceUrl);
+  let issuer = documentAuthorities.find(d => (authorityMatches(host, d) || (isDelegatedCdn && Boolean(listing) && isAllowlistedOfficialUrl(listing!.url) && authorityMatches(new URL(listing!.url).hostname.toLowerCase(), d))) &&
     targetAuthorities.some(t => t.boardKey === d.boardKey));
   if (!issuer && !targetAuthorities.length && params.directory) {
     const d = params.directory;
@@ -534,13 +608,25 @@ export async function verifyOfficialSyllabusText(params: {
   const wantedYear = target.officialYear || cycles(clean(target.examName))[0] ||
     Number(target.examName.match(/\b(19\d{2}|20\d{2})\b/)?.[1] || 0);
   const docYears = cycles(head);
+  const headStandaloneYears = standaloneYears(head);
   if(paperPages && pageHeadings.some(p=>cycles(p.heading).length!==1 || cycles(p.heading)[0]!==docYears[0]))
     return reject("CYCLE_UNESTABLISHED","Multi-paper document contains ambiguous recruitment cycles.");
   if(paperPages && explicitPaperPages.some(p=>p.heading!==titleBlock))
     return reject("APPLICABILITY_CONFLICT","Selected paper has inconsistent page headings.");
-  const listingYears = listing ? cycles(clean(listing.title)) : [];
-  if (docYears.length !== 1 || (wantedYear && docYears[0] !== wantedYear) ||
-      (listingYears.length && (listingYears.length !== 1 || listingYears[0] !== docYears[0]))) {
+  const listingExplicitYears = listing ? cycles(clean(listing.title)) : [];
+  const listingYears = listingExplicitYears.length ? listingExplicitYears : (listing ? standaloneYears(listing.title) : []);
+  // Allow authoritative listing context to establish cycle year ONLY when PDF heading omits
+  // an explicit "exam/recruitment <year>" phrase and contains no conflicting year.
+  let effectiveCycleYear = 0;
+  if (docYears.length === 1) {
+    effectiveCycleYear = docYears[0];
+  } else if (docYears.length === 0 && listingYears.length === 1 && headStandaloneYears.every(y => y === listingYears[0])) {
+    effectiveCycleYear = listingYears[0];
+  } else if (docYears.length === 0 && headStandaloneYears.length === 1 && !listingYears.length) {
+    effectiveCycleYear = headStandaloneYears[0];
+  }
+  if (!effectiveCycleYear || (wantedYear && effectiveCycleYear !== wantedYear) ||
+      (listingYears.length && (listingYears.length !== 1 || listingYears[0] !== effectiveCycleYear))) {
     return reject("CYCLE_UNESTABLISHED", "Recruitment cycle is absent, ambiguous or conflicts with the selected cycle.");
   }
   const wantedPaper = extractPaperNumbers([target.examName, target.paper].join(" "));
@@ -624,7 +710,8 @@ export async function verifyOfficialSyllabusText(params: {
   if(paperPages && explicitPaperPages.some(p=>!evidence.some(e=>e.page===p.page)))
     return reject("INSUFFICIENT_CURRICULUM_EVIDENCE","A selected paper page is missing curriculum content.");
   const topic_samples = unique.slice(0, 20);
-  const verifiedRange = paperPages ? [explicitPaperPages[0].page,explicitPaperPages.at(-1)!.page] : [pages[0], pages[pages.length - 1]];
+  const verifiedRange: [number, number] = paperPages ? [explicitPaperPages[0].page,explicitPaperPages.at(-1)!.page] : [pages[0], pages[pages.length - 1]];
+  const outlineRes = extractScopedSyllabusOutline(pageRes.pages, verifiedRange, 4000);
   const result = evaluateOfficialDocGate({
     doc_type: notice ? "notification_with_syllabus" : "syllabus",
     is_original_govt_document: params.manual ? undefined : Boolean(issuer),
@@ -635,14 +722,17 @@ export async function verifyOfficialSyllabusText(params: {
     level: extractQualificationLevel(head),
     subject: targetSubject || (headerSubjects.length === 1 ? headerSubjects[0] : ""),
     paper: papers.map(n => "Paper " + n).join(" / "),
-    advt_no: "", issue_date: "", cycle_year: docYears[0],
+    advt_no: "", issue_date: "", cycle_year: effectiveCycleYear,
     syllabus_pages: verifiedRange, topic_samples,
   }, { ...target, requireExactExamIdentity: true }, { sourceUrl });
   return { ...result, verifierVersion: LOCAL_VERIFIER_VERSION, ...(listing ? { listingEvidence: listing } : {}), ...(params.directory ? { directoryEvidence: params.directory } : {}),
     ...(result.approved ? {
+      syllabusOutline: outlineRes.outline,
+      syllabusOutlineStatus: outlineRes.status,
+      syllabusOutlinePages: outlineRes.pages,
       scopeEvidence: { variants: documentVariants, excluded: excludedVariants, shared: explicitShared, restrictions, reviewedPages: pageRes.pages.map(p=>p.pageNumber),
         heading: selectedSection && sectionPosts.length ? actualHeading : identityHeading,
-        sourceUrl, origin:params.manual?"manual_review" as const:"official_source" as const, cycle:docYears[0], pageCount:extracted.totalPages,
+        sourceUrl, origin:params.manual?"manual_review" as const:"official_source" as const, cycle:effectiveCycleYear, pageCount:extracted.totalPages,
         coverage:await Promise.all(pageRes.pages.map(async p=>({page:p.pageNumber,chars:p.text.length,textSha256:await sha256Hex(p.text),method:p.independentlyBlank?"blank" as const:params.trustedVisualPages?"visual" as const:"text" as const}))),
         method: usedLegacyGlossary ? "legacy_language_glossary" : "readable_curriculum" },
       reason: usedLegacyGlossary
