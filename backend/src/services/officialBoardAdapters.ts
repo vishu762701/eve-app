@@ -566,8 +566,11 @@ export function getBoardListingUrlsForTarget(
     for (const url of adapter.listingUrls) {
       // Avoid fetching jeemain portal for NEET or neet portal for JEE
       if (adapter.id === "nta") {
-        if (/\bneet\b/.test(targetLower) && url.includes("jeemain.nta.nic.in")) continue;
-        if (/\bjee\b/.test(targetLower) && url.includes("neet.nta.nic.in")) continue;
+        const isJeeAdv = /\bjee\s*adv(?:ance|anced)?\b/.test(targetLower);
+        if (!isJeeAdv && url.includes("jeeadv.ac.in")) continue;
+        if (isJeeAdv && (url.includes("jeemain.nta.nic.in") || url.includes("neet.nta.nic.in") || url.includes("nta.ac.in"))) continue;
+        if (/\bneet\b/.test(targetLower) && (url.includes("jeemain.nta.nic.in") || url.includes("jeeadv.ac.in"))) continue;
+        if (/\bjee\b/.test(targetLower) && !isJeeAdv && url.includes("neet.nta.nic.in")) continue;
       }
       if (!out.includes(url)) out.push(url);
     }
@@ -1310,8 +1313,11 @@ export async function discoverSyllabusFromBoardAdapter(params: {
     }) : [];
     for (const url of [...explicitListings, ...adapter.listingUrls]) {
       if (adapter.id === "nta") {
-        if (/\bneet\b/.test(targetLower) && url.includes("jeemain.nta.nic.in")) continue;
-        if (/\bjee\b/.test(targetLower) && url.includes("neet.nta.nic.in")) continue;
+        const isJeeAdv = /\bjee\s*adv(?:ance|anced)?\b/.test(targetLower);
+        if (!isJeeAdv && url.includes("jeeadv.ac.in")) continue;
+        if (isJeeAdv && (url.includes("jeemain.nta.nic.in") || url.includes("neet.nta.nic.in") || url.includes("nta.ac.in"))) continue;
+        if (/\bneet\b/.test(targetLower) && (url.includes("jeemain.nta.nic.in") || url.includes("jeeadv.ac.in"))) continue;
+        if (/\bjee\b/.test(targetLower) && !isJeeAdv && url.includes("neet.nta.nic.in")) continue;
       }
       if (checkPreAiDenyList({ url }).denied) continue;
       const key = normalizeDiscoveryUrlKey(url);

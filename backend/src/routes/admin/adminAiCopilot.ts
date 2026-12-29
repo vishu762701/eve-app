@@ -28,6 +28,7 @@ import {
   isHistoricalAttachmentReadable,
   isPendingReviewStorageRef,
   isReadableSyllabusDocument,
+  isReviewedUnverifiedForScope,
   OfficialCaptureMethod,
   recheckExamAttachedSyllabus,
   runSyllabusFetchPreview,
@@ -402,7 +403,27 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     const approved = strictLookup.doc;
     // Versioned proof must survive storage and cache boundaries. Only the
     // admin review path verifies the full bytes on read, not every student request.
-    if (!isReadableSyllabusDocument(approved)) {
+    let readable = isReadableSyllabusDocument(approved);
+    if (!readable && approved.revokedAt === null) {
+      // Allow admin preview when a valid per-link reviewed record exists (migration 0076)
+      const qExamId = String(c.req.query("examId") || "").trim();
+      const scopeAuth = await isReviewedUnverifiedForScope(c.env.DB, approved, { examId: qExamId });
+      if (scopeAuth.authorized) readable = true;
+      if (!readable && !qExamId) {
+        const hasLink = await c.env.DB
+          .prepare("SELECT verify_json FROM official_document_links WHERE document_id = ? AND verification_status = 'admin_uploaded' LIMIT 5")
+          .bind(approved.id)
+          .all<{ verify_json?: string }>()
+          .catch(() => ({ results: [] as Array<{ verify_json?: string }> }));
+        readable = (hasLink.results || []).some((r) => {
+          try {
+            const p = JSON.parse(r.verify_json || "{}");
+            return p.reviewedAttachment === true && String(p.reviewedPdfSha256 || "").toLowerCase() === approved.sha256.toLowerCase();
+          } catch { return false; }
+        });
+      }
+    }
+    if (!readable) {
       return adminError(c, 409, "PDF_REVERIFICATION_REQUIRED", "Stored syllabus is unavailable or revoked.");
     }
     // Historical / reviewed preview is strictly read-only and digest-verified.

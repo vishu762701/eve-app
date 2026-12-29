@@ -51,6 +51,7 @@ import {
   isPendingReviewStorageRef,
   isReadableSyllabusDocument,
   isReviewedUnverifiedDocument,
+  isReviewedUnverifiedForScope,
   computeEditionRank,
   lookupOfficialDocumentByStorageRef,
   lookupOfficialDocumentByStorageRefStrict,
@@ -432,6 +433,7 @@ function buildExamAttachmentLinkStmt(
     sectionLabel?: string;
     sourceUrl?: string;
     fileName?: string;
+    reviewVerifyJson?: string;
   },
   auditId?: string
 ): D1PreparedStatement | null {
@@ -500,7 +502,7 @@ function buildExamAttachmentLinkStmt(
         linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
         scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
         scope.stageKey, scope.paperRole, effYear ?? 0, linkPageRange, target.sectionLabel || "",
-        linkVerStatus === "verified_official" ? doc.verifyJson : "", linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+        linkVerStatus === "verified_official" ? doc.verifyJson : (target.reviewVerifyJson || ""), linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
         effYear, rank, nowMs, nowMs, ...guardBinds
       );
   }
@@ -527,7 +529,7 @@ function buildExamAttachmentLinkStmt(
         linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
         scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
         scope.stageKey, scope.paperRole, linkPageRange, target.sectionLabel || "",
-        linkVerStatus === "verified_official" ? doc.verifyJson : "", linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
+        linkVerStatus === "verified_official" ? doc.verifyJson : (target.reviewVerifyJson || ""), linkVerStatus, doc.captureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
         effYear, rank, nowMs, nowMs, ...guardBinds
       );
   }
@@ -1649,6 +1651,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     officialSyllabusUrl: string;
     syllabusHash: string;
     vaultDoc: OfficialDocumentRecord | null;
+    reviewVerifyJson?: string;
     pageRange: string;
     sectionLabel: string;
     boardName: string;
@@ -1845,7 +1848,23 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         }
         sVaultDoc = sLookup.doc;
       }
-      if (sVaultDoc && !isAttachableSyllabusDocument(sVaultDoc)) {
+      const sReviewAuth = sVaultDoc
+        ? await isReviewedUnverifiedForScope(db, sVaultDoc, {
+            examId: "",
+            examName: sName,
+            boardName: String(sObj.boardName ?? body.boardName ?? "").trim(),
+            post: String(sObj.post ?? body.post ?? "").trim(),
+            department: String(sObj.department ?? body.department ?? "").trim(),
+            subject: String(sObj.subject || "").trim(),
+            paper: String(sObj.paper || "").trim(),
+            stage: String(sObj.stage || "").trim(),
+            level: String(sObj.level || "").trim(),
+            paperRole: normalizePaperRole(String(sObj.paperRole ?? sObj.paper_role ?? "")),
+            officialYear: Number.isInteger(Number(sObj.officialYear)) && Number(sObj.officialYear) >= 1990 ? Number(sObj.officialYear) : null,
+          })
+        : { authorized: false, linkVerifyJson: "" };
+      const sIsReviewedUnverified = sReviewAuth.authorized;
+      if (sVaultDoc && !isAttachableSyllabusDocument(sVaultDoc) && !sIsReviewedUnverified) {
         return c.json(
           {
             success: false,
@@ -1855,7 +1874,6 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           400
         );
       }
-      const sIsReviewedUnverified = isReviewedUnverifiedDocument(sVaultDoc);
       let sCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
       if (sVaultDoc && !sIsReviewedUnverified) {
         sCompat = checkScopedDocumentCompatibility(sVaultDoc, {
@@ -1936,6 +1954,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         stage: String(sObj.stage ?? "").trim().slice(0, 100),
         level: String(sObj.level ?? "").trim().slice(0, 100),
         officialYear: Number.isInteger(Number(sObj.officialYear)) && Number(sObj.officialYear) >= 1990 ? Number(sObj.officialYear) : null,
+        reviewVerifyJson: sReviewAuth.linkVerifyJson || undefined,
         aiLanguage: sLang,
         aiDifficulty: sDiff,
         effectivePrompt: String(sObj.aiPrompt ?? sObj.generationPrompt ?? effectivePrompt).trim().slice(0, 4000),
@@ -1998,19 +2017,6 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     }
     parentVaultDoc = parentLookup.doc;
   }
-  if (parentVaultDoc && !isAttachableSyllabusDocument(parentVaultDoc)) {
-    return c.json(
-      {
-        success: false,
-        code: parentVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
-        error: parentVaultDoc.revokedAt !== null
-          ? (parentVaultDoc.revokeReason || "Attached syllabus PDF has been revoked.")
-          : "Attached syllabus PDF has not passed official verification.",
-      },
-      400
-    );
-  }
-  const parentIsReviewedUnverified = isReviewedUnverifiedDocument(parentVaultDoc);
   const parentYearInput =
     Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990
       ? Number(body.officialYear)
@@ -2025,6 +2031,34 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
   const parentStageInput = String(body.stage || "").trim();
   const parentLevelInput = String(body.level || "").trim();
   const parentPaperRoleInput = normalizePaperRole(String(body.paperRole ?? body.paper_role ?? ""));
+  const parentReviewAuth = parentVaultDoc
+    ? await isReviewedUnverifiedForScope(db, parentVaultDoc, {
+        examId: "",
+        examName: name,
+        boardName: parentBoardInput,
+        post: parentPostInput,
+        department: parentDeptInput,
+        subject: parentSubjectInput,
+        paper: parentPaperInput,
+        stage: parentStageInput,
+        level: parentLevelInput,
+        paperRole: parentPaperRoleInput,
+        officialYear: parentYearInput,
+      })
+    : { authorized: false, linkVerifyJson: "" };
+  const parentIsReviewedUnverified = parentReviewAuth.authorized;
+  if (parentVaultDoc && !isAttachableSyllabusDocument(parentVaultDoc) && !parentIsReviewedUnverified) {
+    return c.json(
+      {
+        success: false,
+        code: parentVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
+        error: parentVaultDoc.revokedAt !== null
+          ? (parentVaultDoc.revokeReason || "Attached syllabus PDF has been revoked.")
+          : "Attached syllabus PDF has not passed official verification.",
+      },
+      400
+    );
+  }
   let parentCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
   if (parentVaultDoc && !parentIsReviewedUnverified) {
     parentCompat = checkScopedDocumentCompatibility(parentVaultDoc, {
@@ -2276,6 +2310,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       sectionLabel: parentSectionLabelInput,
       sourceUrl: resolvedParentOfficialUrl,
       fileName: resolvedParentFileName,
+      reviewVerifyJson: parentReviewAuth.linkVerifyJson || undefined,
     });
     if (pLink) linkStmts.push(pLink);
   }
@@ -2297,6 +2332,7 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         sectionLabel: sub.sectionLabel,
         sourceUrl: sub.officialSyllabusUrl,
         fileName: sub.syllabusFileName,
+        reviewVerifyJson: sub.reviewVerifyJson,
       });
       if (sLink) linkStmts.push(sLink);
     }
@@ -2778,19 +2814,6 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   if (putSyllabusIsValidVault && !putVaultDoc) {
     return c.json({ success: false, code: "DOC_GATE_REQUIRED", error: "Replacement must reference an approved syllabus document." }, 400);
   }
-  if (putVaultDoc && !isAttachableSyllabusDocument(putVaultDoc)) {
-    return c.json(
-      {
-        success: false,
-        code: putVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
-        error: putVaultDoc.revokedAt !== null
-          ? (putVaultDoc.revokeReason || "Attached syllabus PDF has been revoked.")
-          : "Attached syllabus PDF has not passed official verification.",
-      },
-      400
-    );
-  }
-  const putIsReviewedUnverified = isReviewedUnverifiedDocument(putVaultDoc);
   const putYearInput =
     Number.isInteger(Number(body.officialYear)) && Number(body.officialYear) >= 1990
       ? Number(body.officialYear)
@@ -2805,6 +2828,34 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const putStageInput = body.stage !== undefined ? String(body.stage).trim() : "";
   const putLevelInput = body.level !== undefined ? String(body.level).trim() : "";
   const putPaperRoleInput = normalizePaperRole(String(body.paperRole ?? body.paper_role ?? ""));
+  const putReviewAuth = putVaultDoc
+    ? await isReviewedUnverifiedForScope(db, putVaultDoc, {
+        examId: id,
+        examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
+        boardName: putBoardInput,
+        post: putPostInput,
+        department: putDeptInput,
+        subject: putSubjectInput,
+        paper: putPaperInput,
+        stage: putStageInput,
+        level: putLevelInput,
+        paperRole: putPaperRoleInput,
+        officialYear: putYearInput,
+      })
+    : { authorized: false, linkVerifyJson: "" };
+  const putIsReviewedUnverified = putReviewAuth.authorized;
+  if (putVaultDoc && !isAttachableSyllabusDocument(putVaultDoc) && !putIsReviewedUnverified) {
+    return c.json(
+      {
+        success: false,
+        code: putVaultDoc.revokedAt !== null ? "DOC_REVOKED" : "DOC_GATE_REJECTED",
+        error: putVaultDoc.revokedAt !== null
+          ? (putVaultDoc.revokeReason || "Attached syllabus PDF has been revoked.")
+          : "Attached syllabus PDF has not passed official verification.",
+      },
+      400
+    );
+  }
   let putCompat: ReturnType<typeof checkScopedDocumentCompatibility> | null = null;
   if (putVaultDoc && putSyllabusIsValidVault && !putIsReviewedUnverified) {
     putCompat = checkScopedDocumentCompatibility(putVaultDoc, {
@@ -3185,6 +3236,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
         pageRange: putPageRangeInput || putVaultDoc.syllabusPageRange,
         sectionLabel: putSectionLabelInput || putVaultDoc.sectionLabel,
         sourceUrl: nextPutOfficialUrl, fileName: syllabusFileName,
+        reviewVerifyJson: putReviewAuth.linkVerifyJson || undefined,
       }));
   }
   const results = await db.batch([updateStmt, auditStmt,
@@ -3964,7 +4016,11 @@ examRoutes.get("/:id/syllabus", async (c) => {
         if (linkedRecord.status === "error") {
           return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Syllabus authorization check failed" }, 503);
         }
-        if (linkedRecord.status !== "found" || !isReadableSyllabusDocument(linkedRecord.doc)) {
+        const linkedScopeOk =
+          linkedRecord.status === "found" &&
+          (isReadableSyllabusDocument(linkedRecord.doc) ||
+            (await isReviewedUnverifiedForScope(db, linkedRecord.doc, { examId: id })).authorized);
+        if (!linkedScopeOk) {
           return c.json({ success: false, error: "Syllabus PDF is unavailable or revoked" }, 404);
         }
         authorizedRef = String(linked.storage_ref);

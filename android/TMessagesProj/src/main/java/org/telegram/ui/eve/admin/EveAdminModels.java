@@ -2722,6 +2722,7 @@ public final class EveAdminModels {
         public final int officialYear;
         public final String syllabusPageRange;
         public final boolean forceRefresh;
+        public final String examId;
 
         public SyllabusIdentityRequest(
                 @Nullable String boardName,
@@ -2736,6 +2737,24 @@ public final class EveAdminModels {
                 int officialYear,
                 @Nullable String syllabusPageRange,
                 boolean forceRefresh) {
+            this(boardName, department, post, level, stage, paper, paperRole, subject,
+                    sectionLabel, officialYear, syllabusPageRange, forceRefresh, "");
+        }
+
+        public SyllabusIdentityRequest(
+                @Nullable String boardName,
+                @Nullable String department,
+                @Nullable String post,
+                @Nullable String level,
+                @Nullable String stage,
+                @Nullable String paper,
+                @Nullable String paperRole,
+                @Nullable String subject,
+                @Nullable String sectionLabel,
+                int officialYear,
+                @Nullable String syllabusPageRange,
+                boolean forceRefresh,
+                @Nullable String examId) {
             this.boardName = boardName != null ? boardName.trim() : "";
             this.department = department != null ? department.trim() : "";
             this.post = post != null ? post.trim() : "";
@@ -2748,6 +2767,13 @@ public final class EveAdminModels {
             this.officialYear = (officialYear >= 1990 && officialYear <= 2100) ? officialYear : 0;
             this.syllabusPageRange = syllabusPageRange != null ? syllabusPageRange.trim() : "";
             this.forceRefresh = forceRefresh;
+            this.examId = examId != null ? examId.trim() : "";
+        }
+
+        @NonNull
+        public SyllabusIdentityRequest withExamId(@Nullable String newExamId) {
+            return new SyllabusIdentityRequest(boardName, department, post, level, stage, paper,
+                    paperRole, subject, sectionLabel, officialYear, syllabusPageRange, forceRefresh, newExamId);
         }
 
         /** Identity-aware in-flight and reuse key (replaces unsafe URL-only deduplication). */

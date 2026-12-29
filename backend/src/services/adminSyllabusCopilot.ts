@@ -78,6 +78,13 @@ export {
 export type { CanonicalPaperIdentity, PaperRole };
 
 import {
+  buildPerLinkReviewVerifyJson,
+  computeCanonicalReviewScopeKey,
+  evaluateSyllabusReviewPolicy,
+  isPerLinkReviewAuthorized,
+  type SyllabusSourceChannel,
+} from "./syllabusReviewPolicy";
+import {
   canonicalBoard,
   canonicalSubject,
   checkPreAiDenyList,
@@ -557,7 +564,200 @@ export function isReviewedUnverifiedDocument(doc: OfficialDocumentRecord | null 
     if (typeof parsed.reviewedByUid !== "string" || !parsed.reviewedByUid.trim()) return false;
     if (typeof parsed.reviewOpId !== "string" || !parsed.reviewOpId.trim()) return false;
     if (String(parsed.reviewedPdfSha256 || "").toLowerCase() !== doc.sha256.toLowerCase()) return false;
+    // P0 isolation (EVE-4B Batch 2.0 R8): records carrying boundExamId / boundScopeKey MUST be
+    // validated per-link via isReviewedUnverifiedForScope() — never globally!
+    if (String(parsed.boundExamId || "").trim() || String(parsed.boundScopeKey || "").trim()) {
+      return false;
+    }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * EVE-4B Batch 2.0 (R8): Per-link scoped review authorization check using migration 0076
+ * columns on `official_document_links`. Prevents unverified review approval for Exam A
+ * from leaking onto Exam B sharing the same SHA-256 bytes, while never downgrading an
+ * existing `verified_official` row in `official_documents`.
+ */
+export async function isReviewedUnverifiedForScope(
+  db: D1Database | undefined,
+  doc: OfficialDocumentRecord | null | undefined,
+  scope: {
+    examId?: string | null;
+    examName?: string | null;
+    boardName?: string | null;
+    post?: string | null;
+    department?: string | null;
+    subject?: string | null;
+    paper?: string | null;
+    stage?: string | null;
+    level?: string | null;
+    paperRole?: PaperRole | string | null;
+    officialYear?: number | null;
+  }
+): Promise<{ authorized: boolean; linkVerifyJson: string }> {
+  if (!doc || doc.revokedAt !== null) return { authorized: false, linkVerifyJson: "" };
+  const canonicalRef = extractSyllabusStorageRef(doc.storageRef);
+  if (!canonicalRef || isPendingReviewStorageRef(canonicalRef)) return { authorized: false, linkVerifyJson: "" };
+  if (doc.sourceUrl && isSpamOrCoachingUrl(doc.sourceUrl)) return { authorized: false, linkVerifyJson: "" };
+
+  const builtScope = buildOfficialAssociationScope({
+    examId: scope.examId || "",
+    examName: scope.examName || "",
+    boardName: scope.boardName || "",
+    post: scope.post || "",
+    department: scope.department || "",
+    subject: scope.subject || "",
+    paper: scope.paper || "",
+    stage: scope.stage || "",
+    level: scope.level || "",
+    paperRole: normalizePaperRole(String(scope.paperRole || "")),
+  });
+  const expectedScopeKey = computeCanonicalReviewScopeKey({
+    examId: builtScope.examId,
+    examKey: builtScope.examKey,
+    boardKey: builtScope.boardKey,
+    postKey: builtScope.postKey,
+    departmentKey: builtScope.departmentKey,
+    subjectKey: builtScope.subjectKey,
+    paperKey: builtScope.paperKey,
+    levelKey: builtScope.levelKey,
+    stageKey: builtScope.stageKey,
+    paperRole: builtScope.paperRole,
+    officialYear: scope.officialYear ?? null,
+  });
+
+  if (db) {
+    try {
+      const linkCols = await getTableColumns(db, "official_document_links");
+      if (linkCols.has("verify_json") && linkCols.has("verification_status")) {
+        // 1. Exact exam_id link match (edit-mode / reopen / download)
+        if (builtScope.examId) {
+          const rows = await db
+            .prepare(
+              `SELECT verify_json, verification_status FROM official_document_links
+               WHERE document_id = ? AND exam_id = ? AND verification_status = 'admin_uploaded'
+               ORDER BY updated_at DESC LIMIT 10`
+            )
+            .bind(doc.id, builtScope.examId)
+            .all<{ verify_json?: string }>();
+          for (const row of rows.results || []) {
+            if (isPerLinkReviewAuthorized(row.verify_json, {
+              sha256: doc.sha256,
+              examId: builtScope.examId,
+              scopeKey: expectedScopeKey,
+            })) {
+              return { authorized: true, linkVerifyJson: String(row.verify_json || "") };
+            }
+          }
+        }
+        // 2. Pre-create pending link match (exam_id = '' AND exact boundScopeKey match)
+        const preRows = await db
+          .prepare(
+            `SELECT verify_json FROM official_document_links
+             WHERE document_id = ? AND exam_id = '' AND verification_status = 'admin_uploaded'
+             ORDER BY updated_at DESC LIMIT 20`
+          )
+          .bind(doc.id)
+          .all<{ verify_json?: string }>();
+        for (const row of preRows.results || []) {
+          if (isPerLinkReviewAuthorized(row.verify_json, {
+            sha256: doc.sha256,
+            examId: builtScope.examId || "",
+            scopeKey: expectedScopeKey,
+          })) {
+            return { authorized: true, linkVerifyJson: String(row.verify_json || "") };
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly if link table unavailable in minimal legacy DB
+    }
+  }
+  // Strict fallback for legacy pre-Batch-2.0 un-scoped records only.
+  if (isReviewedUnverifiedDocument(doc)) {
+    return { authorized: true, linkVerifyJson: doc.verifyJson || "" };
+  }
+  return { authorized: false, linkVerifyJson: "" };
+}
+
+async function upsertPerLinkReviewedRecord(
+  db: D1Database | undefined,
+  doc: OfficialDocumentRecord,
+  params: {
+    reviewVerifyJson: string;
+    reviewOpId: string;
+    captureMethod: OfficialCaptureMethod;
+    sourceUrl: string;
+    fileName: string;
+    examId: string;
+    examName: string;
+    boardName: string;
+    post: string;
+    department: string;
+    subject: string;
+    paper: string;
+    stage: string;
+    level: string;
+    paperRole: PaperRole;
+    sectionLabel?: string;
+    officialYear: number | null;
+    nowMs: number;
+  }
+): Promise<boolean> {
+  if (!db) return false;
+  try {
+    const linkCols = await getTableColumns(db, "official_document_links");
+    if (!linkCols.has("verify_json") || !linkCols.has("verification_status")) return false;
+    const scope = buildOfficialAssociationScope({
+      examId: params.examId || "",
+      examName: params.examName || "",
+      boardName: params.boardName || "",
+      post: params.post || "",
+      department: params.department || "",
+      subject: params.subject || "",
+      paper: params.paper || "",
+      stage: params.stage || "",
+      level: params.level || "",
+      paperRole: params.paperRole || "",
+    });
+    const effYear = params.officialYear ?? null;
+    const rank = computeEditionRank({ officialYear: effYear, editionLabel: "", fileName: params.fileName });
+    const linkId = `odlnk_rev_${params.reviewOpId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24)}`;
+    if (linkCols.has("cycle_year_key")) {
+      await db
+        .prepare(
+          `INSERT INTO official_document_links (
+             id, document_id, exam_id, exam_key, board_key, post_key,
+             department_key, subject_key, paper_key, level_key,
+             stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
+             verify_json, verification_status, capture_method, source_url, file_name,
+             official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'admin_uploaded', ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
+           ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
+             verify_json = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.verify_json ELSE excluded.verify_json END,
+             verification_status = CASE WHEN official_document_links.verification_status = 'verified_official' THEN 'verified_official' ELSE 'admin_uploaded' END,
+             capture_method = CASE WHEN official_document_links.verification_status = 'verified_official' THEN official_document_links.capture_method ELSE excluded.capture_method END,
+             source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE official_document_links.source_url END,
+             file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_document_links.file_name END,
+             section_label = CASE WHEN excluded.section_label != '' THEN excluded.section_label ELSE official_document_links.section_label END,
+             is_latest = 1, superseded_at = NULL, superseded_by_doc_id = '',
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
+          scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
+          scope.stageKey, scope.paperRole, effYear ?? 0, params.sectionLabel || "",
+          params.reviewVerifyJson, params.captureMethod, params.sourceUrl, params.fileName,
+          effYear, rank, params.nowMs, params.nowMs
+        )
+        .run();
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -625,6 +825,10 @@ function base64UrlDecodeToBytes(input: string): Uint8Array | null {
   } catch {
     return null;
   }
+}
+
+function hasReviewSigningSecret(env: Env): boolean {
+  return Boolean(String(env.STUDENT_JWT_SECRET || "").trim());
 }
 
 async function deriveReviewHmacKey(env: Env): Promise<CryptoKey | null> {
@@ -4470,6 +4674,8 @@ export type ActionableAdminState =
 
 export interface StageSyllabusResult {
   staged: boolean;
+  warnings?: string[];
+  reviewReasonCode?: string;
   discoveryStatus?: DiscoveryStatus;
   examIdentityStatus?: ExamIdentityStatus;
   documentStatus?: DocumentStatus;
@@ -5125,6 +5331,128 @@ export async function stageOfficialSyllabusPdf(
             manualEvidence: opts?.captureMethod !== "worker_fetch",
           });
     if (gateRes.decision !== "NEEDS_CONFIRM") {
+      const channel: SyllabusSourceChannel = isMirrorSourced
+        ? "tier2_notice_fallback"
+        : opts?.captureMethod === "webview_capture"
+          ? "webview_capture"
+          : opts?.captureMethod === "worker_fetch"
+            ? "worker_fetch"
+            : "device_multipart";
+      const policy = evaluateSyllabusReviewPolicy({
+        channel,
+        isValidPdf: true,
+        sizeBytes: pdfBytes.byteLength,
+        isRevoked: false,
+        hasThirdPartyBranding: gateRes.has_third_party_branding === true,
+        isCoachingOrSpamUrl: Boolean(resolvedOfficialUrl && isSpamOrCoachingUrl(resolvedOfficialUrl)),
+        gateDecision: gateRes.decision,
+        errorCode: gateRes.errorCode,
+        gateReason: gateRes.reason,
+        hasSelectablePapers: Boolean(gateRes.availablePapers && gateRes.availablePapers.length > 0),
+        hasSelectableSubjects: gateRes.decision === "NEEDS_SUBJECT",
+        sourceIsMirror: isMirrorSourced,
+        detectedCycleYear: gateRes.cycle_year ?? null,
+        targetCycleYear: parsed.data.officialYear ?? null,
+      });
+
+      // R7 (EVE-4B Batch 2.0): POST_MISMATCH / heading uncertainty / missing-or-older cycle year /
+      // unavailable listing evidence / valid scanned PDF / vetted notice-hosted PDF become REVIEWABLE
+      // signed pending-review artifacts ("Preview & Attach as unverified") instead of hard-rejects.
+      // Revoked, withdrawn, explicitly excluded post, coaching-branded, corrupt, >15MB remain HARD_BLOCK!
+      if (policy.tier === "REVIEWABLE" && policy.allowPendingReview && hasReviewSigningSecret(env)) {
+        const userRecord = _user as unknown as { isAdmin?: boolean; isOwner?: boolean; rights?: string[] } | undefined;
+        const canManage = Boolean(
+          userRecord?.isOwner ||
+          (Array.isArray(userRecord?.rights)
+            ? userRecord.rights.includes("manage_exams")
+            : userRecord?.isAdmin)
+        );
+        const existingRevCheck = await lookupOfficialDocumentByHashStrict(env.DB, sha256);
+        const isGloballyRevoked = existingRevCheck.status === "found" && existingRevCheck.doc.revokedAt !== null;
+        if (!isGloballyRevoked && canManage && hasReviewSigningSecret(env)) {
+          const opId = (parsed.data.reviewOpId && /^[A-Za-z0-9_-]{8,96}$/.test(parsed.data.reviewOpId))
+            ? parsed.data.reviewOpId
+            : crypto.randomUUID();
+          const shortOp = opId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "rev00001";
+          const pendingKey = `${PENDING_REVIEW_KEY_PREFIX}${sha256.slice(0, 16)}_${shortOp}.pdf`;
+          const storage = new AssetStorage(env);
+          const buf = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
+          const storedLoc = await storage.uploadFile(pendingKey, buf, "application/pdf").catch(() => "");
+          const canonicalPendingRef = storedLoc ? extractSyllabusStorageRef(storedLoc) : "";
+          if (canonicalPendingRef) {
+            const cleanSource = sanitizeCanonicalUrl(resolvedOfficialUrl, { httpsOnly: true });
+            const capMethod: OfficialCaptureMethod = opts?.captureMethod || "worker_fetch";
+            const tokenPayload: SyllabusReviewTokenPayload = {
+              v: 1,
+              opId,
+              uid: String(_user?.uid || ""),
+              perm: "manage_exams",
+              sha256: sha256.toLowerCase(),
+              storageRef: canonicalPendingRef,
+              sourceUrl: cleanSource,
+              sourceHost: extractSourceHost(cleanSource),
+              sourceKind: !isMirrorSourced && isAllowlistedOfficialUrl(cleanSource) ? "official_allowlisted" : "web_source",
+              captureMethod: capMethod,
+              fileName: resolvedName,
+              sizeBytes: pdfBytes.byteLength,
+              page1Heading: String(gateRes.page1_heading || "").slice(0, 220),
+              docType: gateRes.doc_type || "other",
+              reviewReason: policy.userMessage.slice(0, 260),
+              examId: parsed.data.examId || "",
+              examName: parsed.data.examName || "",
+              boardName: parsed.data.boardName || "",
+              post: parsed.data.post || "",
+              department: parsed.data.department || "",
+              subject: parsed.data.subject || "",
+              paper: parsed.data.paper || "",
+              stage: parsed.data.stage || "",
+              level: parsed.data.level || "",
+              paperRole: parsed.data.paperRole || "",
+              officialYear: parsed.data.officialYear ?? null,
+              iat: nowMs,
+              exp: nowMs + REVIEW_TOKEN_TTL_MS,
+            };
+            const reviewToken = await signSyllabusReviewToken(env, tokenPayload);
+            if (reviewToken) {
+              const previewUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(canonicalPendingRef)}&name=${encodeURIComponent(resolvedName)}&reviewToken=${encodeURIComponent(reviewToken)}`;
+              return finalizeDiscoveryResult({
+                staged: false,
+                pendingReview: true,
+                readabilityReviewOnly: false,
+                reviewToken,
+                reviewOpId: opId,
+                reviewReasonCode: policy.reasonCode,
+                warnings: policy.warnings,
+                syllabusUrl: previewUrl,
+                syllabusFileName: resolvedName,
+                sourceUrl: cleanSource,
+                sourceHost: tokenPayload.sourceHost,
+                sourceKind: tokenPayload.sourceKind,
+                officialSyllabusUrl: cleanSource,
+                ...(mirrorSourceUrl ? { mirrorSourceUrl } : {}),
+                ...(sourceMirrorHost ? { sourceMirrorHost } : {}),
+                ...(opts?.adapterId ? { adapterId: opts.adapterId } : {}),
+                ...(opts?.recommendedPortalUrl ? { recommendedPortalUrl: opts.recommendedPortalUrl } : {}),
+                sha256: tokenPayload.sha256,
+                sizeBytes: tokenPayload.sizeBytes,
+                verificationStatus: "admin_uploaded",
+                officialVerified: false,
+                captureMethod: capMethod,
+                page1_heading: tokenPayload.page1Heading,
+                page1Heading: tokenPayload.page1Heading,
+                doc_type: tokenPayload.docType,
+                docType: tokenPayload.docType,
+                discoveryStatus: "review_required",
+                reason: policy.userMessage,
+                gateDecision: gateRes.decision,
+                gateResult: gateRes,
+                budgetStats: discoveryBudget.stats(),
+              });
+            }
+          }
+        }
+      }
+
       return finalizeDiscoveryResult({
         staged: false,
         sourceUrl: resolvedOfficialUrl,
@@ -5141,7 +5469,9 @@ export async function stageOfficialSyllabusPdf(
             : gateRes.decision === "NEEDS_SUBJECT"
               ? "needs_subject"
               : "doc_gate_rejected",
-        reason: gateRes.reason,
+        reason: policy.tier === "HARD_BLOCK" ? policy.userMessage : gateRes.reason,
+        reviewReasonCode: policy.reasonCode,
+        warnings: policy.warnings,
         gateDecision: gateRes.decision,
         gateResult: gateRes,
         doc_type: gateRes.doc_type,
@@ -6025,49 +6355,85 @@ export async function stageOfficialSyllabusPdf(
       paper: tp.paper || undefined,
       subject: tp.subject || undefined,
     });
-    const reviewVerifyPayload = {
-      sourceKind: tp.sourceKind,
-      sourceUrl: tp.sourceUrl,
-      page1_heading: tp.page1Heading,
-      reviewedAttachment: true,
-      reviewPolicy: REVIEW_POLICY_VERSION,
+    const confirmScope = buildOfficialAssociationScope({
+      examId: tp.examId || "",
+      examName: tp.examName || "",
+      boardName: tp.boardName || "",
+      post: tp.post || "",
+      department: tp.department || "",
+      subject: tp.subject || "",
+      paper: tp.paper || "",
+      stage: tp.stage || "",
+      level: tp.level || "",
+      paperRole: normalizePaperRole(String(tp.paperRole || "")),
+    });
+    const boundScopeKey = computeCanonicalReviewScopeKey({
+      examId: confirmScope.examId,
+      examKey: confirmScope.examKey,
+      boardKey: confirmScope.boardKey,
+      postKey: confirmScope.postKey,
+      departmentKey: confirmScope.departmentKey,
+      subjectKey: confirmScope.subjectKey,
+      paperKey: confirmScope.paperKey,
+      levelKey: confirmScope.levelKey,
+      stageKey: confirmScope.stageKey,
+      paperRole: confirmScope.paperRole,
+      officialYear: tp.officialYear ?? null,
+    });
+    const perLinkReviewVerifyJson = buildPerLinkReviewVerifyJson({
       reviewedByUid: tp.uid,
       reviewedAt: nowMs,
       reviewOpId: tp.opId,
       reviewedPdfSha256: validatedPending.sha256.toLowerCase(),
-      reviewReason: tp.reviewReason,
-      ...(extractedCreds ? { extractedCredentials: extractedCreds } : {}),
-    };
-    const doc = await upsertOfficialDocument(env.DB, {
-      sha256: validatedPending.sha256,
-      storageRef: permanentRef,
-      fileName: tp.fileName,
-      fileSizeBytes: validatedPending.bytes.byteLength,
-      boardName: tp.boardName,
-      examName: tp.examName,
-      officialYear: tp.officialYear,
+      boundExamId: tp.examId || "",
+      boundScopeKey,
+      sourceKind: tp.sourceKind,
       sourceUrl: tp.sourceUrl,
-      captureMethod: tp.captureMethod,
-      verificationStatus: "admin_uploaded",
-      syllabusPageRange: "",
-      docType: tp.docType || "other",
-      verifyJson: JSON.stringify(reviewVerifyPayload),
-      verifierVersion: REVIEW_POLICY_VERSION,
-      approvedAt: null,
-      revokedAt: null,
-      revokeReason: "",
-      editionLabel: "",
-      department: tp.department,
-      subject: tp.subject,
-      paper: tp.paper,
-      paperRole: (tp.paperRole || "") as PaperRole,
-      stage: tp.stage,
-      sectionLabel: parsed.data.sectionLabel || "",
-      level: tp.level,
-      post: tp.post,
-      deferAssociation: true,
-      nowMs,
+      reviewReason: tp.reviewReason,
+      page1Heading: tp.page1Heading,
+      extractedCredentials: extractedCreds || undefined,
     });
+    const existingIsVerified =
+      existingByHash.status === "found" &&
+      existingByHash.doc.verificationStatus === "verified_official" &&
+      isApprovedOfficialDocument(existingByHash.doc) &&
+      existingByHash.doc.revokedAt === null;
+    // P0 isolation (EVE-4B Batch 2.0 R8):
+    // Keep PDF bytes SHA-deduplicated globally (NEVER downgrade an existing verified_official row).
+    // Store global verify_json ONLY when creating a fresh admin_uploaded doc; bind per-link authorization
+    // strictly inside official_document_links (migration 0076) so Exam A never leaks onto Exam B.
+    const doc = existingIsVerified
+      ? existingByHash.doc
+      : await upsertOfficialDocument(env.DB, {
+          sha256: validatedPending.sha256,
+          storageRef: permanentRef,
+          fileName: tp.fileName,
+          fileSizeBytes: validatedPending.bytes.byteLength,
+          boardName: tp.boardName,
+          examName: tp.examName,
+          officialYear: tp.officialYear,
+          sourceUrl: tp.sourceUrl,
+          captureMethod: tp.captureMethod,
+          verificationStatus: "admin_uploaded",
+          syllabusPageRange: "",
+          docType: tp.docType || "other",
+          verifyJson: perLinkReviewVerifyJson,
+          verifierVersion: REVIEW_POLICY_VERSION,
+          approvedAt: null,
+          revokedAt: null,
+          revokeReason: "",
+          editionLabel: "",
+          department: tp.department,
+          subject: tp.subject,
+          paper: tp.paper,
+          paperRole: (tp.paperRole || "") as PaperRole,
+          stage: tp.stage,
+          sectionLabel: parsed.data.sectionLabel || "",
+          level: tp.level,
+          post: tp.post,
+          deferAssociation: true,
+          nowMs,
+        });
     if (!doc) {
       return finalizeDiscoveryResult({
         staged: false,
@@ -6078,6 +6444,26 @@ export async function stageOfficialSyllabusPdf(
         budgetStats: discoveryBudget.stats(),
       });
     }
+    await upsertPerLinkReviewedRecord(env.DB, doc, {
+      reviewVerifyJson: perLinkReviewVerifyJson,
+      reviewOpId: tp.opId,
+      captureMethod: tp.captureMethod,
+      sourceUrl: tp.sourceUrl,
+      fileName: tp.fileName,
+      examId: tp.examId || "",
+      examName: tp.examName || "",
+      boardName: tp.boardName || "",
+      post: tp.post || "",
+      department: tp.department || "",
+      subject: tp.subject || "",
+      paper: tp.paper || "",
+      stage: tp.stage || "",
+      level: tp.level || "",
+      paperRole: (tp.paperRole || "") as PaperRole,
+      sectionLabel: parsed.data.sectionLabel || "",
+      officialYear: tp.officialYear ?? null,
+      nowMs,
+    });
     const stagedUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(doc.storageRef)}&name=${encodeURIComponent(tp.fileName)}`;
     return finalizeDiscoveryResult({
       staged: true,
@@ -7092,6 +7478,108 @@ export async function stageBinaryOfficialSyllabusPdf(
     manualEvidence: true,
   });
   if (gateRes.decision !== "NEEDS_CONFIRM") {
+    const channel: SyllabusSourceChannel =
+      captureMethod === "webview_capture" ? "webview_capture" : "device_multipart";
+    const policy = evaluateSyllabusReviewPolicy({
+      channel,
+      isValidPdf: true,
+      sizeBytes: validated.bytes.byteLength,
+      isRevoked: false,
+      hasThirdPartyBranding: gateRes.has_third_party_branding === true,
+      isCoachingOrSpamUrl: Boolean(normalizedSourceUrl && isSpamOrCoachingUrl(normalizedSourceUrl)),
+      gateDecision: gateRes.decision,
+      errorCode: gateRes.errorCode,
+      gateReason: gateRes.reason,
+      hasSelectablePapers: Boolean(gateRes.availablePapers && gateRes.availablePapers.length > 0),
+      hasSelectableSubjects: gateRes.decision === "NEEDS_SUBJECT",
+      detectedCycleYear: gateRes.cycle_year ?? null,
+      targetCycleYear: params.officialYear ?? null,
+    });
+
+    if (policy.tier === "REVIEWABLE" && policy.allowPendingReview && hasReviewSigningSecret(env)) {
+      const userRecord = _user as unknown as { isAdmin?: boolean; isOwner?: boolean; rights?: string[] } | undefined;
+      const hasManageExamsPermission = Boolean(
+        userRecord?.isOwner ||
+        (Array.isArray(userRecord?.rights)
+          ? userRecord.rights.includes("manage_exams")
+          : userRecord?.isAdmin)
+      );
+      const opId = crypto.randomUUID();
+      const shortOp = opId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "rev00001";
+      const pendingKey = `${PENDING_REVIEW_KEY_PREFIX}${validated.sha256.slice(0, 16)}_${shortOp}.pdf`;
+      const storage = new AssetStorage(env);
+      const buf = validated.bytes.buffer.slice(
+        validated.bytes.byteOffset,
+        validated.bytes.byteOffset + validated.bytes.byteLength
+      ) as ArrayBuffer;
+      const storedLoc = await storage.uploadFile(pendingKey, buf, "application/pdf").catch(() => "");
+      const canonicalPendingRef = storedLoc ? extractSyllabusStorageRef(storedLoc) : "";
+      if (canonicalPendingRef && hasManageExamsPermission) {
+        const cleanSource = sanitizeCanonicalUrl(safeOfficialUrl || normalizedSourceUrl || "", { httpsOnly: true });
+        const tokenPayload: SyllabusReviewTokenPayload = {
+          v: 1,
+          opId,
+          uid: String(_user?.uid || ""),
+          perm: "manage_exams",
+          sha256: validated.sha256.toLowerCase(),
+          storageRef: canonicalPendingRef,
+          sourceUrl: cleanSource,
+          sourceHost: extractSourceHost(cleanSource),
+          sourceKind: isOfficialSource ? "official_allowlisted" : "web_source",
+          captureMethod,
+          fileName: originalName,
+          sizeBytes: validated.bytes.byteLength,
+          page1Heading: String(gateRes.page1_heading || "").slice(0, 220),
+          docType: gateRes.doc_type || "other",
+          reviewReason: policy.userMessage.slice(0, 260),
+          examId: params.examId || "",
+          examName: params.examName || "",
+          boardName: params.boardName || "",
+          post: params.post || "",
+          department: params.department || "",
+          subject: params.subject || "",
+          paper: params.paper || "",
+          stage: params.stage || "",
+          level: params.level || "",
+          paperRole: params.paperRole || "",
+          officialYear: params.officialYear ?? null,
+          iat: nowMs,
+          exp: nowMs + REVIEW_TOKEN_TTL_MS,
+        };
+        const reviewToken = await signSyllabusReviewToken(env, tokenPayload);
+        if (reviewToken) {
+          const previewUrl = `/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(canonicalPendingRef)}&name=${encodeURIComponent(originalName)}&reviewToken=${encodeURIComponent(reviewToken)}`;
+          return finalizeDiscoveryResult({
+            staged: false,
+            pendingReview: true,
+            readabilityReviewOnly: false,
+            reviewToken,
+            reviewOpId: opId,
+            reviewReasonCode: policy.reasonCode,
+            warnings: policy.warnings,
+            syllabusUrl: previewUrl,
+            syllabusFileName: originalName,
+            sourceUrl: cleanSource,
+            sourceHost: tokenPayload.sourceHost,
+            sourceKind: tokenPayload.sourceKind,
+            officialSyllabusUrl: cleanSource,
+            sha256: validated.sha256,
+            sizeBytes: validated.bytes.byteLength,
+            verificationStatus: "admin_uploaded",
+            officialVerified: false,
+            captureMethod,
+            doc_type: gateRes.doc_type,
+            page1_heading: gateRes.page1_heading,
+            page1Heading: gateRes.page1_heading,
+            discoveryStatus: "review_required",
+            reason: policy.userMessage,
+            gateDecision: gateRes.decision,
+            gateResult: gateRes,
+          });
+        }
+      }
+    }
+
     return finalizeDiscoveryResult({
       staged: false,
       ...(["DOCUMENT_READABILITY_GAP","UNSUPPORTED_DOCUMENT"].includes(gateRes.errorCode || "") ? {
@@ -7107,7 +7595,9 @@ export async function stageBinaryOfficialSyllabusPdf(
           : gateRes.decision === "NEEDS_SUBJECT"
             ? "needs_subject"
             : "doc_gate_rejected",
-      reason: gateRes.reason,
+      reason: policy.tier === "HARD_BLOCK" ? policy.userMessage : gateRes.reason,
+      reviewReasonCode: policy.reasonCode,
+      warnings: policy.warnings,
       gateDecision: gateRes.decision,
       gateResult: gateRes,
       doc_type: gateRes.doc_type,

@@ -221,6 +221,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     @Nullable private Runnable pendingOnlineSearchRunnable;
     private int onlineSearchRequestSeq = 0;
     private boolean onlineSearchHasRenderedResults = false;
+    @Nullable private EveAdminModels.StagedSyllabusResult pendingReviewResult;
+    @Nullable private EveAdminExamEditorHelper.CallbackSnapshot pendingReviewSnap;
+    private boolean reopenReviewAfterPreview = false;
     private int renderedExamCardCount = 0;
     private String lastRenderedCatalogQuery = "";
     private String lastSuggestDiagnostics = "";
@@ -1267,6 +1270,17 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         super.onResume();
         if (nameInput != null) nameInput.onResume();
         if (avatarPicker != null) avatarPicker.onResume();
+        // R8 (EVE-4B Batch 2.0): Preserve review confirmation dialog & token seamlessly after Preview PDF -> Back.
+        if (reopenReviewAfterPreview && pendingReviewResult != null && pendingReviewSnap != null && !destroyed) {
+            final EveAdminModels.StagedSyllabusResult reviewCopy = pendingReviewResult;
+            final EveAdminExamEditorHelper.CallbackSnapshot snapCopy = pendingReviewSnap;
+            reopenReviewAfterPreview = false;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (!destroyed && pendingReviewResult == reviewCopy && !isCallbackSnapshotStale(snapCopy, stagedPdfSeq)) {
+                    openPendingOcrReview(snapCopy, reviewCopy);
+                }
+            });
+        }
     }
 
     @Override
@@ -1292,6 +1306,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cachedStagedPdfFile = null;
         pendingDeviceFallbackOfficialUrl = null;
         pendingDeviceFallbackPdfBytes = null;
+        pendingReviewResult = null;
+        pendingReviewSnap = null;
+        reopenReviewAfterPreview = false;
         stagedExtractedCredentials = null;
         stagedCredentialConflicts.clear();
         cancelSaveTimeout();
@@ -4349,6 +4366,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedSourceUrls.clear();
         pendingDeviceFallbackOfficialUrl = null;
         pendingDeviceFallbackPdfBytes = null;
+        pendingReviewResult = null;
+        pendingReviewSnap = null;
+        reopenReviewAfterPreview = false;
         clearAutoOwnedFieldsOnScopeChange();
         discardStagedSyllabusPdf(true);
         hideAiFillBanner();
@@ -4590,6 +4610,10 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         }
     }
 
+    private String resolveEditModeExamId() {
+        return (mode == MODE_EDIT_EXAM && existing != null && existing.id != null) ? existing.id.trim() : "";
+    }
+
     private EveAdminModels.SyllabusIdentityRequest buildCurrentIdentityRequest() {
         int year = selectedOfficialYear >= 1990
                 ? selectedOfficialYear
@@ -4606,7 +4630,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 selectedSectionLabel,
                 year,
                 stagedSyllabusPageRange,
-                false);
+                false,
+                resolveEditModeExamId());
     }
 
     private String currentTargetExamName() {
@@ -5233,7 +5258,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
                         token, preFetchedPdfBytes, safeFileName, sylUrl, effectiveCaptureMethod,
                         linkedConductingBoard, effectiveExamName,
-                        identitySnapshot.officialYear, identitySnapshot.syllabusPageRange, "", identitySnapshot);
+                        identitySnapshot.officialYear, identitySnapshot.syllabusPageRange,
+                        resolveEditModeExamId(), identitySnapshot);
                 repo.postSuccess(cb, res);
             });
         } else {
@@ -5330,7 +5356,21 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                                 if (isCallbackSnapshotStale(stageSnap, stagedPdfSeq)) return;
                                 stagingSyllabusBusy = false;
                                 if (result != null && result.staged && !result.syllabusUrl.isEmpty()) {
+                                    pendingReviewResult = null;
+                                    pendingReviewSnap = null;
+                                    reopenReviewAfterPreview = false;
                                     applyStagedSyllabusSuccess(result, safeFileName, examName, fetched.finalUrl, "admin_upload");
+                                    return;
+                                } else if (result != null && result.isPendingReview() && result.getAvailableExams().isEmpty()) {
+                                    // R8 (EVE-4B Batch 2.0): Wire pendingReview handling into device-fallback multipart callback!
+                                    stagedInFlightKey = "";
+                                    stagedFailureReason = result.failureReason;
+                                    stagedDiscoveryStatus = !result.discoveryStatus.isEmpty() ? result.discoveryStatus : "review_required";
+                                    stagedSyllabusStatusNote = !result.reason.isEmpty()
+                                            ? result.reason
+                                            : "Review required before attaching PDF as unverified.";
+                                    updateStagedPdfBarUi();
+                                    openPendingOcrReview(stageSnap, result);
                                     return;
                                 } else {
                                     stagedInFlightKey = "";
@@ -5374,7 +5414,8 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
                             token, fetched.bytes, safeFileName, fetched.finalUrl, "admin_upload",
                             linkedConductingBoard, examName,
-                            identitySnapshot.officialYear, identitySnapshot.syllabusPageRange, "", identitySnapshot);
+                            identitySnapshot.officialYear, identitySnapshot.syllabusPageRange,
+                            resolveEditModeExamId(), identitySnapshot);
                     repo.postSuccess(fallbackCb, res);
                 });
             });
@@ -5642,12 +5683,21 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     + "\nSHA-256: " + shaShort + "..."
                     + headingLine
                     + "\n\nStatus: " + statusLabel;
+            pendingReviewResult = result;
+            pendingReviewSnap = snap;
             new AlertDialog.Builder(act, getResourceProvider())
                     .setTitle("Review Unverified PDF")
                     .setMessage(msg)
-                    .setNegativeButton("Cancel", null)
+                    .setNegativeButton("Cancel", (d, w) -> {
+                        pendingReviewResult = null;
+                        pendingReviewSnap = null;
+                        reopenReviewAfterPreview = false;
+                    })
                     .setNeutralButton("Preview PDF", (d, w) -> previewPendingReviewPdf(snap, result))
-                    .setPositiveButton("Attach as unverified", (d, w) -> confirmPendingReviewAttach(snap, result))
+                    .setPositiveButton("Attach as unverified", (d, w) -> {
+                        reopenReviewAfterPreview = false;
+                        confirmPendingReviewAttach(snap, result);
+                    })
                     .show();
             return;
         }
@@ -5727,6 +5777,11 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 viewingStagedPdf = false;
                 updateStagedPdfBarUi();
                 if (pdfFile != null && pdfFile.exists()) {
+                    if (!result.isReadabilityReviewOnly() && !result.getReviewToken().isEmpty()) {
+                        pendingReviewResult = result;
+                        pendingReviewSnap = snap;
+                        reopenReviewAfterPreview = true;
+                    }
                     presentFragment(org.telegram.ui.eve.exams.EveInAppPdfViewerFragment.forAdminReviewFile(
                             pdfFile, targetName + " (Review)", expectedSha, false, result.sourceUrl));
                 }
@@ -5762,7 +5817,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         final String safeName = !pending.syllabusFileName.isEmpty()
                 ? pending.syllabusFileName
                 : EvePdfHelper.buildReadableExamSyllabusFileName(effName);
-        final String examId = (mode == MODE_EDIT_EXAM && existing != null) ? existing.id.trim() : "";
+        final String examId = resolveEditModeExamId();
         final EveAdminModels.SyllabusIdentityRequest idSnap = buildCurrentIdentityRequest();
         stagingSyllabusBusy = true;
         stagedSyllabusStatusNote = "Confirming unverified attachment...";
@@ -5773,6 +5828,9 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     public void onSuccess(EveAdminModels.StagedSyllabusResult confirmed) {
                         if (isCallbackSnapshotStale(snap, stagedPdfSeq)) return;
                         if (confirmed != null && confirmed.staged && !confirmed.syllabusUrl.isEmpty()) {
+                            pendingReviewResult = null;
+                            pendingReviewSnap = null;
+                            reopenReviewAfterPreview = false;
                             applyStagedSyllabusSuccess(confirmed, safeName, effName, pending.sourceUrl, pending.captureMethod);
                             return;
                         }

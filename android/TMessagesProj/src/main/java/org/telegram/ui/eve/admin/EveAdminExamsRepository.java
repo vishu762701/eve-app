@@ -406,6 +406,9 @@ public final class EveAdminExamsRepository {
                 if (identity.forceRefresh) {
                     payload.put("forceRefresh", true);
                 }
+                if (!identity.examId.isEmpty()) {
+                    payload.put("examId", identity.examId);
+                }
             }
             if (pdfBase64 != null && !pdfBase64.trim().isEmpty()) {
                 payload.put("pdfBase64", pdfBase64.trim());
@@ -580,8 +583,11 @@ public final class EveAdminExamsRepository {
             if (!identity.subject.isEmpty()) fields.put("subject", identity.subject);
             if (!identity.sectionLabel.isEmpty()) fields.put("sectionLabel", identity.sectionLabel);
         }
-        if (examId != null && !examId.trim().isEmpty()) {
-            fields.put("examId", examId.trim());
+        String effExamId = (examId != null && !examId.trim().isEmpty())
+                ? examId.trim()
+                : (identity != null ? identity.examId : "");
+        if (!effExamId.isEmpty()) {
+            fields.put("examId", effExamId);
         }
         JSONObject root = core.client.postMultipartPdfRootWithTimeout(
                 "/api/admin/ai/syllabus-stage",
