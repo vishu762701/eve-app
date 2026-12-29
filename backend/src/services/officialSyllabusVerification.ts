@@ -427,6 +427,12 @@ export async function verifyOfficialSyllabusText(params: {
   if (!params.manual && (!isAllowlistedOfficialUrl(sourceUrl) || !issuer)) {
     return reject("ISSUER_UNESTABLISHED", "Official issuing authority could not be established from the source and document heading.");
   }
+  if (params.manual && sourceUrl && targetAuthorities.length > 0) {
+    const manualHostMatches = targetAuthorities.some((t) => authorityMatches(host, t));
+    if (!manualHostMatches) {
+      return reject("ISSUER_UNESTABLISHED", "Provided source URL host does not match the resolved issuing authority.");
+    }
+  }
   if (!params.manual && !params.trustedStandalone && target.requireExactExamIdentity) {
     if (!listing || !isAllowlistedOfficialUrl(listing.url) || !issuer ||
         !authorityMatches(new URL(listing.url).hostname.toLowerCase(), issuer)) {

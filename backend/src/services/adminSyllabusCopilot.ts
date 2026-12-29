@@ -6309,23 +6309,63 @@ export async function stageOfficialSyllabusPdf(
   }
 
   // If explicit direct PDF needed listing evidence, check matching board listing HTML reusing downloaded bytes
-  // (zero duplicate PDF download, zero fabricated snippet proof!).
+  // (zero duplicate PDF download, zero fabricated snippet proof, zero catch(() => null) outcome collapse!).
   if (explicitPdfListingLookupOnly && prefetchedSelectedPdf) {
     const selectedHost = new URL(prefetchedSelectedPdf.url).hostname.toLowerCase();
     const targetUrlNorm = prefetchedSelectedPdf.url.split("#")[0];
     const listingUrls = [...new Set([...boardListings, ...directoryListings])].slice(0, 3);
+    const missingListingConfig = listingUrls.length === 0;
+    let listingLoadedNonMatching = 0;
+    let listingTransportFailed = 0;
+    let listingEmptyOrUnparseable = 0;
+    let listingBudgetExhausted = false;
+    let lastListingTransportReason: FetchFailureReason | undefined;
+
     for (const lUrl of listingUrls) {
-      if (!discoveryBudget.canFetchListing()) break;
+      if (!discoveryBudget.canFetchListing()) {
+        listingBudgetExhausted = true;
+        break;
+      }
       const rem = discoveryBudget.remainingMs();
-      if (rem < MIN_HTTP_FETCH_BUDGET_MS) break;
+      if (rem < MIN_HTTP_FETCH_BUDGET_MS) {
+        listingBudgetExhausted = true;
+        break;
+      }
       discoveryBudget.listingFetches++;
-      const lPage = await fetchOfficialUrlSafe(lUrl, fetchImpl, Math.min(5_000, rem)).catch(() => null);
-      if (!lPage || lPage.kind !== "html" || !lPage.rawHtml) continue;
+      let lPage: Awaited<ReturnType<typeof fetchOfficialUrlSafe>>;
+      try {
+        lPage = await fetchOfficialUrlSafe(lUrl, fetchImpl, Math.min(5_000, rem));
+      } catch (err: any) {
+        const failCode = classifyFetchFailureReason(err);
+        if (
+          failCode === "timeout" ||
+          failCode === "http_403_waf" ||
+          failCode === "http_5xx" ||
+          failCode === "ssl_error" ||
+          failCode === "network_error"
+        ) {
+          listingTransportFailed++;
+          lastListingTransportReason = pickMoreSpecificFailureReason(lastListingTransportReason, failCode);
+        } else {
+          listingEmptyOrUnparseable++;
+        }
+        continue;
+      }
+      if (!lPage || lPage.kind !== "html" || !lPage.rawHtml || lPage.rawHtml.trim().length < 40) {
+        listingEmptyOrUnparseable++;
+        continue;
+      }
       const lHost = new URL(lPage.finalUrl).hostname.toLowerCase();
       if (!localIssuers.some((a) => a.officialHosts.some((h) => (lHost === h || lHost.endsWith("." + h)) && (selectedHost === h || selectedHost.endsWith("." + h))))) {
+        listingEmptyOrUnparseable++;
         continue;
       }
       const extracted = extractBoardCandidateLinksFromHtml(lPage.rawHtml, lPage.finalUrl, targetExamMeta);
+      // JS-only shells or unparseable pages with zero PDF links are NOT proof of transport failure.
+      if (!extracted.pdfCandidates.length && !/<a\b[^>]*href=/i.test(lPage.rawHtml)) {
+        listingEmptyOrUnparseable++;
+        continue;
+      }
       // R6: Exact URL match ONLY (never filename-suffix fallback that could mis-attribute listing evidence!).
       const matchedRow = extracted.pdfCandidates.find((c) => c.url.split("#")[0] === targetUrlNorm);
       if (matchedRow) {
@@ -6364,15 +6404,104 @@ export async function stageOfficialSyllabusPdf(
           gateResult: verifiedGate,
         });
       }
+      // Authoritative listing loaded successfully and omitted/contradicted this PDF URL.
+      listingLoadedNonMatching++;
     }
+
+    // R10/R11: ONLY genuine eligible listing transport failure (with ZERO authoritative omissions/contradictions,
+    // ZERO budget exhaustion, ZERO missing config, and ZERO empty/JS shells) may enter uncorroborated review recovery.
+    const isPureListingTransportFailure =
+      !missingListingConfig &&
+      !listingBudgetExhausted &&
+      listingLoadedNonMatching === 0 &&
+      listingEmptyOrUnparseable === 0 &&
+      listingTransportFailed > 0;
+
+    if (isPureListingTransportFailure) {
+      // Run EVERY independent deterministic content check (doc type, prohibited content, exam identity,
+      // issuer, post/exclusions, year/cycle, paper/subject/stage, curriculum, readability/limits)
+      // before offering explicit unverified review confirmation.
+      const standaloneCheck = await verifyOfficialSyllabusText({
+        pdfBytes: prefetchedSelectedPdf.bytes,
+        sourceUrl: prefetchedSelectedPdf.url,
+        target: targetExamMeta,
+        directory: directoryAuthority || undefined,
+        manual: false,
+        trustedStandalone: true,
+      });
+      if (standaloneCheck.decision !== "NEEDS_CONFIRM") {
+        const isReadabilityGap = ["DOCUMENT_READABILITY_GAP", "UNSUPPORTED_DOCUMENT"].includes(standaloneCheck.errorCode || "");
+        return finalizeDiscoveryResult({
+          staged: false,
+          ...(isReadabilityGap ? {
+            pendingReview: true,
+            readabilityReviewOnly: true,
+            sha256: prefetchedSelectedPdf.sha256,
+            sizeBytes: prefetchedSelectedPdf.bytes.byteLength,
+            discoveryStatus: "review_required",
+          } : {}),
+          sourceUrl: prefetchedSelectedPdf.url,
+          officialSyllabusUrl: prefetchedSelectedPdf.url,
+          recommendedPortalUrl: defaultPortalUrl || prefetchedSelectedPdf.url,
+          budgetStats: discoveryBudget.stats(),
+          failureReason: standaloneCheck.decision === "NEEDS_PAPER" ? "needs_paper" : standaloneCheck.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
+          reason: standaloneCheck.reason,
+          gateDecision: standaloneCheck.decision,
+          gateResult: standaloneCheck,
+        });
+      }
+      const existingCheck = await lookupOfficialDocumentByHashStrict(env.DB, prefetchedSelectedPdf.sha256);
+      if (existingCheck.status === "found" && existingCheck.doc.revokedAt !== null) {
+        return finalizeDiscoveryResult({
+          staged: false,
+          sourceUrl: prefetchedSelectedPdf.url,
+          officialSyllabusUrl: prefetchedSelectedPdf.url,
+          recommendedPortalUrl: defaultPortalUrl || prefetchedSelectedPdf.url,
+          budgetStats: discoveryBudget.stats(),
+          failureReason: "doc_gate_rejected",
+          reason: existingCheck.doc.revokeReason || "Document has been globally revoked.",
+          gateDecision: "REJECT",
+        });
+      }
+      const extractedCreds = await extractCredentialsForStagedPdf(prefetchedSelectedPdf.bytes, {
+        paper: parsed.data.paper || standaloneCheck.paper || undefined,
+        subject: parsed.data.subject || standaloneCheck.subject || undefined,
+      });
+      const reviewRes = await createPendingReviewArtifact({
+        pdfBytes: prefetchedSelectedPdf.bytes,
+        sha256: prefetchedSelectedPdf.sha256,
+        sourceUrl: prefetchedSelectedPdf.url,
+        sourceKind: "official_allowlisted",
+        captureMethod: "worker_fetch",
+        fileName: safeSyllabusFileName(parsed.data.fileName || fileNameFromUrl(prefetchedSelectedPdf.url)),
+        page1Heading: standaloneCheck.page1_heading || "",
+        docType: standaloneCheck.doc_type || "syllabus",
+        reviewReason: `Not listing-verified — authoritative notice listing failed (${lastListingTransportReason || "transport_error"}). Content checks passed; review before attaching as admin_uploaded.`,
+        recommendedPortalUrl: defaultPortalUrl || prefetchedSelectedPdf.url,
+        extractedCredentials: extractedCreds,
+      });
+      return {
+        ...reviewRes,
+        failureReason: lastListingTransportReason || "timeout",
+        gateResult: standaloneCheck,
+      };
+    }
+
+    const rejectReason = listingBudgetExhausted
+      ? "Listing verification budget exhausted before authoritative notice check completed. Retry to continue."
+      : missingListingConfig
+        ? "No authoritative notice listing is configured for this source."
+        : listingLoadedNonMatching > 0
+          ? "Selected official PDF was not matched by the loaded authoritative notice listing."
+          : "Authoritative notice listing returned empty or unparseable content.";
     return finalizeDiscoveryResult({
       staged: false,
       sourceUrl: prefetchedSelectedPdf.url,
       officialSyllabusUrl: prefetchedSelectedPdf.url,
       recommendedPortalUrl: defaultPortalUrl || prefetchedSelectedPdf.url,
       budgetStats: discoveryBudget.stats(),
-      failureReason: "doc_gate_rejected",
-      reason: "Selected official PDF could not be matched to an authoritative notice listing.",
+      failureReason: listingBudgetExhausted ? "budget_exhausted" : "doc_gate_rejected",
+      reason: rejectReason,
       gateDecision: "REJECT",
       gateResult: lastVerifierFailureRes?.gateResult,
     });
