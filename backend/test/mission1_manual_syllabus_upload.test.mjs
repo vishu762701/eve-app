@@ -13,6 +13,10 @@ import {
   upsertOfficialDocument,
   signSyllabusReviewToken,
 } from "../src/services/adminSyllabusCopilot.ts";
+import {
+  buildPerLinkReviewVerifyJson,
+  isPerLinkReviewAuthorized,
+} from "../src/services/syllabusReviewPolicy.ts";
 import { computeStoredSyllabusHash } from "../src/util/syllabusSync.ts";
 
 const OWNER_EMAIL = "owner@eve.test";
@@ -738,5 +742,124 @@ test("Mission 1 R2 + RBAC: evidence/extract reads tg: ref via AssetStorage (no E
     assert.equal(jExt.success, true);
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("Mission 1 regression fixes: fail-closed storageRef/expiresAt, raw-ref rejected even for same admin, >2048 Hindi staged URL accepted, committed manual link survives TTL across admins, and draft preview isolated", async () => {
+  const { d1, sqlite } = createTestD1();
+  const bucket = makeMemoryBucket();
+  const userRef = { user: ADMIN_A };
+  const now = 1_800_000_000_000;
+  const { app, env } = makeApp(d1, bucket, userRef, { now: () => now });
+  sqlite.prepare("INSERT INTO exams (id, exam_name) VALUES ('exam_raw', 'Raw Ref Exam'), ('exam_ttl', 'TTL Exam')").run();
+
+  // 1. isPerLinkReviewAuthorized fails closed when boundStorageRef is set and storageRef or expiresAt is missing
+  const fakeSha = "a".repeat(64);
+  const boundMeta = buildPerLinkReviewVerifyJson({
+    reviewedByUid: ADMIN_A.uid,
+    reviewedAt: now,
+    reviewOpId: "op-fail-closed",
+    reviewedPdfSha256: fakeSha,
+    boundExamId: "exam_raw",
+    boundScopeKey: "scope-1",
+    boundStorageRef: "syllabi/bound.pdf",
+    sourceKind: "web_source",
+    sourceUrl: "",
+    reviewReason: "manual",
+  });
+  assert.equal(isPerLinkReviewAuthorized(boundMeta, { sha256: fakeSha, examId: "exam_raw", storageRef: "" }), false);
+  assert.equal(isPerLinkReviewAuthorized(boundMeta, { sha256: fakeSha, examId: "exam_raw" }), false);
+  assert.equal(
+    isPerLinkReviewAuthorized(boundMeta, {
+      sha256: fakeSha,
+      examId: "exam_raw",
+      storageRef: "syllabi/bound.pdf",
+      enforceExpiry: true,
+      nowMs: now + 1000,
+    }),
+    false
+  );
+
+  // 2. Raw storage ref alone (NO reviewToken) MUST be rejected even for the SAME admin UID
+  const pdf = buildTextPdf(["Unit 1: Raw Ref Block", "Unit 2: Require Signed Token"]);
+  const fStage = new FormData();
+  fStage.set("file", new File([pdf], "raw_ref.pdf", { type: "application/pdf" }));
+  fStage.set("examId", "exam_raw");
+  fStage.set("examName", "Raw Ref Exam");
+  const jStage = await (await app.request("/api/admin/ai/syllabus-stage", { method: "POST", body: fStage }, env)).json();
+  assert.equal(jStage.data.staged, true);
+  const rawRef = new URL(jStage.data.syllabusUrl, "https://eve.local").searchParams.get("k");
+  const rSameAdminRaw = await app.request("/api/exams/exam_raw", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ examName: "Raw Ref Exam", syllabusUrl: rawRef }),
+  }, env);
+  assert.equal(rSameAdminRaw.status, 400);
+  assert.equal((await rSameAdminRaw.json()).code, "REVIEW_TOKEN_REQUIRED");
+
+  // 3. Unattached new-exam draft preview without reviewToken is denied to ADMIN_B
+  const fDraft = new FormData();
+  fDraft.set("file", new File([pdf], "draft_priv.pdf", { type: "application/pdf" }));
+  fDraft.set("examName", "Unattached Draft Exam");
+  const jDraft = await (await app.request("/api/admin/ai/syllabus-stage", { method: "POST", body: fDraft }, env)).json();
+  const draftRef = new URL(jDraft.data.syllabusUrl, "https://eve.local").searchParams.get("k");
+  userRef.user = ADMIN_B;
+  const rDraftB = await app.request(`/api/admin/ai/syllabus-stage/preview?k=${encodeURIComponent(draftRef)}`, {}, env);
+  assert.equal(rDraftB.status, 409);
+
+  // 4. Hindi/long-scoped staged URL > 2048 chars succeeds on POST /api/exams and stores short canonical URL
+  userRef.user = ADMIN_A;
+  const hindiName = "राजस्थान लोक सेवा आयोग वरिष्ठ अध्यापक परीक्षा 2026 मुख्य प्रश्नपत्र द्वितीय";
+  const hindiFile = "राजस्थान_लोक_सेवा_आयोग_वरिष्ठ_अध्यापक_सिलेबस_2026_हिन्दी_माध्यम.pdf";
+  const fHi = new FormData();
+  fHi.set("file", new File([pdf], hindiFile, { type: "application/pdf" }));
+  fHi.set("examName", hindiName);
+  fHi.set("boardName", "राजस्थान लोक सेवा आयोग");
+  fHi.set("subject", "हिन्दी साहित्य एवं व्याकरण");
+  fHi.set("paper", "प्रश्नपत्र द्वितीय");
+  const jHi = await (await app.request("/api/admin/ai/syllabus-stage", { method: "POST", body: fHi }, env)).json();
+  assert.equal(jHi.data.staged, true);
+  assert.ok(jHi.data.syllabusUrl.length > 2048, "Expected staged Hindi reviewToken URL to exceed 2048 chars");
+  const rCreateHi = await app.request("/api/exams", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examName: hindiName,
+      boardName: "राजस्थान लोक सेवा आयोग",
+      subject: "हिन्दी साहित्य एवं व्याकरण",
+      paper: "प्रश्नपत्र द्वितीय",
+      syllabusUrl: jHi.data.syllabusUrl,
+    }),
+  }, env);
+  assert.equal(rCreateHi.status, 201);
+  const jCreateHi = await rCreateHi.json();
+  assert.ok(jCreateHi.data.syllabusUrl.startsWith("/api/exams/"));
+  assert.ok(jCreateHi.data.syllabusUrl.length < 512);
+  assert.equal(jCreateHi.data.markingRules.officialVerified, false);
+
+  // 5. Direct POST /api/exams/:id/syllabus returns units, and committed attachment stays re-savable past 2h TTL across admins
+  const fDir = new FormData();
+  fDir.set("file", new File([pdf], "ttl.pdf", { type: "application/pdf" }));
+  const rDir = await app.request("/api/exams/exam_ttl/syllabus", { method: "POST", body: fDir }, env);
+  assert.equal(rDir.status, 200);
+  const jDir = await rDir.json();
+  assert.ok(Array.isArray(jDir.data.units) && jDir.data.units.length >= 2);
+  const origNow = Date.now;
+  Date.now = () => origNow() + MANUAL_STAGE_TOKEN_TTL_MS + 3_600_000;
+  try {
+    userRef.user = ADMIN_B;
+    const rResave = await app.request("/api/exams/exam_ttl", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ examName: "TTL Exam Renamed", syllabusUrl: jDir.data.syllabusUrl }),
+    }, env);
+    assert.equal(rResave.status, 200);
+    const jResave = await rResave.json();
+    const origK = new URL(jDir.data.syllabusUrl, "https://eve.local").searchParams.get("k");
+    const newK = new URL(jResave.data.syllabusUrl, "https://eve.local").searchParams.get("k");
+    assert.equal(newK, origK);
+    assert.equal(jResave.data.markingRules.officialVerified, false);
+  } finally {
+    Date.now = origNow;
   }
 });

@@ -517,10 +517,10 @@ export function isPerLinkReviewAuthorized(
     if (boundExamId && !expExamId) {
       return false;
     }
-    // If storageRef is bound, require exact match.
+    // If storageRef is bound, require exact non-empty match (fail closed if omitted/empty).
     const expRef = String(expected.storageRef || "").trim();
     const boundRef = String(parsed.boundStorageRef || "").trim();
-    if (boundRef && expRef && boundRef !== expRef) {
+    if (boundRef && (!expRef || boundRef !== expRef)) {
       return false;
     }
     // If actor UID enforcement is requested (staging/attach flows), require exact UID match.
@@ -530,8 +530,10 @@ export function isPerLinkReviewAuthorized(
         return false;
       }
     }
-    // If expiry enforcement is requested and expiresAt is recorded, require unexpired timestamp.
-    if (expected.enforceExpiry && parsed.expiresAt !== undefined) {
+    // If expiry enforcement is requested:
+    // - when expiresAt is recorded, require an unexpired finite timestamp;
+    // - when boundStorageRef is recorded (manual staged record), require expiresAt to be present and unexpired.
+    if (expected.enforceExpiry && (parsed.expiresAt !== undefined || boundRef !== "")) {
       const nowMs = typeof expected.nowMs === "number" ? expected.nowMs : Date.now();
       if (typeof parsed.expiresAt !== "number" || !Number.isFinite(parsed.expiresAt) || parsed.expiresAt <= nowMs) {
         return false;

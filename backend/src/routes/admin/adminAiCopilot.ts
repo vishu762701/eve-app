@@ -20,6 +20,7 @@ import {
   applySyllabusTopicsUpsert,
   commitSyllabusAttach,
   extractSyllabusStorageRef,
+  hasReviewSigningSecret,
   linkOfficialDocumentToTargets,
   listOfficialDocumentVersions,
   lookupOfficialDocumentByHash,
@@ -490,9 +491,19 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     if (!readable && approved.revokedAt === null) {
       // Allow admin preview when a valid per-link reviewed record exists (migration 0076).
       // Strictly validates reviewPolicy, reviewedByUid, reviewOpId, SHA-256, and boundExamId.
+      // For unattached draft previews (!qExamId), also enforce actor UID, storageRef, and expiry
+      // (and reject raw-ref bypass of a manual staged upload when signing secret is configured).
       const qExamId = String(c.req.query("examId") || "").trim();
-      const scopeAuth = await isReviewedUnverifiedForScope(c.env.DB, approved, { examId: qExamId });
-      if (scopeAuth.authorized) readable = true;
+      const scopeAuth = await isReviewedUnverifiedForScope(c.env.DB, approved, {
+        examId: qExamId,
+        uid: String(user?.uid || ""),
+        storageRef: keyParam,
+        nowMs,
+        ...(!qExamId ? { enforceActorMatch: true, enforceExpiry: true } : {}),
+      });
+      if (scopeAuth.authorized && !(scopeAuth.requiresReviewToken && hasReviewSigningSecret(c.env))) {
+        readable = true;
+      }
     }
     if (!readable) {
       return adminError(c, 409, "PDF_REVERIFICATION_REQUIRED", "Stored syllabus is unavailable or revoked.");

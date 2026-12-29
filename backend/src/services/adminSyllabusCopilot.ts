@@ -654,11 +654,26 @@ export async function isReviewedUnverifiedForScope(
     enforceActorMatch?: boolean;
     enforceExpiry?: boolean;
   }
-): Promise<{ authorized: boolean; linkVerifyJson: string; linkId?: string; captureMethod?: OfficialCaptureMethod }> {
+): Promise<{
+  authorized: boolean;
+  linkVerifyJson: string;
+  linkId?: string;
+  captureMethod?: OfficialCaptureMethod;
+  requiresReviewToken?: boolean;
+}> {
   if (!doc || doc.revokedAt !== null) return { authorized: false, linkVerifyJson: "" };
   const canonicalRef = extractSyllabusStorageRef(doc.storageRef);
   if (!canonicalRef || isPendingReviewStorageRef(canonicalRef)) return { authorized: false, linkVerifyJson: "" };
   if (doc.sourceUrl && isSpamOrCoachingUrl(doc.sourceUrl)) return { authorized: false, linkVerifyJson: "" };
+  const hasBoundStorageRef = (rawJson: string | null | undefined): boolean => {
+    if (!rawJson) return false;
+    try {
+      const parsed = JSON.parse(rawJson);
+      return Boolean(parsed && typeof parsed === "object" && String(parsed.boundStorageRef || "").trim());
+    } catch {
+      return false;
+    }
+  };
 
   const builtScope = buildOfficialAssociationScope({
     examId: scope.examId || "",
@@ -770,6 +785,7 @@ export async function isReviewedUnverifiedForScope(
                 linkVerifyJson: String(row.verify_json || ""),
                 ...(row.id ? { linkId: String(row.id) } : {}),
                 captureMethod: parseCapture(row.capture_method),
+                requiresReviewToken: hasBoundStorageRef(row.verify_json),
               };
             }
           }
@@ -797,6 +813,7 @@ export async function isReviewedUnverifiedForScope(
       authorized: true,
       linkVerifyJson: doc.verifyJson || "",
       captureMethod: parseCapture(doc.captureMethod),
+      requiresReviewToken: hasBoundStorageRef(doc.verifyJson),
     };
   }
   return { authorized: false, linkVerifyJson: "" };
@@ -949,7 +966,7 @@ function base64UrlDecodeToBytes(input: string): Uint8Array | null {
   }
 }
 
-function hasReviewSigningSecret(env: Env): boolean {
+export function hasReviewSigningSecret(env: Env): boolean {
   return Boolean(String(env.STUDENT_JWT_SECRET || "").trim());
 }
 
@@ -7780,18 +7797,20 @@ export async function stageBinaryOfficialSyllabusPdf(
     subject: resolvedSub || undefined,
   }).catch(() => undefined);
 
+  const boundPost = String(params.post || "").trim();
+  const boundLevel = String(params.level || "").trim();
   const opId = crypto.randomUUID();
   const expiresAt = nowMs + MANUAL_STAGE_TOKEN_TTL_MS;
   const confirmScope = buildOfficialAssociationScope({
     examId: params.examId || "",
     examName: params.examName || "",
     boardName: params.boardName || "",
-    post: resolvedPost,
+    post: boundPost,
     department: resolvedDept,
     subject: resolvedSub,
     paper: resolvedPaper,
     stage: resolvedStage,
-    level: resolvedLevel,
+    level: boundLevel,
     paperRole: normalizePaperRole(String(resolvedPaperRole || "")),
   });
   const boundScopeKey = computeCanonicalReviewScopeKey({
@@ -7938,12 +7957,12 @@ export async function stageBinaryOfficialSyllabusPdf(
           examId: params.examId || "",
           examName: params.examName || "",
           boardName: params.boardName || "",
-          post: resolvedPost,
+          post: boundPost,
           department: resolvedDept,
           subject: resolvedSub,
           paper: resolvedPaper,
           stage: resolvedStage,
-          level: resolvedLevel,
+          level: boundLevel,
           paperRole: resolvedPaperRole,
           officialYear: params.officialYear ?? null,
           iat: nowMs,

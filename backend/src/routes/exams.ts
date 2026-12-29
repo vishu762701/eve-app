@@ -48,6 +48,7 @@ import {
   extractCleanManualSyllabusOutline,
   extractSyllabusStorageRef,
   hasReasonablePdfStructure,
+  hasReviewSigningSecret,
   isAdminStagePreviewUrl,
   isApprovedOfficialDocument,
   isAttachableSyllabusDocument,
@@ -61,7 +62,6 @@ import {
   lookupOfficialDocumentByStorageRef,
   lookupOfficialDocumentByStorageRefStrict,
   lookupOfficialDocumentsForExam,
-  MANUAL_STAGE_TOKEN_TTL_MS,
   normalizePaperRole,
   OfficialCaptureMethod,
   OfficialDocumentRecord,
@@ -410,6 +410,15 @@ function examDestinationGuard(name?: string, parent?: string): { sql: string; bi
     bindings: [...pair, ...pair],
   };
 }
+const MAX_CANONICAL_SYLLABUS_URL_LEN = 2048;
+const MAX_STAGING_TOKEN_URL_LEN = 8192;
+
+function maxAllowedSyllabusUrlLength(rawUrl: string): number {
+  return rawUrl.startsWith("/api/admin/ai/syllabus-stage/preview?") && rawUrl.includes("reviewToken=")
+    ? MAX_STAGING_TOKEN_URL_LEN
+    : MAX_CANONICAL_SYLLABUS_URL_LEN;
+}
+
 function extractReviewTokenFromPayloadOrUrl(bodyToken: unknown, rawUrl: string): string {
   const fromBody = String(bodyToken ?? "").trim();
   if (fromBody) return fromBody;
@@ -1445,8 +1454,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "syllabus cannot exceed 10000 characters" }, 400);
   }
   const rawSyllabusUrlInput = String(body.syllabusUrl ?? body.syllabus_url ?? "").trim();
-  if (rawSyllabusUrlInput.length > 2048) {
-    return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: "syllabusUrl cannot exceed 2048 characters" }, 400);
+  const maxParentUrlLen = maxAllowedSyllabusUrlLength(rawSyllabusUrlInput);
+  if (rawSyllabusUrlInput.length > maxParentUrlLen) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: `syllabusUrl cannot exceed ${maxParentUrlLen} characters` }, 400);
   }
   const officialUrlRaw = body.officialSyllabusUrl ?? body.official_syllabus_url;
   const fallbackOfficialUrl =
@@ -1851,8 +1861,9 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       const sSyl = sObj.syllabus !== undefined ? String(sObj.syllabus || "").trim().slice(0, 10_000) : "";
       const sOut = sObj.syllabusOutline !== undefined ? String(sObj.syllabusOutline || "").trim().slice(0, 4000) : "";
       const sRawUrl = String(sObj.syllabusUrl ?? sObj.syllabus_url ?? "").trim();
-      if (sRawUrl.length > 2048) {
-        return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: `Sub-exam '${sName}': syllabusUrl cannot exceed 2048 characters` }, 400);
+      const maxSubUrlLen = maxAllowedSyllabusUrlLength(sRawUrl);
+      if (sRawUrl.length > maxSubUrlLen) {
+        return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: `Sub-exam '${sName}': syllabusUrl cannot exceed ${maxSubUrlLen} characters` }, 400);
       }
       const sRawOffUrl = sObj.officialSyllabusUrl !== undefined ? sObj.officialSyllabusUrl : sObj.official_syllabus_url;
       const sOffUrlCheck = validateOfficialSyllabusUrl(sRawOffUrl);
@@ -1946,7 +1957,6 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
           boundExamId: "",
           boundScopeKey: computeCanonicalReviewScopeKey({ ...sScopeObj, officialYear: sYearIn }),
           boundStorageRef: sRef,
-          expiresAt: sTokCheck.payload.exp,
           sourceKind: sTokCheck.payload.sourceKind,
           sourceUrl: sTokCheck.payload.sourceUrl,
           reviewReason: sTokCheck.payload.reviewReason,
@@ -1971,7 +1981,13 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
             enforceActorMatch: true,
             enforceExpiry: true,
           })
-        : { authorized: sTokenVerified, linkVerifyJson: sTokenVerifyJson, captureMethod: sTokenCaptureMethod };
+        : { authorized: sTokenVerified, linkVerifyJson: sTokenVerifyJson, captureMethod: sTokenCaptureMethod, requiresReviewToken: false };
+      if (!sTokenVerified && sReviewAuth.authorized && sReviewAuth.requiresReviewToken && hasReviewSigningSecret(c.env)) {
+        return c.json(
+          { success: false, code: "REVIEW_TOKEN_REQUIRED", error: `Sub-exam '${sName}': a signed review token is required to attach this staged PDF.` },
+          400
+        );
+      }
       const sIsReviewedUnverified = sTokenVerified || sReviewAuth.authorized;
       if (sVaultDoc && !isAttachableSyllabusDocument(sVaultDoc) && !sIsReviewedUnverified) {
         return c.json(
@@ -2195,7 +2211,6 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
       boundExamId: "",
       boundScopeKey: computeCanonicalReviewScopeKey({ ...pScopeObj, officialYear: parentYearInput }),
       boundStorageRef: parentRef,
-      expiresAt: pTokCheck.payload.exp,
       sourceKind: pTokCheck.payload.sourceKind,
       sourceUrl: pTokCheck.payload.sourceUrl,
       reviewReason: pTokCheck.payload.reviewReason,
@@ -2220,7 +2235,13 @@ examRoutes.post("/", requirePermission("manage_exams"), async (c) => {
         enforceActorMatch: true,
         enforceExpiry: true,
       })
-    : { authorized: parentTokenVerified, linkVerifyJson: parentTokenVerifyJson, captureMethod: parentTokenCaptureMethod };
+    : { authorized: parentTokenVerified, linkVerifyJson: parentTokenVerifyJson, captureMethod: parentTokenCaptureMethod, requiresReviewToken: false };
+  if (!parentTokenVerified && parentReviewAuth.authorized && parentReviewAuth.requiresReviewToken && hasReviewSigningSecret(c.env)) {
+    return c.json(
+      { success: false, code: "REVIEW_TOKEN_REQUIRED", error: "A signed review token is required to attach this staged PDF." },
+      400
+    );
+  }
   const parentIsReviewedUnverified = parentTokenVerified || parentReviewAuth.authorized;
   if (parentVaultDoc && !isAttachableSyllabusDocument(parentVaultDoc) && !parentIsReviewedUnverified) {
     return c.json(
@@ -2943,8 +2964,9 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   const explicitClearFlag = body.clearSyllabus === true || body.removeSyllabus === true;
   const hasSyllabusUrlUpdate = body.syllabusUrl !== undefined;
   const incomingPutSyllabusUrl = hasSyllabusUrlUpdate ? String(body.syllabusUrl ?? "").trim() : "";
-  if (incomingPutSyllabusUrl.length > 2048) {
-    return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: "syllabusUrl cannot exceed 2048 characters" }, 400);
+  const maxPutUrlLen = maxAllowedSyllabusUrlLength(incomingPutSyllabusUrl);
+  if (incomingPutSyllabusUrl.length > maxPutUrlLen) {
+    return c.json({ success: false, code: "INVALID_SYLLABUS_URL", error: `syllabusUrl cannot exceed ${maxPutUrlLen} characters` }, 400);
   }
   const putStagedRef = incomingPutSyllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?")
     ? extractSyllabusStorageRef(incomingPutSyllabusUrl)
@@ -3073,32 +3095,47 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
       boundExamId: id,
       boundScopeKey: computeCanonicalReviewScopeKey({ ...putScopeObj, officialYear: putYearInput }),
       boundStorageRef: putRef,
-      expiresAt: putTokCheck.payload.exp,
       sourceKind: putTokCheck.payload.sourceKind,
       sourceUrl: putTokCheck.payload.sourceUrl,
       reviewReason: putTokCheck.payload.reviewReason,
     });
   }
+  const existingPutRef = extractSyllabusStorageRef(String(existing.syllabus_url || ""));
+  const isReSavingExistingExamAttachment = Boolean(putRef && existingPutRef && putRef === existingPutRef);
   const putReviewAuth = putVaultDoc && !putTokenVerified
-    ? await isReviewedUnverifiedForScope(db, putVaultDoc, {
-        examId: id,
-        examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
-        boardName: putBoardInput,
-        post: putPostInput,
-        department: putDeptInput,
-        subject: putSubjectInput,
-        paper: putPaperInput,
-        stage: putStageInput,
-        level: putLevelInput,
-        paperRole: putPaperRoleInput,
-        officialYear: putYearInput,
-        uid: String(c.get("user")?.uid || ""),
-        storageRef: putRef,
-        nowMs: putCheckNowMs,
-        enforceActorMatch: true,
-        enforceExpiry: true,
-      })
-    : { authorized: putTokenVerified, linkVerifyJson: putTokenVerifyJson, captureMethod: putTokenCaptureMethod };
+    ? await isReviewedUnverifiedForScope(db, putVaultDoc, isReSavingExistingExamAttachment
+        ? {
+            // Re-saving an exam's own already-attached manual PDF (e.g., renaming the exam):
+            // bind strictly to exam_id + sha256 + storageRef + is_latest = 1 without rejecting
+            // unrelated title edits or expired staging TTL / different admin UID.
+            examId: id,
+            storageRef: putRef,
+          }
+        : {
+            examId: id,
+            examName: body.examName !== undefined ? String(body.examName).trim() : String(existing.exam_name || ""),
+            boardName: putBoardInput,
+            post: putPostInput,
+            department: putDeptInput,
+            subject: putSubjectInput,
+            paper: putPaperInput,
+            stage: putStageInput,
+            level: putLevelInput,
+            paperRole: putPaperRoleInput,
+            officialYear: putYearInput,
+            uid: String(c.get("user")?.uid || ""),
+            storageRef: putRef,
+            nowMs: putCheckNowMs,
+            enforceActorMatch: true,
+            enforceExpiry: true,
+          })
+    : { authorized: putTokenVerified, linkVerifyJson: putTokenVerifyJson, captureMethod: putTokenCaptureMethod, requiresReviewToken: false };
+  if (!putTokenVerified && !isReSavingExistingExamAttachment && putReviewAuth.authorized && putReviewAuth.requiresReviewToken && hasReviewSigningSecret(c.env)) {
+    return c.json(
+      { success: false, code: "REVIEW_TOKEN_REQUIRED", error: "A signed review token is required to attach this staged PDF." },
+      400
+    );
+  }
   const putIsReviewedUnverified = putTokenVerified || putReviewAuth.authorized;
   if (putVaultDoc && !isAttachableSyllabusDocument(putVaultDoc) && !putIsReviewedUnverified) {
     return c.json(
@@ -3192,7 +3229,7 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
   }
   // Preserve compare-and-swap even for legacy clients that omit the explicit
   // guard on a metadata change or a replacement of the current attachment.
-  if (expectedSyllabusUrl === null && (hasSyllabusUrlUpdate || (existingVaultDoc &&
+  if (expectedSyllabusUrl === null && (explicitClearFlag || hasSyllabusUrlUpdate || (existingVaultDoc &&
       (hasOfficialUrlUpdate || hasPutHash || hasPutSize || explicitScopeUpdate || hasMarkingRulesUpdate)))) {
     expectedSyllabusUrl = String(existing.syllabus_url || "").trim();
   }
@@ -4527,7 +4564,6 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     boundExamId: id,
     boundScopeKey: computeCanonicalReviewScopeKey({ ...manualScope, officialYear }),
     boundStorageRef: vaultPath,
-    expiresAt: uploadedAt + MANUAL_STAGE_TOKEN_TTL_MS,
     sourceKind: "web_source",
     sourceUrl,
     reviewReason: "Direct admin syllabus PDF upload (unverified).",
@@ -4587,7 +4623,6 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     boundExamId: id,
     boundScopeKey: computeCanonicalReviewScopeKey({ ...manualScope, officialYear }),
     boundStorageRef: refForUrl,
-    expiresAt: uploadedAt + MANUAL_STAGE_TOKEN_TTL_MS,
     sourceKind: "web_source",
     sourceUrl,
     reviewReason: "Direct admin syllabus PDF upload (unverified).",
@@ -4687,6 +4722,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
         syllabusHash:current.syllabus_hash,syllabusOutline:current.syllabus_outline,
         syllabusOutlineStatus:outlineRes.syllabusOutlineStatus,syllabusOutlinePages:outlineRes.syllabusOutlinePages,
         ...(syllabusOutlineHash ? { syllabusOutlineHash } : {}),
+        units:outlineRes.units,
         verificationStatus,officialVerified:false,captureMethod,syllabusPageRange:resolvedPageRange,sha256:pdfSha256,
       }});
     }
