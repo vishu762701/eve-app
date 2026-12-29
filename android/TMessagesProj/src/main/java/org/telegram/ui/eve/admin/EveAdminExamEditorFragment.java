@@ -2690,6 +2690,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                         }
                         syncNameFieldTrailingSpace();
                         if (!suppressSuggestSearch && !suppressDraftSave
+                                && (!linkedExamActive || !hasText)
                                 && EveAdminExamEditorHelper.shouldInvalidateIdentityOnNameEdit(
                                         linkedOfficialName, lastAutoFilledName, curText)) {
                             invalidateIdentityStateOnNameChange(curText);
