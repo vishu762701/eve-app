@@ -95,6 +95,12 @@ export function isOfficialVerifierFailure(code: string | undefined): boolean {
   return /^(?:AI_|FILES_API_|MODEL_UNAVAILABLE$|CLASSIFIER_ERROR$|INVALID_CLASSIFICATION(?:_JSON)?$|BUDGET_EXHAUSTED$|PROVIDER_LIMIT_REACHED$)/i.test(code || "");
 }
 
+export interface DirectoryAuthorityEvidence {
+  directoryUrl: string;
+  title: string;
+  homepage: string;
+}
+
 export interface OfficialDocGateResult {
   decision: OfficialDocGateDecision;
   approved: boolean;
@@ -129,7 +135,7 @@ export interface OfficialDocGateResult {
   syllabusOutlineStatus?: "extracted" | "unavailable";
   syllabusOutlinePages?: string;
   listingEvidence?: OfficialListingEvidence;
-  directoryEvidence?: import("./officialExamDiscovery").DirectoryAuthorityEvidence;
+  directoryEvidence?: DirectoryAuthorityEvidence;
 }
 
 export type OfficialPdfClassifierFn = (params: {
@@ -162,7 +168,7 @@ export interface RunOfficialDocGateParams {
   /** Interactive server-only budget reservation, absent on cron/manual import. */
   reserveVisualCall?: ()=>boolean;
   listingEvidence?: OfficialListingEvidence;
-  directoryEvidence?: import("./officialExamDiscovery").DirectoryAuthorityEvidence;
+  directoryEvidence?: DirectoryAuthorityEvidence;
 }
 
 export const officialDocTopicSampleSchema = z.object({

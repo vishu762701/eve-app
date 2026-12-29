@@ -141,156 +141,145 @@ test("RBAC (401/403), SSRF allowlist, %PDF- magic bytes, 413 cap & 429 rate limi
     .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
     .run("ex_1", "RPSC 2nd Grade", "Teaching", 120, 100);
 
-  // 401 unauthenticated
+  // 401 unauthenticated on active Pack 8B routes
   const unauth = createHarness(d1, { user: null });
-  for (const path of ["/api/admin/ai/syllabus-fetch", "/api/admin/ai/syllabus-attach", "/api/admin/ai/syllabus-topics", "/api/admin/ai/syllabus-topics/apply"]) {
+  for (const path of ["/api/admin/ai/syllabus-topics", "/api/admin/ai/syllabus-topics/apply"]) {
     const r = await unauth.req(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     assert.equal(r.status, 401, `Expected 401 on ${path}`);
   }
 
-  // 403 missing manage_exams
+  // Retired online fetch/attach routes return 404 for authenticated admin
+  const owner = createHarness(d1, { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } }, {}, { now: () => now });
+  for (const retiredPath of ["/api/admin/ai/syllabus-fetch", "/api/admin/ai/syllabus-attach"]) {
+    const rRet = await owner.req(retiredPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(rRet.status, 404, `Expected 404 on retired ${retiredPath}`);
+  }
+
+  // 403 missing manage_exams on surviving topics preview
   const mod = createHarness(d1, { user: { uid: "u2", email: LIMITED_ADMIN_EMAIL, isAdmin: true } });
-  const r403 = await mod.req("/api/admin/ai/syllabus-fetch", {
+  const r403 = await mod.req("/api/admin/ai/syllabus-topics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex_1", mode: "url", officialUrl: "https://rpsc.rajasthan.gov.in/s.pdf" }),
+    body: JSON.stringify({ examId: "ex_1", syllabusOutline: "Unit 1: History" }),
   });
   assert.equal(r403.status, 403);
 
-  // SSRF disallowed host on syllabus-fetch
-  const owner = createHarness(d1, { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } }, {}, { now: () => now });
-  const rSsrf = await owner.req("/api/admin/ai/syllabus-fetch", {
+  // Missing %PDF- magic bytes on syllabus-topics PDF input
+  const rBadMagic = await owner.req("/api/admin/ai/syllabus-topics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex_1", mode: "url", officialUrl: "https://rpsc.rajasthan.gov.in.evil.com/s.pdf" }),
-  });
-  assert.equal(rSsrf.status, 400);
-
-  // Missing %PDF- magic bytes
-  const rBadMagic = await owner.req("/api/admin/ai/syllabus-fetch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex_1", mode: "pdf", pdfBase64: btoa("NOT_A_PDF"), fileName: "fake.pdf" }),
+    body: JSON.stringify({ examId: "ex_1", pdfBase64: btoa("NOT_A_PDF"), fileName: "fake.pdf" }),
   });
   assert.equal(rBadMagic.status, 400);
 
-  // Oversized >5MB PDF -> 413
+  // Oversized >15MB PDF -> 413
   const big = new Uint8Array(MAX_PDF_BYTES + 128);
   big.set(new TextEncoder().encode("%PDF-1.4\n"), 0);
-  const r413 = await owner.req("/api/admin/ai/syllabus-fetch", {
+  const r413 = await owner.req("/api/admin/ai/syllabus-topics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex_1", mode: "pdf", pdfBase64: bytesToBase64(big), fileName: "big.pdf" }),
+    body: JSON.stringify({ examId: "ex_1", pdfBase64: bytesToBase64(big), fileName: "big.pdf" }),
   });
   assert.equal(r413.status, 413);
 
-  // 429 rate limit
+  // 429 rate limit on surviving syllabus-topics route
   const ins = sqlite.prepare(
     "INSERT INTO ai_copilot_usage (id, admin_email, endpoint, mode, status, model_used, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
   );
   for (let i = 0; i < PER_ADMIN_HOURLY_LIMIT; i++) {
-    ins.run(`rl-${i}`, OWNER_EMAIL, "/api/admin/ai/syllabus-fetch", "url", "ok", "gemini-2.5-flash", now - 30_000 + i * 100);
+    ins.run(`rl-${i}`, OWNER_EMAIL, "/api/admin/ai/syllabus-topics", "search", "ok", "gemini-2.5-flash", now - 30_000 + i * 100);
   }
-  const r429 = await owner.req("/api/admin/ai/syllabus-fetch", {
+  const r429 = await owner.req("/api/admin/ai/syllabus-topics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex_1", mode: "search", forceRefresh: true }),
+    body: JSON.stringify({ examId: "ex_1", syllabusOutline: "Unit 1: History", forceRefresh: true }),
   });
   assert.equal(r429.status, 429);
   assert.ok(Number(r429.headers.get("Retry-After")) >= 1);
 });
 
-test("syllabus-fetch dedupes via SHA-256 ('Already attached'), never mutates exams; syllabus-attach writes via R2/Vault & audit log", async () => {
+test("Mission 3 regression: syllabus-topics performs zero outbound URL fetches and zero google_search grounding; syllabus-topics/apply ignores hidden syllabusAttach", async () => {
   const { d1, sqlite } = isolatedD1();
   const now = 1_770_000_000_000;
   seedAdmins(sqlite, now);
-  const pdfBytes = makePdfBytes("RPSC 2nd Grade Official 2026");
-  const pdfHash = await sha256Hex(pdfBytes);
-
   sqlite
-    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count, syllabus_hash) VALUES (?, ?, ?, ?, ?, ?)")
-    .run("ex_dup", "RPSC 2nd Grade", "Teaching", 120, 100, pdfHash);
+    .prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
+    .run("ex_no_net", "RPSC 2nd Grade", "Teaching", 120, 100);
 
-  const mockR2Store = new Map();
-  const fakeR2 = {
-    async put(key, val) {
-      mockR2Store.set(key, val);
-    },
-    async delete(key) {
-      mockR2Store.delete(key);
-    },
-  };
-
+  let nonGeminiFetches = 0;
+  let sawGoogleSearchTool = false;
   const { req } = createHarness(
     d1,
     { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true } },
-    { EMOJI_BUCKET: fakeR2 },
+    {},
     {
       now: () => now,
-      classifyOfficialPdf: approvedClassifier(),
-      fetchImpl: async (url) => {
-        if (String(url).startsWith("https://rpsc.rajasthan.gov.in")) {
-          return new Response(pdfBytes, { status: 200, headers: { "Content-Type": "application/pdf" } });
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (!s.includes("generativelanguage.googleapis.com")) {
+          nonGeminiFetches++;
+          throw new Error(`Unexpected outbound fetch: ${s}`);
+        }
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          sawGoogleSearchTool = true;
         }
         return geminiJson({
-          syllabusOutline: "Unit 1: Rajasthan Geography\nUnit 2: Rajasthan History\nUnit 3: Current Affairs",
-          units: [
-            { id: "U1", text: "Rajasthan Geography" },
-            { id: "U2", text: "Rajasthan History" },
-            { id: "U3", text: "Current Affairs" },
+          clusters: [
+            { title: "Rajasthan History", unitName: "Paper I", unitIds: ["U1"], subtopics: ["Ancient"], rawWeight: 50, weightSource: "official_blueprint", pyqYearsUsed: "" },
+            { title: "Rajasthan Geography", unitName: "Paper I", unitIds: ["U2"], subtopics: ["Climate"], rawWeight: 50, weightSource: "official_blueprint", pyqYearsUsed: "" },
           ],
-          officialYear: 2026,
           scannedOrGarbled: false,
         });
       },
     }
   );
 
-  // Preview fetch detects identical hash -> alreadyAttached: true, zero DB mutation
-  const rPrev = await req("/api/admin/ai/syllabus-fetch", {
+  // Passing only officialUrl with no attached outline/units/PDF must fail with SYLLABUS_REQUIRED and make 0 outbound fetches
+  const rUrlOnly = await req("/api/admin/ai/syllabus-topics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ examId: "ex_dup", mode: "url", officialUrl: "https://rpsc.rajasthan.gov.in/2nd-grade.pdf" }),
+    body: JSON.stringify({ examId: "ex_no_net", officialUrl: "https://rpsc.rajasthan.gov.in/2nd-grade.pdf" }),
   });
-  assert.equal(rPrev.status, 200);
-  const jPrev = await rPrev.json();
-  assert.equal(jPrev.data.alreadyAttached, true);
-  assert.equal(jPrev.data.statusMessage, "Already attached");
-  assert.equal(jPrev.data.verificationStatus, "verified_official");
-  assert.equal(jPrev.data.syllabusHash, pdfHash);
-  assert.equal(jPrev.data.units.length, 3);
-  const beforeRow = sqlite.prepare("SELECT syllabus_outline FROM exams WHERE id = 'ex_dup'").get();
-  assert.equal(beforeRow.syllabus_outline, "");
+  assert.equal(rUrlOnly.status, 400);
+  assert.equal((await rUrlOnly.json()).code, "SYLLABUS_REQUIRED");
+  assert.equal(nonGeminiFetches, 0);
 
-  // Attach new PDF with different bytes -> uploads to AssetStorage (EMOJI_BUCKET fallback in test) & updates exams + audit log
-  const newPdfBytes = readableFixturePdf("RPSC 2nd Grade", 2026, "Revised version 2");
-  const newHash = await sha256Hex(newPdfBytes);
-  const rAttach = await req("/api/admin/ai/syllabus-attach", {
+  // Providing local units calls Gemini WITHOUT tools: [{ google_search: {} }]
+  const rLocal = await req("/api/admin/ai/syllabus-topics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      examId: "ex_dup",
-      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/2nd-grade-v2.pdf",
-      syllabusOutline: "Updated syllabus outline text",
-      syllabusHash: newHash,
-      pdfBase64: bytesToBase64(newPdfBytes),
-      fileName: "rpsc-2nd-grade-v2.pdf",
+      examId: "ex_no_net",
+      units: [
+        { id: "U1", text: "Rajasthan History" },
+        { id: "U2", text: "Rajasthan Geography" },
+      ],
     }),
   });
-  assert.equal(rAttach.status, 200);
-  const jAttach = await rAttach.json();
-  assert.equal(jAttach.data.uploadedNewPdf, true);
-  assert.equal(jAttach.data.alreadyAttached, false);
-  assert.ok(jAttach.data.syllabusUrl.includes("/api/exams/ex_dup/syllabus?k="));
-  assert.equal(mockR2Store.size, 1);
+  assert.equal(rLocal.status, 200);
+  assert.equal(sawGoogleSearchTool, false, "syllabus-topics must NOT send google_search tool");
+  assert.equal(nonGeminiFetches, 0);
 
-  const afterRow = sqlite.prepare("SELECT syllabus_hash, syllabus_outline, syllabus_file_name FROM exams WHERE id = 'ex_dup'").get();
-  assert.equal(afterRow.syllabus_hash, newHash);
-  assert.equal(afterRow.syllabus_outline, "Updated syllabus outline text");
-  assert.equal(afterRow.syllabus_file_name, "rpsc-2nd-grade-v2.pdf");
-
-  const auditAttach = sqlite.prepare("SELECT action_type FROM admin_audit_log WHERE action_type = 'SYLLABUS_AI_ATTACHED'").all();
-  assert.equal(auditAttach.length, 1);
+  // Hidden syllabusAttach URL in syllabus-topics/apply performs zero outbound fetches and does not modify exams.syllabus_url
+  const rApply = await req("/api/admin/ai/syllabus-topics/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      examId: "ex_no_net",
+      clusters: [{ title: "Rajasthan History", weight: 50, weightSource: "official_blueprint" }],
+      syllabusAttach: {
+        officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/hidden-attach.pdf",
+        syllabusOutline: "Should not attach",
+      },
+    }),
+  });
+  assert.equal(rApply.status, 200);
+  const jApply = await rApply.json();
+  assert.equal(jApply.data.attachedSyllabus, false);
+  assert.equal(nonGeminiFetches, 0);
+  const row = sqlite.prepare("SELECT syllabus_url FROM exams WHERE id = 'ex_no_net'").get();
+  assert.equal(row.syllabus_url || "", "");
 });
 
 test("syllabus-topics preview normalizes weights to 100, flags unmappedUnits, auto-splits >18%, and apply safely upserts preserving existing topic.id", async () => {

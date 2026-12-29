@@ -76,7 +76,6 @@ import {
   computeCanonicalReviewScopeKey,
 } from "../services/syllabusReviewPolicy";
 import { runOfficialDocGate } from "../services/officialDocGate";
-import { syncCatalogEligibilityForDocument } from "../services/officialExamCatalog";
 import {
   AccessRule,
   CanonicalMarkingRules,
@@ -3562,12 +3561,6 @@ examRoutes.put("/:id", requirePermission("manage_exams"), async (c) => {
     return c.json({ success: false, error: "An exam with this name already exists here" }, 409);
   }
   if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) throw new Error("Exam update confirmation unavailable");
-  // Catalog is a derived index; lookup revalidates the authoritative document
-  // flags. A failed index refresh cannot rollback or misreport a committed edit.
-  if (putVaultDoc) {
-    try { await syncCatalogEligibilityForDocument(db, putVaultDoc.id, putNowMs); }
-    catch (err) { console.warn("Catalog eligibility sync failed after attachment commit", { examId: id }); }
-  }
   const schemeOrScopeChanged =
     putSyllabusIsClear ||
     shouldWriteSyllabusUrl ||

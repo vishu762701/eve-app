@@ -46,7 +46,6 @@ import { handleMcpRequest } from "./mcp/mcpHandler";
 import { mcpOAuthRoutes, timingSafeEqualStrings } from "./mcp/mcpOAuth";
 import { runPremiumExpiryReminders } from "./services/premiumExpiryCron";
 import { promoteDueScheduledRoomMessages } from "./services/roomScheduler";
-import { runDailySyllabusFreshnessCheck } from "./services/syllabusFreshnessMonitor";
 import { pruneExpiredTelegramProofReplays } from "./services/telegramStudentProof";
 import { pruneExpiredWebhookUpdates } from "./services/webhookReplay";
 
@@ -418,12 +417,7 @@ export default {
       }),
     ];
     if (isDailyCron) {
-      tasks.push(
-        runPremiumExpiryReminders(env, now),
-        runDailySyllabusFreshnessCheck(env, now).catch((err) => {
-          console.warn("Daily syllabus freshness monitor failed", { name: err?.name || "error" });
-        })
-      );
+      tasks.push(runPremiumExpiryReminders(env, now));
     }
     ctx.waitUntil(Promise.allSettled(tasks));
     ctx.waitUntil(drainNotificationOutbox(env, { now }));

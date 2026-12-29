@@ -13,12 +13,9 @@ import {
   MAX_PDF_BYTES,
   resolveGeminiKeys,
   sha256Hex,
-  runAdminExamLookup,
-  runAdminExamSuggest,
 } from "../../services/adminAiCopilot";
 import {
   applySyllabusTopicsUpsert,
-  commitSyllabusAttach,
   extractSyllabusStorageRef,
   hasReviewSigningSecret,
   linkOfficialDocumentToTargets,
@@ -34,20 +31,16 @@ import {
   isReviewedUnverifiedForScope,
   OfficialCaptureMethod,
   recheckExamAttachedSyllabus,
-  runSyllabusFetchPreview,
   runSyllabusTopicsPreview,
   safeSyllabusFileName,
   stageBinaryOfficialSyllabusPdf,
-  stageOfficialSyllabusPdf,
   verifySyllabusReviewToken,
 } from "../../services/adminSyllabusCopilot";
 import {
   decidePendingSyllabusUpdate,
   listPendingSyllabusUpdates,
-  runDailySyllabusFreshnessCheck,
 } from "../../services/syllabusFreshnessMonitor";
 import { classifyRetryableOutcome } from "../../services/examDiscoveryBudget";
-import { getBoardAdapterById } from "../../services/officialBoardAdapters";
 import { invalidateBlueprintsForExam } from "../../services/examGenerationBlueprint";
 import {
   applyAdminCorrectionsToEvidence,
@@ -61,12 +54,6 @@ import {
   revokePreviousPaperRecord,
   upsertPreviousPaperQuestionEvidence,
 } from "../../services/previousPaperEvidence";
-import {
-  buildSafeDiscoveryTrace,
-  classifyDistinctDiscoveryFailure,
-  searchOfficialExamCatalogLocal,
-} from "../../services/officialExamCatalog";
-import { lookupCachedOfficialLeadsForCatalog, searchOfficialExamSources } from "../../services/officialExamDiscovery";
 import { LOCAL_VERIFIER_VERSION, RETIRED_LOCAL_VERIFIER_VERSIONS, hasEligibleLocalProof } from "../../services/officialSyllabusVerification";
 import { AssetStorage } from "../../storage";
 import { serveCachedStorageMedia } from "../../util/mediaCache";
@@ -275,51 +262,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     await next();
   });
 
-  // Pack 8C: POST /api/admin/ai/exam-suggest (Fast Live Online Autocomplete, Preview Only)
-  router.post("/exam-suggest", requirePermission("manage_exams"), async (c) => {
-    const startedMs = Date.now();
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
-    try {
-      const result = await runAdminExamSuggest(c.env.DB, c.env, c.get("user"), parsed.body, deps);
-      const isFallback = Boolean(result.aiEnrichmentStatus && result.aiEnrichmentStatus !== "ok" && result.aiEnrichmentStatus !== "cache_hit");
-      const diagErrorCode = isFallback
-        ? String(result.diagnostics?.errorCode || result.aiEnrichmentStatus || "fallback")
-        : "";
-      const diagnostics = buildSanitizedCopilotDiagnostics(c, {
-        endpoint: "/exam-suggest",
-        startedMs,
-        errorCode: diagErrorCode,
-        fallbackCount: isFallback ? 1 : 0,
-        stageTimings: { totalMs: Math.max(0, Date.now() - startedMs) },
-      });
-      c.header("Cache-Control", "no-store");
-      return c.json({
-        success: true,
-        data: {
-          ...result,
-          diagnostics: result.diagnostics ? { ...result.diagnostics, ...diagnostics } : diagnostics,
-        },
-      });
-    } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Exam suggestions", { endpoint: "/exam-suggest", startedMs });
-    }
-  });
-
-  // Pack 8A: POST /api/admin/ai/exam-lookup (Preview Only)
-  router.post("/exam-lookup", requirePermission("manage_exams"), async (c) => {
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
-    try {
-      const result = await runAdminExamLookup(c.env.DB, c.env, c.get("user"), parsed.body, deps);
-      c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: result });
-    } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Exam lookup");
-    }
-  });
-
-  // Pack 10A/18: POST /api/admin/ai/syllabus-stage (Pre-create PDF staging — multipart/form-data, raw PDF, or JSON/base64)
+  // Manual PDF staging only (multipart/form-data or raw PDF bytes; online JSON discovery retired).
   router.post("/syllabus-stage", requirePermission("manage_exams"), async (c) => {
     const startedMs = Date.now();
     const rawContentType = String(c.req.header("content-type") || "");
@@ -390,43 +333,14 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         c.header("Cache-Control", "no-store");
         return c.json({ success: true, data: result });
       }
-      const parsed = await readBoundedJsonBody(c);
-      if (!parsed.ok) return parsed.response;
-      // S2B R8: Automatic official-first HTTP staging is strictly official-only (no third-party mirror fallback).
-      const routeBody =
-        parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
-          ? { ...(parsed.body as Record<string, unknown>), allowMirrorFallback: false }
-          : parsed.body;
-      const reqObj = parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
-        ? (parsed.body as Record<string, unknown>)
-        : {};
-      const explicitUrl = String(reqObj.officialSyllabusUrl || "").trim();
-      const explicitSourceKind = String(reqObj.sourceKind || "").trim();
-      const isExplicitDirectPdf = Boolean(explicitUrl && /\.pdf(\?|$|#)/i.test(explicitUrl));
-      const isExplicitWebSource =
-        explicitSourceKind === "web_source" ||
-        reqObj.reviewedConfirm === true ||
-        Boolean(String(reqObj.reviewToken || "").trim());
-      const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, {
-        ...deps,
-        deterministicDiscovery: true,
-        enforceDeterministicV5: true,
-        // R5/R6: Never re-run Tavily after admin explicitly selected a candidate URL.
-        allowOnlineDiscovery: (isExplicitDirectPdf || isExplicitWebSource) ? false : (deps?.allowOnlineDiscovery ?? true),
-        allowVisualVerification: isExplicitWebSource ? false : deps?.allowVisualVerification,
-        allowMirrorFallback: false,
-      });
-      const diagnostics = buildSanitizedCopilotDiagnostics(c, {
-        endpoint: "/syllabus-stage",
-        startedMs,
-        errorCode: result.staged ? "" : (result.failureReason || result.reviewReasonCode || ""),
-        stageTimings: {
-          totalMs: Math.max(0, Date.now() - startedMs),
-          ...(result.budgetStats?.elapsedMs !== undefined ? { discoveryMs: result.budgetStats.elapsedMs } : {}),
+      return c.json(
+        {
+          success: false,
+          code: "UNSUPPORTED_MEDIA_TYPE",
+          error: "Online JSON syllabus staging is retired. Upload a PDF via multipart/form-data or application/pdf.",
         },
-      });
-      c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: { ...result, diagnostics } });
+        415
+      );
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus staging", { endpoint: "/syllabus-stage", startedMs });
     }
@@ -520,33 +434,6 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         "Cache-Control": "no-store",
       },
     });
-  });
-
-  // Pack 8B: POST /api/admin/ai/syllabus-fetch (Preview Only — never mutates exams)
-  router.post("/syllabus-fetch", requirePermission("manage_exams"), async (c) => {
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
-    try {
-      const result = await runSyllabusFetchPreview(c.env.DB, c.env, c.get("user"), parsed.body, deps);
-      c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: result });
-    } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Syllabus fetch");
-    }
-  });
-
-  // Pack 8B: POST /api/admin/ai/syllabus-attach (Explicit Commit to Media Vault + D1)
-  router.post("/syllabus-attach", requirePermission("manage_exams"), async (c) => {
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
-    try {
-      const result = await commitSyllabusAttach(c.env.DB, c.env, c.get("user"), parsed.body, deps);
-      await purgeEdgeCache(c, ["/api/exams"]).catch(() => {});
-      c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: result });
-    } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Syllabus attach");
-    }
   });
 
   // Pack 8B: POST /api/admin/ai/syllabus-topics (Preview Only — never mutates exam_topics)
@@ -731,29 +618,6 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     }
   });
 
-  // Pack 21 R3: POST /api/admin/ai/syllabus-updates/check-now (Manual bounded board check trigger)
-  router.post("/syllabus-updates/check-now", requirePermission("manage_exams"), async (c) => {
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
-    try {
-      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
-      const boardIdRaw = typeof body.boardId === "string" ? body.boardId.trim() : "";
-      const adapter = boardIdRaw ? getBoardAdapterById(boardIdRaw) : undefined;
-      if (boardIdRaw && !adapter) {
-        return adminError(c, 400, "INVALID_BOARD", `Unknown board adapter '${boardIdRaw}'.`);
-      }
-      const result = await runDailySyllabusFreshnessCheck(c.env, deps?.now ? deps.now() : Date.now(), {
-        boardId: adapter?.id,
-        fetchImpl: deps?.fetchImpl,
-        classifier: deps?.classifyOfficialPdf,
-      });
-      c.header("Cache-Control", "no-store");
-      return c.json({ success: true, data: result });
-    } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Syllabus freshness check");
-    }
-  });
-
   // Pack 21 R3: POST /api/admin/ai/syllabus-updates/:id/decision (Explicit admin approve or dismiss)
   router.post("/syllabus-updates/:id/decision", requirePermission("manage_exams"), async (c) => {
     const parsed = await readBoundedJsonBody(c);
@@ -787,109 +651,6 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
       return c.json({ success: true, data: result });
     } catch (err: any) {
       return handleCopilotRouteError(c, err, "Syllabus update decision");
-    }
-  });
-
-  // EVE-4B R1: POST /api/admin/ai/official-search (Explicit user-triggered Tavily official discovery; NEVER called on typing)
-  router.post("/official-search", requirePermission("manage_exams"), async (c) => {
-    const parsed = await readBoundedJsonBody(c);
-    if (!parsed.ok) return parsed.response;
-    const startedMs = Date.now();
-    try {
-      const body = (parsed.body && typeof parsed.body === "object" ? parsed.body : {}) as Record<string, unknown>;
-      const query = String(body.query || body.examName || "").trim();
-      const result = await searchOfficialExamSources({
-        db: c.env.DB,
-        env: c.env,
-        user: c.get("user"),
-        request: {
-          query,
-          boardName: typeof body.boardName === "string" ? body.boardName : undefined,
-          department: typeof body.department === "string" ? body.department : undefined,
-          post: typeof body.post === "string" ? body.post : undefined,
-          stage: typeof body.stage === "string" ? body.stage : undefined,
-          level: typeof body.level === "string" ? body.level : undefined,
-          paper: typeof body.paper === "string" ? body.paper : undefined,
-          subject: typeof body.subject === "string" ? body.subject : undefined,
-          officialYear: parseOptionalYear(body.officialYear),
-          forceRefresh: body.forceRefresh === true,
-          maxResults: typeof body.maxResults === "number" ? body.maxResults : undefined,
-        },
-        fetchImpl: deps?.fetchImpl,
-        nowMs: deps?.now ? deps.now() : Date.now(),
-      });
-      const actionableState =
-        result.status === "provider_limit_reached" || result.status === "quota_exceeded"
-          ? "PROVIDER_LIMIT_REACHED"
-          : result.examIdentityStatus === "ambiguous" && result.leads.length > 0
-            ? "EXAM_SELECTION_REQUIRED"
-            : result.status === "ok"
-              ? "SEARCHING_OFFICIAL"
-              : "OFFICIAL_SOURCE_UNAVAILABLE";
-      const trace = buildSafeDiscoveryTrace({
-        stage: "official_search",
-        elapsedMs: Math.max(0, Date.now() - startedMs),
-        candidateCount: result.leads.length,
-        rejectedCount: 0,
-        sourceCategory: "official_search",
-        outcome: result.status,
-        workerVersion: c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "",
-      });
-      const diagnostics = buildSanitizedCopilotDiagnostics(c, {
-        endpoint: "/official-search",
-        startedMs,
-        errorCode: result.status === "ok" ? "" : result.status,
-        stageTimings: { totalMs: Math.max(0, Date.now() - startedMs) },
-      });
-      c.header("Cache-Control", "no-store");
-      return c.json({
-        success: true,
-        data: {
-          ...result,
-          actionableState,
-          trace,
-          diagnostics,
-        },
-      });
-    } catch (err: any) {
-      return handleCopilotRouteError(c, err, "Official search");
-    }
-  });
-
-  // Part 3 R2/R3 + EVE-4B-1.6 R2: GET /api/admin/ai/catalog-search
-  // Strictly zero-Tavily, zero-Gemini, zero-write local catalog + matching cached provider leads!
-  router.get("/catalog-search", requirePermission("manage_exams"), async (c) => {
-    try {
-      const q = String(c.req.query("q") || "").trim();
-      const limitRaw = Number(c.req.query("limit") || 12);
-      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(25, Math.floor(limitRaw))) : 12;
-      const nowMs = deps?.now ? deps.now() : Date.now();
-      const [result, cachedLeads] = await Promise.all([
-        searchOfficialExamCatalogLocal(c.env.DB, q, limit),
-        lookupCachedOfficialLeadsForCatalog(c.env.DB, q, nowMs, Math.min(8, limit)),
-      ]);
-      const trace = buildSafeDiscoveryTrace({
-        stage: "local_catalog_search",
-        elapsedMs: result.elapsedMs,
-        candidateCount: result.matches.length + cachedLeads.length,
-        rejectedCount: 0,
-        sourceCategory: "local_index",
-        outcome: result.matches.length > 0 || cachedLeads.length > 0 ? "matched" : "empty",
-        workerVersion: c.env.CF_VERSION_METADATA?.id || c.env.APP_VERSION || "",
-      });
-      c.header("Cache-Control", "no-store");
-      return c.json({
-        success: true,
-        data: {
-          matches: result.matches,
-          authorities: result.authorities,
-          cachedLeads,
-          trace,
-        },
-      });
-    } catch (err: any) {
-      const failureCategory = classifyDistinctDiscoveryFailure({ message: err?.message });
-      return adminError(c, 500, "CATALOG_SEARCH_ERROR", "Local catalog search failed.", { failureCategory });
     }
   });
 

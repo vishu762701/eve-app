@@ -19,9 +19,7 @@ import {
 import {
   lookupCachedVaultSyllabusByHash,
   lookupOfficialDocumentByExam,
-  runSyllabusFetchPreview,
   stageBinaryOfficialSyllabusPdf,
-  stageOfficialSyllabusPdf,
   SYLLABUS_PROMPT_VERSION,
   upsertOfficialDocument,
 } from "../src/services/adminSyllabusCopilot.ts";
@@ -166,35 +164,17 @@ test("Pack20A_R1_R2_rpscInterviewPressNoteRejectedAcrossAllPathsAndExamUnchanged
   };
   const { env, req } = makeApp(d1, deps);
 
-  // 3. stageOfficialSyllabusPdf (worker_fetch from /Static/PressNotes/) rejected
-  const stagedUrlRes = await stageOfficialSyllabusPdf(
-    env,
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    {
+  // 3-4. Retired JSON syllabus-stage fails closed with 415 and zero outbound traffic
+  const rJsonStage = await req("/api/admin/ai/syllabus-stage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
       examId: "ex_press",
       examName: "RPSC Assistant Professor Sanskrit",
       officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/PressNotes/interview_2026.pdf",
-    },
-    deps
-  );
-  assert.equal(stagedUrlRes.staged, false);
-  assert.equal(stagedUrlRes.failureReason, "doc_gate_rejected");
-
-  // 4. stageOfficialSyllabusPdf (webview_capture / pdfBase64) rejected by BLIND gate
-  const stagedB64Res = await stageOfficialSyllabusPdf(
-    env,
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    {
-      examId: "ex_press",
-      examName: "RPSC Assistant Professor Sanskrit",
-      fileName: "doc.pdf",
-      pdfBase64: SAMPLE_PDF_B64,
-      captureMethod: "webview_capture",
-    },
-    deps
-  );
-  assert.equal(stagedB64Res.staged, false);
-  assert.equal(stagedB64Res.gateDecision, "REJECT");
+    }),
+  });
+  assert.equal(rJsonStage.status, 415);
 
   // 5. Mission 1 R1: stageBinaryOfficialSyllabusPdf is decoupled from the retiring BLIND gate
   //    so valid admin-selected PDFs stage safely as unverified admin_uploaded with deferred association.
@@ -223,28 +203,20 @@ test("Pack20A_R1_R2_rpscInterviewPressNoteRejectedAcrossAllPathsAndExamUnchanged
   assert.equal(stagedBinRes.officialVerified, false);
   assert.equal(stagedBinRes.captureMethod, "admin_upload");
 
-  // 6. runSyllabusFetchPreview rejected by BLIND gate
-  const fetchPrev = await runSyllabusFetchPreview(
-    d1,
-    env,
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { examId: "ex_press", mode: "pdf", pdfBase64: SAMPLE_PDF_B64, fileName: "doc.pdf" },
-    deps
-  );
-  assert.equal(fetchPrev.verificationStatus, "unverified");
-  assert.equal(fetchPrev.gateDecision, "REJECT");
-  assert.equal(fetchPrev.syllabusOutline, "");
-  assert.deepEqual(fetchPrev.units, []);
+  // 6-7. Retired syllabus-fetch and syllabus-attach routes return 404
+  const rFetch = await req("/api/admin/ai/syllabus-fetch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ examId: "ex_press", mode: "pdf", pdfBase64: SAMPLE_PDF_B64, fileName: "doc.pdf" }),
+  });
+  assert.equal(rFetch.status, 404);
 
-  // 7. syllabus-attach route rejected with 400
   const rAttach = await req("/api/admin/ai/syllabus-attach", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ examId: "ex_press", pdfBase64: SAMPLE_PDF_B64, fileName: "doc.pdf" }),
   });
-  assert.equal(rAttach.status, 400);
-  const jAttach = await rAttach.json();
-  assert.equal(jAttach.code, "DOC_GATE_REJECTED");
+  assert.equal(rAttach.status, 404);
 
   // 8. Exam row remains completely unchanged; zero approved/verified official_documents and zero links attached to ex_press
   const examRow = sqlite.prepare("SELECT syllabus_url, syllabus_hash FROM exams WHERE id = ?").get("ex_press");

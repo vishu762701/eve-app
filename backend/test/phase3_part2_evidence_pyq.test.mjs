@@ -23,7 +23,9 @@ import {
   upsertOfficialDocument,
   linkOfficialDocumentToTargets,
 } from "../src/services/adminSyllabusCopilot.ts";
-import { runDailySyllabusFreshnessCheck } from "../src/services/syllabusFreshnessMonitor.ts";
+import * as syllabusFreshnessMonitor from "../src/services/syllabusFreshnessMonitor.ts";
+import { Hono } from "hono";
+import { createAdminAiCopilotRoutes } from "../src/routes/admin/adminAiCopilot.ts";
 import { loadVerifiedBlueprintPyqContext } from "../src/services/examGenerationBlueprint.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
@@ -41,7 +43,8 @@ function makeScannedPdfStub() {
 }
 
 test("R1/R2: paid vision calls disabled by default; warm cache makes zero extra calls; blind prompt excludes target hints", async () => {
-  const { d1 } = isolatedD1();
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.test", Date.now());
   const pdf = makeScannedPdfStub();
   let visionCalls = 0;
 
@@ -134,7 +137,8 @@ test("R1/R2: paid vision calls disabled by default; warm cache makes zero extra 
 });
 
 test("R2: arithmetic mismatch forces review_required; admin correction blocks older extraction override", async () => {
-  const { d1 } = isolatedD1();
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.test", Date.now());
   const pdf = makeScannedPdfStub();
   const envPaid = {
     GEMINI_PAID_EVIDENCE_ENABLED: "true",
@@ -193,7 +197,8 @@ test("R3: real Rajasthan Police Constable reference bytes (outside Git) honestly
   const bytes = new Uint8Array(fs.readFileSync(scratchPath));
   const sha = crypto.createHash("sha256").update(bytes).digest("hex");
   assert.equal(sha, "0f81cf70939312c11eae6af02cef161b6e6a77eceee3d23374c31aba6fce5af5");
-  const { d1 } = isolatedD1();
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.test", Date.now());
   const res = await extractOrReuseOfficialExamEvidence({
     db: d1,
     env: {},
@@ -212,7 +217,8 @@ test("R3: real Rajasthan Police Constable reference bytes (outside Git) honestly
 });
 
 test("R4: warm Vault lookup strictly isolates different syllabusPageRange and sectionLabel on identical SHA", async () => {
-  const { d1 } = isolatedD1();
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.test", Date.now());
   const now = 1_700_000_000_000;
   const proof=await currentFixtureProof(readableFixturePdf("RPSC Combined Exam",2025,"",12),{heading:"RPSC Combined Exam",sourceUrl:"https://rpsc.rajasthan.gov.in/combined.pdf",year:2025});
   const sha=proof.sha256;
@@ -293,114 +299,32 @@ test("R4: warm Vault lookup strictly isolates different syllabusPageRange and se
   assert.equal(wrongRange.length, 0);
 });
 
-test("R5: freshness monitor detects same-URL changed bytes, moved identical SHA, and withdrawn URLs", async () => {
-  const { d1 } = isolatedD1();
-  const baseNow = 1_700_000_000_000;
-  const pdfV1 = readableFixturePdf("RPSC RAS Paper I",2025,"Edition 1",2);
-  const pdfV2 = readableFixturePdf("RPSC RAS Paper I",2025,"Edition 2 revised curriculum",2);
-  const listingUrl = "https://rpsc.rajasthan.gov.in/syllabus";
-  const pdfUrl = "https://rpsc.rajasthan.gov.in/uploads/syllabus_common.pdf";
-  const movedUrl = "https://rpsc.rajasthan.gov.in/uploads/syllabus_moved.pdf";
-
-  let serveV2 = false;
-  let serveListing = [pdfUrl];
-  const mockFetch = async (url) => {
-    const u = String(url);
-    if (u === listingUrl || u.includes("/Static/Syllabus")) {
-      const anchors = serveListing.map((href) => `<a href="${href}">RPSC RAS Syllabus 2025 Paper I</a>`).join("\n");
-      return new Response(`<html><body>${anchors}</body></html>`, {
-        status: 200,
-        headers: { "content-type": "text/html" },
-      });
-    }
-    if (u === pdfUrl || u === movedUrl) {
-      const body = serveV2 ? pdfV2 : pdfV1;
-      return new Response(body, {
-        status: 200,
-        headers: { "content-type": "application/pdf" },
-      });
-    }
-    return new Response("not found", { status: 404 });
-  };
-  const mockClassifier = async () => ({
-    classification: {
-      doc_type: "syllabus",
-      is_original_govt_document: true,
-      has_third_party_branding: false,
-      page1_heading: "RPSC RAS Syllabus 2025 Paper I",
-      board: "RPSC",
-      department: "",
-      post: "",
-      level: "",
-      subject: "",
-      paper: "1",
-      advt_no: "",
-      issue_date: "2025-01-01",
-      cycle_year: 2025,
-      syllabus_pages: [1, 2],
-      topic_samples: [
-        { page: 1, text: "Polity and Constitution" },
-        { page: 1, text: "Modern History of India" },
-        { page: 2, text: "Geography and Economy" },
-      ],
-    },
-    modelUsed: "mock-vision",
+test("R5 (Mission 3 retired): daily freshness cron monitor is retired; check-now returns 404 while historical list remains readable", async () => {
+  assert.equal("runDailySyllabusFreshnessCheck" in syllabusFreshnessMonitor, false);
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.test", Date.now());
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("user", { uid: "u1", email: "owner@eve.test", isAdmin: true, isOwner: true, rights: ["manage_exams"] });
+    await next();
   });
-  const stored = new Map();
-  const mockEnv = {
-    DB: d1,
-    EMOJI_BUCKET: {
-      async put(key, val) {
-        stored.set(key, val);
-      },
-      async get(key) {
-        return stored.has(key) ? { arrayBuffer: async () => stored.get(key) } : null;
-      },
-    },
-  };
+  app.route("/api/admin/ai", createAdminAiCopilotRoutes());
+  const env = { DB: d1, OWNER_EMAILS: "owner@eve.test" };
 
-  // 1st run: new URL discovered
-  await runDailySyllabusFreshnessCheck(mockEnv, baseNow, {
-    boardId: "rpsc",
-    fetchImpl: mockFetch,
-    classifier: mockClassifier,
-  });
-  const firstSnap = await d1.prepare("SELECT change_kind, last_sha256 FROM syllabus_url_snapshots WHERE source_url = ?").bind(pdfUrl).first();
-  assert.ok(firstSnap);
-  assert.equal(firstSnap.change_kind, "new");
+  const rCheckNow = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-updates/check-now", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }), env, {});
+  assert.equal(rCheckNow.status, 404);
 
-  // 2nd run after recheck interval: SAME URL serving CHANGED bytes!
-  serveV2 = true;
-  await runDailySyllabusFreshnessCheck(mockEnv, baseNow + 8 * 86_400_000, {
-    boardId: "rpsc",
-    fetchImpl: mockFetch,
-    classifier: mockClassifier,
-  });
-  const secondSnap = await d1.prepare("SELECT change_kind, last_sha256 FROM syllabus_url_snapshots WHERE source_url = ?").bind(pdfUrl).first();
-  assert.equal(secondSnap.change_kind, "same_url_changed_bytes");
-  assert.notEqual(secondSnap.last_sha256, firstSnap.last_sha256);
-
-  // 3rd run: mark V2 doc approved, withdraw old URL, move identical file to new URL (no duplicate AI!)
-  await d1.prepare("UPDATE official_documents SET approved_at = ? WHERE sha256 = ?").bind(baseNow + 8 * 86_400_000, secondSnap.last_sha256).run();
-  serveListing = [movedUrl];
-  let classifierCalls = 0;
-  await runDailySyllabusFreshnessCheck(mockEnv, baseNow + 9 * 86_400_000, {
-    boardId: "rpsc",
-    fetchImpl: mockFetch,
-    classifier: async (p) => {
-      classifierCalls += 1;
-      return mockClassifier(p);
-    },
-  });
-  assert.equal(classifierCalls, 0);
-  const withdrawnSnap = await d1.prepare("SELECT change_kind FROM syllabus_url_snapshots WHERE source_url = ?").bind(pdfUrl).first();
-  assert.equal(withdrawnSnap.change_kind, "withdrawn");
-  const movedSnap = await d1.prepare("SELECT change_kind FROM syllabus_url_snapshots WHERE source_url = ?").bind(movedUrl).first();
-  assert.equal(movedSnap.change_kind, "moved_identical_file");
+  const rList = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-updates"), env, {});
+  assert.equal(rList.status, 200);
 });
 
 test("R6/R7: PYQ workflow refuses invented authenticity, excludes generated mocks, tracks scheme changes, and falls back cleanly", async () => {
-  const { d1 } = isolatedD1();
+  const { d1, sqlite } = isolatedD1();
+  sqlite.prepare("INSERT INTO admins (email, created_at) VALUES (?, ?)").run("owner@eve.test", Date.now());
   const examRow = {
     id: "exam_const",
     exam_name: "Constable",

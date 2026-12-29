@@ -7,6 +7,7 @@ import { resolveMatchingAuthorities, normalizeCatalogQuery } from "./officialExa
 import {
   canonicalBoard, canonicalSubject, detectPosts, detectKnownSubjects,
   extractDepartmentToken, extractQualificationLevel, evaluateOfficialDocGate,
+  type DirectoryAuthorityEvidence,
   type OfficialDocGateResult, type OfficialDocTargetExam,
 } from "./officialDocGate";
 
@@ -410,7 +411,7 @@ export async function verifyOfficialSyllabusText(params: {
   sourceUrl: string;
   target: OfficialDocTargetExam;
   listing?: OfficialListingEvidence;
-  directory?: import("./officialExamDiscovery").DirectoryAuthorityEvidence;
+  directory?: DirectoryAuthorityEvidence;
   manual?: boolean;
   trustedStandalone?: boolean;
   /** Server-originated visual transcript only; never populated from request JSON. */

@@ -22,8 +22,6 @@ import {
   lookupOfficialDocumentByExam,
   lookupOfficialDocumentByHash,
   normalizeOfficialExamKey,
-  runSyllabusFetchPreview,
-  stageOfficialSyllabusPdf,
   upsertOfficialDocument,
 } from "../src/services/adminSyllabusCopilot.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
@@ -120,31 +118,6 @@ test("R1_officialDocumentsVault_permanentReuseBeyond30DaysAndPreservesMetadata",
   });
   assert.equal(afterReuse.verificationStatus, "verified_official");
   assert.equal(afterReuse.captureMethod, "worker_fetch");
-
-  // stageOfficialSyllabusPdf MUST return the stored vault PDF immediately without fetching .gov.in!
-  let fetchCalls = 0;
-  const staged = await stageOfficialSyllabusPdf(
-    { DB: d1, OWNER_EMAILS: OWNER_EMAIL },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    {
-      examName: "Rajasthan Police Constable General",
-      officialYear: 2025,
-      officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/should_not_fetch.pdf",
-    },
-    {
-      now: () => later,
-      fetchImpl: async () => {
-        fetchCalls++;
-        return new Response("should not be called", { status: 500 });
-      },
-    }
-  );
-  assert.equal(fetchCalls, 0);
-  assert.equal(staged.staged, true);
-  assert.equal(staged.reusedFromVault, true);
-  assert.equal(staged.verificationStatus, "verified_official");
-  assert.equal(staged.syllabusPageRange, "Pages 11-15");
-  assert.equal(staged.syllabusFileName, "Rajasthan_Police_Constable_Vigyapti_2025.pdf");
 });
 
 test("R2_regex15MbAndMultipartBinaryUpload_acceptsLargePdfWithoutBase64", async () => {
@@ -282,46 +255,6 @@ test("R3_honestErrorsAndZeroAiMemoryFallback_404And403NeverVerifiedAndNeverFabri
     (err) => err.extra?.failureReason === "invalid_pdf_magic"
   );
 
-  // stageOfficialSyllabusPdf returns exact failureReason (never verified_official!) on 404
-  const { d1, sqlite } = isolatedD1();
-  const now = 1_772_100_000_000;
-  seedOwner(sqlite, now);
-  sqlite.prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
-    .run("ex_raj_18", "Rajasthan Police Constable", "Police & Defence", 120, 150);
-
-  const stage404 = await stageOfficialSyllabusPdf(
-    { DB: d1 },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { officialSyllabusUrl: "https://police.rajasthan.gov.in/404.pdf", examName: "Rajasthan Police Constable" },
-    { now: () => now, fetchImpl: async () => new Response("Not Found", { status: 404 }) }
-  );
-  assert.equal(stage404.staged, false);
-  assert.equal(stage404.failureReason, "http_404");
-
-  // runSyllabusFetchPreview on 404/403 returns EMPTY outline (zero AI-memory fabrication) & never calls Gemini!
-  let geminiCalls = 0;
-  const fetchRes = await runSyllabusFetchPreview(
-    d1,
-    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { examId: "ex_raj_18", mode: "url", officialUrl: "https://police.rajasthan.gov.in/404.pdf" },
-    {
-      now: () => now,
-      fetchImpl: async (url) => {
-        if (String(url).includes("generativelanguage.googleapis.com")) {
-          geminiCalls++;
-          return new Response("should never call Gemini", { status: 500 });
-        }
-        return new Response("Not found", { status: 404 });
-      },
-    }
-  );
-  assert.equal(geminiCalls, 0);
-  assert.equal(fetchRes.verificationStatus, "unverified");
-  assert.equal(fetchRes.failureReason, "http_404");
-  assert.equal(fetchRes.syllabusOutline, "");
-  assert.deepEqual(fetchRes.units, []);
-
   // Candidate PDF ranking puts exam + syllabus/vigyapti match first (never blindly first link)
   const html = `
     <html><body>
@@ -401,133 +334,19 @@ test("R4_pdfMetadataExtractor_extractsStructuredFieldsStrictlyFromAttachedPdf", 
   assert.equal(json.data.isNotificationPdf, true);
 });
 
-test("Pack18_1_R1_htmlWithoutPdfReturnsEmptyOutlineAndPreservesRealCandidateErrors", async () => {
+test("Pack18_1_R1_retiredOnlineFetchAndStageJsonReturn404And415WithZeroOutboundCalls", async () => {
   const { d1, sqlite } = isolatedD1();
-  const now = 1_772_300_000_000;
-  seedOwner(sqlite, now);
-  sqlite.prepare("INSERT INTO exams (id, exam_name, category, time_limit_minutes, question_count) VALUES (?, ?, ?, ?, ?)")
-    .run("ex_raj_181", "Rajasthan Police Constable", "Police & Defence", 120, 150);
-
-  // 1. HTML with NO PDF links: zero Gemini call, empty syllabusOutline, units === [], non_pdf_html
-  let geminiCalls = 0;
-  const htmlNoPdf = await runSyllabusFetchPreview(
-    d1,
-    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { examId: "ex_raj_181", mode: "url", officialUrl: "https://police.rajasthan.gov.in/notice" },
-    {
-      now: () => now,
-      fetchImpl: async (url) => {
-        if (String(url).includes("generativelanguage.googleapis.com")) {
-          geminiCalls++;
-          return new Response("must not call Gemini on HTML", { status: 500 });
-        }
-        return new Response("<html><body><h1>Rajasthan Police Constable Notice</h1><p>Syllabus coming soon.</p></body></html>", {
-          status: 200,
-          headers: { "Content-Type": "text/html" },
-        });
-      },
-    }
-  );
-  assert.equal(geminiCalls, 0);
-  assert.equal(htmlNoPdf.verificationStatus, "unverified");
-  assert.equal(htmlNoPdf.failureReason, "non_pdf_html");
-  assert.equal(htmlNoPdf.syllabusOutline, "");
-  assert.deepEqual(htmlNoPdf.units, []);
-
-  // 2. HTML + 403 PDF link -> http_403_waf (both stageOfficialSyllabusPdf & runSyllabusFetchPreview)
-  const html403Fetch = async (url) => {
-    const u = String(url);
-    if (u.includes("generativelanguage.googleapis.com")) {
-      geminiCalls++;
-      return new Response("must not call Gemini", { status: 500 });
-    }
-    if (u.endsWith(".pdf")) return new Response("WAF Forbidden", { status: 403 });
-    return new Response(
-      '<html><body><a href="/uploads/constable_syllabus_2025.pdf">Constable Syllabus PDF</a></body></html>',
-      { status: 200, headers: { "Content-Type": "text/html" } }
-    );
-  };
-  const stage403 = await stageOfficialSyllabusPdf(
-    { DB: d1 },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police", examName: "Rajasthan Police Constable" },
-    { now: () => now, fetchImpl: html403Fetch }
-  );
-  assert.equal(stage403.staged, false);
-  assert.equal(stage403.failureReason, "http_403_waf");
-
-  const preview403 = await runSyllabusFetchPreview(
-    d1,
-    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { examId: "ex_raj_181", mode: "url", officialUrl: "https://police.rajasthan.gov.in/raj/police" },
-    { now: () => now, fetchImpl: html403Fetch }
-  );
-  assert.equal(geminiCalls, 0);
-  assert.equal(preview403.verificationStatus, "unverified");
-  assert.equal(preview403.failureReason, "http_403_waf");
-  assert.equal(preview403.syllabusOutline, "");
-  assert.deepEqual(preview403.units, []);
-
-  // 3. HTML + 404 PDF link -> http_404 (and 403 outranks 404 when both appear)
-  const html404Fetch = async (url) => {
-    const u = String(url);
-    if (u.includes("generativelanguage.googleapis.com")) {
-      geminiCalls++;
-      return new Response("must not call Gemini", { status: 500 });
-    }
-    if (u.endsWith(".pdf")) return new Response("Missing", { status: 404 });
-    return new Response(
-      '<html><body><a href="/uploads/constable_syllabus_2025.pdf">Constable Syllabus PDF</a></body></html>',
-      { status: 200, headers: { "Content-Type": "text/html" } }
-    );
-  };
-  const stage404 = await stageOfficialSyllabusPdf(
-    { DB: d1 },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police-404", examName: "Rajasthan Police Constable" },
-    { now: () => now, fetchImpl: html404Fetch }
-  );
-  assert.equal(stage404.staged, false);
-  assert.equal(stage404.failureReason, "http_404");
-
-  const preview404 = await runSyllabusFetchPreview(
-    d1,
-    { DB: d1, OWNER_EMAILS: OWNER_EMAIL, GEMINI_API_KEY_1: TEST_KEY },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { examId: "ex_raj_181", mode: "url", officialUrl: "https://police.rajasthan.gov.in/raj/police-404" },
-    { now: () => now, fetchImpl: html404Fetch }
-  );
-  assert.equal(geminiCalls, 0);
-  assert.equal(preview404.verificationStatus, "unverified");
-  assert.equal(preview404.failureReason, "http_404");
-  assert.equal(preview404.syllabusOutline, "");
-  assert.deepEqual(preview404.units, []);
-
-  // 4. Both 404 and 403 candidate PDFs -> http_403_waf wins by priority
-  const html404And403Fetch = async (url) => {
-    const u = String(url);
-    if (u.includes("generativelanguage.googleapis.com")) {
-      geminiCalls++;
-      return new Response("must not call Gemini", { status: 500 });
-    }
-    if (u.includes("missing_first.pdf")) return new Response("Missing", { status: 404 });
-    if (u.includes("waf_second.pdf")) return new Response("WAF Forbidden", { status: 403 });
-    return new Response(
-      '<html><body><a href="/uploads/missing_first.pdf">Constable Syllabus 1</a><a href="/uploads/waf_second.pdf">Constable Syllabus 2</a></body></html>',
-      { status: 200, headers: { "Content-Type": "text/html" } }
-    );
-  };
-  const stagePriority = await stageOfficialSyllabusPdf(
-    { DB: d1 },
-    { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-    { officialSyllabusUrl: "https://police.rajasthan.gov.in/raj/police-priority", examName: "Rajasthan Police Constable" },
-    { now: () => now, fetchImpl: html404And403Fetch }
-  );
-  assert.equal(stagePriority.staged, false);
-  assert.equal(stagePriority.failureReason, "http_403_waf");
-  assert.equal(geminiCalls, 0);
+  seedOwner(sqlite, 1_772_300_000_000);
+  let outboundCalls = 0;
+  const h = makeApp(d1, {
+    fetchImpl: async () => {
+      outboundCalls++;
+      return new Response("unexpected", { status: 500 });
+    },
+  });
+  assert.equal((await h.req("/api/admin/ai/syllabus-fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 404);
+  assert.equal((await h.req("/api/admin/ai/syllabus-stage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ officialSyllabusUrl: "https://police.rajasthan.gov.in/s.pdf" }) })).status, 415);
+  assert.equal(outboundCalls, 0);
 });
 
 test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
@@ -549,8 +368,8 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
   try {
     const h = makeApp(d1, { now: () => now });
 
-    // 1. Legacy JSON/base64 staging with webview_capture + allowlisted .gov.in URL MUST stay admin_uploaded
-    const b64Pdf = Buffer.from(readableFixturePdf("Fake WebView Exam",2026)).toString("base64");
+    // 1. Legacy JSON/base64 staging is now retired (returns 415)
+    const b64Pdf = Buffer.from(readableFixturePdf("Fake WebView Exam", 2026)).toString("base64");
     const rB64 = await h.req("/api/admin/ai/syllabus-stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -561,11 +380,7 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
         examName: "Fake WebView Exam",
       }),
     });
-    assert.equal(rB64.status, 200);
-    const jB64 = await rB64.json();
-    assert.equal(jB64.data.staged, true, JSON.stringify(jB64.data));
-    assert.equal(jB64.data.verificationStatus, "admin_uploaded");
-    assert.equal(jB64.data.captureMethod, "webview_capture");
+    assert.equal(rB64.status, 415);
 
     // 2. Spoofed captureMethod=worker_fetch on binary upload MUST be downgraded to admin_upload / admin_uploaded
     const spoofForm = new FormData();
@@ -580,34 +395,7 @@ test("Pack18_1_R2_trustBoundaryAndBoundedStreamingIngress", async () => {
     assert.equal(jSpoof.data.verificationStatus, "admin_uploaded");
     assert.equal(jSpoof.data.captureMethod, "admin_upload");
 
-    // 3. Genuine server-executed Worker fetch from allowlisted official host MUST be verified_official
-    const workerPdf = readableFixturePdf("Rajasthan Police Constable General",2026);
-    const workerStage = await stageOfficialSyllabusPdf(
-      { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" },
-      { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true },
-      {
-        officialSyllabusUrl: "https://police.rajasthan.gov.in/uploads/genuine.pdf",
-        examName: "Rajasthan Police Constable General",
-        boardName: "Rajasthan Police",
-      },
-      {
-        now: () => now,
-        fetchImpl: async (url) => {
-          if (String(url).includes("api.telegram.org")) {
-            return new Response(
-              JSON.stringify({ ok: true, result: { message_id: 888, document: { file_id: "TG_GENUINE" } } }),
-              { status: 200, headers: { "Content-Type": "application/json" } }
-            );
-          }
-          return new Response(workerPdf, { status: 200, headers: { "Content-Type": "application/pdf" } });
-        },
-      }
-    );
-    assert.equal(workerStage.staged, true);
-    assert.equal(workerStage.verificationStatus, "verified_official");
-    assert.equal(workerStage.captureMethod, "worker_fetch");
-
-    // 4. Oversized upload (>15 MB) rejected with 413 via Content-Length pre-check AND via bounded stream cancellation
+    // 3. Oversized upload (>15 MB) rejected with 413 via Content-Length pre-check AND via bounded stream cancellation
     const rLen413 = await h.req("/api/admin/ai/syllabus-stage", {
       method: "POST",
       headers: {

@@ -109,132 +109,39 @@ test("Pack 10A: verifyCandidateOfficialUrlsLive verifies only live allowlisted H
   assert.equal(fail.discoveredPdfUrl, "");
 });
 
-test("Pack 10A: exam-lookup on Free Tier key gets Verified Official via live fetch and stays unverified on 404", async () => {
+test("Mission 3 regression: retired exam-lookup returns 404 and JSON syllabus-stage returns 415 with zero outbound fetches", async () => {
   resetGeminiFailoverStateForTests();
   const { d1, sqlite } = isolatedD1();
   const now = Date.now();
   seedOwner(sqlite, now);
   const actor = { user: { uid: "u1", email: OWNER_EMAIL, isAdmin: true, isOwner: true, rights: ["manage_exams"] } };
 
-  const liveOk = createAiHarness(d1, actor, {}, {
+  let outboundFetches = 0;
+  const harness = createAiHarness(d1, actor, {}, {
     now: () => now,
-    fetchImpl: async (url, init) => {
-      const s = String(url);
-      if (s.includes("generativelanguage.googleapis.com")) {
-        const body = JSON.parse(String(init?.body || "{}"));
-        if (Array.isArray(body.tools) && body.tools.length > 0) {
-          return new Response("Search grounding quota 0", { status: 403 });
-        }
-        return new Response(
-          JSON.stringify({
-            candidates: [{
-              content: {
-                parts: [{
-                  text: JSON.stringify({
-                    officialName: "Joint Entrance Examination (Advanced)",
-                    conductingBoard: "IIT Organizing Institute",
-                    category: "Medical & Engineering",
-                    isBundle: true,
-                    questionCount: 25,
-                    totalMarks: 25,
-                    timeLimitMinutes: 360,
-                    marksPerQuestion: "1",
-                    negativeMarkFraction: "1/3",
-                    officialWebsiteUrl: "https://jeeadv.ac.in/",
-                    officialSyllabusUrl: "https://jeeadv.ac.in/documents/syllabus.pdf",
-                    subExams: [
-                      { examName: "Paper 1", category: "Medical & Engineering", questionCount: 54, totalMarks: 180, timeLimitMinutes: 180, marksPerQuestion: "10/3", negativeMarkFraction: "1/3" },
-                      { examName: "Paper 2", category: "Medical & Engineering", questionCount: 54, totalMarks: 180, timeLimitMinutes: 180, marksPerQuestion: "10/3", negativeMarkFraction: "1/3" },
-                    ],
-                  }),
-                }],
-              },
-            }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      }
-      if (s === "https://jeeadv.ac.in/documents/syllabus.pdf") {
-        return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
-      }
-      if (s === "https://jeeadv.ac.in/") {
-        return new Response("<html><body><h1>JEE Advanced Official Site and Exam Pattern Details</h1></body></html>", {
-          status: 200,
-          headers: { "Content-Type": "text/html" },
-        });
-      }
-      return new Response("nope", { status: 404 });
+    fetchImpl: async () => {
+      outboundFetches++;
+      return new Response("unexpected", { status: 500 });
     },
   });
 
-  const r1 = await liveOk.req("/api/admin/ai/exam-lookup", {
+  const rLookup = await harness.req("/api/admin/ai/exam-lookup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ mode: "search", query: "JEE Advanced" }),
   });
-  assert.equal(r1.status, 200);
-  const j1 = await r1.json();
-  assert.equal(j1.data.verificationStatus, "unverified");
-  assert.equal(j1.data.verifiedByLiveFetch, false);
-  assert.equal(j1.data.questionCount, 108);
-  assert.equal(j1.data.totalMarks, 360);
-  assert.equal(j1.data.timeLimitMinutes, 360);
-  assert.equal(j1.data.omrFifthOptionEnabled, false);
+  assert.equal(rLookup.status, 404);
 
-  // Failing live URL must remain honestly unverified
-  resetGeminiFailoverStateForTests();
-  const liveFail = createAiHarness(d1, actor, {}, {
-    now: () => now,
-    fetchImpl: async (url, init) => {
-      const s = String(url);
-      if (s.includes("generativelanguage.googleapis.com")) {
-        const body = JSON.parse(String(init?.body || "{}"));
-        if (Array.isArray(body.tools) && body.tools.length > 0) {
-          return new Response("Search grounding quota 0", { status: 403 });
-        }
-        return new Response(
-          JSON.stringify({
-            candidates: [{
-              content: {
-                parts: [{
-                  text: JSON.stringify({
-                    officialName: "RPSC Constable Exam",
-                    conductingBoard: "RPSC",
-                    category: "Police & Defence",
-                    questionCount: 150,
-                    totalMarks: 150,
-                    timeLimitMinutes: 190,
-                    marksPerQuestion: "1",
-                    negativeMarkFraction: "1/3",
-                    officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/down",
-                    advisoryFifthOption: { suggested: true, reason: "RPSC uses OMR option E." },
-                  }),
-                }],
-              },
-            }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      }
-      return new Response("down", { status: 503 });
-    },
-  });
-
-  const r2 = await liveFail.req("/api/admin/ai/exam-lookup", {
+  const rJsonStage = await harness.req("/api/admin/ai/syllabus-stage", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: "search", query: "RPSC Constable", forceRefresh: true }),
+    body: JSON.stringify({ officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/valid.pdf" }),
   });
-  assert.equal(r2.status, 200);
-  const j2 = await r2.json();
-  assert.equal(j2.data.verificationStatus, "unverified");
-  assert.equal(j2.data.baseTimeLimitMinutes, 180);
-  assert.equal(j2.data.timeLimitMinutes, 180);
-  assert.equal(j2.data.omrFifthOptionExtraMinutes, 10);
-  assert.equal(j2.data.omrFifthOptionEnabled, false);
+  assert.equal(rJsonStage.status, 415);
+  assert.equal(outboundFetches, 0);
 });
 
-test("Pack 10A: syllabus-stage rejects non-PDF/non-allowlisted URLs and stages valid PDF into Media Vault", async () => {
+test("Pack 10A: manual multipart syllabus-stage rejects invalid bytes and stages valid PDF into Media Vault", async () => {
   const { d1, sqlite } = isolatedD1();
   const now = Date.now();
   seedOwner(sqlite, now);
@@ -256,58 +163,22 @@ test("Pack 10A: syllabus-stage rejects non-PDF/non-allowlisted URLs and stages v
     const harness = createAiHarness(
       d1,
       actor,
-      { TELEGRAM_BOT_TOKEN: "12345:TESTTOKEN", TELEGRAM_MEDIA_CHANNEL_ID: "-1001234567890" },
-      {
-        fetchImpl: async (url) => {
-          const s = String(url);
-          if(s==="https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL") return new Response('<li>RPSC RAS Examination 2026 Syllabus <a href="/valid.pdf">Download</a></li>',{headers:{"content-type":"text/html"}});
-          if (s === "https://rpsc.rajasthan.gov.in/valid.pdf") {
-            return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
-          }
-          if (s === "https://rpsc.rajasthan.gov.in/fake.pdf") {
-            return new Response("<html>not a pdf</html>", { status: 200, headers: { "Content-Type": "application/pdf" } });
-          }
-          if (s === "https://rpsc.rajasthan.gov.in/page.html") {
-            return new Response("<html><body>Syllabus page</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
-          }
-          return new Response("nope", { status: 404 });
-        },
-      }
+      { TELEGRAM_BOT_TOKEN: "12345:TESTTOKEN", TELEGRAM_MEDIA_CHANNEL_ID: "-1001234567890", STUDENT_JWT_SECRET: "pack10a_test_secret_min_32_characters_long" },
+      { now: () => now }
     );
 
-    // Non-allowlisted URL -> staged: false
-    const rBad = await harness.req("/api/admin/ai/syllabus-stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ officialSyllabusUrl: "https://evil.example.com/syl.pdf" }),
-    });
-    assert.equal(rBad.status, 200);
-    assert.equal((await rBad.json()).data.staged, false);
-
-    // Fake PDF magic bytes -> staged: false
-    const rFake = await harness.req("/api/admin/ai/syllabus-stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/fake.pdf" }),
-    });
+    const fakeForm = new FormData();
+    fakeForm.append("file", new File([new TextEncoder().encode("<html>not a pdf</html>")], "fake.pdf", { type: "application/pdf" }));
+    const rFake = await harness.req("/api/admin/ai/syllabus-stage", { method: "POST", body: fakeForm });
     assert.equal(rFake.status, 200);
     assert.equal((await rFake.json()).data.staged, false);
 
-    // HTML page -> staged: false
-    const rHtml = await harness.req("/api/admin/ai/syllabus-stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/page.html" }),
-    });
-    assert.equal(rHtml.status, 200);
-    assert.equal((await rHtml.json()).data.staged, false);
-
-    // Valid %PDF- -> staged: true
-    const rOk = await harness.req("/api/admin/ai/syllabus-stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ examName:"RPSC RAS",boardName:"RPSC",officialYear:2026,officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/valid.pdf" }),
-    });
+    const okForm = new FormData();
+    okForm.append("file", new File([SAMPLE_PDF_BYTES], "valid.pdf", { type: "application/pdf" }));
+    okForm.append("examName", "RPSC RAS");
+    okForm.append("boardName", "RPSC");
+    okForm.append("officialYear", "2026");
+    const rOk = await harness.req("/api/admin/ai/syllabus-stage", { method: "POST", body: okForm });
     assert.equal(rOk.status, 200);
     const jOk = await rOk.json();
     assert.equal(jOk.data.staged, true, JSON.stringify(jOk.data));

@@ -9,13 +9,13 @@ import {
   normalizeCatalogQuery,
   resolveMatchingAuthorities,
   searchOfficialExamCatalogLocal,
+  STATIC_ISSUER_METADATA,
   syncCatalogEligibilityForDocument,
 } from "../src/services/officialExamCatalog.ts";
-import { OFFICIAL_BOARD_ADAPTERS } from "../src/services/officialBoardAdapters.ts";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
 
 test("R2/R9: covers all 11 named adapters plus 3 unrelated non-adapter authorities (UPPSC, MPSC, TNPSC)", () => {
-  const namedIds = OFFICIAL_BOARD_ADAPTERS.filter((a) => a.id !== "generic_official").map((a) => a.id);
+  const namedIds = STATIC_ISSUER_METADATA.filter((a) => a.id !== "generic_official").map((a) => a.id);
   assert.equal(namedIds.length, 11);
   for (const probe of [
     "RPSC RAS",

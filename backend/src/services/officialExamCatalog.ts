@@ -16,7 +16,6 @@
 
 import { isAllowlistedOfficialHost, isAllowlistedOfficialUrl } from "./adminAiCopilot";
 import { OFFICIAL_EXAM_REGISTRY_HINTS, explicitRegistryPostLabel, unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
-import { OFFICIAL_BOARD_ADAPTERS } from "./officialBoardAdapters";
 import { canonicalBoard, checkPreAiDenyList } from "./officialDocGate";
 import { hasEligibleLocalProof, LOCAL_VERIFIER_VERSION } from "./officialSyllabusVerification";
 
@@ -350,6 +349,181 @@ export function classifyDistinctDiscoveryFailure(params: {
   return "no_syllabus_published";
 }
 
+// Static local issuer aliases & trusted-host metadata preserved after retiring online board scrapers.
+export interface StaticIssuerMetadata {
+  id: string;
+  displayName: string;
+  canonicalBoardId: string;
+  officialHosts: readonly string[];
+  listingUrls: readonly string[];
+  matchKeywords: readonly RegExp[];
+}
+
+export const STATIC_ISSUER_METADATA: readonly StaticIssuerMetadata[] = [
+  {
+    id: "rpsc",
+    displayName: "RPSC (Rajasthan Public Service Commission)",
+    canonicalBoardId: "rpsc",
+    officialHosts: ["rpsc.rajasthan.gov.in"],
+    listingUrls: [
+      "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL",
+      "https://rpsc.rajasthan.gov.in/syllabus",
+      "https://rpsc.rajasthan.gov.in/Static/Syllabus/",
+    ],
+    matchKeywords: [
+      /\b(rpsc|rajasthan public service commission)\b/i,
+      /\b(ras|rts|school lecturer|1st grade|2nd grade|assistant professor)\b/i,
+      /आरपीएससी|राजस्थान लोक सेवा आयोग/i,
+    ],
+  },
+  {
+    id: "rssb",
+    displayName: "RSSB / RSMSSB (Rajasthan Staff Selection Board)",
+    canonicalBoardId: "rssb",
+    officialHosts: ["rssb.rajasthan.gov.in", "rsmssb.rajasthan.gov.in"],
+    listingUrls: [
+      "https://rssb.rajasthan.gov.in/syllabus",
+      "https://rssb.rajasthan.gov.in/",
+    ],
+    matchKeywords: [
+      /\b(rssb|rsmssb|rajasthan staff selection|rajasthan subordinate)\b/i,
+      /\b(patwari|vdo|gram vikas|rajasthan ldc|cet graduation|cet senior secondary|cet 12th|lab assistant|junior accountant)\b/i,
+      /कर्मचारी चयन बोर्ड|पटवारी|समान पात्रता परीक्षा/i,
+    ],
+  },
+  {
+    id: "raj_police",
+    displayName: "Rajasthan Police",
+    canonicalBoardId: "raj_police",
+    officialHosts: ["police.rajasthan.gov.in"],
+    listingUrls: [
+      "https://police.rajasthan.gov.in/cms/recruitments?sort%5B0%5D=id%3Adesc&pagination%5Bpage%5D=1&pagination%5BpageSize%5D=100&populate=*&locale=hi",
+      "https://police.rajasthan.gov.in/portal/RecruitmentsResults",
+      "https://police.rajasthan.gov.in/",
+      "https://police.rajasthan.gov.in/portal/JoinTheForce",
+    ],
+    matchKeywords: [
+      /\b(rajasthan police|raj police|rprpb)\b/i,
+      /राजस्थान पुलिस|पुलिस कांस्टेबल/i,
+    ],
+  },
+  {
+    id: "rbse_reet",
+    displayName: "RBSE / REET (Board of Secondary Education Rajasthan)",
+    canonicalBoardId: "reet",
+    officialHosts: ["rajeduboard.rajasthan.gov.in", "education.rajasthan.gov.in"],
+    listingUrls: [
+      "https://rajeduboard.rajasthan.gov.in/",
+      "https://education.rajasthan.gov.in/",
+    ],
+    matchKeywords: [
+      /\b(reet|rtet|rbse|bser|board of secondary education rajasthan)\b/i,
+      /रीट|माध्यमिक शिक्षा बोर्ड/i,
+    ],
+  },
+  {
+    id: "upsc",
+    displayName: "UPSC (Union Public Service Commission)",
+    canonicalBoardId: "upsc",
+    officialHosts: ["upsc.gov.in", "www.upsc.gov.in"],
+    listingUrls: [
+      "https://www.upsc.gov.in/previous-exam-details/",
+      "https://www.upsc.gov.in/active-examinations/",
+      "https://upsc.gov.in/examinations/active-exams",
+    ],
+    matchKeywords: [
+      /\b(upsc|union public service commission|civil services examination|upsc cse|ias|cds|nda|capf)\b/i,
+      /संघ लोक सेवा आयोग/i,
+    ],
+  },
+  {
+    id: "ssc",
+    displayName: "SSC (Staff Selection Commission)",
+    canonicalBoardId: "ssc",
+    officialHosts: ["ssc.gov.in", "ssc.nic.in"],
+    listingUrls: [
+      "https://ssc.gov.in/api/general-website/portal/notice-boards?page=1&limit=100&contentType=notice-boards&key=createdAt&order=DESC&isAttachment=true&language=english&attributes=id,headline,examId,startDate",
+      "https://ssc.gov.in/portal/notices",
+      "https://ssc.gov.in/for-candidates/syllabus",
+      "https://ssc.gov.in/home/syllabus",
+    ],
+    matchKeywords: [
+      /\b(ssc|staff selection commission|ssc cgl|ssc chsl|ssc gd|ssc mts|ssc cpo|ssc je)\b/i,
+      /कर्मचारी चयन आयोग/i,
+    ],
+  },
+  {
+    id: "nmc",
+    displayName: "NMC (National Medical Commission)",
+    canonicalBoardId: "nmc",
+    officialHosts: ["www.nmc.org.in", "nmc.org.in"],
+    listingUrls: [
+      "https://www.nmc.org.in/information-desk/for-students-to-study-in-india/medical-ug/",
+      "https://www.nmc.org.in/",
+    ],
+    matchKeywords: [
+      /\b(nmc|national medical commission|neet|neet ug)\b/i,
+    ],
+  },
+  {
+    id: "nta",
+    displayName: "NTA / JEE Official Portals",
+    canonicalBoardId: "nta",
+    officialHosts: ["nta.ac.in", "jeemain.nta.nic.in", "jeeadv.ac.in", "neet.nta.nic.in", "exams.nta.ac.in"],
+    listingUrls: [
+      "https://jeemain.nta.nic.in/",
+      "https://neet.nta.nic.in/",
+      "https://jeeadv.ac.in/",
+      "https://nta.ac.in/",
+    ],
+    matchKeywords: [
+      /\b(nta|national testing agency|jee|jee main|jee adv(?:ance|anced)?|neet|cuet|ugc net)\b/i,
+    ],
+  },
+  {
+    id: "rrb",
+    displayName: "RRB (Railway Recruitment Board)",
+    canonicalBoardId: "rrb",
+    officialHosts: ["www.rrbcdg.gov.in", "rrbcdg.gov.in", "indianrailways.gov.in"],
+    listingUrls: [
+      "https://www.rrbcdg.gov.in/",
+      "https://indianrailways.gov.in/",
+    ],
+    matchKeywords: [
+      /\b(rrb|railway recruitment board|rrb ntpc|rrb alp|rrb group d|rrb je|railways?)\b/i,
+      /रेलवे भर्ती बोर्ड/i,
+    ],
+  },
+  {
+    id: "ibps",
+    displayName: "IBPS (Institute of Banking Personnel Selection)",
+    canonicalBoardId: "ibps",
+    officialHosts: ["www.ibps.in", "ibps.in"],
+    listingUrls: [
+      "https://www.ibps.in/",
+      "https://www.ibps.in/career/",
+    ],
+    matchKeywords: [
+      /\b(ibps|institute of banking personnel selection|ibps po|ibps clerk|ibps so|ibps rrb)\b/i,
+    ],
+  },
+  {
+    id: "sbi",
+    displayName: "SBI Careers (State Bank of India)",
+    canonicalBoardId: "sbi",
+    officialHosts: ["sbi.bank.in", "sbi.co.in"],
+    listingUrls: [
+      "https://sbi.bank.in/web/careers",
+      "https://sbi.bank.in/web/careers/current-openings",
+      "https://sbi.co.in/web/careers",
+    ],
+    matchKeywords: [
+      /\b(sbi|state bank of india|sbi po|sbi clerk|sbi so|junior associate)\b/i,
+      /भारतीय स्टेट बैंक/i,
+    ],
+  },
+];
+
 export function resolveMatchingAuthorities(query: string): AuthorityDirectoryEntry[] {
   const norm = normalizeCatalogQuery(query);
   if (!norm) return [];
@@ -373,7 +547,7 @@ export function resolveMatchingAuthorities(query: string): AuthorityDirectoryEnt
     }
   }
   const hasDirectoryMatch = matches.length > 0;
-  for (const adapter of OFFICIAL_BOARD_ADAPTERS) {
+  for (const adapter of STATIC_ISSUER_METADATA) {
     if (adapter.id === "generic_official" || seen.has(adapter.canonicalBoardId)) continue;
     if (hasDirectoryMatch && !seen.has(adapter.canonicalBoardId)
         && !(adapter.id === "nmc" && seen.has("nta") && /\bneet\b/i.test(query))) continue;

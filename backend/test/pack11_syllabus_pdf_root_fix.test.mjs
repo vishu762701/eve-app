@@ -46,79 +46,39 @@ test("Pack 11 Bug #1: extractCandidatePdfUrlsFromHtml ranks syllabus PDFs and en
   assert.equal(ranked.some((u) => u.startsWith("javascript:")), false);
 });
 
-test("Pack 11 Bug #1: stageOfficialSyllabusPdf discovers real PDF from official HTML page & rejects non-PDF", async () => {
+test("Mission 3 regression: JSON syllabus-stage returns 415 with zero outbound scraping", async () => {
   const now = Date.now();
   const { d1, sqlite } = isolatedD1();
   seedOwner(sqlite, now);
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    if (String(url).includes("api.telegram.org")) {
-      return new Response(
-        JSON.stringify({ ok: true, result: { message_id: 501, document: { file_id: "TG_PACK11_PDF" } } }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
-    }
-    return origFetch(url, init);
-  };
+  let outboundCalls = 0;
 
-  try {
-    const app = new Hono();
-    app.use("*", async (c, next) => {
-      c.set("user", { uid: "owner", email: OWNER_EMAIL, isAdmin: true, isOwner: true, rights: ["manage_exams"] });
-      await next();
-    });
-    app.route("/api/admin/ai", createAdminAiCopilotRoutes({
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("user", { uid: "owner", email: OWNER_EMAIL, isAdmin: true, isOwner: true, rights: ["manage_exams"] });
+    await next();
+  });
+  app.route("/api/admin/ai", createAdminAiCopilotRoutes({
+    fetchImpl: async () => {
+      outboundCalls++;
+      return new Response("unexpected", { status: 500 });
+    },
+  }));
 
-      fetchImpl: async (url) => {
-        const s = String(url);
-        if (s === "https://rpsc.rajasthan.gov.in/syllabus-page") {
-          return new Response(
-            `<html><body><a href="/Static/Syllabus/eoro_2026.pdf">RPSC EO/RO Grade II Examination 2026 Syllabus</a></body></html>`,
-            { status: 200, headers: { "Content-Type": "text/html" } }
-          );
-        }
-        if (s === "https://rpsc.rajasthan.gov.in/Static/Syllabus/eoro_2026.pdf") {
-          return new Response(SAMPLE_PDF_BYTES, { status: 200, headers: { "Content-Type": "application/pdf" } });
-        }
-        if (s === "https://rpsc.rajasthan.gov.in/html-only") {
-          return new Response(
-            `<html><body><a href="https://evil.example.com/fake.pdf">External PDF</a></body></html>`,
-            { status: 200, headers: { "Content-Type": "text/html" } }
-          );
-        }
-        return new Response("not found", { status: 404 });
-      },
-    }));
+  const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" };
 
-    const env = { DB: d1, OWNER_EMAILS: OWNER_EMAIL, TELEGRAM_BOT_TOKEN: "123:TOK", TELEGRAM_MEDIA_CHANNEL_ID: "-1001" };
-
-    // Discovers real .pdf inside HTML page on allowlisted host
-    const rOk = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/syllabus-page",
-        fileName: "eoro_syllabus.pdf",
-        examName: "RPSC EO/RO Grade II", boardName: "RPSC", officialYear: 2026,
-      }),
-    }), env, {});
-    assert.equal(rOk.status, 200);
-    const jOk = await rOk.json();
-    assert.equal(jOk.data.staged, true, JSON.stringify(jOk.data));
-    assert.ok(jOk.data.syllabusUrl.startsWith("/api/admin/ai/syllabus-stage/preview?k=tg%3A"));
-    assert.equal(jOk.data.officialSyllabusUrl, "https://rpsc.rajasthan.gov.in/Static/Syllabus/eoro_2026.pdf");
-
-    // External-only link inside HTML -> staged: false
-    const rNone = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-stage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/html-only" }),
-    }), env, {});
-    assert.equal(rNone.status, 200);
-    assert.equal((await rNone.json()).data.staged, false);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
+  const rJson = await app.fetch(new Request("https://example.test/api/admin/ai/syllabus-stage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      officialWebsiteUrl: "https://rpsc.rajasthan.gov.in/syllabus-page",
+      fileName: "eoro_syllabus.pdf",
+      examName: "RPSC EO/RO Grade II",
+      boardName: "RPSC",
+      officialYear: 2026,
+    }),
+  }), env, {});
+  assert.equal(rJson.status, 415);
+  assert.equal(outboundCalls, 0);
 });
 
 test("Pack 11 Bug #1: POST/PUT /api/exams never store HTML URL in syllabus_url & mapExamRow hides legacy HTML URLs", async () => {
