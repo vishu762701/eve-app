@@ -754,15 +754,39 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
     if (lead.isPdf) return 2; // general web PDF
     return 1; // remaining web pages
   };
+  const maxConfirmedCycleYear = new Date().getUTCFullYear() + 1;
+  const isWithdrawnOrTentativeLead = (lead: OfficialSearchLead): boolean =>
+    /\b(withdrawn|superseded|cancelled|canceled|archived|tentative|unconfirmed|upcoming|expected)\b/i.test(
+      `${lead.title} ${lead.snippet || ""}`
+    );
+  const confirmedCycleYearOf = (lead: OfficialSearchLead): number => {
+    const y = lead.cycleYear && lead.cycleYear >= 1990 && lead.cycleYear <= 2100 ? lead.cycleYear : 0;
+    return y > 0 && y <= maxConfirmedCycleYear ? y : 0;
+  };
+  const canonicalLeadCycleKey = (lead: OfficialSearchLead): string => {
+    const strippedTitle = normalizeUnicodeScopeToken(lead.title)
+      .replace(/\b(?:199\d|20\d{2})\s*[-–/]\s*(?:\d{2}|(?:199\d|20\d{2}))\b/g, " ")
+      .replace(/\b(?:199\d|20\d{2})\b/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return `${lead.host}::${lead.isPdf ? "pdf" : "portal"}::${strippedTitle}::${(lead.scopeLabels || []).join("|")}`;
+  };
   leads.sort((a, b) => {
     const tierDiff = tierOf(b) - tierOf(a);
     if (tierDiff !== 0) return tierDiff;
     if (b.isPdf !== a.isPdf) return b.isPdf ? 1 : -1;
+    const badA = isWithdrawnOrTentativeLead(a) ? 1 : 0;
+    const badB = isWithdrawnOrTentativeLead(b) ? 1 : 0;
+    if (badA !== badB) return badA - badB;
+    const yrDiff = confirmedCycleYearOf(b) - confirmedCycleYearOf(a);
+    if (yrDiff !== 0) return yrDiff;
     return b.score - a.score;
   });
-  // R5 (EVE-4B Batch 2.0): Deduplicate visually identical portal rows (e.g. 3x "RPSC | Syllabus")
-  // even when isOfficialAllowlisted=true, while preserving distinct PDFs and distinct paper scopes.
+  // R5 (EVE-4B Batch 2.0 + Batch 2.2): Deduplicate visually identical portal rows AND collapse
+  // superseded older cycles for the same canonical exam/document to the latest applicable confirmed cycle,
+  // while preserving distinct PDFs, distinct paper scopes, and distinct exams.
   const seenVisualKey = new Set<string>();
+  const seenCycleKey = new Set<string>();
   const hostCounts = new Map<string, number>();
   const deduped: OfficialSearchLead[] = [];
   const isSyntheticFallbackPdfTitle = (title: string, host: string): boolean => {
@@ -787,6 +811,11 @@ async function sanitizeTavilyLeads(rawResults: unknown[], fallbackQuery: string)
       const genericKey = `${lead.host}::generic_portal`;
       if (seenVisualKey.has(genericKey)) continue;
       seenVisualKey.add(genericKey);
+    }
+    if (!hasSyntheticTitle && normTitle.length >= 6 && confirmedCycleYearOf(lead) > 0 && !isWithdrawnOrTentativeLead(lead)) {
+      const cycleKey = canonicalLeadCycleKey(lead);
+      if (seenCycleKey.has(cycleKey)) continue;
+      seenCycleKey.add(cycleKey);
     }
     seenVisualKey.add(visualKey);
     const count = hostCounts.get(lead.host) || 0;

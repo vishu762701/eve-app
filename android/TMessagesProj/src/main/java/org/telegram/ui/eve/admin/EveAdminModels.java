@@ -3846,9 +3846,21 @@ public final class EveAdminModels {
         private boolean catalogLead;
         private boolean requiresScopeSelection;
         private List<String> paperVariants = Collections.emptyList();
+        private String identityVerificationStatus = "unverified";
+        private String documentVerificationStatus = "unverified";
+        private String metadataVerificationStatus = "unverified";
         public boolean isCatalogLead() { return catalogLead; }
         public boolean requiresScopeSelection() { return requiresScopeSelection; }
         public List<String> getPaperVariants() { return paperVariants; }
+        @NonNull public String getIdentityVerificationStatus() { return identityVerificationStatus; }
+        @NonNull public String getDocumentVerificationStatus() { return documentVerificationStatus; }
+        @NonNull public String getMetadataVerificationStatus() { return metadataVerificationStatus; }
+        public boolean isIdentityVerified() {
+            return isVerified || "verified_official".equals(identityVerificationStatus);
+        }
+        public boolean isIdentityIssuerBacked() {
+            return isIdentityVerified() || "issuer_backed".equals(identityVerificationStatus);
+        }
         private AiExamSuggestionItem markAsCatalogLead(boolean lead) {
             catalogLead = lead;
             return this;
@@ -3864,6 +3876,30 @@ public final class EveAdminModels {
                 this.paperVariants = Collections.unmodifiableList(new ArrayList<>(variants));
             }
             return this;
+        }
+        public AiExamSuggestionItem withThreeWayVerification(
+                @Nullable String identityStatus,
+                @Nullable String documentStatus,
+                @Nullable String metadataStatus) {
+            this.identityVerificationStatus = normalizeThreeWayStatus(identityStatus, isVerified);
+            this.documentVerificationStatus = normalizeDocThreeWayStatus(documentStatus, isVerified);
+            this.metadataVerificationStatus = normalizeMetaThreeWayStatus(metadataStatus);
+            return this;
+        }
+        private static String normalizeThreeWayStatus(@Nullable String raw, boolean legacyVerified) {
+            String s = raw != null ? raw.trim().toLowerCase(Locale.US) : "";
+            if ("verified_official".equals(s) || "issuer_backed".equals(s)) return s;
+            return legacyVerified ? "verified_official" : "unverified";
+        }
+        private static String normalizeDocThreeWayStatus(@Nullable String raw, boolean legacyVerified) {
+            String s = raw != null ? raw.trim().toLowerCase(Locale.US) : "";
+            if ("verified_official".equals(s) || "admin_uploaded".equals(s)) return s;
+            return legacyVerified ? "verified_official" : "unverified";
+        }
+        private static String normalizeMetaThreeWayStatus(@Nullable String raw) {
+            String s = raw != null ? raw.trim().toLowerCase(Locale.US) : "";
+            if ("verified_official".equals(s) || "partial".equals(s)) return s;
+            return "unverified";
         }
         public final String shortMeta;
         public final String verificationStatus;
@@ -4217,6 +4253,11 @@ public final class EveAdminModels {
                     seeds.add(m.portalSeedUrl);
                 }
                 String verStatus = "vault_verified".equals(m.sourceCategory) ? "verified_official" : "unverified";
+                String idVer = "vault_verified".equals(m.sourceCategory)
+                        ? "verified_official"
+                        : ("catalog".equals(m.sourceCategory) || "scope_option".equals(m.sourceCategory)
+                                ? "issuer_backed" : "unverified");
+                String docVer = "vault_verified".equals(m.sourceCategory) ? "verified_official" : "unverified";
                 items.add(new AiExamSuggestionItem(
                         m.displayName,
                         boardLabel,
@@ -4233,7 +4274,8 @@ public final class EveAdminModels {
                         verStatus,
                         false,
                         "",
-                        seeds).markAsCatalogLead(true).withScopeSelection(m.requiresScopeSelection));
+                        seeds).markAsCatalogLead(true).withScopeSelection(m.requiresScopeSelection)
+                        .withThreeWayVerification(idVer, docVer, "unverified"));
             }
             // EVE-4B Batch 2.1 (R3): Authority directory records NEVER become fake "Board Seed" cards echoing typed text.
             // EVE-4B Batch 2.0 (R2): Raw Tavily cached web URLs (cachedLeads) are NEVER rendered
@@ -4272,6 +4314,12 @@ public final class EveAdminModels {
         public final boolean retryable;
         public final int httpStatus;
         public final long retryAfterMs;
+        public final String diagEndpoint;
+        public final String diagErrorCode;
+        public final String diagRequestId;
+        public final String diagWorkerVersion;
+        public final int diagConfiguredKeyCount;
+        public final int diagFallbackCount;
 
         public AiExamSuggestResult(
                 String query,
@@ -4298,6 +4346,30 @@ public final class EveAdminModels {
                 boolean retryable,
                 int httpStatus,
                 long retryAfterMs) {
+            this(query, suggestions, grounded, modelUsed, keySlot, cached, fetchedAt,
+                    isFallback, aiEnrichmentStatus, retryable, httpStatus, retryAfterMs,
+                    "", "", "", "", -1, 0);
+        }
+
+        public AiExamSuggestResult(
+                String query,
+                @Nullable List<AiExamSuggestionItem> suggestions,
+                boolean grounded,
+                String modelUsed,
+                String keySlot,
+                boolean cached,
+                long fetchedAt,
+                boolean isFallback,
+                @Nullable String aiEnrichmentStatus,
+                boolean retryable,
+                int httpStatus,
+                long retryAfterMs,
+                @Nullable String diagEndpoint,
+                @Nullable String diagErrorCode,
+                @Nullable String diagRequestId,
+                @Nullable String diagWorkerVersion,
+                int diagConfiguredKeyCount,
+                int diagFallbackCount) {
             this.query = query != null ? query.trim() : "";
             this.suggestions = suggestions != null
                     ? Collections.unmodifiableList(new ArrayList<>(suggestions))
@@ -4312,6 +4384,12 @@ public final class EveAdminModels {
             this.retryable = retryable;
             this.httpStatus = httpStatus;
             this.retryAfterMs = Math.max(0L, retryAfterMs);
+            this.diagEndpoint = diagEndpoint != null ? diagEndpoint.trim() : "";
+            this.diagErrorCode = diagErrorCode != null ? diagErrorCode.trim() : "";
+            this.diagRequestId = diagRequestId != null ? diagRequestId.trim() : "";
+            this.diagWorkerVersion = diagWorkerVersion != null ? diagWorkerVersion.trim() : "";
+            this.diagConfiguredKeyCount = diagConfiguredKeyCount;
+            this.diagFallbackCount = Math.max(0, diagFallbackCount);
         }
 
         /**
@@ -4351,6 +4429,13 @@ public final class EveAdminModels {
                 String status = EveAdminSystemModels.clean(o, "aiEnrichmentStatus",
                         httpStatus == 429 ? "rate_limited" : "unavailable");
                 boolean retryable = o.optBoolean("retryable", httpStatus == 429);
+                JSONObject diag = o.optJSONObject("diagnostics");
+                String diagEndpoint = diag != null ? EveAdminSystemModels.clean(diag, "endpoint", "") : "";
+                String diagErrCode = diag != null ? EveAdminSystemModels.clean(diag, "errorCode", "") : EveAdminSystemModels.clean(o, "code", "");
+                String diagReqId = diag != null ? EveAdminSystemModels.clean(diag, "requestId", "") : "";
+                String diagVer = diag != null ? EveAdminSystemModels.clean(diag, "workerVersion", "") : "";
+                int diagKeys = diag != null && diag.has("configuredKeyCount") ? diag.optInt("configuredKeyCount", -1) : -1;
+                int diagFb = diag != null ? diag.optInt("fallbackCount", list.size()) : list.size();
                 return new AiExamSuggestResult(
                         query,
                         list,
@@ -4363,7 +4448,13 @@ public final class EveAdminModels {
                         status,
                         retryable,
                         httpStatus,
-                        retryAfterMs);
+                        retryAfterMs,
+                        diagEndpoint,
+                        diagErrCode,
+                        diagReqId,
+                        diagVer,
+                        diagKeys,
+                        diagFb);
             } catch (JSONException ignored) {
                 return null;
             }
@@ -4398,11 +4489,17 @@ public final class EveAdminModels {
                 portalSeed = "https://" + domain + "/";
             }
             int mins = card.isNull("timeLimitMinutes") ? 0 : Math.max(0, card.optInt("timeLimitMinutes", 0));
+            int officialYear = card.isNull("officialYear") ? 0 : Math.max(0, card.optInt("officialYear", 0));
             String neg = EveAdminSystemModels.clean(card, "negativeMarkFraction", "");
             boolean isBundle = card.optBoolean("isBundle", false);
             boolean isCatalogLead = card.optBoolean("isCatalogLead", false);
             String meta = EveAdminSystemModels.clean(card, "shortMeta", "");
             String verStatus = EveAdminSystemModels.clean(card, "verificationStatus", "unverified");
+            String idVerStatus = EveAdminSystemModels.clean(card, "identityVerificationStatus",
+                    "verified_official".equals(verStatus) ? "verified_official" : (domainAllowlisted ? "verified_official" : "unverified"));
+            String docVerStatus = EveAdminSystemModels.clean(card, "documentVerificationStatus",
+                    "verified_official".equals(verStatus) ? "verified_official" : "unverified");
+            String metaVerStatus = EveAdminSystemModels.clean(card, "metadataVerificationStatus", "unverified");
             JSONObject adv = card.optJSONObject("advisoryFifthOption");
             boolean advSug = adv != null && adv.optBoolean("suggested", false);
             String advReason = adv != null ? EveAdminSystemModels.clean(adv, "reason", "") : "";
@@ -4429,7 +4526,7 @@ public final class EveAdminModels {
                     "",
                     neg,
                     portalSeed,
-                    0,
+                    officialYear,
                     isBundle,
                     meta,
                     verStatus,
@@ -4438,7 +4535,8 @@ public final class EveAdminModels {
                     seeds)
                     .markAsCatalogLead(isCatalogLead)
                     .withPaperVariants(paperVariants)
-                    .withScopeSelection(isBundle || paperVariants.size() > 1);
+                    .withScopeSelection(isBundle || paperVariants.size() > 1)
+                    .withThreeWayVerification(idVerStatus, docVerStatus, metaVerStatus);
         }
 
         public static AiExamSuggestResult fromJson(@Nullable JSONObject o) {
@@ -4477,6 +4575,13 @@ public final class EveAdminModels {
             }
             String enrichStatus = EveAdminSystemModels.clean(o, "aiEnrichmentStatus", "");
             boolean fallback = isFallbackEnrichStatus(enrichStatus);
+            JSONObject diag = o.optJSONObject("diagnostics");
+            String diagEndpoint = diag != null ? EveAdminSystemModels.clean(diag, "endpoint", "") : "";
+            String diagErrCode = diag != null ? EveAdminSystemModels.clean(diag, "errorCode", "") : "";
+            String diagReqId = diag != null ? EveAdminSystemModels.clean(diag, "requestId", "") : "";
+            String diagVer = diag != null ? EveAdminSystemModels.clean(diag, "workerVersion", "") : "";
+            int diagKeys = diag != null && diag.has("configuredKeyCount") ? diag.optInt("configuredKeyCount", -1) : -1;
+            int diagFb = diag != null ? diag.optInt("fallbackCount", 0) : 0;
             return new AiExamSuggestResult(
                     EveAdminSystemModels.clean(o, "query", ""),
                     list,
@@ -4489,7 +4594,13 @@ public final class EveAdminModels {
                     enrichStatus,
                     o.optBoolean("retryable", false),
                     200,
-                    0L);
+                    0L,
+                    diagEndpoint,
+                    diagErrCode,
+                    diagReqId,
+                    diagVer,
+                    diagKeys,
+                    diagFb);
         }
     }
 

@@ -281,10 +281,13 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
     try {
       const result = await runAdminExamSuggest(c.env.DB, c.env, c.get("user"), parsed.body, deps);
       const isFallback = Boolean(result.aiEnrichmentStatus && result.aiEnrichmentStatus !== "ok" && result.aiEnrichmentStatus !== "cache_hit");
+      const diagErrorCode = isFallback
+        ? String(result.diagnostics?.errorCode || result.aiEnrichmentStatus || "fallback")
+        : "";
       const diagnostics = buildSanitizedCopilotDiagnostics(c, {
         endpoint: "/exam-suggest",
         startedMs,
-        errorCode: isFallback ? (result.aiEnrichmentStatus || "fallback") : "",
+        errorCode: diagErrorCode,
         fallbackCount: isFallback ? 1 : 0,
         stageTimings: { totalMs: Math.max(0, Date.now() - startedMs) },
       });

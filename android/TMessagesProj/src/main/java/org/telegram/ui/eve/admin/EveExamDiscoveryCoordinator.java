@@ -300,39 +300,115 @@ public final class EveExamDiscoveryCoordinator {
      */
     @NonNull
     public static String classifyHonestError(int httpStatus, @Nullable String serverMessage) {
+        return classifyHonestErrorWithDiagnostics(httpStatus, serverMessage, "", "", "", -1);
+    }
+
+    /**
+     * EVE-4B Batch 2.2 (R3): Surface sanitized runtime diagnostics (endpoint, safe errorCode,
+     * requestId, configuredKeyCount — never secrets, JWTs, or raw queries) so real HTTP 503
+     * causes are transparent and never masked behind generic text.
+     */
+    @NonNull
+    public static String classifyHonestErrorWithDiagnostics(
+            int httpStatus,
+            @Nullable String serverMessage,
+            @Nullable String endpoint,
+            @Nullable String errorCode,
+            @Nullable String requestId,
+            int configuredKeyCount) {
+        String safeCode = sanitizeDiagToken(errorCode);
+        String safeEndpoint = sanitizeDiagToken(endpoint);
+        String safeReqId = sanitizeDiagToken(requestId);
+        StringBuilder diagSuffix = new StringBuilder();
+        if (!safeCode.isEmpty() || !safeEndpoint.isEmpty() || configuredKeyCount >= 0 || !safeReqId.isEmpty()) {
+            diagSuffix.append(" [");
+            boolean needSep = false;
+            if (!safeCode.isEmpty()) {
+                diagSuffix.append(safeCode);
+                needSep = true;
+            }
+            if (!safeEndpoint.isEmpty()) {
+                if (needSep) diagSuffix.append(" \u00b7 ");
+                diagSuffix.append(safeEndpoint);
+                needSep = true;
+            }
+            if (configuredKeyCount >= 0) {
+                if (needSep) diagSuffix.append(" \u00b7 ");
+                diagSuffix.append("keys=").append(configuredKeyCount);
+                needSep = true;
+            }
+            if (!safeReqId.isEmpty()) {
+                if (needSep) diagSuffix.append(" \u00b7 ");
+                diagSuffix.append("id=").append(safeReqId.length() > 12 ? safeReqId.substring(0, 12) : safeReqId);
+            }
+            diagSuffix.append(']');
+        }
         if (httpStatus == 0) {
-            return "Network unavailable \u2014 check connection and tap Retry.";
+            return "Network unavailable \u2014 check connection and tap Retry." + diagSuffix;
         }
         if (httpStatus == 401) {
-            return "Authentication expired \u2014 please sign in again.";
+            return "Authentication expired \u2014 please sign in again." + diagSuffix;
         }
         if (httpStatus == 403) {
-            return "Permission denied \u2014 manage_exams access is required.";
+            return "Permission denied \u2014 manage_exams access is required." + diagSuffix;
         }
         if (httpStatus == 404) {
-            return "Official document unavailable at the listed address.";
+            return "Official document unavailable at the listed address." + diagSuffix;
         }
         if (httpStatus == 413) {
-            return "Official PDF exceeds the 15 MB upload limit.";
+            return "Official PDF exceeds the 15 MB upload limit." + diagSuffix;
         }
         if (httpStatus == 429) {
-            return "Rate limit reached \u2014 wait briefly or continue with official discovery.";
+            return "Rate limit reached \u2014 wait briefly or continue with official discovery." + diagSuffix;
         }
         if (httpStatus == 504) {
-            return "Examination lookup delayed \u2014 retry or continue with official discovery.";
+            return "Examination lookup delayed \u2014 retry or continue with official discovery." + diagSuffix;
         }
         if (httpStatus == 502 || httpStatus == 503) {
-            return "Official authority or enrichment service temporarily unavailable \u2014 retry available.";
+            String base;
+            if ("AI_NOT_CONFIGURED".equalsIgnoreCase(safeCode)) {
+                base = "AI enrichment not configured (503) \u2014 official discovery remains active.";
+            } else if ("RATE_LIMIT_EXCEEDED".equalsIgnoreCase(safeCode) || safeCode.toUpperCase(Locale.US).contains("RATE_LIMIT")) {
+                base = "Service rate limit temporarily unavailable (503) \u2014 retry shortly.";
+            } else if (safeCode.toUpperCase(Locale.US).contains("AUTH")) {
+                base = "Authentication service temporarily unavailable (503) \u2014 retry shortly.";
+            } else {
+                base = "Official authority or enrichment service temporarily unavailable \u2014 retry available.";
+            }
+            return base + diagSuffix;
         }
+        String clean = sanitizeServerErrorMessage(serverMessage);
+        if (!clean.isEmpty()) {
+            return clean + diagSuffix;
+        }
+        return "Request could not complete \u2014 retry available." + diagSuffix;
+    }
+
+    @NonNull
+    private static String sanitizeDiagToken(@Nullable String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 64) return "";
+        if (s.contains("AIza") || s.contains("Bearer ") || s.contains("eyJ")
+                || s.contains("http://") || s.contains("https://")
+                || s.contains("?query=") || s.contains("\n") || s.contains("\r")) {
+            return "";
+        }
+        return s.replaceAll("[^A-Za-z0-9_./:-]", "");
+    }
+
+    @NonNull
+    private static String sanitizeServerErrorMessage(@Nullable String serverMessage) {
         String clean = serverMessage != null ? serverMessage.trim() : "";
         if (!clean.isEmpty() && clean.length() <= 160
                 && !clean.contains("AIza")
                 && !clean.contains("Bearer ")
+                && !clean.contains("eyJ")
                 && !clean.contains("http://")
                 && !clean.contains("https://")) {
             return clean;
         }
-        return "Request could not complete \u2014 retry available.";
+        return "";
     }
 
     /**

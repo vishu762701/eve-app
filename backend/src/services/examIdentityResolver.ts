@@ -46,6 +46,7 @@ export const examIdentityCardSchema = z.object({
   officialDomain: z.string().trim().max(200).default(""),
   officialDomainAllowlisted: z.boolean().default(false),
   portalSeedUrl: z.string().trim().max(500).default(""),
+  officialYear: z.number().int().min(1990).max(2100).nullable().optional().default(null),
   isBundle: z.boolean().default(false),
   isCatalogLead: z.boolean().default(false),
   timeLimitMinutes: z.number().int().positive().max(600).nullable().optional().default(null),
@@ -53,6 +54,10 @@ export const examIdentityCardSchema = z.object({
   shortMeta: z.string().trim().max(140).default(""),
   source: z.enum(["vault_verified", "catalog", "registry", "gemini"]),
   verificationStatus: z.enum(["verified_official", "unverified"]).default("unverified"),
+  // R4 (EVE-4B Batch 2.2): 3 independent verification states
+  identityVerificationStatus: z.enum(["verified_official", "issuer_backed", "unverified"]).default("unverified"),
+  documentVerificationStatus: z.enum(["verified_official", "admin_uploaded", "unverified"]).default("unverified"),
+  metadataVerificationStatus: z.enum(["verified_official", "partial", "unverified"]).default("unverified"),
   advisoryFifthOption: z.object({
     suggested: z.boolean().default(false),
     reason: z.string().trim().max(240).default(""),
@@ -68,6 +73,9 @@ export interface ExamIdentityDiagnostics {
   returnedCardCount: number;
   cacheHit: boolean;
   aiStatus: string;
+  errorCode?: string;
+  fallbackAttempted?: boolean;
+  officialFallbackCount?: number;
 }
 
 export interface ExamIdentityResolveResult {
@@ -157,6 +165,114 @@ function normalizeNameOnlyKey(name: string): string {
     .trim();
 }
 
+const WITHDRAWN_OR_SUPERSEDED_RE = /\b(withdrawn|superseded|cancelled|canceled|archived|revoked|obsolete)\b/i;
+const FUTURE_UNCONFIRMED_RE = /\b(tentative|unconfirmed|expected|upcoming|proposed|draft\s+notification)\b/i;
+const RAW_WEB_BADGE_RE = /\[(?:web\s*page|web\s*pdf|unverified\s*pdf)\]/i;
+
+export function extractCycleYearFromLabel(raw: string | undefined | null): number | null {
+  const s = String(raw || "");
+  const matches = s.match(/\b((?:199\d|20\d{2}))\b/g);
+  if (!matches || matches.length === 0) return null;
+  let best = 0;
+  for (const m of matches) {
+    const y = Number(m);
+    if (Number.isInteger(y) && y >= 1990 && y <= 2100 && y > best) {
+      best = y;
+    }
+  }
+  return best > 0 ? best : null;
+}
+
+export function canonicalExamKeyWithoutYear(name: string, board = ""): string {
+  const n = normalizeExamSearchQuery(name)
+    .replace(/\b(?:199\d|20\d{2})\s*[-–/]\s*(?:\d{2}|(?:199\d|20\d{2}))\b/g, " ")
+    .replace(/\b(?:199\d|20\d{2})\b/g, " ")
+    .replace(/\b(?:cycle|edition|session|notification|syllabus|official|latest)\b/gi, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const b = normalizeExamSearchQuery(board);
+  return `${n}|${b ? b.split(" ")[0] : ""}`;
+}
+
+export interface CycleCandidateLike {
+  officialName: string;
+  conductingBoard?: string;
+  officialYear?: number | null;
+  source?: string;
+  shortMeta?: string;
+}
+
+/**
+ * R5 (EVE-4B Batch 2.2): Collapse multiple official cycles for the same canonical exam
+ * to the **latest applicable official cycle** (e.g., 2026 drops superseded 2025/2024).
+ * Never blindly picks future unconfirmed cycles (> referenceYear + 1 or tentative/expected),
+ * never picks withdrawn/superseded/cancelled entries over active ones, and NEVER collapses
+ * distinct exams or papers (e.g., JEE Main vs JEE Advanced, Paper 1 vs Paper 2).
+ */
+export function collapseLatestApplicableCycles<T extends CycleCandidateLike>(
+  items: T[],
+  options?: { referenceYear?: number }
+): T[] {
+  const refYear = options?.referenceYear ?? new Date().getUTCFullYear();
+  const maxConfirmedYear = refYear + 1;
+  const groups = new Map<string, T[]>();
+  const order: string[] = [];
+
+  for (const item of items) {
+    const key = canonicalExamKeyWithoutYear(item.officialName, item.conductingBoard || "");
+    if (!key || key.startsWith("|")) continue;
+    let bucket = groups.get(key);
+    if (!bucket) {
+      bucket = [];
+      groups.set(key, bucket);
+      order.push(key);
+    }
+    bucket.push(item);
+  }
+
+  const pickScore = (item: T): { eligible: boolean; year: number; sourceRank: number } => {
+    const text = `${item.officialName} ${item.shortMeta || ""}`;
+    const withdrawn = WITHDRAWN_OR_SUPERSEDED_RE.test(text);
+    const unconfirmedFuture = FUTURE_UNCONFIRMED_RE.test(text);
+    const rawYear =
+      item.officialYear && item.officialYear >= 1990 && item.officialYear <= 2100
+        ? item.officialYear
+        : extractCycleYearFromLabel(item.officialName);
+    const effectiveYear = rawYear && rawYear <= maxConfirmedYear ? rawYear : 0;
+    const isTooFarFuture = rawYear !== null && rawYear > maxConfirmedYear;
+    const eligible = !withdrawn && !unconfirmedFuture && !isTooFarFuture;
+    const sourceRank =
+      item.source === "vault_verified" ? 4
+      : item.source === "catalog" ? 3
+      : item.source === "registry" ? 2
+      : 1;
+    return { eligible, year: effectiveYear, sourceRank };
+  };
+
+  const out: T[] = [];
+  for (const key of order) {
+    const bucket = groups.get(key)!;
+    if (bucket.length === 1) {
+      const only = bucket[0];
+      const text = `${only.officialName} ${only.shortMeta || ""}`;
+      if (WITHDRAWN_OR_SUPERSEDED_RE.test(text) && items.length > 1) continue;
+      out.push(only);
+      continue;
+    }
+    const eligible = bucket.filter((it) => pickScore(it).eligible);
+    const pool = eligible.length > 0 ? eligible : bucket;
+    pool.sort((a, b) => {
+      const sa = pickScore(a);
+      const sb = pickScore(b);
+      if (sb.year !== sa.year) return sb.year - sa.year;
+      return sb.sourceRank - sa.sourceRank;
+    });
+    out.push(pool[0]);
+  }
+  return out;
+}
+
 function detectAdvisoryFifthOption(name: string, board: string, modelHint?: { suggested?: boolean; reason?: string }) {
   const combined = `${name} ${board}`;
   if (/\b(rpsc|rssb|rsmssb|rajasthan public service|rajasthan staff selection)\b/i.test(combined)) {
@@ -207,6 +323,7 @@ export function mergeAndCapIdentityCards(params: {
     paperVariants?: string[];
     officialDomain?: string;
     portalSeedUrl?: string;
+    officialYear?: number | null;
     isBundle?: boolean;
     source: "vault_verified" | "catalog";
     verificationStatus?: "verified_official" | "unverified";
@@ -216,6 +333,7 @@ export function mergeAndCapIdentityCards(params: {
     conductingBoard?: string;
     category?: string;
     officialWebsiteUrl?: string;
+    officialYear?: number | null;
     isBundle?: boolean;
     shortMeta?: string;
   }>;
@@ -227,6 +345,7 @@ export function mergeAndCapIdentityCards(params: {
     paperVariants?: string[];
     officialDomain?: string;
     officialWebsiteUrl?: string;
+    officialYear?: number | null;
     isBundle?: boolean;
     timeLimitMinutes?: number | null;
     negativeMarkFraction?: string | number | null;
@@ -234,9 +353,10 @@ export function mergeAndCapIdentityCards(params: {
     advisoryFifthOption?: { suggested?: boolean; reason?: string };
   }>;
   maxCards?: number;
+  referenceYear?: number;
 }): ExamIdentityCard[] {
   const cap = Math.max(1, Math.min(MAX_IDENTITY_CARDS, params.maxCards ?? MAX_IDENTITY_CARDS));
-  const out: ExamIdentityCard[] = [];
+  const candidates: ExamIdentityCard[] = [];
   const seenExact = new Set<string>();
   const seenBroad = new Set<string>();
 
@@ -249,6 +369,7 @@ export function mergeAndCapIdentityCards(params: {
     officialDomain?: string;
     officialDomainAllowlisted?: boolean;
     portalSeedUrl?: string;
+    officialYear?: number | null;
     isBundle?: boolean;
     isCatalogLead?: boolean;
     timeLimitMinutes?: number | null;
@@ -258,11 +379,15 @@ export function mergeAndCapIdentityCards(params: {
     verificationStatus?: "verified_official" | "unverified";
     advisoryFifthOption?: { suggested?: boolean; reason?: string };
   }) => {
-    if (out.length >= cap) return;
     const cleanName = candidate.officialName.replace(/\s+/g, " ").trim();
     if (cleanName.length < 2) return;
-    // Never emit a raw URL or hash PDF filename as an Exam Identity Card name.
-    if (/^https?:\/\//i.test(cleanName) || /^[a-f0-9_-]{20,}\.pdf$/i.test(cleanName) || /\.pdf$/i.test(cleanName)) {
+    // Never emit a raw URL, hash PDF filename, or raw web/unverified PDF badge row as an Exam Identity Card.
+    if (
+      /^https?:\/\//i.test(cleanName) ||
+      /^[a-f0-9_-]{20,}\.pdf$/i.test(cleanName) ||
+      /\.pdf$/i.test(cleanName) ||
+      RAW_WEB_BADGE_RE.test(cleanName)
+    ) {
       return;
     }
     const nameKey = normalizeNameOnlyKey(cleanName);
@@ -270,6 +395,10 @@ export function mergeAndCapIdentityCards(params: {
     if (!nameKey || seenExact.has(nameKey) || seenBroad.has(broadKey)) return;
 
     const domainCheck = validateCandidateOfficialDomain(candidate.officialDomain || candidate.portalSeedUrl);
+    // Reject explicit coaching/spam hosts from appearing as official Exam Identity Cards.
+    if ((candidate.officialDomain || candidate.portalSeedUrl) && !domainCheck.domain && candidate.source === "gemini") {
+      if (isSpamOrCoachingHost(String(candidate.officialDomain || candidate.portalSeedUrl || ""))) return;
+    }
     const safePortalUrl =
       candidate.portalSeedUrl && isAllowlistedOfficialUrl(candidate.portalSeedUrl)
         ? candidate.portalSeedUrl
@@ -286,6 +415,25 @@ export function mergeAndCapIdentityCards(params: {
       new Set((candidate.paperVariants || []).map((p) => p.trim()).filter((p) => p.length >= 1))
     ).slice(0, 12);
 
+    const resolvedYear =
+      candidate.officialYear && candidate.officialYear >= 1990 && candidate.officialYear <= 2100
+        ? candidate.officialYear
+        : extractCycleYearFromLabel(cleanName);
+
+    const isVaultVerified = candidate.source === "vault_verified" && candidate.verificationStatus === "verified_official";
+    const identityVerificationStatus: ExamIdentityCard["identityVerificationStatus"] =
+      isVaultVerified || ((candidate.source === "catalog" || candidate.source === "registry" || candidate.source === "gemini") && domainCheck.allowlisted)
+        ? "verified_official"
+        : (candidate.source === "catalog" || candidate.source === "registry" || Boolean(domainCheck.domain)
+            ? "issuer_backed"
+            : "unverified");
+    const documentVerificationStatus: ExamIdentityCard["documentVerificationStatus"] =
+      isVaultVerified ? "verified_official" : "unverified";
+    const metadataVerificationStatus: ExamIdentityCard["metadataVerificationStatus"] =
+      candidate.timeLimitMinutes && candidate.timeLimitMinutes > 0 && candidate.negativeMarkFraction
+        ? "partial"
+        : "unverified";
+
     const parsed = examIdentityCardSchema.safeParse({
       officialName: cleanName,
       conductingBoard: board,
@@ -295,6 +443,7 @@ export function mergeAndCapIdentityCards(params: {
       officialDomain: domainCheck.domain,
       officialDomainAllowlisted: domainCheck.allowlisted,
       portalSeedUrl: safePortalUrl,
+      officialYear: resolvedYear ?? null,
       isBundle: Boolean(candidate.isBundle),
       isCatalogLead: Boolean(candidate.isCatalogLead),
       timeLimitMinutes:
@@ -313,16 +462,17 @@ export function mergeAndCapIdentityCards(params: {
           source: candidate.source,
         }),
       source: candidate.source,
-      verificationStatus: candidate.source === "vault_verified" && candidate.verificationStatus === "verified_official"
-        ? "verified_official"
-        : "unverified",
+      verificationStatus: isVaultVerified ? "verified_official" : "unverified",
+      identityVerificationStatus,
+      documentVerificationStatus,
+      metadataVerificationStatus,
       advisoryFifthOption: detectAdvisoryFifthOption(cleanName, board, candidate.advisoryFifthOption),
     });
 
     if (!parsed.success) return;
     seenExact.add(nameKey);
     seenBroad.add(broadKey);
-    out.push(parsed.data);
+    candidates.push(parsed.data);
   };
 
   // Priority: 1. Verified Vault -> 2. Catalog (incl. real scope_option families) -> 3. Deterministic Registry -> 4. Gemini
@@ -342,6 +492,7 @@ export function mergeAndCapIdentityCards(params: {
       officialDomain: r.officialWebsiteUrl || "",
       officialDomainAllowlisted: false,
       portalSeedUrl: r.officialWebsiteUrl || "",
+      officialYear: r.officialYear ?? null,
       isBundle: Boolean(r.isBundle),
       isCatalogLead: true,
       timeLimitMinutes: null,
@@ -362,6 +513,7 @@ export function mergeAndCapIdentityCards(params: {
       officialDomain: g.officialDomain || g.officialWebsiteUrl || "",
       officialDomainAllowlisted: false,
       portalSeedUrl: g.officialWebsiteUrl || "",
+      officialYear: g.officialYear ?? null,
       isBundle: Boolean(g.isBundle),
       isCatalogLead: false,
       timeLimitMinutes: g.timeLimitMinutes ?? null,
@@ -375,7 +527,7 @@ export function mergeAndCapIdentityCards(params: {
     });
   }
 
-  return out;
+  return collapseLatestApplicableCycles(candidates, { referenceYear: params.referenceYear }).slice(0, cap);
 }
 
 /**
@@ -398,6 +550,7 @@ export async function loadLocalIdentityCandidates(db: D1Database | undefined, ra
           paperVariants: [],
           officialDomain: m.portalSeedUrl || "",
           portalSeedUrl: m.portalSeedUrl || "",
+          officialYear: m.officialYear ?? null,
           isBundle: m.requiresScopeSelection,
           source: m.sourceCategory === "vault_verified" ? "vault_verified" : "catalog",
           verificationStatus: m.sourceCategory === "vault_verified" ? "verified_official" : "unverified",

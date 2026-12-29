@@ -356,6 +356,9 @@ export interface ExamSuggestItem {
   isBundle: boolean;
   shortMeta: string;
   verificationStatus: VerificationStatus;
+  identityVerificationStatus?: "verified_official" | "issuer_backed" | "unverified";
+  documentVerificationStatus?: "verified_official" | "admin_uploaded" | "unverified";
+  metadataVerificationStatus?: "verified_official" | "partial" | "unverified";
   questionCount: number | null;
   totalMarks: number | null;
   timeLimitMinutes: number | null;
@@ -2449,17 +2452,22 @@ export async function executeGeminiWithFailover(params: {
   let sawTransient = 0;
   let sawBudgetExhausted = false;
   let lastStatus = 0;
+  const modelsTried: string[] = [];
 
-  // Outer loop: highest-free-model ladder; Inner loop: rotate keys on the SAME model before stepping down
+  // Outer loop: highest-free-model ladder; Inner loop: rotate keys on 429/auth,
+  // and rotate BOTH model and key on transient 5xx/timeout/network failures so all
+  // attempts are never burned on the same failing model.
   if (!deadline.canRetry(MIN_GEMINI_ATTEMPT_BUDGET_MS)) {
     throw new CopilotError(
       504,
       "AI_TIMEOUT",
       "Examination lookup time budget reached before starting request. Please retry.",
-      { extra: { keysConfigured: keys.length, attempts: 0, retryable: true } }
+      { extra: { keysConfigured: keys.length, attempts: 0, modelsTried, retryable: true } }
     );
   }
-  outer: for (const model of models) {
+  outer: for (let modelIdx = 0; modelIdx < models.length; modelIdx++) {
+    const model = models[modelIdx];
+    const hasAlternateModel = modelIdx < models.length - 1;
     const bodyPayload = params.payloadForModel ? params.payloadForModel(model) : params.payload || {};
     for (const keyEntry of keys) {
       if (isKeyModelCoolingDown(keyEntry.slot, model, params.nowMs)) {
@@ -2488,6 +2496,7 @@ export async function executeGeminiWithFailover(params: {
         break outer;
       }
       attempts++;
+      if (!modelsTried.includes(model)) modelsTried.push(model);
 
       let callRes: { ok: true; data: any } | { ok: false; status: number; bodyText: string };
       try {
@@ -2496,6 +2505,7 @@ export async function executeGeminiWithFailover(params: {
         if (err instanceof CopilotError && (err.code === "AI_TIMEOUT" || err.code === "AI_NETWORK_ERROR")) {
           sawTransient++;
           lastStatus = err.status;
+          if (hasAlternateModel) break;
           continue;
         }
         throw err;
@@ -2569,6 +2579,8 @@ export async function executeGeminiWithFailover(params: {
 
       if (status === 500 || status === 502 || status === 503 || status === 504) {
         sawTransient++;
+        // Rotate across alternate models instead of exhausting all retries on one failing model.
+        if (hasAlternateModel) break;
         continue;
       }
 
@@ -2628,7 +2640,7 @@ export async function executeGeminiWithFailover(params: {
       504,
       "AI_TIMEOUT",
       `All ${keys.length} Gemini key(s) timed out across fallback models.`,
-      { extra: { keysConfigured: keys.length, attempts, retryable: true } }
+      { extra: { keysConfigured: keys.length, attempts, modelsTried, retryable: true } }
     );
   }
   const detail = reasons.length > 0 ? reasons.join(", ") : "provider error";
@@ -2636,7 +2648,7 @@ export async function executeGeminiWithFailover(params: {
     saw429 > 0 && sawTransient === 0 && sawAuth === 0 ? 429 : 502,
     saw429 > 0 && sawTransient === 0 && sawAuth === 0 ? "AI_PROVIDER_RATE_LIMIT" : "AI_PROVIDER_ERROR",
     `All ${keys.length} Gemini key(s) failed across fallback models (${detail}).`,
-    { extra: { keysConfigured: keys.length, attempts } }
+    { extra: { keysConfigured: keys.length, attempts, modelsTried } }
   );
 }
 
@@ -4075,22 +4087,87 @@ export async function runAdminExamSuggest(
       // 2. Always prepare deterministic local/vault/registry candidates so Gemini is OPTIONAL enrichment (R3).
       const localFallback = await loadDeterministicSuggestCandidates(db, normalizedQuery);
       const localIdentityPool = await loadLocalIdentityCandidates(db, normalizedQuery);
+      const runOfficialSourceIdentityFallback = async (): Promise<ExamIdentityCard[]> => {
+        try {
+          const { searchOfficialExamSources } = await import("./officialExamDiscovery");
+          const officialRes = await searchOfficialExamSources({
+            db,
+            env,
+            user,
+            request: { query: normalizedQuery },
+            fetchImpl,
+            nowMs,
+            timeoutMs: 3_500,
+          });
+          const officialLeads = (officialRes.leads || []).filter(
+            (lead) => Boolean(lead.isOfficialAllowlisted) && Boolean(lead.url) && !isSpamOrCoachingUrl(lead.url)
+          );
+          if (officialLeads.length === 0) return [];
+          const registryCandidates = officialLeads.slice(0, 5).map((lead) => ({
+            officialName: String(lead.title || "").replace(/\s*\[[^\]]*\]\s*/g, "").trim() || normalizedQuery,
+            conductingBoard: lead.boardName || "",
+            category: lead.inferredCategory || normalizeExamCategory("", normalizedQuery),
+            officialWebsiteUrl: lead.url,
+            officialYear: lead.cycleYear ?? null,
+            isBundle: false,
+            shortMeta: [lead.boardName || lead.host, lead.cycleYear ? String(lead.cycleYear) : "", "Official source"]
+              .filter(Boolean)
+              .join(" \u2022 "),
+          }));
+          return mergeAndCapIdentityCards({
+            vaultAndCatalog: localIdentityPool.vaultAndCatalog,
+            registry: [...localIdentityPool.registry, ...registryCandidates],
+            gemini: [],
+            maxCards: MAX_IDENTITY_CARDS,
+          });
+        } catch {
+          return [];
+        }
+      };
       const buildFallbackResult = (
         status: ExamSuggestResult["aiEnrichmentStatus"],
         retryable: boolean,
-        errorCode: string
+        errorCode: string,
+        overrideCards?: ExamIdentityCard[],
+        officialFallbackCount?: number
       ): ExamSuggestResult => {
         auditStatus = status === "unavailable" ? "fallback_registry" : String(status || "error");
         auditErrorCode = errorCode;
-        const fallbackCards = mergeAndCapIdentityCards({
-          vaultAndCatalog: localIdentityPool.vaultAndCatalog,
-          registry: localIdentityPool.registry,
-          gemini: [],
-          maxCards: MAX_IDENTITY_CARDS,
-        });
+        const fallbackCards =
+          overrideCards && overrideCards.length > 0
+            ? overrideCards
+            : mergeAndCapIdentityCards({
+                vaultAndCatalog: localIdentityPool.vaultAndCatalog,
+                registry: localIdentityPool.registry,
+                gemini: [],
+                maxCards: MAX_IDENTITY_CARDS,
+              });
+        const suggestItems: ExamSuggestItem[] =
+          localFallback.length > 0
+            ? localFallback
+            : fallbackCards.map((c) => ({
+                officialName: c.officialName,
+                conductingBoard: c.conductingBoard,
+                category: normalizeExamCategory(c.category, c.officialName),
+                isBundle: c.isBundle,
+                shortMeta: c.shortMeta,
+                verificationStatus: c.verificationStatus,
+                identityVerificationStatus: c.identityVerificationStatus,
+                documentVerificationStatus: c.documentVerificationStatus,
+                metadataVerificationStatus: c.metadataVerificationStatus,
+                questionCount: null,
+                totalMarks: null,
+                timeLimitMinutes: c.timeLimitMinutes ?? null,
+                marksPerQuestion: "",
+                negativeMarkFraction: c.negativeMarkFraction || "",
+                officialWebsiteUrl: c.portalSeedUrl || (c.officialDomain ? `https://${c.officialDomain}/` : ""),
+                officialYear: c.officialYear ?? null,
+                advisoryFifthOption: c.advisoryFifthOption,
+                sourceUrls: c.portalSeedUrl ? [c.portalSeedUrl] : [],
+              }));
         return {
           query: normalizedQuery,
-          suggestions: localFallback,
+          suggestions: suggestItems,
           identityCards: fallbackCards,
           diagnostics: {
             catalogCount: localIdentityPool.vaultAndCatalog.length,
@@ -4099,9 +4176,12 @@ export async function runAdminExamSuggest(
             returnedCardCount: fallbackCards.length,
             cacheHit: false,
             aiStatus: String(status || "unavailable"),
+            errorCode,
+            fallbackAttempted: true,
+            ...(officialFallbackCount !== undefined ? { officialFallbackCount } : {}),
           },
           grounded: false,
-          modelUsed: "registry-fallback",
+          modelUsed: officialFallbackCount && officialFallbackCount > 0 ? "official-source-fallback" : "registry-fallback",
           promptVersion: SUGGEST_PROMPT_VERSION,
           cached: false,
           fetchedAt: nowMs,
@@ -4129,12 +4209,23 @@ export async function runAdminExamSuggest(
         throw qErr;
       }
 
-      // 4. Optional Gemini enrichment — preserve 503 AI_NOT_CONFIGURED while attaching safe fallback candidates.
+      // 4. Optional Gemini enrichment — preserve 503 AI_NOT_CONFIGURED while attaching safe fallback candidates
+      //    and running independent official-source resolution on non-catalog universal queries.
       if (resolveGeminiKeys(env).length === 0) {
+        if (localFallback.length === 0) {
+          const officialCards = await runOfficialSourceIdentityFallback();
+          if (officialCards.length > 0) {
+            return buildFallbackResult("unavailable", false, "AI_NOT_CONFIGURED", officialCards, officialCards.length);
+          }
+        }
         throw new CopilotError(503, "AI_NOT_CONFIGURED", "No Gemini API keys configured on Worker.", {
-          extra: localFallback.length > 0
-            ? { fallbackSuggestions: localFallback, aiEnrichmentStatus: "unavailable", retryable: false }
-            : undefined,
+          extra: {
+            configuredKeyCount: 0,
+            fallbackAttempted: localFallback.length === 0,
+            ...(localFallback.length > 0
+              ? { fallbackSuggestions: localFallback, aiEnrichmentStatus: "unavailable", retryable: false }
+              : {}),
+          },
         });
       }
 
@@ -4167,6 +4258,10 @@ export async function runAdminExamSuggest(
           if (localFallback.length > 0) {
             return buildFallbackResult("unavailable", true, `AI_HTTP_${plainTry.status}`);
           }
+          const officialCards = await runOfficialSourceIdentityFallback();
+          if (officialCards.length > 0) {
+            return buildFallbackResult("unavailable", true, `AI_HTTP_${plainTry.status}`, officialCards, officialCards.length);
+          }
           throw new CopilotError(502, "AI_PROVIDER_ERROR", `Exam suggestions failed (HTTP ${plainTry.status}).`);
         }
         rawText = extractGeminiText(plainTry.data);
@@ -4186,11 +4281,17 @@ export async function runAdminExamSuggest(
             },
           });
         }
-        if (localFallback.length > 0 && aiErr instanceof CopilotError) {
+        if (aiErr instanceof CopilotError) {
           const outcome = classifyRetryableOutcome({ status: aiErr.status, code: aiErr.code });
           const enrichStatus: ExamSuggestResult["aiEnrichmentStatus"] =
             outcome.category === "timeout" ? "timeout" : "unavailable";
-          return buildFallbackResult(enrichStatus, outcome.retryable, aiErr.code);
+          if (localFallback.length > 0) {
+            return buildFallbackResult(enrichStatus, outcome.retryable, aiErr.code);
+          }
+          const officialCards = await runOfficialSourceIdentityFallback();
+          if (officialCards.length > 0) {
+            return buildFallbackResult(enrichStatus, outcome.retryable, aiErr.code, officialCards, officialCards.length);
+          }
         }
         throw aiErr;
       }
@@ -4261,6 +4362,7 @@ export async function runAdminExamSuggest(
         if (normalizedCategory) shortMetaParts.push(normalizedCategory);
         const shortMeta = (item.shortMeta || "").trim() || shortMetaParts.join(" \u2022 ");
 
+        const isAllowlistedWebsite = Boolean(safeOfficialWebsiteUrl && isAllowlistedOfficialUrl(safeOfficialWebsiteUrl));
         suggestions.push({
           officialName: item.officialName,
           conductingBoard: item.conductingBoard || "",
@@ -4268,6 +4370,9 @@ export async function runAdminExamSuggest(
           isBundle: Boolean(item.isBundle),
           shortMeta,
           verificationStatus: "unverified",
+          identityVerificationStatus: isAllowlistedWebsite ? "verified_official" : (safeOfficialWebsiteUrl ? "issuer_backed" : "unverified"),
+          documentVerificationStatus: "unverified",
+          metadataVerificationStatus: (qCount && tMarks && item.timeLimitMinutes) ? "partial" : "unverified",
           questionCount: qCount,
           totalMarks: tMarks,
           timeLimitMinutes: item.timeLimitMinutes ?? null,
@@ -4296,6 +4401,7 @@ export async function runAdminExamSuggest(
           paperVariants: g.paperVariants || [],
           officialDomain: g.officialDomain || g.officialWebsiteUrl || "",
           officialWebsiteUrl: g.officialWebsiteUrl || "",
+          officialYear: g.officialYear ?? null,
           isBundle: Boolean(g.isBundle),
           timeLimitMinutes: g.timeLimitMinutes ?? null,
           negativeMarkFraction: g.negativeMarkFraction ?? null,

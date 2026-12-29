@@ -1023,14 +1023,48 @@ export async function searchOfficialExamCatalogLocal(
 
   // 3) Authority directory entries are returned separately via `authorities` for portal-seed metadata ONLY.
   //    Never expose generic `directory_seed` entries as selectable exam items (EVE-4B Batch 2.1 R3).
+  //    R5 (EVE-4B Batch 2.2): Collapse multiple official cycles for the same canonical exam to the
+  //    latest applicable confirmed cycle while keeping distinct exams/papers separate.
+  const currentMaxYear = new Date().getUTCFullYear() + 1;
+  const isWithdrawnOrTentative = (name: string): boolean =>
+    /\b(withdrawn|superseded|cancelled|canceled|archived|tentative|unconfirmed|upcoming|expected)\b/i.test(name);
+  const effectiveYearOf = (item: CatalogSearchMatch): number => {
+    const y = item.officialYear && item.officialYear >= 1990 && item.officialYear <= 2100 ? item.officialYear : 0;
+    return y > 0 && y <= currentMaxYear ? y : 0;
+  };
+  const canonicalCycleKey = (item: CatalogSearchMatch): string => {
+    const stripped = normalizeCatalogQuery(item.displayName)
+      .replace(/\b(?:199\d|20\d{2})\s*[-–/]\s*(?:\d{2}|(?:199\d|20\d{2}))\b/g, " ")
+      .replace(/\b(?:199\d|20\d{2})\b/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return `${item.boardKey}|${stripped}`;
+  };
   results.sort((a, b) => {
+    const badA = isWithdrawnOrTentative(a.displayName) ? 1 : 0;
+    const badB = isWithdrawnOrTentative(b.displayName) ? 1 : 0;
+    if (badA !== badB) return badA - badB;
+    const keyA = canonicalCycleKey(a);
+    const keyB = canonicalCycleKey(b);
+    if (keyA === keyB) {
+      const yrDiff = effectiveYearOf(b) - effectiveYearOf(a);
+      if (yrDiff !== 0) return yrDiff;
+    }
     if (b.score !== a.score) return b.score - a.score;
-    const yrDiff = (b.officialYear || 0) - (a.officialYear || 0);
+    const yrDiff = effectiveYearOf(b) - effectiveYearOf(a);
     if (yrDiff !== 0) return yrDiff;
     return a.displayName.localeCompare(b.displayName);
   });
+  const seenCanonicalCycles = new Set<string>();
+  const collapsedResults: CatalogSearchMatch[] = [];
+  for (const item of results) {
+    const key = canonicalCycleKey(item);
+    if (key && !key.endsWith("|") && seenCanonicalCycles.has(key)) continue;
+    if (key && !key.endsWith("|")) seenCanonicalCycles.add(key);
+    collapsedResults.push(item);
+  }
   return {
-    matches: results.slice(0, boundedLimit),
+    matches: collapsedResults.slice(0, boundedLimit),
     authorities,
     elapsedMs: Date.now() - started,
   };
