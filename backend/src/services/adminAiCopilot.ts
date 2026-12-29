@@ -1267,11 +1267,21 @@ function resolveAllowlistedCandidateUrl(rawHref: string, parsedBase: URL): URL |
  * denies press notes / interviews / admit cards / results / answer keys / cutoffs,
  * and requires a positive syllabus/notification/scheme/vigyapti signal in URL path or link text.
  */
-export function extractCandidatePdfUrlsFromHtml(
+export interface CandidatePdfEntry {
+  url: string;
+  title: string;
+}
+
+/**
+ * Extracts ranked official syllabus PDF candidates together with their anchor/link text
+ * so downstream verification preserves authoritative listing-to-document evidence
+ * (including delegated gov CDNs such as cdnbbsr.s3waas.gov.in).
+ */
+export function extractCandidatePdfEntriesFromHtml(
   rawHtml: string,
   baseUrl: string,
   hintKeywords: string[] = []
-): string[] {
+): CandidatePdfEntry[] {
   if (!rawHtml || !baseUrl) return [];
   let parsedBase: URL;
   try {
@@ -1285,17 +1295,18 @@ export function extractCandidatePdfUrlsFromHtml(
     .filter((tok) => tok.length >= 3 && !["pdf", "official", "syllabus", "exam", "the", "and", "for"].includes(tok));
   const uniqueHints = Array.from(new Set(normHints));
 
-  const bestScores = new Map<string, number>();
+  const bestEntries = new Map<string, { score: number; title: string }>();
   const considerCandidate = (rawHref: string, labelText: string) => {
     const resolved = resolveAllowlistedCandidateUrl(rawHref, parsedBase);
     if (!resolved) return;
     if (IGNORED_LINK_EXT_RE.test(resolved.pathname + resolved.search)) return;
     const candidateUrl = resolved.toString();
 
-    const cleanText = decodeBasicHtmlEntities(labelText.replace(/<[^>]+>/g, " "))
+    const displayLabel = decodeBasicHtmlEntities(labelText.replace(/<[^>]+>/g, " "))
       .replace(/\s+/g, " ")
       .trim()
-      .toLowerCase();
+      .slice(0, 220);
+    const cleanText = displayLabel.toLowerCase();
     let decodedPathAndSearch = resolved.pathname + resolved.search;
     try {
       decodedPathAndSearch = decodeURIComponent(decodedPathAndSearch);
@@ -1335,9 +1346,14 @@ export function extractCandidatePdfUrlsFromHtml(
     }
 
     if (score < 50) return;
-    const prev = bestScores.get(candidateUrl);
-    if (prev === undefined || score > prev) {
-      bestScores.set(candidateUrl, score);
+    const prev = bestEntries.get(candidateUrl);
+    if (!prev || score > prev.score) {
+      bestEntries.set(candidateUrl, {
+        score,
+        title: displayLabel || prev?.title || "",
+      });
+    } else if (!prev.title && displayLabel) {
+      bestEntries.set(candidateUrl, { score: prev.score, title: displayLabel });
     }
   };
 
@@ -1362,10 +1378,18 @@ export function extractCandidatePdfUrlsFromHtml(
     considerCandidate(match[1] || "", "");
   }
 
-  return Array.from(bestScores.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
+  return Array.from(bestEntries.entries())
+    .sort((a, b) => b[1].score - a[1].score || a[0].length - b[0].length)
     .slice(0, 8)
-    .map(([url]) => url);
+    .map(([url, entry]) => ({ url, title: entry.title }));
+}
+
+export function extractCandidatePdfUrlsFromHtml(
+  rawHtml: string,
+  baseUrl: string,
+  hintKeywords: string[] = []
+): string[] {
+  return extractCandidatePdfEntriesFromHtml(rawHtml, baseUrl, hintKeywords).map((e) => e.url);
 }
 
 /**

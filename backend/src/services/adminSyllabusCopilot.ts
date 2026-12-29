@@ -25,6 +25,7 @@ import {
   CopilotError,
   enforceQuotaOrThrow,
   executeGeminiWithFailover,
+  extractCandidatePdfEntriesFromHtml,
   extractCandidatePdfUrlsFromHtml,
   extractCandidateSubPageUrlsFromHtml,
   extractGeminiText,
@@ -5242,6 +5243,45 @@ async function extractCredentialsForStagedPdf(
   return undefined;
 }
 
+function extractAuthoritativePageHeading(rawHtml: string): string {
+  const headingMatch =
+    /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(rawHtml) ||
+    /<h2\b[^>]*>([\s\S]*?)<\/h2>/i.exec(rawHtml) ||
+    /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml);
+  if (!headingMatch) return "";
+  return String(headingMatch[1] || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+function buildAuthoritativeListingEvidence(
+  listingUrl: string,
+  anchorTitle: string,
+  rawHtml: string
+): { url: string; title: string } {
+  const cleanAnchor = String(anchorTitle || "").replace(/\s+/g, " ").trim();
+  const isGenericAnchor =
+    !cleanAnchor ||
+    /^(?:download|click\s*here|pdf|view|open|link|syllabus|file|document)$/i.test(cleanAnchor);
+  const pageHeading = isGenericAnchor ? extractAuthoritativePageHeading(rawHtml) : "";
+  const combined =
+    pageHeading && cleanAnchor && !pageHeading.toLowerCase().includes(cleanAnchor.toLowerCase())
+      ? `${pageHeading} — ${cleanAnchor}`
+      : (cleanAnchor || pageHeading);
+  return {
+    url: listingUrl,
+    title: combined.trim().slice(0, 220),
+  };
+}
+
 async function tryDiscoverPdfFromHtml(
   htmlDoc: { kind: "pdf" | "html"; finalUrl: string; rawHtml?: string },
   hintKeywords: string[],
@@ -5250,6 +5290,7 @@ async function tryDiscoverPdfFromHtml(
   budget?: DiscoveryBudget
 ): Promise<{
   pdf: Awaited<ReturnType<typeof fetchOfficialUrlSafe>> | null;
+  listingEvidence?: { url: string; title: string };
   failureReason: FetchFailureReason | "budget_exhausted";
   lastErrorMessage?: string;
 }> {
@@ -5274,8 +5315,9 @@ async function tryDiscoverPdfFromHtml(
   const perReqTimeout = () =>
     budget ? Math.max(250, Math.min(timeoutMs, budget.remainingMs() || 0)) : timeoutMs;
 
-  const pdfLinks = extractCandidatePdfUrlsFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 5);
-  for (const pdfUrl of pdfLinks) {
+  const pdfEntries = extractCandidatePdfEntriesFromHtml(htmlDoc.rawHtml, htmlDoc.finalUrl, hintKeywords).slice(0, 5);
+  for (const entry of pdfEntries) {
+    const pdfUrl = entry.url;
     if (budget) {
       if (!budget.canFetchDoc()) {
         recordFailure("budget_exhausted", "Official discovery request budget exhausted. Retry to continue.");
@@ -5295,7 +5337,11 @@ async function tryDiscoverPdfFromHtml(
         recordFailure("too_large", "Official syllabus PDF exceeds the 15 MB limit.");
         continue;
       }
-      return { pdf: candidate, failureReason: "non_pdf_html" };
+      return {
+        pdf: candidate,
+        listingEvidence: buildAuthoritativeListingEvidence(htmlDoc.finalUrl, entry.title, htmlDoc.rawHtml),
+        failureReason: "non_pdf_html",
+      };
     } catch (err: any) {
       recordFailure(
         classifyFetchFailureReason(err),
@@ -5319,14 +5365,19 @@ async function tryDiscoverPdfFromHtml(
       if (subDoc.kind === "pdf" && subDoc.pdfBase64) {
         const validated = await validatePdfBase64(subDoc.pdfBase64);
         if (validated.bytes.byteLength <= MAX_PDF_BYTES) {
-          return { pdf: subDoc, failureReason: "non_pdf_html" };
+          return {
+            pdf: subDoc,
+            listingEvidence: buildAuthoritativeListingEvidence(htmlDoc.finalUrl, "", htmlDoc.rawHtml),
+            failureReason: "non_pdf_html",
+          };
         }
         recordFailure("too_large", "Official syllabus PDF exceeds the 15 MB limit.");
         continue;
       }
       if (subDoc.kind === "html" && subDoc.rawHtml) {
-        const nestedPdfs = extractCandidatePdfUrlsFromHtml(subDoc.rawHtml, subDoc.finalUrl, hintKeywords).slice(0, 3);
-        for (const pdfUrl of nestedPdfs) {
+        const nestedEntries = extractCandidatePdfEntriesFromHtml(subDoc.rawHtml, subDoc.finalUrl, hintKeywords).slice(0, 3);
+        for (const nestedEntry of nestedEntries) {
+          const pdfUrl = nestedEntry.url;
           if (budget) {
             if (!budget.canFetchDoc()) {
               recordFailure("budget_exhausted", "Official discovery request budget exhausted. Retry to continue.");
@@ -5346,7 +5397,11 @@ async function tryDiscoverPdfFromHtml(
               recordFailure("too_large", "Official syllabus PDF exceeds the 15 MB limit.");
               continue;
             }
-            return { pdf: candidate, failureReason: "non_pdf_html" };
+            return {
+              pdf: candidate,
+              listingEvidence: buildAuthoritativeListingEvidence(subDoc.finalUrl, nestedEntry.title, subDoc.rawHtml),
+              failureReason: "non_pdf_html",
+            };
           } catch (err: any) {
             recordFailure(
               classifyFetchFailureReason(err),
@@ -5436,6 +5491,7 @@ export async function stageOfficialSyllabusPdf(
       adapterId?: BoardAdapterId;
       recommendedPortalUrl?: string;
       preVerifiedGateResult?: OfficialDocGateResult;
+      listingEvidence?: { url: string; title: string };
     }
   ): Promise<StageSyllabusResult> => {
     const isMirrorSourced = Boolean(opts?.sourceIsMirror || opts?.mirrorSourceUrl);
@@ -5486,6 +5542,7 @@ export async function stageOfficialSyllabusPdf(
             deterministic: enforceDeterministicV5,
             allowVisualVerification,
             manualEvidence: opts?.captureMethod !== "worker_fetch",
+            ...(opts?.listingEvidence ? { listingEvidence: opts.listingEvidence } : {}),
           });
     // Fail-closed revocation lookup BEFORE any accept or reject path
     const existingRevCheck = await lookupOfficialDocumentByHashStrict(env.DB, sha256);
@@ -6127,6 +6184,7 @@ export async function stageOfficialSyllabusPdf(
       return null;
     }
 
+    let discoveredListingEvidence: { url: string; title: string } | undefined;
     if (fetched.kind !== "pdf" || !fetched.pdfBase64) {
       const remHtmlMs = discoveryBudget.remainingMs();
       if (remHtmlMs < MIN_HTTP_FETCH_BUDGET_MS) {
@@ -6148,6 +6206,7 @@ export async function stageOfficialSyllabusPdf(
       );
       if (discovered.pdf && discovered.pdf.kind === "pdf" && discovered.pdf.pdfBase64) {
         fetched = discovered.pdf;
+        discoveredListingEvidence = discovered.listingEvidence;
       } else if (discovered.failureReason === "budget_exhausted") {
         budgetExhausted = true;
         return finalizeDiscoveryResult({
@@ -6216,6 +6275,7 @@ export async function stageOfficialSyllabusPdf(
         captureMethod: "worker_fetch",
         verificationStatus: "verified_official",
         recommendedPortalUrl: defaultPortalUrl || undefined,
+        ...(discoveredListingEvidence ? { listingEvidence: discoveredListingEvidence } : {}),
       });
       if (stagedRes.staged) {
         return stagedRes;
@@ -6805,6 +6865,7 @@ export async function stageOfficialSyllabusPdf(
             verificationStatus: "verified_official",
             recommendedPortalUrl: isMachineListingUrl(lPage.finalUrl) ? defaultPortalUrl || undefined : lPage.finalUrl,
             preVerifiedGateResult: verifiedGate,
+            listingEvidence: listingEv,
           });
         }
         return finalizeDiscoveryResult({
@@ -7103,11 +7164,14 @@ export async function stageOfficialSyllabusPdf(
     if (dStage) return dStage;
   }
 
-  // Tier 2D-Tavily (EVE-4B R1 + Batch 1.7 R6/R7):
-  // - For an explicitly selected portal URL: run AT MOST ONE selected-host Tavily recovery search
-  //   (include_domains=[host], include_domains_mode="restrict") on eligible transport failure or zero usable docs.
-  //   Replaces generic late Tavily discovery for the selected-portal flow only.
+  // Tier 2D-Tavily (EVE-4B R1 + Batch 1.7 R6/R7 + Batch 2.2 R2):
+  // - For an explicitly selected portal URL: run AT MOST ONE issuer-scoped multi-domain Tavily
+  //   recovery search (include_domains=[...verified issuer hosts], include_domains_mode="restrict")
+  //   on eligible transport failure or zero usable docs, while reserving budget inside the 26s window
+  //   for recovery + verification + storage + scoped syllabusOutline extraction.
+  //   Delegated CDN PDFs remain strictly bound to authoritative listing evidence (never trusted alone).
   // - For name-only discovery (no explicit portal): keeps ordinary universal Tavily fallback.
+  const STAGE_VERIFY_STORE_RESERVE_MS = 6_000;
   const explicitSelectedPortalUrl = (() => {
     const raw = sanitizeCanonicalUrl(
       upgradeAllowlistedHttpToHttps(parsed.data.officialWebsiteUrl || parsed.data.officialSyllabusUrl || ""),
@@ -7119,6 +7183,30 @@ export async function stageOfficialSyllabusPdf(
   const selectedPortalHost = explicitSelectedPortalUrl
     ? normalizeRestrictHost(extractSourceHost(explicitSelectedPortalUrl))
     : "";
+  const issuerRecoveryHosts = (() => {
+    const hostSet = new Set<string>();
+    if (selectedPortalHost) hostSet.add(selectedPortalHost);
+    const targetText = [parsed.data.boardName, parsed.data.examName].filter(Boolean).join(" ").toLowerCase();
+    const isJeeAdvTarget = /\bjee\s*adv(?:ance|anced)?\b/i.test(targetText);
+    const isJeeMainTarget = /\bjee\b/i.test(targetText) && !isJeeAdvTarget;
+    const isNeetTarget = /\bneet\b/i.test(targetText);
+    for (const auth of localIssuers) {
+      for (const h of auth.officialHosts || []) {
+        const norm = normalizeRestrictHost(h);
+        if (!norm) continue;
+        // Strict cross-exam isolation across sibling hosts sharing the same issuer (e.g., NTA).
+        if (isJeeAdvTarget && (norm === "jeemain.nta.nic.in" || norm === "neet.nta.nic.in" || norm === "nta.ac.in")) continue;
+        if (isNeetTarget && (norm === "jeemain.nta.nic.in" || norm === "jeeadv.ac.in")) continue;
+        if (isJeeMainTarget && (norm === "neet.nta.nic.in" || norm === "jeeadv.ac.in")) continue;
+        hostSet.add(norm);
+      }
+    }
+    return Array.from(hostSet).sort().slice(0, 8);
+  })();
+  const hostMatchesRecoverySet = (rawHost: string): boolean => {
+    const h = String(rawHost || "").toLowerCase();
+    return issuerRecoveryHosts.some((allowed) => h === allowed || h.endsWith("." + allowed));
+  };
   const failureCode = String(bestFailureReason || "");
   const isEligibleForHostRecovery =
     !lastRejectedGateRes &&
@@ -7142,6 +7230,7 @@ export async function stageOfficialSyllabusPdf(
     allowOnlineDiscovery &&
     !budgetExhausted &&
     !discoveryBudget.isExhausted() &&
+    discoveryBudget.remainingMs() > MIN_HTTP_FETCH_BUDGET_MS + 1_000 &&
     parsed.data.examName &&
     parsed.data.examName.trim().length >= 2 &&
     !officialSearchUsed &&
@@ -7150,6 +7239,10 @@ export async function stageOfficialSyllabusPdf(
     officialSearchUsed = true;
     const useHostRecovery = Boolean(selectedPortalHost);
     if (useHostRecovery) hostRecoveryUsed = true;
+    const recoveryTimeoutMs = Math.min(
+      8_000,
+      Math.max(1_000, discoveryBudget.remainingMs() - STAGE_VERIFY_STORE_RESERVE_MS)
+    );
     const onlineRes = await searchOfficialExamSources({
       db: env.DB,
       env,
@@ -7165,12 +7258,16 @@ export async function stageOfficialSyllabusPdf(
         subject: parsed.data.subject,
         officialYear: parsed.data.officialYear ?? null,
         ...(useHostRecovery
-          ? { searchPurpose: "host_recovery" as const, restrictHost: selectedPortalHost }
+          ? {
+              searchPurpose: "host_recovery" as const,
+              restrictHost: selectedPortalHost,
+              restrictHosts: issuerRecoveryHosts,
+            }
           : {}),
       },
       fetchImpl,
       nowMs,
-      timeoutMs: Math.min(8_000, Math.max(1_000, discoveryBudget.remainingMs() - 2_000)),
+      timeoutMs: recoveryTimeoutMs,
     });
     officialSearchCached = onlineRes.cached;
     officialSearchStatus = onlineRes.status;
@@ -7181,15 +7278,25 @@ export async function stageOfficialSyllabusPdf(
       if (!l.url || isSpamOrCoachingUrl(l.url) || checkPreAiDenyList({ url: l.url }).denied) return false;
       if (useHostRecovery) {
         const lh = extractSourceHost(l.url);
-        return lh === selectedPortalHost || lh.endsWith("." + selectedPortalHost);
+        return hostMatchesRecoverySet(lh);
       }
       return isAllowlistedOfficialUrl(l.url);
     });
-    const tavilyCandidates = candidateLeads
+    // Prioritize authoritative HTML listing pages on issuer hosts before direct PDFs so
+    // delegated CDN PDFs (e.g. cdnbbsr.s3waas.gov.in) are discovered WITH listingEvidence.
+    const sortedRecoveryLeads = [...candidateLeads].sort((a, b) => {
+      const aListing = !a.isPdf && !isBareHomepageUrl(a.url) ? 1 : 0;
+      const bListing = !b.isPdf && !isBareHomepageUrl(b.url) ? 1 : 0;
+      if (bListing !== aListing) return bListing - aListing;
+      const aCdn = isDelegatedOfficialCdnUrl(a.url) ? 1 : 0;
+      const bCdn = isDelegatedOfficialCdnUrl(b.url) ? 1 : 0;
+      return aCdn - bCdn;
+    });
+    const tavilyCandidates = sortedRecoveryLeads
       .map((l) => l.url)
       .filter((u) => !boardAttempted.has(u) && isAllowlistedOfficialUrl(u));
     for (const tUrl of tavilyCandidates.slice(0, 4)) {
-      if (budgetExhausted || discoveryBudget.isExhausted()) break;
+      if (budgetExhausted || discoveryBudget.isExhausted() || discoveryBudget.remainingMs() < MIN_HTTP_FETCH_BUDGET_MS) break;
       const tStage = await tryDirectOfficialCandidate(tUrl);
       if (tStage) {
         return { ...tStage, officialSearchUsed, officialSearchCached, officialSearchStatus, hostRecoveryUsed };

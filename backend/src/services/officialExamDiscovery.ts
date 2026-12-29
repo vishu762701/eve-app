@@ -75,6 +75,7 @@ export interface OfficialSearchRequest {
   maxResults?: number;
   searchPurpose?: "universal" | "host_recovery";
   restrictHost?: string;
+  restrictHosts?: string[];
 }
 
 export type OfficialLeadResultType =
@@ -274,14 +275,25 @@ export function resolveOfficialDomainPolicy(req: OfficialSearchRequest): {
   includeDomainsMode: "restrict" | "prefer" | "";
   cacheKind: string;
 } {
-  const restrictHost = req.searchPurpose === "host_recovery" ? normalizeRestrictHost(req.restrictHost) : "";
-  if (req.searchPurpose === "host_recovery" && restrictHost) {
-    return {
-      purpose: "host_recovery",
-      includeDomains: [restrictHost],
-      includeDomainsMode: "restrict",
-      cacheKind: HOST_RECOVERY_CACHE_KIND,
-    };
+  if (req.searchPurpose === "host_recovery") {
+    const hostSet = new Set<string>();
+    const single = normalizeRestrictHost(req.restrictHost);
+    if (single) hostSet.add(single);
+    if (Array.isArray(req.restrictHosts)) {
+      for (const raw of req.restrictHosts) {
+        const normalized = normalizeRestrictHost(raw);
+        if (normalized) hostSet.add(normalized);
+      }
+    }
+    const hosts = Array.from(hostSet).sort().slice(0, 8);
+    if (hosts.length > 0) {
+      return {
+        purpose: "host_recovery",
+        includeDomains: hosts,
+        includeDomainsMode: "restrict",
+        cacheKind: HOST_RECOVERY_CACHE_KIND,
+      };
+    }
   }
   const authInput = [req.boardName, req.query].filter(Boolean).join(" ");
   // R4 (EVE-4B Batch 2.0): JEE Advanced resolves specifically to jeeadv.ac.in (aligned with allowlist),
@@ -803,8 +815,8 @@ export async function searchOfficialExamSources(params: {
   const fetchImpl = params.fetchImpl ?? fetch;
   const req = params.request;
   const cleanQuery = String(req.query || "").trim();
-  const validatedRestrictHost = req.searchPurpose === "host_recovery" ? normalizeRestrictHost(req.restrictHost) : "";
-  const isHostRecovery = req.searchPurpose === "host_recovery" && Boolean(validatedRestrictHost);
+  const domainPolicyPreview = resolveOfficialDomainPolicy(req);
+  const isHostRecovery = domainPolicyPreview.purpose === "host_recovery" && domainPolicyPreview.includeDomains.length > 0;
   const cacheKind = isHostRecovery ? HOST_RECOVERY_CACHE_KIND : OFFICIAL_SEARCH_CACHE_KIND;
   const searchQueryUsed = buildTavilySearchQuery(req);
   const cacheKey = await buildOfficialSearchCacheKey(req);
