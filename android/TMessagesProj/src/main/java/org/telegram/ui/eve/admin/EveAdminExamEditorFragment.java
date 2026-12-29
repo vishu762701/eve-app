@@ -205,8 +205,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private boolean aiLookupInFlight = false;
     @Nullable private AlertDialog aiProgressDialog;
 
-    // Pack 8C: Live online-only autocomplete state (New Exam)
-    private static final long SUGGEST_DEBOUNCE_MS = 450L;
+    // Pack 8C / EVE-4B Batch 2.0: Live autocomplete state (uses EveExamDiscoveryCoordinator debounce constants)
     private static final int SUGGEST_MIN_CHARS = 2;
     private static final int SUGGEST_MAX_CHARS = 80;
     @Nullable private ImageView suggestClearBtn;

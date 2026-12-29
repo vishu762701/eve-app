@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "a34c4caafd0b4618cb7d73232dcc02e739eb6d8dc2a799d4dab9ce48c7e0c65b"
+      "eve_sha256": "29f94edc00263b696eacf8989c12eed631e7631f9101f13bdd0bc20da102f77f"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -24878,7 +24878,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 5A Exam Editor validation, rational marking simulator, cutoff normalization, and draft helper",
-      "eve_sha256": "232f7a1f5de305eac6bb0d3dbf2d761dd76a78645126c7afcd7f28ec3865aa53"
+      "eve_sha256": "c6b1c48db77e3c2a1a0fb4e680125930ea4a015d1a6d1597fa4b687833f55599"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamModels.java",
@@ -24926,7 +24926,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "d5b7a2c85e8516fc3c3402ed95b07cb19accf80bc52a5a9c84c20d89d6f01f28"
+      "eve_sha256": "382ce4b33ce372e5113618ca59ce9577aabb4d79e51ba6798b36afad2ba868d5"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminFeedbackFragment.java",
@@ -25014,7 +25014,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "6b908677a10ee3b0dbf306cf07186ec899062ff3ca985ce0d1f408c5d3261577"
+      "eve_sha256": "52d332b6b3d4188541f972ed042d59896d75bf01cd0fa332801c08dac30e984d"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
@@ -25270,7 +25270,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
-      "eve_sha256": "04d51f6e802b014dee10ed893af00a22ea87c73b36f2b1a80f42bcf75064ab60"
+      "eve_sha256": "f5653d8e1ab8b5756cd7c202584ab56ec837ba1910bc5e9dffcf3f9d210587b4"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamEvidenceReviewSheet.java",
@@ -25486,7 +25486,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "bcce054637b5411ae2b4619dfd7c470156bed510c04d145d1fd4bc6d6b61f0dd"
+      "eve_sha256": "fe87a7864e778e29136f41bda5d4bf532beafc92b871a755b0fd128a745a7c95"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EvePdfOcr.java",

@@ -282,4 +282,33 @@ public class EveBatch4B1Test {
         assertEquals(5, parsedCards.suggestions.size());
         assertEquals("Global Exam 1", parsedCards.suggestions.get(0).officialName);
     }
+
+    @Test
+    public void readablePdfTitlesEditModeExamIdAndSanitizedDiagnostics() {
+        // R5: Opaque hash / UUID / numeric PDF filenames NEVER appear as primary document titles.
+        assertTrue(EvePdfHelper.isOpaqueHashFileName("B1994A82C3D4E5F6.pdf"));
+        assertTrue(EvePdfHelper.isOpaqueHashFileName("550e8400-e29b-41d4-a716-446655440000.pdf"));
+        assertTrue(EvePdfHelper.isOpaqueHashFileName("2026041299887766.pdf"));
+        assertFalse(EvePdfHelper.isOpaqueHashFileName("JEE_Advanced_Syllabus_2026.pdf"));
+        assertEquals("RPSC School Lecturer \u2014 Official Syllabus PDF",
+                EvePdfHelper.deriveReadablePdfTitle("B1994A82C3D4E5F6.pdf", "RPSC School Lecturer", "B1994A82C3D4E5F6.pdf", true));
+        assertEquals("Official Syllabus Notification 2026",
+                EvePdfHelper.deriveReadablePdfTitle("Official Syllabus Notification 2026", "JEE Advanced", "B1994A82C3D4E5F6.pdf", true));
+
+        // R8: Edit-mode examId preserved cleanly through withExamId().
+        EveAdminModels.SyllabusIdentityRequest baseReq = new EveAdminModels.SyllabusIdentityRequest(
+                "RPSC", "", "School Lecturer", "", "", "Paper I", "common", "History", "", 2026, "", false);
+        assertEquals("", baseReq.examId);
+        EveAdminModels.SyllabusIdentityRequest editReq = baseReq.withExamId("exam_edit_42");
+        assertEquals("exam_edit_42", editReq.examId);
+        assertEquals("RPSC", editReq.boardName);
+        assertEquals("Paper I", editReq.paper);
+
+        // R9: Sanitized diagnostics contain NO raw query, secrets, cookies, or signed URLs.
+        String diag = EveExamDiscoveryCoordinator.formatSafeSuggestDiagnostics(true, true, 2, 5, 200, "identity_ok");
+        assertEquals("elig=1 comp=1 cat=2 id=5 http=200 out=identity_ok", diag);
+        assertFalse(diag.contains("http://"));
+        assertFalse(diag.contains("https://"));
+        assertFalse(diag.contains("AIza"));
+    }
 }
