@@ -316,11 +316,17 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
         parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
           ? { ...(parsed.body as Record<string, unknown>), allowMirrorFallback: false }
           : parsed.body;
+      const reqObj = parsed.body && typeof parsed.body === "object" && !Array.isArray(parsed.body)
+        ? (parsed.body as Record<string, unknown>)
+        : {};
+      const explicitUrl = String(reqObj.officialSyllabusUrl || "").trim();
+      const isExplicitDirectPdf = Boolean(explicitUrl && /\.pdf(\?|$|#)/i.test(explicitUrl));
       const result = await stageOfficialSyllabusPdf(c.env, c.get("user"), routeBody, {
         ...deps,
         deterministicDiscovery: true,
         enforceDeterministicV5: true,
-        allowOnlineDiscovery: deps?.allowOnlineDiscovery ?? true,
+        // R5: Never re-run Tavily after admin explicitly selected a direct official PDF URL.
+        allowOnlineDiscovery: isExplicitDirectPdf ? false : (deps?.allowOnlineDiscovery ?? true),
         allowVisualVerification: deps?.allowVisualVerification,
         allowMirrorFallback: false,
       });

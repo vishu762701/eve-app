@@ -2,7 +2,7 @@
 // Never uses a network model, a filename, or caller-provided OCR as proof.
 import { extractPagesFromPdfBytes, type PdfPagesExtractionResult } from "../util/pdfText";
 import { extractPaperNumbers, extractStageToken, isAllowlistedOfficialUrl, sha256Hex } from "./adminAiCopilot";
-import { unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
+import { expandExamSearchTokens, unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
 import { resolveMatchingAuthorities, normalizeCatalogQuery } from "./officialExamCatalog";
 import {
   canonicalBoard, canonicalSubject, detectPosts, detectKnownSubjects,
@@ -484,6 +484,8 @@ export async function verifyOfficialSyllabusText(params: {
   if (targetGroup && group(identityHeading) !== targetGroup) return reject("GROUP_MISMATCH", "Exact examination group could not be established.");
   const authorityWords = words([target.boardName, issuer?.displayName, ...(issuer?.aliases || [])].join(" "));
   const ignored = new Set(["examination", "exam", "recruitment", "syllabus", "notice", "paper", "part", "stage", "of", "for", "the", "and", "i", "ii", "iii", "iv", "v", "combined", "competitive", "test", "prelims", "preliminary", "main", "mains", "in", "english", "hindi"]);
+  const expandedPosts = detectPosts(expandExamSearchTokens(targetLabel).join(" "));
+  const gradeWords = new Set(expandedPosts.some(p => ["school_lecturer", "senior_teacher", "primary_teacher"].includes(p)) ? ["grade", "1st", "2nd", "3rd", "first", "second", "third"] : []);
   // RPSC conducts the recruitment for the Police department; its issuer
   // heading need not repeat the employer name for an otherwise exact SI scope.
   const examTitle = issuer?.boardKey === "rpsc" && targetPosts.includes("sub_inspector")
@@ -506,7 +508,7 @@ export async function verifyOfficialSyllabusText(params: {
   if (!equalSet(wantedVariants, documentVariants) && !sharedApplicable) {
     return reject("POST_VARIANT_MISMATCH", "The document does not explicitly establish the selected post variant or a common syllabus covering it.");
   }
-  const remaining = [...words(examTitle)].filter(w => !authorityWords.has(w) && !ignored.has(w) &&
+  const remaining = [...words(examTitle)].filter(w => !authorityWords.has(w) && !ignored.has(w) && !gradeWords.has(w) &&
     !/^\d+$/.test(w) && !detectPosts(w).some(p => targetPosts.includes(p)) &&
     !postScopeVariants(w).some(v => targetVariantSet.has(v)) &&
     !(group(targetLabel) && (w === "group" || /^[iv]+$/.test(w))));

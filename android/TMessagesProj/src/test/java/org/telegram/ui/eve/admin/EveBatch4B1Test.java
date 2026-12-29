@@ -101,4 +101,40 @@ public class EveBatch4B1Test {
         assertNotNull(EveAdminExamEditorHelper.buildMarkingRulesOptional(
                 150, "200", "1/3", false, "0", "0", "10", "0", true));
     }
+
+    @Test
+    public void categoryInferenceAndNeutralUnknown() {
+        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rpsc grade 1"));
+        assertEquals("Teaching", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("RPSC School Lecturer"));
+        assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police"));
+        assertEquals("Police & Defence", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Rajasthan Police SI"));
+        assertEquals("", EveExamDiscoveryCoordinator.inferCategoryFromIdentity("Unknown Mystery Board 2026"));
+    }
+
+    @Test
+    public void deviceFallbackBlocksProviderAndAuthErrorsAndDirectFetchBlocksHtml() {
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 200));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_403_waf", 200));
+        assertTrue(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("http_5xx", 502));
+
+        // Provider quota / auth / non-PDF / gate errors MUST NEVER trigger phone fallback
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("provider_limit_reached", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("quota_exceeded", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("auth_expired", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("admin_forbidden", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("doc_gate_rejected", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("non_pdf_html", 200));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 401));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 403));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 429));
+        assertFalse(EveExamDiscoveryCoordinator.isEligibleForDevicePortalFallback("timeout", 432));
+
+        // Direct-only fetch skips non-PDF HTML pages and honors non-positive budget immediately
+        assertNull(EvePdfHelper.fetchDirectOfficialPdfFromDevice(
+                java.util.Collections.singletonList("https://rpsc.rajasthan.gov.in/syllabus"),
+                5000L, null));
+        assertNull(EvePdfHelper.fetchDirectOfficialPdfFromDevice(
+                java.util.Collections.singletonList("https://rpsc.rajasthan.gov.in/Static/Syllabus/test.pdf"),
+                0L, null));
+    }
 }

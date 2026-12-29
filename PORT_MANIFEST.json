@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "9aa4c65540a96165e96aa7dbe7724be2d0a1887febd05261494b264f89766d62"
+      "eve_sha256": "d3acc6dc874ba211d3933bce4066ff29ae830e0b2ec129653b8a59a7112333cd"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -25014,7 +25014,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "ae04e3febbb38424dd49921d38f3834f35588440407f15747089a77031bff5da"
+      "eve_sha256": "0f85621d7bbff769834243929b5300d7a4b54c73f7c3109ebb68c4dc663d3e19"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminPaymentsFragment.java",
@@ -25270,7 +25270,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE Phase 3 pure Java 8 coordinator for search deduplication, decoupled discovery, honest error mapping, and save-during-discovery safety",
-      "eve_sha256": "1990bbfaa00d63c372d5b5aa30235c9229db777c4cc70146f53a42e80c003b44"
+      "eve_sha256": "81b867b16c5621ea1b62e93756da76c56de3e32149b02a4e1595b9084e50938e"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveExamEvidenceReviewSheet.java",
@@ -25486,7 +25486,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "b11aaa6598c6c4ba53b1bdd77213c4f0297520eed24c4445e2c738b4368096ef"
+      "eve_sha256": "960eb000a85da8e60012212843b7b8956ca3b6ed06b1c548b70b2bb3bbf4b303"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EvePdfOcr.java",

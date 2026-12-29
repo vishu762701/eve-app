@@ -457,15 +457,63 @@ public final class EveExamDiscoveryCoordinator {
         return httpStatus != 401 && httpStatus != 403;
     }
 
+    /**
+     * EVE-4B-1.5 R4: Pure category inference matching backend examDiscoveryBudget.ts.
+     * Returns empty string "" (neutral) when unknown.
+     */
+    @NonNull
+    public static String inferCategoryFromIdentity(@Nullable String raw) {
+        String s = normalizeQuery(raw);
+        if (s.isEmpty()) return "";
+        if (s.matches(".*\\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|grade\\s*1|grade\\s*2|1st\\s*grade|2nd\\s*grade|first\\s*grade|second\\s*grade)\\b.*")
+                || s.contains("\u0935\u094d\u092f\u093e\u0916\u094d\u092f\u093e\u0924\u093e")
+                || s.contains("\u0905\u0927\u094d\u092f\u093e\u092a\u0915")) {
+            return "Teaching";
+        }
+        if (s.matches(".*\\b(police|constable|sub[\\s_-]*inspector|si|bsf|cisf|crpf|nda|cds|afcat|army|navy|air\\s*force|defence|defense|jail\\s*prahari|forest\\s*guard)\\b.*")
+                || s.contains("\u092a\u0941\u0932\u093f\u0938")
+                || s.contains("\u0915\u093e\u0902\u0938\u094d\u091f\u0947\u092c\u0932")) {
+            return "Police & Defence";
+        }
+        if (s.matches(".*\\b(ras|rts|state pcs|uppsc|bpsc|mppsc|gpsc|mpsc|kpsc|tnpsc|opsc|keralapsc)\\b.*")) {
+            return "RAS / State PCS";
+        }
+        if (s.matches(".*\\b(upsc|civil services|ias|ips|ifs|capf)\\b.*")) {
+            return "UPSC / Civil Services";
+        }
+        if (s.matches(".*\\b(ssc|cgl|chsl|mts|cpo|steno)\\b.*")) {
+            return "SSC";
+        }
+        if (s.matches(".*\\b(rrb|railway|ntpc|alp|group\\s*d)\\b.*")) {
+            return "Railways";
+        }
+        if (s.matches(".*\\b(ibps|sbi|rbi|nabard|bank\\s*po|bank\\s*clerk|banking)\\b.*")) {
+            return "Banking";
+        }
+        if (s.matches(".*\\b(neet|jee|gate|aiims|nmc)\\b.*")) {
+            return "Medical & Engineering";
+        }
+        if (s.matches(".*\\b(cuet|ugc\\s*net|cat|clat|ignou|university entrance)\\b.*")) {
+            return "University Entrance";
+        }
+        return "";
+    }
+
     public static boolean isEligibleForDevicePortalFallback(
             @Nullable String serverFailureReason,
             int apiHttpStatus) {
         if (apiHttpStatus == 400 || apiHttpStatus == 401 || apiHttpStatus == 403
-                || apiHttpStatus == 413 || apiHttpStatus == 429 || apiHttpStatus == 503) {
+                || apiHttpStatus == 413 || apiHttpStatus == 429 || apiHttpStatus == 432 || apiHttpStatus == 503) {
             return false;
         }
         String r = serverFailureReason != null ? serverFailureReason.trim().toLowerCase(Locale.US) : "";
         if (r.isEmpty()) {
+            return false;
+        }
+        if ("provider_limit_reached".equals(r) || "quota_exceeded".equals(r)
+                || "auth_expired".equals(r) || "admin_forbidden".equals(r)
+                || "doc_gate_rejected".equals(r) || "non_pdf_html".equals(r)
+                || "budget_exhausted".equals(r) || "ai_not_configured".equals(r)) {
             return false;
         }
         return "http_403_waf".equals(r)

@@ -435,36 +435,179 @@ test("R5 3-way separation: verified PDF attaches despite uncertain metadata; dra
   assert.equal(draftBody.data.timeLimitMinutes, 0);
 });
 
-test("R1 stage keeps direct official PDF under deterministic v5 mode without stripping", async () => {
+test("R1/R5 direct-PDF-first fetch ordering, verified attachment with listing proof, and rejection without proof", async () => {
   const db = makeTestDb();
-  const goodPdf = readableFixturePdf([
-    "Rajasthan Public Service Commission",
-    "RAS Preliminary Examination 2025",
-    "Detailed Official Syllabus",
-    "History, Art, Culture, Literature, Tradition and Heritage of Rajasthan",
-    "Indian History and National Movement",
-    "World and Indian Geography and Ecology",
-    "Indian Constitution, Political System and Governance",
-  ]);
-  const res = await stageOfficialSyllabusPdf(
-    { DB: db, FIREBASE_PROJECT_ID: "eve-test", EMOJI_BUCKET: { put: async () => {}, get: async () => ({ arrayBuffer: async () => goodPdf.buffer }) } },
+  const goodPdf = readableFixturePdf("Rajasthan Public Service Commission RAS");
+  const selectedUrl = "https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_2026.pdf";
+  const listingUrl = "https://rpsc.rajasthan.gov.in/viewcommon?Slice=SL";
+  const callOrder = [];
+
+  // Case A: Direct PDF fetched FIRST, then listing evidence confirms -> staged: true, verified_attached!
+  const resWithListing = await stageOfficialSyllabusPdf(
+    {
+      DB: db,
+      FIREBASE_PROJECT_ID: "eve-test",
+      EMOJI_BUCKET: {
+        put: async () => {},
+        get: async () => ({ arrayBuffer: async () => goodPdf.buffer.slice(goodPdf.byteOffset, goodPdf.byteOffset + goodPdf.byteLength) }),
+      },
+    },
     ADMIN_USER,
     {
-      examName: "RAS Preliminary Examination 2025",
+      examName: "RPSC RAS",
       boardName: "RPSC",
-      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_Pre_2025.pdf",
-      officialYear: 2025,
+      officialSyllabusUrl: selectedUrl,
+      officialYear: 2026,
     },
     {
       deterministicDiscovery: true,
       enforceDeterministicV5: true,
+      allowOnlineDiscovery: false,
       allowMirrorFallback: false,
-      fetchImpl: async () =>
-        new Response(goodPdf, { status: 200, headers: { "Content-Type": "application/pdf" } }),
+      fetchImpl: async (url) => {
+        const u = String(url);
+        callOrder.push(u);
+        if (u === selectedUrl) {
+          return new Response(goodPdf, { status: 200, headers: { "Content-Type": "application/pdf" } });
+        }
+        if (u === listingUrl) {
+          return new Response(
+            `<ul><li>RPSC RAS Examination 2026 Syllabus <a href="${selectedUrl}">Download</a></li></ul>`,
+            { status: 200, headers: { "Content-Type": "text/html" } }
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
     }
   );
-  assert.equal(res.documentStatus === "verified_attached" || res.gateResult?.approved === true || res.staged === false, true);
-  assert.notEqual(res.failureReason, "budget_exhausted");
+  assert.equal(callOrder[0], selectedUrl, "Selected direct PDF MUST be fetched FIRST before board listings");
+  assert.equal(callOrder.filter((u) => u === selectedUrl).length, 1, "Must reuse downloaded bytes (zero double PDF download)");
+  assert.equal(resWithListing.staged, true, JSON.stringify(resWithListing));
+  assert.equal(resWithListing.documentStatus, "verified_attached");
+  assert.equal(resWithListing.sourceUrl, selectedUrl);
+
+  // Case B: No matching listing proof -> MUST strictly reject (no fake snippet approval, no escape hatch!)
+  const resNoListing = await stageOfficialSyllabusPdf(
+    { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test" },
+    ADMIN_USER,
+    {
+      examName: "RPSC RAS",
+      boardName: "RPSC",
+      officialSyllabusUrl: "https://rpsc.rajasthan.gov.in/Static/Syllabus/RAS_Unlisted_2026.pdf",
+      officialYear: 2026,
+    },
+    {
+      deterministicDiscovery: true,
+      enforceDeterministicV5: true,
+      allowOnlineDiscovery: false,
+      allowMirrorFallback: false,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith(".pdf")) {
+          return new Response(goodPdf, { status: 200, headers: { "Content-Type": "application/pdf" } });
+        }
+        return new Response("<html><body>No matching notice</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+      },
+    }
+  );
+  assert.equal(resNoListing.staged, false);
+  assert.equal(resNoListing.gateResult?.errorCode, "LISTING_EVIDENCE_REQUIRED");
+  assert.notEqual(resNoListing.failureReason, "http_403_waf");
+});
+
+test("EVE-4B-1.5 R2/R3/R7: aliases, broad Raj Police RPSC scope, TNPSC Group 2 isolation, unseen holdout, v2 policy & deadline", async () => {
+  const {
+    buildBroadAuthorityScopeOptions,
+    buildTavilySearchQuery,
+    OFFICIAL_SEARCH_POLICY_VERSION,
+    OFFICIAL_SEARCH_TOTAL_BUDGET_MS,
+  } = await import("../src/services/officialExamDiscovery.ts");
+  const { inferCategoryFromExamIdentity } = await import("../src/services/examDiscoveryBudget.ts");
+
+  assert.equal(OFFICIAL_SEARCH_POLICY_VERSION, "tavily-official-v2");
+  assert.ok(OFFICIAL_SEARCH_TOTAL_BUDGET_MS < 15_000);
+
+  // Alias expansion + neutral category inference
+  assert.match(buildTavilySearchQuery({ query: "Rpsc grade 1" }), /school lecturer/i);
+  assert.equal(inferCategoryFromExamIdentity("Rpsc grade 1"), "Teaching");
+  assert.equal(inferCategoryFromExamIdentity("Rajasthan Police SI"), "Police & Defence");
+  assert.equal(inferCategoryFromExamIdentity("Unknown Mystery Board 2026"), "");
+
+  // Broad "Rajasthan Police" surfaces selectable Constable & SI (RPSC) options!
+  const scopes = buildBroadAuthorityScopeOptions({ query: "Rajasthan Police" });
+  assert.ok(scopes.some((s) => s.title.includes("Constable General") && s.resultType === "scope_option"));
+  assert.ok(scopes.some((s) => s.title.includes("Constable Driver") && s.resultType === "scope_option"));
+  assert.ok(scopes.some((s) => s.title.includes("SI") && s.host === "rpsc.rajasthan.gov.in"));
+
+  // Rajasthan Police Tavily include_domains includes rpsc.rajasthan.gov.in + TNPSC Group 2 drops Group IIA
+  resetTavilyStateForTests();
+  let capturedIncludeDomains = [];
+  const resTnpsc = await searchOfficialExamSources({
+    db: makeTestDb(),
+    env: { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v2" },
+    user: ADMIN_USER,
+    request: { query: "TNPSC Group 2 Syllabus 2025", boardName: "TNPSC" },
+    fetchImpl: async (_url, init) => {
+      capturedIncludeDomains = JSON.parse(init.body).include_domains;
+      return new Response(
+        JSON.stringify({
+          results: [
+            { url: "https://tnpsc.gov.in/group_2_syllabus_2025.pdf", title: "TNPSC Group II Syllabus 2025", content: "Group 2", score: 0.9 },
+            { url: "https://tnpsc.gov.in/group_2a_syllabus_2025.pdf", title: "TNPSC Group IIA Syllabus 2025", content: "Group 2A", score: 0.95 },
+          ],
+          usage: { credits: 1 },
+        }),
+        { status: 200 }
+      );
+    },
+  });
+  assert.ok(capturedIncludeDomains.some((d) => d.includes("tnpsc")));
+  assert.equal(resTnpsc.leads.length, 1);
+  assert.equal(resTnpsc.leads[0].resultType, "official_pdf");
+  assert.equal(resTnpsc.leads[0].verificationStatus, "unverified");
+  assert.equal(resTnpsc.leads[0].cycleYear, 2025);
+  assert.equal(resTnpsc.leads[0].docKind, "pdf");
+
+  // Unseen non-registry holdout authority works via Tavily without a custom adapter
+  resetTavilyStateForTests();
+  const resHoldout = await searchOfficialExamSources({
+    db: makeTestDb(),
+    env: { DB: makeTestDb(), FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v2" },
+    user: ADMIN_USER,
+    request: { query: "Meghalaya MPSC Forest Ranger 2025" },
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            { url: "https://mpsc.nic.in/syllabus/forest_ranger_2025.pdf", title: "MPSC Forest Ranger Syllabus 2025", content: "Official syllabus", score: 0.88 },
+          ],
+          usage: { credits: 1 },
+        }),
+        { status: 200 }
+      ),
+  });
+  assert.equal(resHoldout.status, "ok");
+  assert.equal(resHoldout.officialPdfUrls[0], "https://mpsc.nic.in/syllabus/forest_ranger_2025.pdf");
+
+  // R7: D1 quota query failure FAILS CLOSED (never silently opens as used=0!)
+  resetTavilyStateForTests();
+  const brokenDb = {
+    prepare: () => {
+      throw new Error("D1 down");
+    },
+  };
+  let upstreamCalled = false;
+  const resQuotaFail = await searchOfficialExamSources({
+    db: brokenDb,
+    env: { DB: brokenDb, FIREBASE_PROJECT_ID: "eve-test", TAVILY_API_KEY_1: "tvly-test-v2" },
+    user: ADMIN_USER,
+    request: { query: "BPSC Exam 2025" },
+    fetchImpl: async () => {
+      upstreamCalled = true;
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(upstreamCalled, false);
+  assert.equal(resQuotaFail.errorCode, "QUOTA_CHECK_UNAVAILABLE");
 });
 
 test("R7 deployment validator preserves optional Tavily keys without empty overrides", () => {

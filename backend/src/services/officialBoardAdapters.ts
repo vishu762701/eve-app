@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { Env } from "../types";
+import { expandExamSearchTokens } from "./examDiscoveryBudget";
 import { collectSyllabusRestrictions, postScopeVariants } from "./officialSyllabusVerification";
 import {
   classifyFetchFailureReason,
@@ -494,7 +495,7 @@ export function resolveBoardAdaptersForExam(
   boardName?: string,
   sourceUrls: string[] = []
 ): OfficialBoardAdapter[] {
-  const combinedText = `${boardName || ""} ${examName || ""}`.trim();
+  const combinedText = `${boardName || ""} ${examName || ""} ${expandExamSearchTokens(examName || "").join(" ")}`.trim();
   const boardOnlyText = String(boardName || "").trim();
   const normBoard = canonicalBoard(boardOnlyText) || canonicalBoard(combinedText);
   const posts = detectPosts(combinedText);

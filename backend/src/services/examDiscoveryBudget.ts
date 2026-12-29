@@ -266,6 +266,43 @@ export function expandExamSearchTokens(raw: string): string[] {
 }
 
 /**
+ * EVE-4B-1.5 R4: Pure category inference from confirmed official identity text.
+ * Returns empty string "" (neutral) when category cannot be inferred confidently.
+ */
+export function inferCategoryFromExamIdentity(raw: string | undefined | null): string {
+  const s = expandExamSearchTokens(String(raw || "")).join(" ");
+  if (!s) return "";
+  if (/\b(school lecturer|senior teacher|primary teacher|assistant professor|reet|rtet|ctet|tet|pgt|tgt|prt|grade\s*1|grade\s*2|1st\s*grade|2nd\s*grade)\b|शिक्षक|व्याख्याता|अध्यापक/i.test(s)) {
+    return "Teaching";
+  }
+  if (/\b(police|constable|sub[\s_-]*inspector|si\b|bsf|cisf|crpf|nda|cds|afcat|army|navy|air\s*force|defence|defense|jail\s*prahari|forest\s*guard)\b|पुलिस|कांस्टेबल/i.test(s)) {
+    return "Police & Defence";
+  }
+  if (/\b(ras|rts|state pcs|uppsc|bpsc|mppsc|gpsc|mpsc|kpsc|tnpsc|opsc|keralapsc|rpsc ras)\b/i.test(s)) {
+    return "RAS / State PCS";
+  }
+  if (/\b(upsc|civil services|ias|ips|ifs|capf)\b/i.test(s)) {
+    return "UPSC / Civil Services";
+  }
+  if (/\b(ssc|cgl|chsl|mts|cpo|steno)\b/i.test(s)) {
+    return "SSC";
+  }
+  if (/\b(rrb|railway|ntpc|alp|group\s*d)\b/i.test(s)) {
+    return "Railways";
+  }
+  if (/\b(ibps|sbi|rbi|nabard|bank\s*po|bank\s*clerk|banking)\b/i.test(s)) {
+    return "Banking";
+  }
+  if (/\b(neet|jee|gate|aiims|nmc)\b/i.test(s)) {
+    return "Medical & Engineering";
+  }
+  if (/\b(cuet|ugc\s*net|cat\b|clat|ignou|university entrance)\b/i.test(s)) {
+    return "University Entrance";
+  }
+  return "";
+}
+
+/**
  * In-flight coalescer preventing duplicate concurrent upstream calls for
  * identical normalized queries inside the same Worker isolate.
  */

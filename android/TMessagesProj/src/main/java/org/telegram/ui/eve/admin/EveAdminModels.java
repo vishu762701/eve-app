@@ -3723,8 +3723,11 @@ public final class EveAdminModels {
         private boolean requiresScopeSelection;
         public boolean isCatalogLead() { return catalogLead; }
         public boolean requiresScopeSelection() { return requiresScopeSelection; }
+        private AiExamSuggestionItem markAsCatalogLead(boolean lead) {
+            catalogLead = lead;
+            return this;
+        }
         private AiExamSuggestionItem withScopeSelection(boolean required) {
-            catalogLead = true;
             requiresScopeSelection = required;
             return this;
         }
@@ -4059,7 +4062,7 @@ public final class EveAdminModels {
                 items.add(new AiExamSuggestionItem(
                         effectiveOfficialName,
                         boardLabel,
-                        !m.category.isEmpty() ? m.category : "General",
+                        m.category != null ? m.category : "",
                         0,
                         0.0,
                         0,
@@ -4072,7 +4075,7 @@ public final class EveAdminModels {
                         "unverified",
                         false,
                         "",
-                        seeds).withScopeSelection(m.requiresScopeSelection || isDirectorySeed));
+                        seeds).markAsCatalogLead(true).withScopeSelection(m.requiresScopeSelection || isDirectorySeed));
             }
             for (CatalogAuthorityEntry a : authorities) {
                 if (a.displayName.isEmpty()) continue;
@@ -4097,7 +4100,7 @@ public final class EveAdminModels {
                         "unverified",
                         false,
                         "",
-                        seeds).withScopeSelection(true));
+                        seeds).markAsCatalogLead(true).withScopeSelection(true));
             }
             return new AiExamSuggestResult(
                     query,

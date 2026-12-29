@@ -93,6 +93,7 @@ import {
   DiscoveryBudget,
   DiscoveryBudgetStats,
   discoverSyllabusFromBoardAdapter,
+  extractBoardCandidateLinksFromHtml,
   getBoardListingUrlsForTarget,
   isMachineListingUrl,
 } from "./officialBoardAdapters";
@@ -5374,10 +5375,11 @@ export async function stageOfficialSyllabusPdf(
         return stagedRes;
       }
       if (isOfficialVerifierFailure(stagedRes.gateResult?.errorCode)) {
-        // EVE-4B R1: Do not stop prematurely on an unreadable/provider-failed candidate when more candidates remain.
+        // EVE-4B R1/R6: Never label provider/quota failures as http_403_waf (portal errors)!
         lastVerifierFailureRes = stagedRes;
+        const vCode = String(stagedRes.gateResult?.errorCode || "").toUpperCase();
         recordStageFailure(
-          stagedRes.gateResult?.errorCode === "PROVIDER_LIMIT_REACHED" ? "http_403_waf" : "timeout",
+          vCode === "PROVIDER_LIMIT_REACHED" || vCode === "AI_RATE_LIMIT" ? "budget_exhausted" as FetchFailureReason : "timeout",
           stagedRes.reason || "Official PDF verification could not complete."
         );
         return null;
@@ -5411,11 +5413,76 @@ export async function stageOfficialSyllabusPdf(
     }
   };
 
+  // R5 (EVE-4B-1.5): Selected-Document Direct-PDF-First Retrieval.
+  // When admin explicitly selects a direct official .pdf URL, fetch it FIRST within a bounded ~5s budget.
+  // Reuse downloaded bytes if matching issuer listing evidence is needed (zero double download, zero snippet proof).
+  const explicitSelectedPdfUrl = (() => {
+    const raw = sanitizeDisplayUrl(upgradeAllowlistedHttpToHttps(parsed.data.officialSyllabusUrl || ""));
+    if (!raw || !isAllowlistedOfficialUrl(raw) || !/\.pdf(\?|$|#)/i.test(raw)) return "";
+    if (checkPreAiDenyList({ url: raw }).denied) return "";
+    return raw;
+  })();
+  let prefetchedSelectedPdf: { url: string; bytes: Uint8Array; sha256: string } | null = null;
+  let explicitPdfListingLookupOnly = false;
+  if (explicitSelectedPdfUrl && localOnly && !deps?.classifyOfficialPdf) {
+    const directBudgetMs = Math.min(5_000, Math.max(MIN_HTTP_FETCH_BUDGET_MS, discoveryBudget.remainingMs() - 1_500));
+    if (discoveryBudget.canFetchDoc() && directBudgetMs >= MIN_HTTP_FETCH_BUDGET_MS) {
+      discoveryBudget.docFetches++;
+      let fetchedDirect: Awaited<ReturnType<typeof fetchOfficialUrlSafe>> | null = null;
+      try {
+        fetchedDirect = await fetchOfficialUrlSafe(explicitSelectedPdfUrl, fetchImpl, directBudgetMs);
+      } catch (err: any) {
+        const reasonCode = classifyFetchFailureReason(err);
+        // On eligible upstream transport error for an explicitly selected direct PDF, return immediately
+        // so Android performs strict direct-only device fetch (no unrelated candidate substitution!).
+        return finalizeDiscoveryResult({
+          staged: false,
+          sourceUrl: explicitSelectedPdfUrl,
+          officialSyllabusUrl: explicitSelectedPdfUrl,
+          recommendedPortalUrl: defaultPortalUrl || explicitSelectedPdfUrl,
+          budgetStats: discoveryBudget.stats(),
+          failureReason: reasonCode,
+          reason: err instanceof CopilotError ? err.message : `Could not fetch selected official PDF (${reasonCode}).`,
+        });
+      }
+      if (fetchedDirect && fetchedDirect.kind === "pdf" && fetchedDirect.pdfBase64) {
+        const validatedDirect = await validatePdfBase64(fetchedDirect.pdfBase64).catch(() => null);
+        if (validatedDirect && validatedDirect.bytes.byteLength <= MAX_PDF_BYTES) {
+          prefetchedSelectedPdf = {
+            url: fetchedDirect.finalUrl,
+            bytes: validatedDirect.bytes,
+            sha256: validatedDirect.sha256,
+          };
+          const directGate = await finalizeStagedPdf(
+            validatedDirect.bytes,
+            validatedDirect.sha256,
+            fetchedDirect.finalUrl,
+            {
+              captureMethod: "worker_fetch",
+              verificationStatus: "verified_official",
+              recommendedPortalUrl: defaultPortalUrl || undefined,
+            }
+          );
+          if (directGate.staged) {
+            return directGate;
+          }
+          if (directGate.gateResult?.errorCode === "LISTING_EVIDENCE_REQUIRED") {
+            // Keep downloaded bytes and resolve authoritative issuer listing evidence in remaining budget.
+            explicitPdfListingLookupOnly = true;
+            lastVerifierFailureRes = directGate;
+          } else {
+            return directGate;
+          }
+        }
+      }
+    }
+  }
+
   // Tier 2A: Specific explicit official URLs (direct .pdf / deep syllabus pages).
   // Under deterministic v5 without an injected classifier, defer bare direct PDFs until after
   // Tier 2B board listings so authoritative listingEvidence is attached first (never stripping them!).
   const deferredDirectPdfs: string[] = [];
-  for (const candidateUrl of specificCandidates) {
+  for (const candidateUrl of explicitPdfListingLookupOnly ? [] : specificCandidates) {
     // Known listings need the adapter's scope-aware ranking, not first-link HTML discovery.
     if ((boardListings.includes(candidateUrl) || directoryListings.includes(candidateUrl)) && !/\.pdf(?:$|[?#])/i.test(candidateUrl)) continue;
     if (localOnly && !deps?.classifyOfficialPdf) {
@@ -5433,6 +5500,77 @@ export async function stageOfficialSyllabusPdf(
     }
     const res = await tryDirectOfficialCandidate(candidateUrl);
     if (res) return res;
+  }
+
+  // If explicit direct PDF needed listing evidence, check matching board listing HTML reusing downloaded bytes
+  // (zero duplicate PDF download, zero fabricated snippet proof!).
+  if (explicitPdfListingLookupOnly && prefetchedSelectedPdf) {
+    const selectedHost = new URL(prefetchedSelectedPdf.url).hostname.toLowerCase();
+    const targetUrlNorm = prefetchedSelectedPdf.url.split("#")[0];
+    const listingUrls = [...new Set([...boardListings, ...directoryListings])].slice(0, 3);
+    for (const lUrl of listingUrls) {
+      if (!discoveryBudget.canFetchListing()) break;
+      const rem = discoveryBudget.remainingMs();
+      if (rem < MIN_HTTP_FETCH_BUDGET_MS) break;
+      discoveryBudget.listingFetches++;
+      const lPage = await fetchOfficialUrlSafe(lUrl, fetchImpl, Math.min(5_000, rem)).catch(() => null);
+      if (!lPage || lPage.kind !== "html" || !lPage.rawHtml) continue;
+      const lHost = new URL(lPage.finalUrl).hostname.toLowerCase();
+      if (!localIssuers.some((a) => a.officialHosts.some((h) => (lHost === h || lHost.endsWith("." + h)) && (selectedHost === h || selectedHost.endsWith("." + h))))) {
+        continue;
+      }
+      const extracted = extractBoardCandidateLinksFromHtml(lPage.rawHtml, lPage.finalUrl, targetExamMeta);
+      const matchedRow = extracted.pdfCandidates.find(
+        (c) => c.url.split("#")[0] === targetUrlNorm || c.url.toLowerCase().endsWith("/" + fileNameFromUrl(targetUrlNorm).toLowerCase())
+      );
+      if (matchedRow) {
+        const listingEv = { url: lPage.finalUrl, title: (matchedRow.contextText || matchedRow.anchorText || "").trim().slice(0, 220) };
+        const verifiedGate = await runOfficialDocGate({
+          localIssuers,
+          env,
+          pdfBytes: prefetchedSelectedPdf.bytes,
+          targetExam: targetExamMeta,
+          sourceUrl: prefetchedSelectedPdf.url,
+          fileName: fileNameFromUrl(prefetchedSelectedPdf.url),
+          fetchImpl,
+          nowMs,
+          timeoutMs: Math.max(MIN_HTTP_FETCH_BUDGET_MS, Math.min(10_000, discoveryBudget.remainingMs() - 1_000)),
+          deterministic: enforceDeterministicV5,
+          allowVisualVerification,
+          listingEvidence: listingEv,
+        });
+        if (verifiedGate.decision === "NEEDS_CONFIRM") {
+          return await finalizeStagedPdf(prefetchedSelectedPdf.bytes, prefetchedSelectedPdf.sha256, prefetchedSelectedPdf.url, {
+            captureMethod: "worker_fetch",
+            verificationStatus: "verified_official",
+            recommendedPortalUrl: isMachineListingUrl(lPage.finalUrl) ? defaultPortalUrl || undefined : lPage.finalUrl,
+            preVerifiedGateResult: verifiedGate,
+          });
+        }
+        return finalizeDiscoveryResult({
+          staged: false,
+          sourceUrl: prefetchedSelectedPdf.url,
+          officialSyllabusUrl: prefetchedSelectedPdf.url,
+          recommendedPortalUrl: isMachineListingUrl(lPage.finalUrl) ? defaultPortalUrl || undefined : lPage.finalUrl,
+          budgetStats: discoveryBudget.stats(),
+          failureReason: verifiedGate.decision === "NEEDS_PAPER" ? "needs_paper" : verifiedGate.decision === "NEEDS_SUBJECT" ? "needs_subject" : "doc_gate_rejected",
+          reason: verifiedGate.reason,
+          gateDecision: verifiedGate.decision,
+          gateResult: verifiedGate,
+        });
+      }
+    }
+    return finalizeDiscoveryResult({
+      staged: false,
+      sourceUrl: prefetchedSelectedPdf.url,
+      officialSyllabusUrl: prefetchedSelectedPdf.url,
+      recommendedPortalUrl: defaultPortalUrl || prefetchedSelectedPdf.url,
+      budgetStats: discoveryBudget.stats(),
+      failureReason: "doc_gate_rejected",
+      reason: "Selected official PDF could not be matched to an authoritative notice listing.",
+      gateDecision: "REJECT",
+      gateResult: lastVerifierFailureRes?.gateResult,
+    });
   }
 
   // Tier 2B: Board-wise dedicated official syllabus listing adapter (checks RPSC /syllabus & /Static/Syllabus/,
@@ -5723,7 +5861,8 @@ export async function stageOfficialSyllabusPdf(
         recommendedPortalUrl: boardRecommendedUrl || defaultPortalUrl || undefined,
         budgetStats: discoveryBudget.stats(),
         discoveryStatus: "retryable_provider_failure",
-        failureReason: "http_403_waf",
+        // R6: NEVER map provider quota/rate limits to http_403_waf (portal error)!
+        failureReason: "provider_limit_reached",
         reason: onlineRes.message,
       });
     }

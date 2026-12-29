@@ -705,6 +705,55 @@ public final class EvePdfHelper {
      * 1-hop same-host syllabus/recruitment sub-page traversal, safe HTTP->HTTPS upgrades on allowlisted hosts,
      * 5 MB cap, and strict {@code %PDF-} magic bytes validation.
      */
+    /**
+     * EVE-4B-1.5 R6: Strict direct-document device fetch (NO HTML parsing, NO nested page crawling).
+     * Validates HTTPS, allowlisted official hosts, byte limits, and %PDF- magic bytes only.
+     * Returned bytes keep admin_uploaded provenance unless independently verified server-side.
+     */
+    @Nullable
+    public static ClientFetchedPdf fetchDirectOfficialPdfFromDevice(
+            @NonNull List<String> candidateUrls,
+            long totalBudgetMs,
+            @Nullable StreamReadHandle handle) {
+        if (totalBudgetMs <= 0L || (handle != null && handle.isCancelled())) {
+            return null;
+        }
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
+        List<String> directOnly = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String u : candidateUrls) {
+            if (u == null) continue;
+            String upgraded = upgradeAllowlistedHttpToHttps(u.trim());
+            if (isAllowlistedOfficialUrl(upgraded)
+                    && upgraded.toLowerCase(Locale.US).contains(".pdf")
+                    && seen.add(upgraded)) {
+                directOnly.add(upgraded);
+            }
+        }
+        int tried = 0;
+        for (String candidate : directOnly) {
+            if (tried >= 3 || !hasRemainingBudgetNanos(deadlineNanos) || (handle != null && handle.isCancelled())) {
+                break;
+            }
+            tried++;
+            try {
+                RawHttpDoc doc = fetchAllowlistedDocBounded(candidate, deadlineNanos, handle);
+                if (doc == null || (handle != null && handle.isCancelled())) {
+                    continue;
+                }
+                if (doc.bytes.length <= OFFICIAL_MAX_PDF_BYTES && hasPdfMagicBytes(doc.bytes)) {
+                    return new ClientFetchedPdf(doc.bytes, doc.finalUrl);
+                }
+                // Intentionally NEVER parse HTML or follow nested links on device.
+            } catch (Throwable ignored) {
+                if (handle != null && handle.isCancelled()) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
     @Nullable
     public static ClientFetchedPdf fetchOfficialPdfFromDevice(
             @NonNull List<String> candidateUrls,
