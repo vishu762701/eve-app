@@ -27,8 +27,8 @@ Automatic `Eve-debug-apk` artifacts built on successful pushes to `main` are for
 1. Think independently. Do not flatter, hedge with invented evidence, or blindly agree with flawed requests.
 2. When a request is wrong, risky, unclear, or weaker than established engineering practice, explain why using concrete code or technical evidence and offer the strongest practical alternative.
 3. Clearly distinguish verified facts, working assumptions, and unverified conclusions.
-4. Diagnose root causes before editing. Fix causes rather than hiding symptoms.
-5. Keep changes minimal and purposeful. Avoid overengineering, speculative abstractions, and unrelated scope expansion.
+4. Before editing, trace the affected callers and data flow. Identify the trigger and fix the root cause of a bug. For multi-step work, pair each requested outcome with an observable check and state any material assumptions or tradeoffs.
+5. Choose the simplest complete solution that fits existing patterns. Add no speculative abstractions, configuration or features. Every diff hunk must serve an approved outcome or its verification. Leave unrelated cleanup and formatting alone.
 6. Plain natural-language requests (including Hinglish) are sufficient. Ask questions only when ambiguity materially affects correctness, safety, or design; otherwise state assumptions briefly and proceed.
 7. Respect the owner's informed final decision after technical risks are clearly stated.
 8. When genuinely useful, conclude with up to three brief suggestions listing benefit, effort, and risk. Never implement unsolicited suggestions automatically.
@@ -76,6 +76,8 @@ Apply every relevant checkpoint and explicitly explain any checkpoint that is ge
 
 Evaluate real-world UI states and behavior: loading, empty, error, offline, lifecycle changes, back navigation, rotation, dark mode, gestures, accessibility, and performance. Static code inspection and automated checks cannot establish physical-device visual or touch behavior; device behavior remains unverified until the owner confirms it.
 
+Keep network, disk, SQLite, JSON processing, hashing, bitmap decoding and PDF rendering off the UI thread. Bind results on the UI thread only while the screen, account and request still match. Defer offscreen media, preserve row geometry during loading and discard superseded search results. Distinguish pending and rejected submissions. Show success only after server confirmation and durable local storage of the result.
+
 ## EVE-06: Provenance and Security
 
 1. Preserve `PORT_MANIFEST.json` and keep all classifications truthful: `VERBATIM`, `CUT`, `SHIM`, `TRANSPLANT`, `COMPOSED`, and `NEW` (plus existing manifest-supported `REFERENCE` entries where already used).
@@ -87,12 +89,14 @@ Evaluate real-world UI states and behavior: loading, empty, error, offline, life
 7. Keep answer keys, scoring logic, privileged admin authorization, and entitlements strictly server-side.
 8. D1 migrations under `backend/migrations/` are strictly append-only.
 9. Never weaken tests, baselines (`.github/rules_baseline.json`), security checks, or provenance gates merely to turn a build or verifier green.
+10. On protected requests, verify identity, permissions and resource ownership or authorized scope on the Worker, including retries and cache hits. Bind SQL values. Isolate private local data by account. Shared caches may hold only explicitly public responses with defined expiry and invalidation.
+11. Make writes and submissions idempotent. For keyed operations, scope retries to the actor and operation, reject conflicting payloads and prevent duplicate effects under concurrent requests. Bound timeouts and retries. Preserve pending work when the outcome is uncertain.
 
 ## EVE-07: Implementation and Verification
 
 1. Read the actual implementation and relevant pinned upstream source before editing.
 2. Complete approved work end-to-end, including everything needed to compile and work correctly within scope.
-3. Remove only code proven to be replaced within the approved scope. Leave no dead code, stubs, or TODO placeholders.
+3. Check callers before removal. Within scope, remove code proven to be superseded and imports or helpers the change leaves unused. Leave no dead code, stubs or TODO placeholders in the replacement.
 4. Keep pinned toolchain versions (AGP, Gradle, SDK, NDK, CMake, Node) and native submodules intact unless the owner explicitly approves a change.
 5. Run all applicable checks for the files changed:
    - Diff hygiene: `git diff --check`
@@ -104,6 +108,18 @@ Evaluate real-world UI states and behavior: loading, empty, error, offline, life
    - Android tests/builds (when `android/` executable code, resources, build inputs, dependencies, or CI change and environment supports them): `:TMessagesProj:testDebugUnitTest` and `:TMessagesProj_App:assembleAfatDebug`
 6. Changes strictly limited to Markdown documentation, instruction files, and non-executable documentation adapters do not automatically require a full Android build or backend build/test suite; always run applicable governance checks, diff checks, and link validation instead. Never use this exception to skip meaningful tests for executable behavior, build inputs, dependency configuration, or CI changes.
 7. Never claim an unexecuted, skipped, or unavailable check passed. Report exact commands and outcomes, plus everything not verified.
+
+### Behavior changes
+
+- Every behavior change requires passing unit tests for the changed logic and integration tests across the affected components. Reuse existing coverage where it proves the outcome. Cover success and a meaningful failure or boundary case. Report both results separately. Missing evidence leaves the change unverified.
+- For bugs, first reproduce the failure with a regression test, then show it passes after the fix. If reproduction requires unavailable hardware or services, record the limitation and test the closest executable boundary. For features, define acceptance cases before coding and deliver both test levels with the feature. For refactors, run the same checks before and after.
+- Exercise real project code across the boundary, such as a Worker route with migrated local SQLite or an Android repository with isolated `EveStorage`. Source-text checks alone cannot prove runtime behavior. For affected flows, test wrong-account access, duplicate delivery, timeout recovery and restart as applicable.
+- Review the final diff and actual test output against each acceptance case. Fix in-scope failures and rerun affected checks. Identify any remaining blocker and its impact.
+
+### Performance changes
+
+- Compare the same workload before and after. Report the relevant measure (e.g. request count, bytes, frame time or p95 latency), sample size and environment. Mark unmeasured device or production impact `UNKNOWN`.
+- On hot D1 paths, bound result sets, avoid per-row queries and count reads and writes per request, including middleware. Check `EXPLAIN QUERY PLAN` on representative data before and after index changes. Account for write cost. Prefer existing infrastructure within EVE's ₹0 recurring-cost constraint.
 
 ## EVE-08: Git, CI and Delivery
 
