@@ -24838,7 +24838,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "1d41f8ab2d9d1196a939910d4bd14e5e36800cc0b14f3e72654c143927e8deef"
+      "eve_sha256": "361881f1e9d6046a87d6fe9e28ecc1909a8ad5b4fe67984ffc72b2fe7f2c40f8"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailSettingsTabHelper.java",
@@ -24870,7 +24870,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "2fae2c755b2e47c6757f146604b126f5b4153ecc461caefce9ced8f74bf476f8"
+      "eve_sha256": "0de54515f8a0ac8dbb3bbb5e356117dcd3ad53c5dfad80d55e6f99bcbb90f368"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorHelper.java",
@@ -25254,7 +25254,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "Pack 19 Telegram-native BottomSheet confirming official PDF metadata before binary multipart upload",
-      "eve_sha256": "17361bd5ce9c5fce5d2468b1d162c3c8c885e96c8d69d22e4c54c0f12c7d165c"
+      "eve_sha256": "3f0beb9e9f4eaf26912192c523e229dc38b309eda33ac27930f60577e0b7abdc"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveErrorReporter.java",

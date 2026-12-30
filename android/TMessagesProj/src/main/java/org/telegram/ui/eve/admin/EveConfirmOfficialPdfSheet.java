@@ -212,7 +212,18 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         topDivider.setBackgroundColor(divider);
         root.addView(topDivider, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, Math.max(1, dp(0.6f))));
 
-        ScrollView scroll = new ScrollView(context);
+        ScrollView scroll = new ScrollView(context) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int maxH = computeMaxScrollHeightPx(AndroidUtilities.displaySize.y, AndroidUtilities.density);
+                int mode = MeasureSpec.getMode(heightMeasureSpec);
+                int size = MeasureSpec.getSize(heightMeasureSpec);
+                if (maxH > 0 && (mode == MeasureSpec.UNSPECIFIED || size > maxH)) {
+                    heightMeasureSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
         LinearLayout form = new LinearLayout(context);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(18), dp(12), dp(18), dp(12));
@@ -322,8 +333,11 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         errorView.setVisibility(View.GONE);
         form.addView(errorView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 6));
 
-        int maxScroll = Math.max(dp(260), Math.round(AndroidUtilities.displaySize.y * 0.56f));
-        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, maxScroll));
+        int maxScroll = computeMaxScrollHeightPx(AndroidUtilities.displaySize.y, AndroidUtilities.density);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                LayoutHelper.MATCH_PARENT, maxScroll);
+        scrollLp.weight = 1f;
+        root.addView(scroll, scrollLp);
 
         View bottomDivider = new View(context);
         bottomDivider.setBackgroundColor(divider);
@@ -631,6 +645,18 @@ public class EveConfirmOfficialPdfSheet extends BottomSheet {
         } catch (NumberFormatException ignored) {
             return 0;
         }
+    }
+
+    static int computeMaxScrollHeightPx(int displayHeightPx, float density) {
+        float safeDensity = density > 0f ? density : 1f;
+        int minPx = Math.round(260f * safeDensity);
+        if (displayHeightPx <= 0) {
+            return minPx;
+        }
+        int capPx = Math.round(displayHeightPx * 0.56f);
+        int maxAllowedPx = Math.max(0, displayHeightPx - Math.round(200f * safeDensity));
+        int bounded = Math.max(minPx, capPx);
+        return maxAllowedPx > 0 ? Math.min(bounded, maxAllowedPx) : capPx;
     }
 
     private int dp(float value) {

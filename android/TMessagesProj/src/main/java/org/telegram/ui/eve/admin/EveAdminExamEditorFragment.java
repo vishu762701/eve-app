@@ -361,6 +361,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private String stagedSyllabusPageRange = "";
     private String stagedFailureReason = "";
     private String stagedSyllabusStatusNote = "";
+    private String stagedSyllabusErrorNote = "";
     private String stagedDocType = "";
     private String stagedPage1Heading = "";
     private String stagedMirrorSourceUrl = "";
@@ -1029,7 +1030,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void launchSyllabusPdfPicker() {
         Activity act = getParentActivity();
-        if (act == null || saving) return;
+        if (act == null || saving || stagingSyllabusBusy) return;
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/pdf");
@@ -1038,11 +1039,18 @@ public class EveAdminExamEditorFragment extends BaseFragment {
 
     private void handlePickedSyllabusUri(@NonNull Uri uri) {
         Activity act = getParentActivity();
-        if (act == null) return;
+        if (act == null || saving || stagingSyllabusBusy) return;
         // R18/R19: Avoid Activity retention, isolate heavy 15 MB PDF read off Utilities.globalQueue,
-        // and verify full owner/account/generation snapshot before opening sheet.
+        // and verify full owner/account/generation snapshot before starting direct multipart upload.
         final Context appCtx = act.getApplicationContext();
-        final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(stagedPdfSeq);
+        final int pickSeq = ++stagedPdfSeq;
+        stagingSyllabusBusy = true;
+        stagedSyllabusErrorNote = "";
+        stagedSyllabusStatusNote = "";
+        stagedInFlightKey = "manual_pick:" + pickSeq;
+        updateStagedPdfBarUi();
+        updateList();
+        final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(pickSeq);
         repo.runDownloadTask(() -> {
             try {
                 byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_SYLLABUS_PDF_BYTES);
@@ -1050,131 +1058,148 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                 AndroidUtilities.runOnUIThread(() -> {
                     if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
                     if (bytes == null || bytes.length == 0) {
-                        if (BulletinFactory.canShowBulletin(this)) {
-                            BulletinFactory.of(this).createErrorBulletin(
-                                    EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large")).show();
-                        }
+                        handleManualSyllabusUploadFailure(
+                                EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large"));
                         return;
                     }
                     String validationCode = EvePdfHelper.validateOfficialPdfBytes(bytes);
                     if (!validationCode.isEmpty()) {
-                        if (BulletinFactory.canShowBulletin(this)) {
-                            BulletinFactory.of(this).createErrorBulletin(
-                                    EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(validationCode)).show();
-                        }
+                        handleManualSyllabusUploadFailure(
+                                EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(validationCode));
                         return;
                     }
                     String safeName = TextUtils.isEmpty(name) ? "syllabus.pdf" : name;
-                    openConfirmOfficialPdfSheet(bytes, safeName, "", "admin_upload");
+                    stagePickedOfficialPdfDirectly(bytes, safeName, pickSeq, pickSnap);
                 });
             } catch (Throwable t) {
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (!destroyed && BulletinFactory.canShowBulletin(this)) {
-                        BulletinFactory.of(this).createErrorBulletin("Could not read PDF file.").show();
-                    }
+                    if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
+                    handleManualSyllabusUploadFailure("Could not read PDF file.");
                 });
             }
-        });
+        }, () -> AndroidUtilities.runOnUIThread(() -> {
+            if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
+            handleManualSyllabusUploadFailure("Upload queue is busy \u2014 please retry.");
+        }));
     }
 
-    private void openConfirmOfficialPdfSheet(
+    private void stagePickedOfficialPdfDirectly(
             @NonNull byte[] pdfBytes,
             @NonNull String fileName,
-            @Nullable String sourceUrl,
-            @NonNull String captureMethod) {
-        if (destroyed) return;
+            int pickSeq,
+            @NonNull EveAdminExamEditorHelper.CallbackSnapshot uploadSnap) {
+        if (isCallbackSnapshotStale(uploadSnap, stagedPdfSeq)) return;
         // Match saveExam()'s exact encoded examName so reviewToken scope checks never drift.
-        String currentExamName = nameInput != null && nameInput.getText() != null
+        final String currentExamName = nameInput != null && nameInput.getText() != null
                 ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
                 : "";
         final EveAdminModels.SyllabusIdentityRequest preStageIdentity = buildCurrentIdentityRequest();
-        int parsedYear = preStageIdentity.officialYear >= 1990
+        final int parsedYear = preStageIdentity.officialYear >= 1990
                 ? preStageIdentity.officialYear
                 : parseBoundedPositive(textOr(officialYearInput, ""), 0);
-        String editExamId = mode == MODE_EDIT_EXAM && existing != null ? existing.id : "";
-        final EveAdminExamEditorHelper.CallbackSnapshot confirmSnap = captureCallbackSnapshot(stagedPdfSeq);
-        final EveConfirmOfficialPdfSheet[] sheetRef = new EveConfirmOfficialPdfSheet[1];
-        EveConfirmOfficialPdfSheet sheet = new EveConfirmOfficialPdfSheet(
-                this,
-                repo,
-                pdfBytes,
-                fileName,
-                sourceUrl,
-                captureMethod,
-                linkedConductingBoard,
-                currentExamName,
-                parsedYear,
-                editExamId,
-                new EveConfirmOfficialPdfSheet.ConfirmListener() {
+        final int boundYear = (parsedYear >= 1990 && parsedYear <= 2100) ? parsedYear : 0;
+        final String editExamId = resolveEditModeExamId();
+        final String boardName = linkedConductingBoard;
+        final String pageRange = preStageIdentity.syllabusPageRange;
+        final EveAdminModels.SyllabusIdentityRequest requestIdentity = new EveAdminModels.SyllabusIdentityRequest(
+                boardName,
+                preStageIdentity.department,
+                preStageIdentity.post,
+                preStageIdentity.level,
+                preStageIdentity.stage,
+                preStageIdentity.paper,
+                preStageIdentity.paperRole,
+                preStageIdentity.subject,
+                preStageIdentity.sectionLabel,
+                boundYear,
+                pageRange,
+                false,
+                !editExamId.isEmpty() ? editExamId : preStageIdentity.examId);
+        final String safeFileName = fileName.trim().isEmpty() ? "official-syllabus.pdf" : fileName.trim();
+        stagedInFlightKey = "manual_upload:" + pickSeq;
+
+        EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult> cb =
+                new EveAdminRepository.ResultCallback<EveAdminModels.StagedSyllabusResult>() {
                     @Override
-                    public void onConfirmed(
-                            @NonNull EveAdminModels.StagedSyllabusResult staged,
-                            @NonNull byte[] confirmedBytes,
-                            @NonNull String confirmedFileName,
-                            @NonNull String confirmedSourceUrl,
-                            @NonNull String confirmedCaptureMethod,
-                            @NonNull String boardName,
-                            @NonNull String examName,
-                            int officialYear,
-                            @NonNull String syllabusPageRange,
-                            @NonNull String extractedOutline) {
-                        if (isCallbackSnapshotStale(confirmSnap, stagedPdfSeq)) return;
-                        stagedPdfSeq++;
-                        stagedInFlightKey = "";
-                        if (!syllabusPageRange.isEmpty() && stagedSyllabusPageRange.isEmpty()) {
-                            stagedSyllabusPageRange = syllabusPageRange;
+                    public void onSuccess(EveAdminModels.StagedSyllabusResult result) {
+                        if (isCallbackSnapshotStale(uploadSnap, stagedPdfSeq)) return;
+                        if (result != null && result.staged && !result.syllabusUrl.isEmpty()) {
+                            stagedPdfSeq++;
+                            stagedInFlightKey = "";
+                            stagedSyllabusErrorNote = "";
+                            if (boundYear >= 1990 && selectedOfficialYear <= 0) {
+                                selectedOfficialYear = boundYear;
+                            }
+                            stagedReviewToken = result.getReviewToken();
+                            stagedSyllabusOutlineStatus = result.getSyllabusOutlineStatus();
+                            stagedSyllabusOutlinePages = result.getSyllabusOutlinePages();
+                            // Bind stagedScopeIdentity strictly to what was sent in the multipart request and
+                            // signed into reviewToken (NEVER backend-inferred result.post / result.level).
+                            stagedScopeIdentity = requestIdentity;
+                            applyStagedSyllabusSuccess(
+                                    result,
+                                    safeFileName,
+                                    currentTargetExamName(),
+                                    "",
+                                    "admin_upload");
+                            if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
+                                String badge = EveAdminExamEditorHelper.formatVerificationBadgeLabel(
+                                        stagedVerificationStatus, stagedCaptureMethod, stagedMirrorSourceUrl);
+                                BulletinFactory.of(EveAdminExamEditorFragment.this).createSimpleBulletin(
+                                        R.raw.contact_check,
+                                        "PDF attached (" + badge + "): " + stagedSyllabusFileName).show();
+                            }
+                            return;
                         }
-                        if (officialYear >= 1990 && officialYear <= 2100 && selectedOfficialYear <= 0) {
-                            selectedOfficialYear = officialYear;
-                        }
-                        if (linkedConductingBoard.isEmpty() && !boardName.isEmpty()) {
-                            linkedConductingBoard = boardName;
-                        }
-                        stagedReviewToken = staged.getReviewToken();
-                        stagedSyllabusOutlineStatus = staged.getSyllabusOutlineStatus();
-                        stagedSyllabusOutlinePages = staged.getSyllabusOutlinePages();
-                        // Bind stagedScopeIdentity strictly to what was sent in the multipart request and
-                        // signed into reviewToken (NEVER backend-inferred staged.post / staged.level).
-                        EveAdminModels.SyllabusIdentityRequest bound =
-                                sheetRef[0] != null ? sheetRef[0].getLastBoundIdentity() : null;
-                        if (bound != null) {
-                            stagedScopeIdentity = bound;
-                        } else {
-                            int effYear = (officialYear >= 1990 && officialYear <= 2100) ? officialYear : 0;
-                            stagedScopeIdentity = new EveAdminModels.SyllabusIdentityRequest(
-                                    boardName,
-                                    preStageIdentity.department,
-                                    preStageIdentity.post,
-                                    preStageIdentity.level,
-                                    preStageIdentity.stage,
-                                    preStageIdentity.paper,
-                                    preStageIdentity.paperRole,
-                                    preStageIdentity.subject,
-                                    preStageIdentity.sectionLabel,
-                                    effYear,
-                                    syllabusPageRange,
-                                    false,
-                                    preStageIdentity.examId);
-                        }
-                        applyStagedSyllabusSuccess(
-                                staged,
-                                confirmedFileName,
-                                currentTargetExamName(),
-                                confirmedSourceUrl,
-                                confirmedCaptureMethod);
-                        if (BulletinFactory.canShowBulletin(EveAdminExamEditorFragment.this)) {
-                            String badge = EveAdminExamEditorHelper.formatVerificationBadgeLabel(
-                                    stagedVerificationStatus, stagedCaptureMethod, stagedMirrorSourceUrl);
-                            BulletinFactory.of(EveAdminExamEditorFragment.this).createSimpleBulletin(
-                                    R.raw.contact_check,
-                                    "PDF attached (" + badge + "): " + stagedSyllabusFileName).show();
-                        }
+                        handleManualSyllabusUploadFailure(formatManualStageFailureMessage(result));
                     }
-                });
-        sheetRef[0] = sheet;
-        sheet.setCanonicalIdentity(preStageIdentity);
-        sheet.setExamNameLocked(!currentExamName.isEmpty());
-        sheet.show();
+
+                    @Override
+                    public void onError(String message, int httpStatus) {
+                        if (isCallbackSnapshotStale(uploadSnap, stagedPdfSeq)) return;
+                        String msg = httpStatus == 413
+                                ? EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large")
+                                : (message != null && !message.trim().isEmpty()
+                                        ? message.trim()
+                                        : "Upload failed. Please retry.");
+                        handleManualSyllabusUploadFailure(msg);
+                    }
+                };
+        repo.runWithAdminToken(cb, token -> {
+            EveAdminModels.StagedSyllabusResult res = repo.exams.stageOfficialSyllabusPdfMultipart(
+                    token, pdfBytes, safeFileName, "", "admin_upload", boardName, currentExamName,
+                    boundYear, pageRange, editExamId, requestIdentity);
+            repo.postSuccess(cb, res);
+        });
+    }
+
+    private void handleManualSyllabusUploadFailure(@NonNull String message) {
+        stagingSyllabusBusy = false;
+        stagedInFlightKey = "";
+        stagedSyllabusErrorNote = message;
+        updateStagedPdfBarUi();
+        updateList();
+        if (BulletinFactory.canShowBulletin(this)) {
+            BulletinFactory.of(this).createErrorBulletin(message).show();
+        }
+    }
+
+    @NonNull
+    static String formatManualStageFailureMessage(@Nullable EveAdminModels.StagedSyllabusResult result) {
+        if (result != null && result.isPendingReview()) {
+            return "PDF content still needs review. No attachment was saved.";
+        }
+        String failCode = result != null ? result.failureReason : "";
+        String detail = result != null
+                ? (!result.gateRejectReason.isEmpty() ? result.gateRejectReason : result.reason)
+                : "";
+        if (!failCode.isEmpty()) {
+            return EveAdminExamEditorHelper.formatOfficialFetchFailureMessage(failCode, detail);
+        }
+        if (!detail.isEmpty()) {
+            return detail;
+        }
+        return "Failed to upload PDF to Media Vault.";
     }
 
     @Override
@@ -1966,6 +1991,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         cachedStagedPdfFile = null;
         viewingStagedPdf = false;
         stagedSyllabusStatusNote = "";
+        stagedSyllabusErrorNote = "";
         stagedExtractedCredentials = null;
         stagedCredentialConflicts.clear();
         // R0a: Invalidate stale PDF-derived ownership while preserving manual edits/clears.
@@ -2172,6 +2198,7 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         stagedGateRejectReason = "";
         stagedFailureReason = "";
         stagedSyllabusStatusNote = "";
+        stagedSyllabusErrorNote = "";
         expandSyllabus = true;
         if (result.isAuthoritativelyVerified() && !stagedOfficialSyllabusUrl.isEmpty()) {
             linkedExamActive = true;
@@ -2252,6 +2279,59 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, rp));
             stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
                     dp(10), Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, rp), 0.10f)));
+            return;
+        }
+        if (!stagedSyllabusErrorNote.isEmpty()) {
+            boolean hasStaged = !stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus;
+            boolean hasExisting = mode == MODE_EDIT_EXAM && !initialStoredSyllabusUrl.isEmpty() && !clearPendingSyllabus;
+            stagedPdfBar.setVisibility(View.VISIBLE);
+            if (stagedPdfSpinner != null) stagedPdfSpinner.setVisibility(View.GONE);
+            if (stagedPdfCheckIcon != null) stagedPdfCheckIcon.setVisibility(View.GONE);
+            if (stagedPdfViewBtn != null) {
+                if (hasStaged) {
+                    stagedPdfViewBtn.setVisibility(View.VISIBLE);
+                    stagedPdfViewBtn.setText(viewingStagedPdf ? "Opening..." : "View");
+                    stagedPdfViewBtn.setOnClickListener(v -> openStagedSyllabusInViewer());
+                } else if (hasExisting) {
+                    stagedPdfViewBtn.setVisibility(View.VISIBLE);
+                    stagedPdfViewBtn.setText("View");
+                    stagedPdfViewBtn.setOnClickListener(v -> openExistingSyllabusInViewer());
+                } else {
+                    stagedPdfViewBtn.setVisibility(View.GONE);
+                }
+            }
+            if (stagedPdfRemoveBtn != null) {
+                if (hasStaged) {
+                    stagedPdfRemoveBtn.setVisibility(View.VISIBLE);
+                    stagedPdfRemoveBtn.setOnClickListener(v -> {
+                        discardStagedSyllabusPdf(false);
+                        persistDraftSafely();
+                        updateList();
+                    });
+                } else if (hasExisting) {
+                    stagedPdfRemoveBtn.setVisibility(View.VISIBLE);
+                    stagedPdfRemoveBtn.setOnClickListener(v -> {
+                        clearPendingSyllabus = true;
+                        stagedSyllabusErrorNote = "";
+                        updateStagedPdfBarUi();
+                        persistDraftSafely();
+                        updateList();
+                    });
+                } else {
+                    stagedPdfRemoveBtn.setVisibility(View.GONE);
+                }
+            }
+            String keptLabel = hasStaged
+                    ? (!stagedSyllabusFileName.isEmpty() ? stagedSyllabusFileName : "attached PDF")
+                    : (hasExisting
+                            ? (!initialSyllabusFileName.isEmpty() ? initialSyllabusFileName : "attached PDF")
+                            : "");
+            stagedPdfStatusView.setText(!keptLabel.isEmpty()
+                    ? ("Upload failed: " + stagedSyllabusErrorNote + " \u2022 Keeping " + keptLabel)
+                    : ("Upload failed: " + stagedSyllabusErrorNote));
+            stagedPdfStatusView.setTextColor(Theme.getColor(Theme.key_text_RedRegular, rp));
+            stagedPdfBar.setBackground(Theme.createRoundRectDrawable(
+                    dp(10), Theme.multAlpha(Theme.getColor(Theme.key_text_RedRegular, rp), 0.10f)));
             return;
         }
         if (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus) {
@@ -3245,13 +3325,23 @@ public class EveAdminExamEditorFragment extends BaseFragment {
             boolean hasActivePdf = (!stagedSyllabusUrl.isEmpty() && !clearPendingSyllabus)
                     || (!initialStoredSyllabusUrl.isEmpty() && !clearPendingSyllabus)
                     || (!initialSyllabusFileName.isEmpty() && !clearPendingSyllabus);
+            String rowSubtitle = stagingSyllabusBusy
+                    ? "Uploading syllabus PDF..."
+                    : (!stagedSyllabusErrorNote.isEmpty()
+                            ? ("Upload failed: " + stagedSyllabusErrorNote + (hasActivePdf ? " \u2022 " + topSylStatus : ""))
+                            : topSylStatus);
+            String rowBadge = stagingSyllabusBusy
+                    ? "Uploading"
+                    : (!stagedSyllabusErrorNote.isEmpty()
+                            ? "Retry"
+                            : (hasActivePdf ? "Replace" : "Pick PDF"));
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_SYLLABUS_PDF,
                     IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                     R.drawable.msg_link,
                     hasActivePdf ? "Replace Syllabus PDF" : "Pick Syllabus PDF",
-                    topSylStatus,
-                    hasActivePdf ? "Replace" : "Pick PDF"));
+                    rowSubtitle,
+                    rowBadge));
         }
 
         items.add(UItem.asShadow(mode == MODE_CREATE_SUB_EXAM
