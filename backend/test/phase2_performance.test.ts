@@ -1473,3 +1473,59 @@ test('W2.3 performance: O(1) history queries for 1/25/100 attempts, 0 answer rea
     sqlite.close();
   }
 });
+
+test('History pages seek both cursor keys without reading answers or crossing accounts', async () => {
+  const { sqlite, db } = createSqliteD1();
+  try {
+    const { attemptRoutes } = await import('../src/routes/attempts');
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user' as any, { uid: 'reader', isAdmin: false });
+      await next();
+    });
+    app.route('/api/attempts', attemptRoutes);
+    for (const uid of ['reader', 'other']) {
+      sqlite.prepare("INSERT INTO users (id,email,display_name,created_at,last_active) VALUES (?, ?, ?, 1, 1)")
+        .run(uid, uid + '@example.test', uid);
+    }
+    const insert = sqlite.prepare(`INSERT INTO attempts
+      (id,user_id,display_name,exam_id,exam_name,category,score,total,correct,wrong,unattempted,timestamp)
+      VALUES (?, ?, 'Test', 'exam', 'Mock', 'General', 1, 1, 1, 0, 0, ?)`);
+    const ids = Array.from({length: 105}, (_, i) => 'row' + String(i).padStart(3, '0'));
+    for (const id of ids) insert.run(id, 'reader', 100);
+    insert.run('row050z', 'other', 100);
+    insert.run('older', 'reader', 99);
+    const statements: string[] = [];
+    const traced = { ...db, prepare(sql: string) {
+      statements.push(sql);
+      return db.prepare(sql);
+    }};
+    const seen: string[] = [];
+    const changes = () => (sqlite.prepare('SELECT total_changes() AS n').get() as any).n;
+    const before = changes();
+    let cursor = '';
+    for (let page = 0; page < 5; page++) {
+      statements.length = 0;
+      const res = await app.request('/api/attempts?summaryOnly=1&limit=25&cursor=' + encodeURIComponent(cursor), {}, { DB: traced });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('Cache-Control'), 'no-store');
+      const body = await res.json() as any;
+      assert.ok(body.data.every((a: any) => a.userId === 'reader' && a.answers.length === 0));
+      seen.push(...body.data.map((a: any) => a.id));
+      assert.ok(!statements.some(sql => /attempt_answers/i.test(sql)));
+      const pages = statements.filter(sql => /FROM attempts\s+WHERE user_id/i.test(sql));
+      assert.equal(pages.length, 1);
+      const args = cursor ? ['reader', 100, cursor.split(':')[1], 26] : ['reader', 26];
+      const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + pages[0]).all(...args).map((r: any) => r.detail).join(' ');
+      assert.match(plan, /SEARCH attempts USING INDEX idx_attempts_user_time_id/);
+      assert.doesNotMatch(plan, /SCAN attempts|TEMP B-TREE/);
+      if (cursor) assert.match(plan.replace(/\s/g, ''), /\(timestamp,id\)</);
+      assert.equal(body.pagination.hasMore, page < 4);
+      cursor = body.pagination.nextCursor;
+    }
+    assert.deepEqual(seen, [...ids.reverse(), 'older']);
+    assert.equal(changes(), before);
+  } finally {
+    sqlite.close();
+  }
+});

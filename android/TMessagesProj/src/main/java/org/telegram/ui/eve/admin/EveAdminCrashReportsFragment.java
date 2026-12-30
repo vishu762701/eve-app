@@ -13,7 +13,6 @@ import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 
-import org.json.JSONArray;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
@@ -613,7 +612,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                 new EveAdminRepository.ResultCallback<EveAdminModels.CrashDetailBundle>() {
                     @Override
                     public void onSuccess(EveAdminModels.CrashDetailBundle bundle) {
-                        if (destroyed || bundle == null) return;
+                        if (destroyed || bundle == null || getParentActivity() != act || !sheet.isShowing()) return;
                         StringBuilder info = new StringBuilder();
                         info.append(crash.occurrenceCount).append(" occurrences • Last seen ")
                                 .append(EveAdminUiChrome.formatDateTime(crash.lastSeen));
@@ -623,7 +622,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                                     .append(" (").append(latest.appVersionCode).append(")")
                                     .append(" • ").append(latest.deviceModel.isEmpty() ? "Android" : latest.deviceModel)
                                     .append(" (API ").append(latest.androidSdk).append(")");
-                            String framesText = formatFramesJson(latest.sanitizedFramesJson);
+                            String framesText = bundle.latestFramesText;
                             if (!framesText.isEmpty()) {
                                 stackView.setText(crash.exceptionClass
                                         + (crash.sanitizedMessage.isEmpty() ? "" : ": " + crash.sanitizedMessage)
@@ -637,7 +636,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
                     @Override
                     public void onError(String message, int httpStatus) {
                         EveErrorReporter.reportAsyncFailure("EveAdminCrashReportsFragment", "fetchCrashDetail", message, httpStatus);
-                        if (!destroyed) {
+                        if (!destroyed && getParentActivity() == act && sheet.isShowing()) {
                             deviceInfoView.setText(crash.occurrenceCount + " occurrences • Last seen "
                                     + EveAdminUiChrome.formatDateTime(crash.lastSeen)
                                     + "\nDetail load failed: " + (message != null ? message : "Unknown error"));
@@ -754,22 +753,6 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
         return shortName.isEmpty() ? "Unexpected app crash" : shortName;
     }
 
-    private static String formatFramesJson(String json) {
-        if (json == null || json.trim().isEmpty()) return "";
-        try {
-            JSONArray arr = new JSONArray(json);
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < arr.length(); i++) {
-                if (i > 0) sb.append('\n');
-                sb.append("at ").append(arr.optString(i, ""));
-            }
-            return sb.toString();
-        } catch (Throwable ignored) {
-            // Raw text stacktrace fallback is expected when stored frames are not a JSON array.
-            return json;
-        }
-    }
-
     private static String buildFullCrashClipboardReport(
             EveAdminModels.CrashSignatureItem crash,
             String causeText,
@@ -791,7 +774,7 @@ public class EveAdminCrashReportsFragment extends BaseFragment {
             EveAdminModels.CrashIncidentItem latest = bundle.incidents.get(0);
             sb.append("Version: ").append(latest.appVersionName).append(" (").append(latest.appVersionCode).append(")\n");
             sb.append("Device: ").append(latest.deviceModel).append(" (API ").append(latest.androidSdk).append(")\n");
-            String frames = formatFramesJson(latest.sanitizedFramesJson);
+            String frames = bundle.latestFramesText;
             if (!frames.isEmpty()) {
                 sb.append("\nStack Trace:\n").append(frames);
             }

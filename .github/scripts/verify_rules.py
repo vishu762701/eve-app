@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-Minimal rules verifier for EVE: UI bans and secret scanning.
-Pure Python 3 stdlib (zero external pip dependencies).
+EVE static checks. Requires Python 3 and JDK 17+ for Java source parsing.
 """
 
 import argparse
@@ -74,6 +73,11 @@ CLIP_CHILDREN_TRUE_ALLOWLIST = {
     "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveExamTestsFragment.java": 1,
     "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveHomeBannerCarouselView.java": 1,
     "android/TMessagesProj/src/main/java/org/telegram/ui/eve/exams/EveInAppPdfViewerFragment.java": 2,
+}
+# The existing PDF viewport and banner crop content inside their own bounds.
+CLIP_PADDING_LIMITS = {
+    f"{EVE_UI_REL}/exams/EveInAppPdfViewerFragment.java": 2,
+    f"{EVE_UI_REL}/exams/EveHomeBannerCarouselView.java": 1,
 }
 _RAW_VIEW_PAGER_RE = re.compile(r"\b(?:new|extends)\s+ViewPagerFixed\b(?!\.)")
 _CLIP_CHILDREN_TRUE_RE = re.compile(r"\bsetClipChildren\s*\(\s*true\s*\)")
@@ -242,7 +246,7 @@ def _extract_method_body(code, signature_regex):
     return None
 
 
-def _check_set_list_view_params_not_overwritten(chrome_code):
+def _check_set_list_view_params_not_overwritten(chrome_code, path=CHROME_REL):
     """Fail if setListViewParams(target, ...) is followed in the same block by addView(target, LayoutHelper.createFrame(...))."""
     errors = []
     call_pat = re.compile(r"BaseFragmentSimpleGlass\.setListViewParams\s*\(\s*([A-Za-z_]\w*)\s*,")
@@ -268,7 +272,7 @@ def _check_set_list_view_params_not_overwritten(chrome_code):
         )
         if add_pat.search(same_block_tail):
             errors.append(
-                f"{CHROME_REL}: BaseFragmentSimpleGlass.setListViewParams({target}, ...) "
+                f"{path}: BaseFragmentSimpleGlass.setListViewParams({target}, ...) "
                 f"is overwritten by a later addView({target}, LayoutHelper.createFrame(...))"
             )
     return errors
@@ -290,6 +294,11 @@ def check_telegram_ui_parity(repo_root, **_kwargs):
                     errors.append(
                         f"Forbidden top-fade fallback 'createSoftTopFadeFallbackDrawable' in '{rel}'"
                     )
+                if "setListViewParams" in stripped:
+                    errors.extend(_check_set_list_view_params_not_overwritten(stripped, rel))
+                padding = len(re.findall(r"\bsetClipToPadding\s*\(\s*true\s*\)", stripped))
+                if padding > CLIP_PADDING_LIMITS.get(rel, 0):
+                    errors.append(f"{rel}: setClipToPadding(true) exceeds the existing crop exceptions")
                 vp_count = len(_RAW_VIEW_PAGER_RE.findall(stripped))
                 vp_limit = RAW_VIEW_PAGER_ALLOWLIST.get(rel, 0)
                 if vp_count > vp_limit:
@@ -324,7 +333,6 @@ def check_telegram_ui_parity(repo_root, **_kwargs):
             errors.append(
                 f"Forbidden 'LinearGradient' top-fade fallback found in '{CHROME_REL}'"
             )
-        errors.extend(_check_set_list_view_params_not_overwritten(chrome_stripped))
 
         attach_body = _extract_method_body(
             chrome_stripped,
@@ -340,14 +348,60 @@ def check_telegram_ui_parity(repo_root, **_kwargs):
     return errors
 
 
+def check_ui_thread(repo_root, **_kwargs):
+    directory = os.path.join(repo_root, EVE_UI_REL)
+    if not os.path.isdir(directory):
+        return [f"Missing source directory: {directory}"]
+    try:
+        result = subprocess.run(
+            ["java", os.path.join(_SCRIPT_DIR, "UiThreadCheck.java"), directory],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f"Unable to run Java UI check (requires JDK 17+): {exc}"]
+    if result.returncode:
+        return [f"Java UI check failed: {result.stderr[:1000]}"]
+    return result.stdout.splitlines()
+
+
+def compare_limits(previous, current):
+    """A change must not allow more violations by editing its own limits."""
+    errors = []
+    for key, limit in previous["ui_bans"].items():
+        if key not in current["ui_bans"] or current["ui_bans"][key] > limit:
+            errors.append(f"Removed or raised UI limit: {key}")
+    old = previous["secrets"]["allowlisted_counts"]
+    for path, limits in current["secrets"]["allowlisted_counts"].items():
+        for key, limit in limits.items():
+            if limit > old.get(path, {}).get(key, 0):
+                errors.append(f"Raised credential exception count: {path} ({key})")
+    return errors
+
+
+def check_baseline(repo_root, baseline, base_sha=None):
+    if not base_sha:
+        if not os.path.exists(os.path.join(repo_root, ".git")):
+            return []
+        base_sha = "HEAD"
+    if base_sha != "HEAD" and not re.fullmatch("[0-9a-f]{40}", base_sha):
+        return ["Invalid baseline commit"]
+    prior = subprocess.run(["git", "-C", repo_root, "show", f"{base_sha}:{BASELINE_REL}"],
+                           capture_output=True, text=True)
+    if prior.returncode:
+        return [f"Cannot read baseline at {base_sha}"]
+    return compare_limits(json.loads(prior.stdout), baseline)
+
+
 CHECKS = {
+    "baseline": check_baseline,
+    "ui_thread": check_ui_thread,
     "ui_bans": check_ui_bans,
     "secrets": check_secrets,
     "telegram_ui_parity": check_telegram_ui_parity,
 }
 
 
-def run_verification(repo_root):
+def run_verification(repo_root, base_sha=None):
     print("=== EVE Rules Verifier ===")
     print(f"Repo root: {repo_root}")
 
@@ -359,7 +413,7 @@ def run_verification(repo_root):
 
     all_errors = []
     for name, fn in CHECKS.items():
-        errs = fn(repo_root=repo_root, baseline=baseline)
+        errs = fn(repo_root=repo_root, baseline=baseline, base_sha=base_sha)
         if errs:
             print(f"FAIL [{name}]: {len(errs)} error(s)")
             for err in errs:
@@ -377,12 +431,13 @@ def run_verification(repo_root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify EVE UI bans and secrets.")
+    parser = argparse.ArgumentParser(description="Verify EVE engineering rules.")
     parser.add_argument("--repo-root", default=".", help="Path to EVE repository root")
+    parser.add_argument("--base-sha", help="Compare allowed counts against the pre-change commit")
     args = parser.parse_args()
 
     repo_root = os.path.abspath(args.repo_root)
-    sys.exit(run_verification(repo_root))
+    sys.exit(run_verification(repo_root, args.base_sha))
 
 
 if __name__ == "__main__":

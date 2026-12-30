@@ -390,6 +390,29 @@ public class EveAdminControlCenterTest {
     }
 
     @Test
+    public void crashDetail_preparesLatestStackOnceAndPreservesLegacyText() throws Exception {
+        assertEquals("", new EveAdminModels.CrashDetailBundle(null, null).latestFramesText);
+        org.json.JSONArray legacy = new org.json.JSONArray()
+                .put(new JSONObject().put("sanitizedFramesJson", "legacy stack"));
+        assertEquals("legacy stack", new EveAdminModels.CrashDetailBundle(null,
+                EveAdminModels.CrashIncidentItem.parseList(legacy)).latestFramesText);
+
+        org.json.JSONArray incidents = new org.json.JSONArray()
+                .put(new JSONObject().put("sanitized_frames_json", "[\"first\",\"second\"]"))
+                .put(new JSONObject().put("sanitized_frames_json", "[\"older\"]"));
+        String response = new JSONObject().put("success", true)
+                .put("data", new JSONObject().put("incidents", incidents)).toString();
+        EveBackendClient client = new EveBackendClient("https://mock.eve.test", (method, url, token, body) -> {
+            assertEquals("GET", method);
+            assertTrue(url.endsWith("/api/admin/system/crashes/sig-test"));
+            return new EveBackendClient.HttpResponse(200, response);
+        });
+        EveAdminModels.CrashDetailBundle detail = new EveAdminRepository(client).fetchCrashDetail("test", "sig-test");
+        assertEquals(2, detail.incidents.size());
+        assertEquals("at first\nat second", detail.latestFramesText);
+    }
+
+    @Test
     public void adminAuditDeleteCrashResolveAndAnalyticsContracts_parseAndRouteCleanly() throws Exception {
         assertEquals(
                 org.telegram.ui.eve.admin.EveAdminAuditLogFragment.CAT_EXAMS,

@@ -7693,10 +7693,30 @@ public final class EveAdminModels {
     public static final class CrashDetailBundle {
         public final CrashSignatureItem signature;
         public final List<CrashIncidentItem> incidents;
+        public final String latestFramesText;
 
         public CrashDetailBundle(CrashSignatureItem signature, List<CrashIncidentItem> incidents) {
             this.signature = signature;
             this.incidents = incidents != null ? Collections.unmodifiableList(incidents) : Collections.emptyList();
+            // Prepared on the repository executor before posting the detail to the UI.
+            this.latestFramesText = this.incidents.isEmpty() ? ""
+                    : formatFramesJson(this.incidents.get(0).sanitizedFramesJson);
+        }
+
+        private static String formatFramesJson(String json) {
+            if (json == null || json.trim().isEmpty()) return "";
+            try {
+                JSONArray arr = new JSONArray(json);
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < arr.length(); i++) {
+                    if (i > 0) sb.append('\n');
+                    sb.append("at ").append(arr.optString(i, ""));
+                }
+                return sb.toString();
+            } catch (JSONException ignored) {
+                // Raw text stacktrace fallback is expected when stored frames are not a JSON array.
+                return json;
+            }
         }
     }
 
