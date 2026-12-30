@@ -70,10 +70,37 @@ import java.util.concurrent.atomic.AtomicReference;
                 EveAdminLeaderboardThemeTest.ShadowLocationController.class,
                 EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
                 EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class,
-                EveHotfix00DirectPdfUploadTest.ShadowEveAuthManager.class
+                EveHotfix00DirectPdfUploadTest.ShadowEveAuthManager.class,
+                EveHotfix00DirectPdfUploadTest.ShadowEveAdminRepository.class
         }
 )
 public class EveHotfix00DirectPdfUploadTest {
+
+    @org.robolectric.annotation.Implements(EveAdminRepository.class)
+    public static class ShadowEveAdminRepository {
+        static String overrideToken = null;
+
+        @org.robolectric.annotation.RealObject
+        EveAdminRepository real;
+
+        @org.robolectric.annotation.Implementation
+        public void runWithAdminToken(
+                EveAdminRepository.ResultCallback<?> errorTarget,
+                EveAdminRepository.TokenWork work) {
+            if (overrideToken != null) {
+                try {
+                    work.run(overrideToken);
+                } catch (EveBackendClient.BackendException e) {
+                    real.postError(errorTarget, e.getMessage(), e.httpStatus);
+                } catch (Throwable t) {
+                    real.postError(errorTarget, t.getMessage() != null ? t.getMessage() : "Error", 0);
+                }
+                return;
+            }
+            org.robolectric.shadow.api.Shadow.directlyOn(real, EveAdminRepository.class)
+                    .runWithAdminToken(errorTarget, work);
+        }
+    }
 
     @org.robolectric.annotation.Implements(EveAuthManager.class)
     public static class ShadowEveAuthManager {
@@ -192,6 +219,7 @@ public class EveHotfix00DirectPdfUploadTest {
                 {720, 1280, 200},  // Compact phone (2.0x)
                 {2340, 1080, 300}, // Landscape (3.0x)
                 {1080, 900, 300},  // Soft keyboard open constrained height (3.0x)
+                {1080, 500, 300},  // Extreme split-screen + keyboard (3.0x)
         };
 
         for (int[] c : cases) {
@@ -481,21 +509,201 @@ public class EveHotfix00DirectPdfUploadTest {
     }
 
     @Test
+    public void readThrowableFormatter_reports15MbTooLargeInsteadOfWrongLimitOrGenericError() {
+        String expectedTooLarge = EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large");
+        String actualOversized = EveAdminExamEditorFragment.formatPickedPdfReadThrowableMessage(
+                new IllegalArgumentException("PDF exceeds 18MB limit."));
+        assertEquals(expectedTooLarge, actualOversized);
+        assertFalse("Must never show stale 18MB message", actualOversized.contains("18MB"));
+        assertEquals("Could not read PDF file.",
+                EveAdminExamEditorFragment.formatPickedPdfReadThrowableMessage(
+                        new IllegalArgumentException("Unrelated error")));
+        assertEquals("Could not read PDF file.",
+                EveAdminExamEditorFragment.formatPickedPdfReadThrowableMessage(
+                        new java.io.IOException("disk error")));
+        assertEquals("Could not read PDF file.",
+                EveAdminExamEditorFragment.formatPickedPdfReadThrowableMessage(null));
+    }
+
+    @Test
+    public void detailStageAndCommitManualPdf_endToEndLoopbackProtectsManualOutlineAndScope() throws Exception {
+        AtomicInteger stageCalls = new AtomicInteger(0);
+        AtomicReference<String> capturedPutMethod = new AtomicReference<>("");
+        AtomicReference<String> capturedPutUrl = new AtomicReference<>("");
+        AtomicReference<String> capturedPutBody = new AtomicReference<>("");
+        String stageRespJson = "{\"success\":true,\"data\":{"
+                + "\"staged\":true,"
+                + "\"syllabusUrl\":\"/api/admin/ai/syllabus-stage/preview?k=tg%3Ae2e\","
+                + "\"syllabusFileName\":\"direct-e2e.pdf\","
+                + "\"sizeBytes\":256,"
+                + "\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\","
+                + "\"verificationStatus\":\"admin_uploaded\","
+                + "\"captureMethod\":\"admin_upload\","
+                + "\"reviewToken\":\"signed-detail-tok\","
+                + "\"post\":\"backend_inferred_post\","
+                + "\"level\":\"backend_inferred_level\","
+                + "\"syllabusOutline\":\"UNIT 1: Extracted should NOT overwrite manual\","
+                + "\"syllabusOutlineStatus\":\"extracted\""
+                + "}}";
+        byte[] stageRespBytes = stageRespJson.getBytes(StandardCharsets.UTF_8);
+
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            Thread t = new Thread(() -> {
+                try (Socket sock = server.accept()) {
+                    InputStream is = sock.getInputStream();
+                    StringBuilder headerBuf = new StringBuilder();
+                    int cur;
+                    while ((cur = is.read()) != -1) {
+                        headerBuf.append((char) cur);
+                        int len = headerBuf.length();
+                        if (len >= 4 && headerBuf.substring(len - 4).equals("\r\n\r\n")) {
+                            break;
+                        }
+                    }
+                    String headers = headerBuf.toString();
+                    int contentLen = 0;
+                    for (String line : headers.split("\r\n")) {
+                        if (line.toLowerCase(java.util.Locale.US).startsWith("content-length:")) {
+                            contentLen = Integer.parseInt(line.substring(15).trim());
+                        }
+                    }
+                    int remaining = contentLen;
+                    byte[] buf = new byte[1024];
+                    while (remaining > 0) {
+                        int n = is.read(buf, 0, Math.min(buf.length, remaining));
+                        if (n <= 0) break;
+                        remaining -= n;
+                    }
+                    stageCalls.incrementAndGet();
+                    OutputStream os = sock.getOutputStream();
+                    String httpResp = "HTTP/1.1 200 OK\r\n"
+                            + "Content-Type: application/json\r\n"
+                            + "Content-Length: " + stageRespBytes.length + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                    os.write(httpResp.getBytes(StandardCharsets.US_ASCII));
+                    os.write(stageRespBytes);
+                    os.flush();
+                } catch (Throwable ignored) {
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+
+            String baseUrl = "http://127.0.0.1:" + server.getLocalPort();
+            EveBackendClient client = new EveBackendClient(
+                    baseUrl,
+                    (method, url, bearerToken, jsonBody) -> {
+                        if ("PUT".equalsIgnoreCase(method) && url.contains("/api/exams/ex_det_e2e")) {
+                            capturedPutMethod.set(method);
+                            capturedPutUrl.set(url);
+                            capturedPutBody.set(jsonBody != null ? jsonBody : "");
+                            return new EveBackendClient.HttpResponse(200, "{\"success\":true,\"data\":{}}");
+                        }
+                        return new EveBackendClient.HttpResponse(
+                                200, "{\"success\":true,\"data\":{\"exams\":[],\"generatedTests\":[]}}");
+                    });
+            EveAdminRepository fakeRepo = new EveAdminRepository(client);
+            EveAdminModels.AdminExamItem exam = new EveAdminModels.AdminExamItem(
+                    "ex_det_e2e", "RAS Pre", "RAS", 180, 150, "Mock 1", "1/3", "live", "")
+                    .withSyllabus("/api/exams/ex_det_e2e/syllabus?k=tg%3Aold", "old.pdf", 1024L, 1700000000000L);
+            EveAdminExamDetailFragment detail = new EveAdminExamDetailFragment(
+                    exam, Collections.emptyList(), null);
+            setField(detail, "repo", fakeRepo);
+            setField(detail, "syllabusUploadBusy", true);
+            setField(detail, "syllabusUploadSeq", 11);
+
+            EveAuthManager auth = EveAuthManager.getInstance();
+            int slot = org.telegram.messenger.UserConfig.selectedAccount;
+            byte[] samplePdf = "%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+                    .getBytes(StandardCharsets.US_ASCII);
+            EveAdminModels.SyllabusIdentityRequest scope = new EveAdminModels.SyllabusIdentityRequest(
+                    "RPSC", "", "", "", "", "", "", "", "", 2026, "", false, "ex_det_e2e");
+            try {
+                ShadowEveAuthManager.overrideProfile = true;
+                ShadowEveAuthManager.stubProfile = new EveUserProfile(
+                        "uid_admin_e2e", "EVE-9", "Admin", "admin@example.com", "", "password",
+                        true, "active", true, "admin", "RAS", "", 0L, 0L, 0L, true);
+                ShadowEveAdminRepository.overrideToken = "jwt-e2e-token";
+                EveAdminExamEditorHelper.CallbackSnapshot snap = new EveAdminExamEditorHelper.CallbackSnapshot(
+                        "uid_admin_e2e", slot, auth.getAccountGeneration(slot), 0, 11);
+
+                Method stageAndCommit = EveAdminExamDetailFragment.class.getDeclaredMethod(
+                        "stageAndCommitManualPdf",
+                        EveAdminModels.AdminExamItem.class,
+                        String.class,
+                        String.class,
+                        EveAdminModels.SyllabusIdentityRequest.class,
+                        int.class,
+                        byte[].class,
+                        String.class,
+                        EveAdminExamEditorHelper.CallbackSnapshot.class);
+                stageAndCommit.setAccessible(true);
+                stageAndCommit.invoke(detail, exam, "/api/exams/ex_det_e2e/syllabus?k=tg%3Aold",
+                        "Admin manual syllabus notes", scope, 2026, samplePdf, "direct-e2e.pdf", snap);
+                t.join(3000);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+            } finally {
+                ShadowEveAdminRepository.overrideToken = null;
+                ShadowEveAuthManager.overrideProfile = false;
+                ShadowEveAuthManager.stubProfile = null;
+            }
+
+            assertEquals(1, stageCalls.get());
+            assertEquals("PUT", capturedPutMethod.get());
+            assertTrue("PUT URL must target exam: " + capturedPutUrl.get(),
+                    capturedPutUrl.get().endsWith("/api/exams/ex_det_e2e"));
+            JSONObject putPayload = new JSONObject(capturedPutBody.get());
+            assertEquals("/api/exams/ex_det_e2e/syllabus?k=tg%3Aold", putPayload.optString("expectedSyllabusUrl"));
+            assertEquals("signed-detail-tok", putPayload.optString("reviewToken"));
+            assertEquals("RPSC", putPayload.optString("boardName"));
+            assertEquals(2026, putPayload.optInt("officialYear"));
+            assertFalse("Backend-inferred post must NOT be forwarded in strict scope", putPayload.has("post"));
+            assertFalse("Backend-inferred level must NOT be forwarded in strict scope", putPayload.has("level"));
+            assertFalse("Manual outline must NOT be overwritten", putPayload.has("syllabusOutline"));
+            assertFalse("Busy flag must clear after commit succeeds", (Boolean) getField(detail, "syllabusUploadBusy"));
+            assertEquals("", getField(detail, "syllabusUploadError"));
+        }
+    }
+
+    @Test
     public void editorAndDetailSources_haveNoModalConfirmSheetInvocation() throws Exception {
-        java.nio.file.Path editorPath = java.nio.file.Paths.get(
-                "src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorFragment.java");
-        java.nio.file.Path detailPath = java.nio.file.Paths.get(
-                "src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailFragment.java");
-        if (java.nio.file.Files.exists(editorPath)) {
-            String editorSrc = new String(java.nio.file.Files.readAllBytes(editorPath), StandardCharsets.UTF_8);
-            assertFalse("Editor must not instantiate EveConfirmOfficialPdfSheet",
-                    editorSrc.contains("EveConfirmOfficialPdfSheet"));
-        }
-        if (java.nio.file.Files.exists(detailPath)) {
-            String detailSrc = new String(java.nio.file.Files.readAllBytes(detailPath), StandardCharsets.UTF_8);
-            assertFalse("Detail must not instantiate EveConfirmOfficialPdfSheet",
-                    detailSrc.contains("EveConfirmOfficialPdfSheet"));
-        }
+        java.nio.file.Path editorPath = resolveRepoRelativePath(
+                "src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorFragment.java",
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamEditorFragment.java");
+        java.nio.file.Path detailPath = resolveRepoRelativePath(
+                "src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailFragment.java",
+                "android/TMessagesProj/src/main/java/org/telegram/ui/eve/admin/EveAdminExamDetailFragment.java");
+        assertNotNull("EveAdminExamEditorFragment.java must be found", editorPath);
+        assertNotNull("EveAdminExamDetailFragment.java must be found", detailPath);
+
+        String editorSrc = new String(java.nio.file.Files.readAllBytes(editorPath), StandardCharsets.UTF_8);
+        assertFalse("Editor must not instantiate EveConfirmOfficialPdfSheet",
+                editorSrc.contains("EveConfirmOfficialPdfSheet"));
+        assertTrue("Editor must pre-check URI file size before streaming",
+                editorSrc.contains("queryUriFileSize(appCtx, uri)"));
+        assertTrue("Editor must map readUriBytes oversize errors to 15 MB too_large",
+                editorSrc.contains("formatPickedPdfReadThrowableMessage(t)"));
+        assertTrue("Editor must require exam name before opening picker to avoid REVIEW_TOKEN_SCOPE_MISMATCH",
+                editorSrc.contains("Enter the exam name first before attaching a syllabus PDF."));
+
+        String detailSrc = new String(java.nio.file.Files.readAllBytes(detailPath), StandardCharsets.UTF_8);
+        assertFalse("Detail must not instantiate EveConfirmOfficialPdfSheet",
+                detailSrc.contains("EveConfirmOfficialPdfSheet"));
+        assertTrue("Detail must map readUriBytes oversize errors to 15 MB too_large",
+                detailSrc.contains("formatPickedPdfReadThrowableMessage(ex)"));
+        assertTrue("Detail sheet must guard Remove/Reassign while upload is busy",
+                detailSrc.contains("if (hasSyllabusPdfRight() && !syllabusUploadBusy)"));
+        assertTrue("Detail sheet must guard Share while upload is busy",
+                detailSrc.contains("if (!childSubExams.isEmpty() && hasSyllabusPdfRight() && !syllabusUploadBusy)"));
+    }
+
+    private static java.nio.file.Path resolveRepoRelativePath(String modulePath, String repoPath) {
+        java.nio.file.Path p1 = java.nio.file.Paths.get(modulePath);
+        if (java.nio.file.Files.exists(p1)) return p1;
+        java.nio.file.Path p2 = java.nio.file.Paths.get(repoPath);
+        if (java.nio.file.Files.exists(p2)) return p2;
+        return null;
     }
 
     private static View getCustomView(EveConfirmOfficialPdfSheet sheet) {

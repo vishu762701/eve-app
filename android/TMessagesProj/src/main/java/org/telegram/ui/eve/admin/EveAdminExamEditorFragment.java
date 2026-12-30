@@ -6,9 +6,11 @@ import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -1031,6 +1033,20 @@ public class EveAdminExamEditorFragment extends BaseFragment {
     private void launchSyllabusPdfPicker() {
         Activity act = getParentActivity();
         if (act == null || saving || stagingSyllabusBusy) return;
+        String currentExamName = nameInput != null && nameInput.getText() != null
+                ? EveAnimatedEmojiHelper.encode(nameInput.getText()).trim()
+                : "";
+        if (currentExamName.isEmpty()) {
+            setFieldError(nameOutline, nameErrorView, "Enter the exam name first before attaching a syllabus PDF.");
+            if (nameInput != null && nameInput.getEditText() != null) {
+                nameInput.getEditText().requestFocus();
+            }
+            if (BulletinFactory.canShowBulletin(this)) {
+                BulletinFactory.of(this).createErrorBulletin(
+                        "Enter the exam name first before picking a PDF.").show();
+            }
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/pdf");
@@ -1053,13 +1069,22 @@ public class EveAdminExamEditorFragment extends BaseFragment {
         final EveAdminExamEditorHelper.CallbackSnapshot pickSnap = captureCallbackSnapshot(pickSeq);
         repo.runDownloadTask(() -> {
             try {
+                long reportedSize = queryUriFileSize(appCtx, uri);
+                if (reportedSize > MAX_SYLLABUS_PDF_BYTES) {
+                    final String tooLargeMsg = "PDF exceeds 15 MB limit ("
+                            + AndroidUtilities.formatFileSize(reportedSize) + ").";
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
+                        handleManualSyllabusUploadFailure(tooLargeMsg);
+                    });
+                    return;
+                }
                 byte[] bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_SYLLABUS_PDF_BYTES);
                 String name = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
                 AndroidUtilities.runOnUIThread(() -> {
                     if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
-                    if (bytes == null || bytes.length == 0) {
-                        handleManualSyllabusUploadFailure(
-                                EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large"));
+                    if (bytes == null) {
+                        handleManualSyllabusUploadFailure("Could not read PDF file.");
                         return;
                     }
                     String validationCode = EvePdfHelper.validateOfficialPdfBytes(bytes);
@@ -1072,15 +1097,40 @@ public class EveAdminExamEditorFragment extends BaseFragment {
                     stagePickedOfficialPdfDirectly(bytes, safeName, pickSeq, pickSnap);
                 });
             } catch (Throwable t) {
+                final String errMsg = formatPickedPdfReadThrowableMessage(t);
                 AndroidUtilities.runOnUIThread(() -> {
                     if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
-                    handleManualSyllabusUploadFailure("Could not read PDF file.");
+                    handleManualSyllabusUploadFailure(errMsg);
                 });
             }
         }, () -> AndroidUtilities.runOnUIThread(() -> {
             if (isCallbackSnapshotStale(pickSnap, stagedPdfSeq)) return;
             handleManualSyllabusUploadFailure("Upload queue is busy \u2014 please retry.");
         }));
+    }
+
+    @NonNull
+    static String formatPickedPdfReadThrowableMessage(@Nullable Throwable t) {
+        if (t instanceof IllegalArgumentException) {
+            String raw = t.getMessage();
+            if (raw != null && raw.toLowerCase(Locale.US).contains("exceeds")) {
+                return EveAdminExamEditorHelper.formatOfficialFetchFailureMessage("too_large");
+            }
+        }
+        return "Could not read PDF file.";
+    }
+
+    private static long queryUriFileSize(@NonNull Context context, @NonNull Uri uri) {
+        try (Cursor cursor = context.getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !cursor.isNull(idx)) {
+                    return cursor.getLong(idx);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1L;
     }
 
     private void stagePickedOfficialPdfDirectly(

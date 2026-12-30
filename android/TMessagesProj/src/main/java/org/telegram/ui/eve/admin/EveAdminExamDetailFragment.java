@@ -2036,11 +2036,11 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             }
             addSyllabusSheetRow(act, rp, container, sheet, "Copy Syllabus Link", R.drawable.msg_copy, false,
                     this::copySyllabusLinkToClipboard);
-            if (!childSubExams.isEmpty() && hasSyllabusPdfRight()) {
+            if (!childSubExams.isEmpty() && hasSyllabusPdfRight() && !syllabusUploadBusy) {
                 addSyllabusSheetRow(act, rp, container, sheet, "Share Syllabus to Sub-Exams", R.drawable.msg_share, false,
                         this::shareSyllabusToSubExamsNow);
             }
-            if (hasSyllabusPdfRight()) {
+            if (hasSyllabusPdfRight() && !syllabusUploadBusy) {
                 addSyllabusSheetRow(act, rp, container, sheet, "Reassign to Another Exam", R.drawable.msg_forward, false,
                         this::promptReassignSyllabus);
                 addSyllabusSheetRow(act, rp, container, sheet, "Remove Syllabus", R.drawable.msg_delete, true,
@@ -2362,10 +2362,19 @@ public class EveAdminExamDetailFragment extends BaseFragment {
                 bytes = EveAdminExamPromptFragment.readUriBytes(appCtx, uri, MAX_SYLLABUS_BYTES);
                 fileName = EveAdminExamPromptFragment.resolveFileName(appCtx, uri);
             } catch (Exception ex) {
-                String msg = ex.getMessage() != null ? ex.getMessage() : "Could not read selected PDF.";
+                String msg = ex instanceof IllegalArgumentException
+                        ? EveAdminExamEditorFragment.formatPickedPdfReadThrowableMessage(ex)
+                        : (ex.getMessage() != null ? ex.getMessage() : "Could not read selected PDF.");
                 AndroidUtilities.runOnUIThread(() -> {
                     if (isSyllabusCallbackStale(uploadSnap, targetExam.id)) return;
                     handleSyllabusUploadFailure(msg);
+                });
+                return;
+            }
+            if (bytes == null) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (isSyllabusCallbackStale(uploadSnap, targetExam.id)) return;
+                    handleSyllabusUploadFailure("Could not read selected PDF.");
                 });
                 return;
             }
@@ -2482,7 +2491,9 @@ public class EveAdminExamDetailFragment extends BaseFragment {
             String outlineOwner = existingOutline.isEmpty() ? "none" : "manual";
             if (EveAdminExamEditorHelper.shouldAutoFillOutlineAfterStage(
                     existingOutline, outlineOwner, staged.getSyllabusOutline(), staged.getSyllabusOutlineStatus())) {
-                payload.put("syllabusOutline", staged.getSyllabusOutline().trim());
+                String cleanOutline = staged.getSyllabusOutline().trim();
+                if (cleanOutline.length() > 4000) cleanOutline = cleanOutline.substring(0, 4000).trim();
+                payload.put("syllabusOutline", cleanOutline);
             }
         } catch (Exception ignored) {
         }
