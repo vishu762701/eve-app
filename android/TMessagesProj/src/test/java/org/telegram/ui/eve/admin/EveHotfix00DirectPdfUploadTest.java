@@ -66,10 +66,28 @@ import java.util.concurrent.atomic.AtomicReference;
                 EveAdminLeaderboardThemeTest.ShadowLocalization.class,
                 EveAdminLeaderboardThemeTest.ShadowLocationController.class,
                 EveAdminMission5FragmentsSmokeTest.ShadowResLottieMeta.class,
-                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class
+                EveAdminMission5FragmentsSmokeTest.ShadowRLottieDrawable.class,
+                EveHotfix00DirectPdfUploadTest.ShadowEveAuthManager.class
         }
 )
 public class EveHotfix00DirectPdfUploadTest {
+
+    @org.robolectric.annotation.Implements(EveAuthManager.class)
+    public static class ShadowEveAuthManager {
+        static boolean overrideProfile = false;
+        static EveUserProfile stubProfile = null;
+
+        @org.robolectric.annotation.RealObject
+        EveAuthManager real;
+
+        @org.robolectric.annotation.Implementation
+        public EveUserProfile getCachedProfile() {
+            if (overrideProfile) {
+                return stubProfile;
+            }
+            return org.robolectric.shadow.api.Shadow.directlyOn(real, EveAuthManager.class).getCachedProfile();
+        }
+    }
 
     private int savedDisplayX;
     private int savedDisplayY;
@@ -290,14 +308,14 @@ public class EveHotfix00DirectPdfUploadTest {
         assertTrue("Error row must confirm existing PDF is kept: " + errSub, errSub.contains("current.pdf"));
         assertEquals("Retry", errItems.get(0).textValue.toString());
 
-        // 3. Stale callback rejection on destroyed / exam change / seq bump / account switch
+        // 3. Stale callback rejection on destroyed / exam change / seq bump / account switch / missing session
         EveAuthManager auth = EveAuthManager.getInstance();
         int slot = org.telegram.messenger.UserConfig.selectedAccount;
-        EveUserProfile prevProfile = auth.getCachedProfile();
         try {
-            setField(auth, "cachedProfile", new EveUserProfile(
+            ShadowEveAuthManager.overrideProfile = true;
+            ShadowEveAuthManager.stubProfile = new EveUserProfile(
                     "uid_admin_1", "EVE-1", "Admin", "admin@example.com", "", "password",
-                    true, "active", true, "admin", "RAS", "", 0L, 0L, 0L, true));
+                    true, "active", true, "admin", "RAS", "", 0L, 0L, 0L, true);
             setField(detail, "syllabusUploadSeq", 5);
             EveAdminExamEditorHelper.CallbackSnapshot snap = new EveAdminExamEditorHelper.CallbackSnapshot(
                     "uid_admin_1", slot, auth.getAccountGeneration(slot), 0, 5);
@@ -319,13 +337,18 @@ public class EveHotfix00DirectPdfUploadTest {
                     (Boolean) isStale.invoke(detail, snap, "ex_det_1"));
 
             setField(detail, "destroyed", false);
-            setField(auth, "cachedProfile", new EveUserProfile(
+            ShadowEveAuthManager.stubProfile = new EveUserProfile(
                     "uid_other_account", "EVE-2", "Other", "other@example.com", "", "password",
-                    true, "active", true, "other", "RAS", "", 0L, 0L, 0L, true));
+                    true, "active", true, "other", "RAS", "", 0L, 0L, 0L, true);
             assertTrue("Switched account UID must reject callback as stale",
                     (Boolean) isStale.invoke(detail, snap, "ex_det_1"));
+
+            ShadowEveAuthManager.stubProfile = null;
+            assertTrue("Missing admin session must fail closed and reject callback",
+                    (Boolean) isStale.invoke(detail, snap, "ex_det_1"));
         } finally {
-            setField(auth, "cachedProfile", prevProfile);
+            ShadowEveAuthManager.overrideProfile = false;
+            ShadowEveAuthManager.stubProfile = null;
         }
 
         // 4. Real loopback multipart/form-data POST via EveAdminExamsRepository
