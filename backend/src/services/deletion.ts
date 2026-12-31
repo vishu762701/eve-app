@@ -17,7 +17,7 @@ function extractExamSyllabusRef(rawUrl: string): { ref: string; malformed: boole
   const value = String(rawUrl || '').trim();
   if (!value) return { ref: '', malformed: false };
   const parsed = parseCanonicalStorageRef(value);
-  if (parsed.kind === 'empty' || parsed.kind === 'bundled') {
+  if (parsed.kind === 'empty' || parsed.kind === 'bundled' || parsed.kind === 'external') {
     return { ref: '', malformed: false };
   }
   if (parsed.kind === 'malformed') {

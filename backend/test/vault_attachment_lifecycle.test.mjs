@@ -17,6 +17,9 @@ import {
   cleanupMedia,
 } from "../src/services/mediaCleanup.ts";
 import {
+  buildReplaceExamAttachmentStatements,
+} from "../src/services/syllabusAttachment.ts";
+import {
   deleteCachedVaultSyllabusByHash,
   uploadOrReuseVaultSyllabusPdf,
   upsertOfficialDocument,
@@ -759,4 +762,169 @@ test("R6: protected syllabus routes bypass pre-populated edge cache, emit privat
   assert.equal(rb.status, 200);
   assert.equal(rb.headers.get("Cache-Control"), "public, max-age=86400");
   assert.equal(edgePutCalls, 1);
+});
+
+test("Regression: external HTTPS syllabus_url never poisons ref usage, cleanupMedia preserves leading-slash/non-syllabus deletes and protects direct tg: syllabus refs, and replace retires legacy refs", async (t) => {
+  const { d1, sqlite } = isolatedD1();
+  t.after(() => sqlite.close());
+
+  const shaOld = "1".repeat(64);
+  const shaNew = "2".repeat(64);
+  const legacyFileId = "LEGACY_SYL_FILE_99";
+  const fullOldRef = `tg:910:${legacyFileId}`;
+  const fullNewRef = "tg:920:NEW_SYL_FILE_99";
+  const nonSylBannerTgRef = "tg:930:BANNER_MEDIA_99";
+  const now = Date.now();
+
+  // Unrelated exam carries a legitimate external official HTTPS syllabus_url (no ?k= param).
+  sqlite.prepare("INSERT INTO exams (id, exam_name, syllabus_url) VALUES ('ex_ext', 'External URL Exam', 'https://upsc.gov.in/docs/notice-2026.pdf')").run();
+  sqlite.prepare("INSERT INTO exams (id, exam_name, syllabus_url, syllabus_hash, syllabus_uploaded_at) VALUES ('ex_leg', 'Legacy Ref Exam', ?, ?, ?)").run(
+    `/api/exams/ex_leg/syllabus?k=${encodeURIComponent(`tg:${legacyFileId}`)}&v=1`,
+    shaOld,
+    100
+  );
+  sqlite.prepare("INSERT INTO official_documents (id, sha256, storage_ref, vault_message_id, vault_file_id, file_name, file_size_bytes, verification_status, capture_method, created_at, updated_at) VALUES ('odoc_old', ?, ?, '910', ?, 'old.pdf', 100, 'admin_uploaded', 'admin_upload', ?, ?)").run(
+    shaOld, fullOldRef, legacyFileId, now, now
+  );
+  sqlite.prepare("INSERT INTO official_documents (id, sha256, storage_ref, vault_message_id, vault_file_id, file_name, file_size_bytes, verification_status, capture_method, created_at, updated_at) VALUES ('odoc_new', ?, ?, '920', 'NEW_SYL_FILE_99', 'new.pdf', 200, 'admin_uploaded', 'admin_upload', ?, ?)").run(
+    shaNew, fullNewRef, now, now
+  );
+  sqlite.prepare(
+    `INSERT INTO official_document_links (
+       id, document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key,
+       stage_key, paper_role, cycle_year_key, is_latest, created_at, updated_at
+     ) VALUES ('lnk_old', 'odoc_old', 'ex_leg', 'legacy ref exam', '', '', '', '', '', '', '', 'common', 0, 1, ?, ?)`
+  ).run(now, now);
+
+  // 1. External HTTPS URL must NOT trigger AMBIGUOUS_STORAGE_REF / lookup_error.
+  assert.equal(parseCanonicalStorageRef("https://upsc.gov.in/docs/notice-2026.pdf").kind, "external");
+  assert.equal(parseCanonicalStorageRef("/banners/home-123.png").kind, "r2");
+  assert.equal(parseCanonicalStorageRef("/api/exams/ex_1/syllabus").kind, "malformed");
+
+  const usageUnused = await inspectSyllabusRefUsage(d1, "tg:999:COMPLETELY_UNUSED");
+  assert.equal(usageUnused.status, "unused");
+
+  const usageExternalTarget = await inspectSyllabusRefUsage(d1, "https://upsc.gov.in/docs/notice-2026.pdf");
+  assert.equal(usageExternalTarget.status, "malformed");
+
+  const shaUnused = "3".repeat(64);
+  sqlite.prepare("INSERT INTO official_documents (id, sha256, storage_ref, file_name, file_size_bytes, verification_status, capture_method, created_at, updated_at) VALUES ('odoc_unused', ?, 'tg:998:UNUSED_DOC', 'unused.pdf', 50, 'admin_uploaded', 'admin_upload', ?, ?)").run(
+    shaUnused, now, now
+  );
+  const delRes = await deleteCachedVaultSyllabusByHash(d1, shaUnused);
+  assert.equal(delRes.status, "RETAINED");
+
+  // 2. cleanupMedia: leading-slash R2 banner deletes, non-syllabus tg: deletes, direct syllabus tg: is RETAINED.
+  const deletedR2Keys = [];
+  const deletedTgMsgIds = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).includes("/deleteMessage")) {
+      const body = JSON.parse(String(init?.body || "{}"));
+      deletedTgMsgIds.push(body.message_id);
+      return Response.json({ ok: true, result: true });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  const envWithR2 = {
+    ...makeBaseEnv(d1),
+    EMOJI_BUCKET: {
+      async delete(keys) {
+        deletedR2Keys.push(...(Array.isArray(keys) ? keys : [keys]));
+      },
+    },
+  };
+  assert.equal(await cleanupMedia(envWithR2, "/banners/home-123.png", "req-r2"), true);
+  assert.deepEqual(deletedR2Keys, ["banners/home-123.png"]);
+
+  assert.equal(await cleanupMedia(makeBaseEnv(d1), fullOldRef, "req-syl-tg"), true);
+  assert.deepEqual(deletedTgMsgIds, [], "Direct tg: syllabus ref MUST NOT call deleteMessage");
+
+  assert.equal(await cleanupMedia(makeBaseEnv(d1), nonSylBannerTgRef, "req-ban-tg"), true);
+  assert.deepEqual(deletedTgMsgIds, [930], "Non-syllabus tg: media ref should still be deleted");
+
+  // 3. Replacing a legacy file-only tg:<fileId> URL must supersede its tg:<msgId>:<fileId> link.
+  sqlite.prepare("INSERT INTO admin_audit_log (id, action_type, description, admin_email, timestamp, actor_uid, target_type, target_id, metadata, source) VALUES ('aud_leg', 'SYLLABUS_UPDATED', 'test', 'o@e.t', ?, 'u1', 'exam', 'ex_leg', '{}', 'server')").run(now);
+  const newDoc = {
+    id: "odoc_new", sha256: shaNew, storageRef: fullNewRef, fileName: "new.pdf", fileSizeBytes: 200,
+    boardName: "", department: "", subject: "", paper: "", officialYear: null, editionLabel: "",
+    sourceUrl: "", syllabusPageRange: "", verifyJson: "", verificationStatus: "admin_uploaded",
+    captureMethod: "admin_upload", approvedAt: now, revokedAt: null, isLatest: true,
+    supersededAt: null, supersededByDocId: "", createdAt: now, updatedAt: now,
+  };
+  const replaceStmts = await buildReplaceExamAttachmentStatements(
+    d1, "ex_leg", "aud_leg", now + 10,
+    `/api/exams/ex_leg/syllabus?k=${encodeURIComponent(`tg:${legacyFileId}`)}&v=1`,
+    newDoc,
+    { examId: "ex_leg", examName: "Legacy Ref Exam", fileName: "new.pdf", forceAdminUploaded: true }
+  );
+  await d1.batch(replaceStmts);
+  const oldLinkAfter = sqlite.prepare("SELECT is_latest, superseded_by_doc_id FROM official_document_links WHERE id = 'lnk_old'").get();
+  assert.equal(oldLinkAfter.is_latest, 0, "Legacy file-only ref replacement must retire the canonical message-bound link");
+  assert.equal(oldLinkAfter.superseded_by_doc_id, "odoc_new");
+});
+
+test("Regression: share-sub-exams overwriteExisting retains displaced child ref and uses per-child receipt keys", async (t) => {
+  const { d1, sqlite } = isolatedD1();
+  t.after(() => sqlite.close());
+  seedOwner(sqlite);
+  const now = Date.now();
+  const parentBytes = readableFixturePdf("Parent Share Exam", 2026);
+  const shaParent = await sha256Hex(parentBytes);
+  const shaChild = "b".repeat(64);
+  const parentRef = "tg:950:PARENT_SHARED_PDF";
+  const childOldRef = "tg:951:CHILD_OLD_PDF";
+  const parentProof = await currentFixtureProof(parentBytes, {
+    heading: "Parent Share Exam",
+    sourceUrl: "https://rpsc.rajasthan.gov.in/parent.pdf",
+    year: 2026,
+    manual: true,
+  });
+
+  sqlite.prepare("INSERT INTO exams (id, exam_name, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at, syllabus_hash) VALUES ('ex_p', 'Parent Share Exam', ?, 'parent.pdf', ?, ?, ?)").run(
+    `/api/exams/ex_p/syllabus?k=${encodeURIComponent(parentRef)}&v=${now}`, parentBytes.byteLength, now, shaParent
+  );
+  sqlite.prepare("INSERT INTO exams (id, exam_name, parent_exam_id, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at, syllabus_hash) VALUES ('ex_c', 'Child Share Exam', 'ex_p', ?, 'child_old.pdf', 150, ?, ?)").run(
+    `/api/exams/ex_c/syllabus?k=${encodeURIComponent(childOldRef)}&v=${now - 100}`, now - 100, shaChild
+  );
+  sqlite.prepare("INSERT INTO official_documents (id, sha256, storage_ref, vault_message_id, vault_file_id, file_name, file_size_bytes, board_name, exam_name, source_url, verification_status, capture_method, doc_type, verify_json, verifier_version, approved_at, created_at, updated_at) VALUES ('odoc_p', ?, ?, '950', 'PARENT_SHARED_PDF', 'parent.pdf', ?, 'RPSC', 'Parent Share Exam', 'https://rpsc.rajasthan.gov.in/parent.pdf', 'admin_uploaded', 'admin_upload', 'syllabus', ?, ?, ?, ?, ?)").run(
+    shaParent, parentRef, parentBytes.byteLength, parentProof.verifyJson, parentProof.verifierVersion, now, now, now
+  );
+  sqlite.prepare("INSERT INTO official_documents (id, sha256, storage_ref, vault_message_id, vault_file_id, file_name, file_size_bytes, verification_status, capture_method, approved_at, created_at, updated_at) VALUES ('odoc_c', ?, ?, '951', 'CHILD_OLD_PDF', 'child_old.pdf', 150, 'admin_uploaded', 'admin_upload', ?, ?, ?)").run(
+    shaChild, childOldRef, now - 100, now - 100, now - 100
+  );
+  sqlite.prepare(
+    `INSERT INTO official_document_links (
+       id, document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key,
+       stage_key, paper_role, cycle_year_key, is_latest, created_at, updated_at
+     ) VALUES ('lnk_c', 'odoc_c', 'ex_c', 'child share exam', '', '', '', '', '', '', '', 'common', 0, 1, ?, ?)`
+  ).run(now - 100, now - 100);
+
+  const deletedMessages = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url).includes("/deleteMessage")) {
+      deletedMessages.push(String(url));
+      return Response.json({ ok: true, result: true });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const admin = { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true, isOwner: true, permissions: ["manage_syllabus", "manage_exams"] };
+  const app = makeApp(d1, { user: admin });
+  const env = makeBaseEnv(d1);
+
+  const res = await app.request(
+    "http://localhost/api/exams/ex_p/syllabus/share-sub-exams",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ overwriteExisting: true }),
+    },
+    env
+  );
+  assert.equal(res.status, 200);
+  assert.equal(deletedMessages.length, 0, "Overwriting child syllabus MUST NOT call deleteMessage");
+
+  const receipts = sqlite.prepare("SELECT operation, status, exam_id, idempotency_key FROM vault_operation_receipts WHERE exam_id = 'ex_c' ORDER BY created_at ASC").all();
+  assert.ok(receipts.some((r) => r.operation === "DETACH" && (r.status === "RETAINED" || r.status === "SKIPPED_SHARED")), "Expected DETACH retention receipt for displaced child ref");
+  assert.ok(receipts.some((r) => r.operation === "REPLACE" && r.status === "COMMITTED"), "Expected REPLACE COMMITTED receipt for overwritten child");
 });

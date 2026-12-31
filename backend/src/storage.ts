@@ -16,6 +16,7 @@ export type CanonicalStorageRef =
       legacyFileOnly: boolean;
     }
   | { kind: "r2"; canonical: string; key: string }
+  | { kind: "external"; canonical: string; url: string }
   | { kind: "malformed"; raw: string; reason: string };
 
 const SAFE_TG_TOKEN_RE = /^[A-Za-z0-9_.-]+$/;
@@ -123,12 +124,39 @@ export function parseCanonicalStorageRef(rawRef: string | null | undefined): Can
     value.includes("/syllabus") ||
     value.includes("?")
   ) {
+    if (CONTROL_OR_SPACE_RE.test(value)) {
+      return { kind: "malformed", raw: value.slice(0, 64), reason: "INVALID_CHARS" };
+    }
+    // Plain leading-slash storage keys (e.g. "/banners/home-1.png", "/avatars/u1.png")
+    // are NOT proxy URLs; preserve existing R2/non-syllabus cleanup parity.
+    if (
+      value.startsWith("/") &&
+      !value.includes("?") &&
+      !value.includes("#") &&
+      !/^\/api(?:\/|$)/i.test(value) &&
+      !/(?:^|\/)syllabus(?:\/|$)/i.test(value)
+    ) {
+      return parseDirectStorageRefToken(value);
+    }
     try {
       const parsed = new URL(value, "https://eve.local");
       const kValues = parsed.searchParams.getAll("k").map((v) => v.trim()).filter(Boolean);
       const refValues = parsed.searchParams.getAll("ref").map((v) => v.trim()).filter(Boolean);
       const candidates = [...kValues, ...refValues];
       if (candidates.length === 0) {
+        const isProxyPath =
+          /(?:^|\/)api\//i.test(parsed.pathname) ||
+          /\/exams\/[^/]+\/syllabus(?:\/|$)/i.test(parsed.pathname) ||
+          /^\/syllabus(?:\/|$)/i.test(parsed.pathname);
+        if (
+          !isProxyPath &&
+          (value.startsWith("http://") || value.startsWith("https://"))
+        ) {
+          if (ENCODED_TRAVERSAL_RE.test(value)) {
+            return { kind: "malformed", raw: value.slice(0, 64), reason: "DOUBLE_ENCODED_REF" };
+          }
+          return { kind: "external", canonical: value, url: value };
+        }
         return { kind: "malformed", raw: value.slice(0, 64), reason: "MISSING_PROXY_KEY" };
       }
       const parsedCandidates: CanonicalStorageRef[] = [];
@@ -178,6 +206,9 @@ export function canonicalRefsMatch(
   }
   if (a.kind === "r2" && b.kind === "r2") {
     return a.key === b.key ? "same" : "different";
+  }
+  if (a.kind === "external" && b.kind === "external") {
+    return a.canonical === b.canonical ? "same" : "different";
   }
   if (a.kind === "telegram" && b.kind === "telegram") {
     if (a.messageId && b.messageId && a.messageId === b.messageId) {

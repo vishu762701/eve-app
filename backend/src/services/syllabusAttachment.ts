@@ -6,6 +6,7 @@
 // durable Vault operation receipts.
 // ============================================================================
 
+import { parseCanonicalStorageRef } from "../storage";
 import { AuthUser, Env, ExamRow } from "../types";
 import { prepareAdminAuditLog } from "../util/auditLog";
 import { getTableColumns } from "../util/avatarMedia";
@@ -296,16 +297,37 @@ export async function buildReplaceExamAttachmentStatements(
   if (!link) throw new Error("Official attachment link schema unavailable");
   const guard = "EXISTS (SELECT 1 FROM admin_audit_log WHERE id = ?)";
   const previousRef = extractSyllabusStorageRef(previousUrl);
-  // Retire the former primary and replace any association for the same bytes;
-  // independent alternate-paper associations remain available.
+  const parsedPrev = parseCanonicalStorageRef(previousRef);
+  const prevMatchClauses = ["document_id = ?"];
+  const prevMatchBinds: (string | number)[] = [doc.id];
+  if (previousRef) {
+    prevMatchClauses.push("document_id IN (SELECT id FROM official_documents WHERE storage_ref = ?)");
+    prevMatchBinds.push(previousRef);
+  }
+  if (parsedPrev.kind === "telegram") {
+    if (parsedPrev.messageId) {
+      prevMatchClauses.push(
+        "document_id IN (SELECT id FROM official_documents WHERE vault_message_id = ? OR storage_ref LIKE ?)"
+      );
+      prevMatchBinds.push(parsedPrev.messageId, `tg:${parsedPrev.messageId}:%`);
+    }
+    if (parsedPrev.fileId) {
+      prevMatchClauses.push(
+        "document_id IN (SELECT id FROM official_documents WHERE vault_file_id = ? OR storage_ref = ?)"
+      );
+      prevMatchBinds.push(parsedPrev.fileId, `tg:${parsedPrev.fileId}`);
+    }
+  }
+  // Retire the former primary (including legacy/alternate canonical Telegram refs for the same asset)
+  // and replace any association for the same bytes; independent alternate-paper associations remain available.
   return [
     db
       .prepare(
         `UPDATE official_document_links SET is_latest=0, superseded_at=?, superseded_by_doc_id=?, updated_at=?
          WHERE exam_id=? AND is_latest=1 AND ${guard}
-           AND (document_id=? OR document_id IN (SELECT id FROM official_documents WHERE storage_ref=?))`
+           AND (${prevMatchClauses.join(" OR ")})`
       )
-      .bind(nowMs, doc.id, nowMs, id, auditId, doc.id, previousRef),
+      .bind(nowMs, doc.id, nowMs, id, auditId, ...prevMatchBinds),
     link,
     db
       .prepare(
@@ -356,6 +378,8 @@ export interface AttachSyllabusParams {
   auditDescription?: string;
   auditMetadata?: Record<string, unknown>;
   extraStatements?: D1PreparedStatement[];
+  /** Optional witness-gated extra statements executed only if the exam update + audit log succeed. */
+  buildExtraStatements?: (auditId: string) => D1PreparedStatement[];
   idempotencyKey?: string;
   requestId?: string | null;
   nowMs?: number;
@@ -574,7 +598,8 @@ export async function attachSyllabusToExam(
           forceAdminUploaded: params.forceAdminUploaded ?? !params.officialVerified,
         });
 
-    const batchStmts = [updateStmt, auditStmt, ...attachmentStmts, ...(params.extraStatements || [])];
+    const witnessedExtras = params.buildExtraStatements ? params.buildExtraStatements(auditId) : [];
+    const batchStmts = [updateStmt, auditStmt, ...attachmentStmts, ...witnessedExtras, ...(params.extraStatements || [])];
     const results = await db.batch(batchStmts);
     if ((results[0]?.meta?.changes ?? 0) !== 1) {
       throw new Error("Exam changed before syllabus upload was confirmed");

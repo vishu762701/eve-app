@@ -299,7 +299,19 @@ export async function decidePendingSyllabusUpdate(
         sha256: existing.sha256,
         attachedExamId: examRow.id,
       },
-      extraStatements: [pendingApproveStmt],
+      buildExtraStatements: (auditId) => [
+        db
+          .prepare(
+            `UPDATE syllabus_pending_updates
+             SET status = 'approved',
+                 matched_exam_id = CASE WHEN ? != '' THEN ? ELSE matched_exam_id END,
+                 reviewed_at = ?,
+                 reviewed_by = ?,
+                 updated_at = ?
+             WHERE id = ? AND EXISTS (SELECT 1 FROM admin_audit_log WHERE id = ?)`
+          )
+          .bind(targetExamId, targetExamId, nowMs, reviewer, nowMs, existing.id, auditId),
+      ],
       idempotencyKey: `freshness_approve:${existing.id}:${examRow.id}`,
       nowMs,
     });

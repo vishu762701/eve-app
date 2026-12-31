@@ -103,6 +103,8 @@ export async function hashVaultRef(rawRef: string | null | undefined): Promise<s
     canonicalInput = `r2:${parsed.key}`;
   } else if (parsed.kind === "bundled") {
     canonicalInput = `bundled:${parsed.canonical}`;
+  } else if (parsed.kind === "external") {
+    canonicalInput = `external:${parsed.url}`;
   } else {
     canonicalInput = `malformed:${trimmed}`;
   }

@@ -63,19 +63,32 @@ export async function inspectSyllabusRefUsage(
   options?: {
     excludeExamId?: string;
     excludeExamIds?: string[];
+    ignoreMissingExamsTable?: boolean;
   }
 ): Promise<SyllabusRefUsageResult> {
   const target = parseCanonicalStorageRef(rawRef);
   if (target.kind === 'empty') {
     return { status: 'unused', canonicalRef: '', matchCount: 0, reasons: ['empty_ref'] };
   }
-  if (target.kind === 'malformed' || target.kind === 'bundled') {
+  if (target.kind === 'malformed' || target.kind === 'bundled' || target.kind === 'external') {
+    const reason =
+      target.kind === 'malformed'
+        ? target.reason
+        : target.kind === 'external'
+          ? 'external_url_ref'
+          : 'bundled_ref';
+    const errorCode =
+      target.kind === 'malformed'
+        ? target.reason
+        : target.kind === 'external'
+          ? 'EXTERNAL_URL_REF'
+          : 'BUNDLED_REF';
     return {
       status: 'malformed',
       canonicalRef: '',
       matchCount: 0,
-      reasons: [target.kind === 'malformed' ? target.reason : 'bundled_ref'],
-      errorCode: target.kind === 'malformed' ? target.reason : 'BUNDLED_REF',
+      reasons: [reason],
+      errorCode,
     };
   }
   if (!db) {
@@ -120,13 +133,17 @@ export async function inspectSyllabusRefUsage(
       }
     }
   } catch (err) {
-    return {
-      status: 'lookup_error',
-      canonicalRef: target.canonical,
-      matchCount,
-      reasons: ['exams_lookup_failed'],
-      errorCode: isMissingTableError(err) ? 'EXAMS_TABLE_MISSING' : 'EXAMS_LOOKUP_FAILED',
-    };
+    if (options?.ignoreMissingExamsTable && isMissingTableError(err)) {
+      // Optional table absent in isolated non-syllabus cleanup context.
+    } else {
+      return {
+        status: 'lookup_error',
+        canonicalRef: target.canonical,
+        matchCount,
+        reasons: ['exams_lookup_failed'],
+        errorCode: isMissingTableError(err) ? 'EXAMS_TABLE_MISSING' : 'EXAMS_LOOKUP_FAILED',
+      };
+    }
   }
 
   // 2. Check official_documents + official_document_links (including vault_message_id / vault_file_id)
@@ -359,7 +376,7 @@ export async function retainSyllabusMedia(
  * Syllabus refs and malformed/ambiguous refs fail safe without physical deletion. */
 export async function cleanupMedia(env: Env, path: string, requestId: string | null | undefined): Promise<boolean> {
   const parsed = parseCanonicalStorageRef(path);
-  if (parsed.kind === 'empty' || parsed.kind === 'bundled') {
+  if (parsed.kind === 'empty' || parsed.kind === 'bundled' || parsed.kind === 'external') {
     return true;
   }
   if (parsed.kind === 'malformed') {
@@ -370,6 +387,20 @@ export async function cleanupMedia(env: Env, path: string, requestId: string | n
     // R1: Never physically delete syllabus PDFs from Vault via generic cleanupMedia.
     await logSanitizedCleanupEvent(env, 'media_cleanup', 'SYLLABUS_MEDIA_RETAINED', requestId, 200);
     return true;
+  }
+  // R1: Protect direct Telegram refs that belong to any syllabus exam, official document, or pending update.
+  if (parsed.kind === 'telegram' && env.DB) {
+    const usage = await inspectSyllabusRefUsage(env.DB, parsed.canonical, {
+      ignoreMissingExamsTable: true,
+    });
+    if (usage.status === 'in_use') {
+      await logSanitizedCleanupEvent(env, 'media_cleanup', 'SYLLABUS_MEDIA_RETAINED', requestId, 200);
+      return true;
+    }
+    if (usage.status === 'lookup_error' || usage.status === 'malformed') {
+      await logSanitizedCleanupEvent(env, 'media_cleanup', 'SYLLABUS_REF_LOOKUP_ERROR', requestId, 500);
+      return false;
+    }
   }
   try {
     await new AssetStorage(env).deleteFiles([parsed.canonical]);

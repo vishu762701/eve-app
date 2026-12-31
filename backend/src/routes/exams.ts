@@ -4001,7 +4001,7 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
   const linkCols = await getTableColumns(db, "official_document_links");
   const user = c.get("user");
   const skippedChildren: Array<{ id: string; reason: string }> = [];
-  const updatedChildIds: string[] = [];
+  const updatedChildren: Array<{ id: string; uploadedAt: number; previousRef: string }> = [];
   let sharedCount = 0;
 
   for (const child of children) {
@@ -4095,7 +4095,11 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     const res = await db.batch(childStmts);
     if (Number(res[0]?.meta?.changes ?? 0) === 1) {
       sharedCount++;
-      updatedChildIds.push(child.id);
+      updatedChildren.push({
+        id: child.id,
+        uploadedAt: childUploadedAt,
+        previousRef: childRefCurrent && childRefCurrent !== canonicalRef ? childRefCurrent : "",
+      });
     } else {
       skippedChildren.push({ id: child.id, reason: "concurrent_attachment_conflict" });
     }
@@ -4113,18 +4117,32 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     );
   }
 
-  for (const childId of updatedChildIds) {
-    await invalidateBlueprintsForExam(db, childId, "syllabus_shared_from_parent").catch(() => {});
+  const actorUid = String(user?.uid || user?.email || "system");
+  const reqId = c.res.headers.get("X-Request-ID");
+  for (const childInfo of updatedChildren) {
+    await invalidateBlueprintsForExam(db, childInfo.id, "syllabus_shared_from_parent").catch(() => {});
+    if (childInfo.previousRef) {
+      await retainSyllabusMedia(c.env, {
+        storageRef: childInfo.previousRef,
+        operation: "DETACH",
+        actorUid,
+        examId: childInfo.id,
+        idempotencyKey: `share_prev:${parentId}:${childInfo.id}:${childInfo.uploadedAt}`,
+        requestId: reqId,
+        nowMs: childInfo.uploadedAt,
+      });
+    }
     await recordVaultOperationReceipt(db, {
-      idempotencyKey: `share:${parentId}:${childId}:${baseUploadedAt}:${sharedHash}`,
-      operation: "UPLOAD",
+      idempotencyKey: `share:${parentId}:${childInfo.id}:${childInfo.uploadedAt}:${sharedHash}`,
+      operation: childInfo.previousRef ? "REPLACE" : "UPLOAD",
       status: "COMMITTED",
-      examId: childId,
+      examId: childInfo.id,
       documentId: approvedDoc.id,
       pdfSha256: /^[a-f0-9]{64}$/i.test(sharedHash) ? sharedHash.toLowerCase() : null,
+      previousRef: childInfo.previousRef || null,
       resultRef: canonicalRef,
-      actorUid: String(user?.uid || user?.email || "system"),
-      nowMs: baseUploadedAt,
+      actorUid,
+      nowMs: childInfo.uploadedAt,
     });
   }
   await purgeEdgeCache(c, ["/api/exams"]);

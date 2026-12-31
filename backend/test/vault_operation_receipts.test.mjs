@@ -385,3 +385,74 @@ test("R3 & R7: syllabusFreshnessMonitor approval writes canonical exam metadata 
   assert.equal(JSON.stringify(receipt).includes("FRESH_FILE"), false);
   sqlite.close();
 });
+
+test("Regression: freshness approve does not mark pending update approved when exam attachment CAS fails", async () => {
+  const { d1, sqlite } = isolatedD1();
+  const now = Date.now();
+  const pdfBytes = readableFixturePdf("Conflict Test Exam", 2026);
+  const sha = await sha256Hex(pdfBytes);
+  const storageRef = "tg:881:FRESH_CONFLICT_FILE";
+  const srcUrl = "https://rpsc.rajasthan.gov.in/syllabus/conflict_2026.pdf";
+  const proof = await currentFixtureProof(pdfBytes, {
+    heading: "Conflict Test Exam",
+    sourceUrl: srcUrl,
+    year: 2026,
+  });
+
+  sqlite.prepare("INSERT INTO exams (id, exam_name, syllabus_url) VALUES ('ex_conflict', 'Conflict Test Exam', '')").run();
+  await upsertOfficialDocument(d1, {
+    sha256: sha,
+    storageRef,
+    fileName: "conflict_2026.pdf",
+    fileSizeBytes: pdfBytes.byteLength,
+    boardName: "RPSC",
+    examName: "Conflict Test Exam",
+    officialYear: 2026,
+    sourceUrl: srcUrl,
+    captureMethod: "worker_fetch",
+    verificationStatus: "verified_official",
+    docType: "syllabus",
+    verifyJson: proof.verifyJson,
+    verifierVersion: proof.verifierVersion,
+    approvedAt: now - 1000,
+    revokedAt: null,
+    nowMs: now - 1000,
+  });
+  sqlite.prepare(
+    `INSERT INTO syllabus_pending_updates (
+       id, board_id, board_name, source_url, file_name, sha256, storage_ref,
+       detected_exam_name, official_year, doc_type, status, matched_exam_id,
+       created_at, updated_at
+     ) VALUES ('supd_conflict_1', 'rpsc', 'RPSC', ?, 'conflict_2026.pdf', ?, ?, 'Conflict Test Exam', 2026, 'syllabus', 'pending', 'ex_conflict', ?, ?)`
+  ).run(srcUrl, sha, storageRef, now - 500, now - 500);
+
+  // Inject a concurrent syllabus_url change right before the batch executes.
+  let injected = false;
+  const racingDb = {
+    prepare: (sql) => d1.prepare(sql),
+    batch: async (stmts) => {
+      if (!injected) {
+        injected = true;
+        sqlite.prepare("UPDATE exams SET syllabus_url = '/api/exams/ex_conflict/syllabus?k=tg%3A999%3AOTHER&v=9' WHERE id = 'ex_conflict'").run();
+      }
+      return d1.batch(stmts);
+    },
+  };
+
+  const actor = { uid: "owner-1", email: OWNER_EMAIL, isAdmin: true, isOwner: true };
+  await assert.rejects(
+    () =>
+      decidePendingSyllabusUpdate(
+        racingDb,
+        actor,
+        "supd_conflict_1",
+        { decision: "approve", examId: "ex_conflict", attachToExam: true },
+        { now: () => now }
+      ),
+    /STALE_ATTACHMENT|Syllabus not linked/
+  );
+
+  const updRow = sqlite.prepare("SELECT status FROM syllabus_pending_updates WHERE id = 'supd_conflict_1'").get();
+  assert.equal(updRow.status, "pending", "Pending update MUST remain 'pending' when exam attachment CAS fails");
+  sqlite.close();
+});
