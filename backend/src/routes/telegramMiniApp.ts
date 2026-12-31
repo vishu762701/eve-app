@@ -7,6 +7,7 @@
 
 import { Hono } from "hono";
 import { parseAndValidateQuestions } from "../util/questionValidation";
+import { handleBulkQuestionImport } from "../services/questionImport";
 import { ALL_ADMIN_RIGHTS, AdminRight, getOwnerEmails, isOwnerEmail } from "../auth";
 import { renderMiniAppHtml } from "../miniapp/template";
 import { cascadeDeleteRecord } from "../services/deletion";
@@ -884,6 +885,15 @@ telegramMiniAppApi.get("/exams/:id/questions", async (c) => {
       correctAnswer: r.correct_answer,
       explanation: r.explanation || "",
       topic: r.topic || "",
+      isPyq: Boolean(r.is_pyq),
+      pyqYear: r.pyq_year || 0,
+      pyqPaper: r.pyq_paper || "",
+      questionTextHi: r.question_text_hi || "",
+      optionAHi: r.option_a_hi || "",
+      optionBHi: r.option_b_hi || "",
+      optionCHi: r.option_c_hi || "",
+      optionDHi: r.option_d_hi || "",
+      explanationHi: r.explanation_hi || "",
     })),
   });
 });
@@ -917,51 +927,11 @@ telegramMiniAppApi.post("/exams/:id/questions", async (c) => {
 });
 
 telegramMiniAppApi.post("/exams/:id/questions/import", async (c) => {
-  const user = c.get("user");
-  const examId = c.req.param("id");
-  const body = await c.req.json().catch(() => ({}));
-  const rawList: any[] = Array.isArray(body.questions) ? body.questions : Array.isArray(body) ? body : [];
-  if (rawList.length === 0 || rawList.length > 300) {
-    return c.json({ success: false, error: "Provide 1 to 300 valid questions" }, 400);
-  }
-  let validList: ReturnType<typeof parseAndValidateQuestions>;
-  try {
-    validList = parseAndValidateQuestions(JSON.stringify(rawList));
-  } catch {
-    return c.json({ success: false, error: "JSON contains invalid questions or duplicate options" }, 400);
-  }
-  const records = validList.map((v, i) => ({
-    id: crypto.randomUUID(),
-    examId,
-    questionText: v.questionText,
-    optionA: v.optionA,
-    optionB: v.optionB,
-    optionC: v.optionC,
-    optionD: v.optionD,
-    correctAnswer: v.correctAnswer,
-    explanation: v.explanation,
-    topic: String(rawList[i]?.topic || ""),
-  }));
-  const db = c.env.DB;
-  const insertStmt = db
-    .prepare(
-      `INSERT INTO questions (
-        id, exam_id, question_text, option_a, option_b, option_c, option_d, correct_answer, explanation, topic
-      ) SELECT json_extract(value, '$.id'), json_extract(value, '$.examId'),
-        json_extract(value, '$.questionText'), json_extract(value, '$.optionA'), json_extract(value, '$.optionB'),
-        json_extract(value, '$.optionC'), json_extract(value, '$.optionD'), json_extract(value, '$.correctAnswer'),
-        json_extract(value, '$.explanation'), json_extract(value, '$.topic') FROM json_each(?)`
-    )
-    .bind(JSON.stringify(records));
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "QUESTION_BATCH_CREATED",
-    description: `Bulk imported ${records.length} questions into '${examId}' via Mini App`,
-    targetType: "question",
-    targetId: examId,
-    metadata: { count: records.length },
+  return handleBulkQuestionImport(c, {
+    authoritativeExamId: c.req.param("id"),
+    allowBareArray: true,
+    source: "telegram_miniapp",
   });
-  await db.batch([insertStmt, auditStmt]);
-  return c.json({ success: true, count: records.length }, 201);
 });
 
 telegramMiniAppApi.put("/questions/:id", async (c) => {

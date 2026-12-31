@@ -1115,30 +1115,60 @@ public final class EveAdminUiChrome {
         if (activity == null) {
             return;
         }
-        String safeName = !TextUtils.isEmpty(filename) ? filename.replaceAll("[^A-Za-z0-9._-]", "_") : "eve_export.csv";
-        if (!safeName.endsWith(".csv")) {
-            safeName += ".csv";
-        }
-        try {
-            java.io.File dir = getCsvExportDir(activity);
-            java.io.File outFile = new java.io.File(dir, safeName);
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                fos.write((csvContent != null ? csvContent : "").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                fos.flush();
-            }
-            Uri uri = FileProvider.getUriForFile(activity, resolveCsvAuthority(activity), outFile);
-            Intent send = new Intent(Intent.ACTION_SEND);
-            send.setType("text/csv");
-            send.putExtra(Intent.EXTRA_STREAM, uri);
-            send.putExtra(Intent.EXTRA_SUBJECT, safeName);
-            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            activity.startActivity(Intent.createChooser(send, chooserTitle));
-            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, "Exported " + safeName).show();
-        } catch (Throwable t) {
-            EveErrorReporter.report("EveAdminUiChrome", "shareCsvFile fallback clipboard", t);
-            AndroidUtilities.addToClipboard(csvContent != null ? csvContent : "");
-            BulletinFactory.of(fragment).createCopyBulletin("CSV copied to clipboard (" + safeName + ")").show();
-        }
+        final Context appContext = activity.getApplicationContext();
+        final String safeNameBase = !TextUtils.isEmpty(filename) ? filename.replaceAll("[^A-Za-z0-9._-]", "_") : "eve_export.csv";
+        final String safeName = safeNameBase.endsWith(".csv") ? safeNameBase : (safeNameBase + ".csv");
+        final String safeCsv = csvContent != null ? csvContent : "";
+        final String safeTitle = chooserTitle != null ? chooserTitle : "Share CSV";
+        final java.lang.ref.WeakReference<BaseFragment> fragmentRef = new java.lang.ref.WeakReference<>(fragment);
+
+        EveAdminRepository.getInstance().runDownloadTask(
+                () -> {
+                    try {
+                        java.io.File dir = getCsvExportDir(appContext);
+                        java.io.File outFile = new java.io.File(dir, safeName);
+                        byte[] bytes = safeCsv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                            fos.write(bytes);
+                            fos.flush();
+                        }
+                        Uri uri = FileProvider.getUriForFile(appContext, resolveCsvAuthority(appContext), outFile);
+                        AndroidUtilities.runOnUIThread(() -> {
+                            BaseFragment live = fragmentRef.get();
+                            Activity liveAct = live != null ? live.getParentActivity() : null;
+                            if (live == null || liveAct == null || liveAct.isFinishing() || liveAct.isDestroyed()) {
+                                return;
+                            }
+                            try {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setType("text/csv");
+                                send.putExtra(Intent.EXTRA_STREAM, uri);
+                                send.putExtra(Intent.EXTRA_SUBJECT, safeName);
+                                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                liveAct.startActivity(Intent.createChooser(send, safeTitle));
+                                BulletinFactory.of(live).createSimpleBulletin(R.raw.contact_check, "Exported " + safeName).show();
+                            } catch (Throwable uiErr) {
+                                EveErrorReporter.report("EveAdminUiChrome", "shareCsvFile intent failed", uiErr);
+                                AndroidUtilities.addToClipboard(safeCsv);
+                                BulletinFactory.of(live).createCopyBulletin("CSV copied to clipboard (" + safeName + ")").show();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        EveErrorReporter.report("EveAdminUiChrome", "shareCsvFile fallback clipboard", t);
+                        AndroidUtilities.runOnUIThread(() -> {
+                            BaseFragment live = fragmentRef.get();
+                            if (live == null || live.getParentActivity() == null) return;
+                            AndroidUtilities.addToClipboard(safeCsv);
+                            BulletinFactory.of(live).createCopyBulletin("CSV copied to clipboard (" + safeName + ")").show();
+                        });
+                    }
+                },
+                () -> {
+                    BaseFragment live = fragmentRef.get();
+                    if (live != null && live.getParentActivity() != null) {
+                        BulletinFactory.of(live).createErrorBulletin("Busy preparing another file. Please retry in a moment.").show();
+                    }
+                });
     }
 
     public static boolean toggleMultiSelection(

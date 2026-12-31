@@ -11,7 +11,6 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -151,9 +150,12 @@ public final class EveAdminQuestionDialogs {
         public final String format;
         public final int totalRows;
         public final JSONArray uniqueValidQuestions;
+        public final List<Integer> uniqueSourceRows;
         public final List<String> invalidRows;
         public final List<String> inFileDuplicates;
         public final List<String> existingBankDuplicates;
+        public final List<Integer> skippedBankSourceRows;
+        public final boolean exceededRowCap;
 
         public BulkImportAnalysis(
                 String format,
@@ -162,12 +164,29 @@ public final class EveAdminQuestionDialogs {
                 List<String> invalidRows,
                 List<String> inFileDuplicates,
                 List<String> existingBankDuplicates) {
+            this(format, totalRows, uniqueValidQuestions, Collections.emptyList(),
+                    invalidRows, inFileDuplicates, existingBankDuplicates, Collections.emptyList(), false);
+        }
+
+        public BulkImportAnalysis(
+                String format,
+                int totalRows,
+                JSONArray uniqueValidQuestions,
+                List<Integer> uniqueSourceRows,
+                List<String> invalidRows,
+                List<String> inFileDuplicates,
+                List<String> existingBankDuplicates,
+                List<Integer> skippedBankSourceRows,
+                boolean exceededRowCap) {
             this.format = format;
             this.totalRows = totalRows;
             this.uniqueValidQuestions = uniqueValidQuestions != null ? uniqueValidQuestions : new JSONArray();
+            this.uniqueSourceRows = uniqueSourceRows != null ? uniqueSourceRows : Collections.emptyList();
             this.invalidRows = invalidRows != null ? invalidRows : Collections.emptyList();
             this.inFileDuplicates = inFileDuplicates != null ? inFileDuplicates : Collections.emptyList();
             this.existingBankDuplicates = existingBankDuplicates != null ? existingBankDuplicates : Collections.emptyList();
+            this.skippedBankSourceRows = skippedBankSourceRows != null ? skippedBankSourceRows : Collections.emptyList();
+            this.exceededRowCap = exceededRowCap;
         }
     }
 
@@ -186,73 +205,23 @@ public final class EveAdminQuestionDialogs {
             @Nullable String rawInput,
             @Nullable String examId,
             @Nullable Set<String> existingNormalizedStems) {
-        EveAdminDialogs.BulkImportParseResult parsed = parseBulkQuestionsInput(rawInput, examId);
-        Set<String> bankSet = existingNormalizedStems != null ? existingNormalizedStems : Collections.emptySet();
-        Set<String> inFileSet = new HashSet<>();
-        JSONArray uniqueOut = new JSONArray();
-        List<String> inFileDupes = new ArrayList<>();
-        List<String> existingDupes = new ArrayList<>();
-
-        for (int i = 0; i < parsed.validQuestions.length(); i++) {
-            JSONObject obj = parsed.validQuestions.optJSONObject(i);
-            if (obj == null) continue;
-            int rowNum = obj.optInt("_sourceRow", i + 1);
-            String qText = obj.optString("questionText", "");
-            String norm = normalizeQuestionStem(qText);
-            if (norm.isEmpty()) continue;
-            String preview = qText.length() > 48 ? qText.substring(0, 48) + "..." : qText;
-            if (inFileSet.contains(norm)) {
-                inFileDupes.add("Row #" + rowNum + " duplicate in input: " + preview);
-                continue;
-            }
-            if (bankSet.contains(norm)) {
-                existingDupes.add("Row #" + rowNum + " already exists in exam bank: " + preview);
-                continue;
-            }
-            inFileSet.add(norm);
-            JSONObject clean = new JSONObject();
-            try {
-                for (java.util.Iterator<String> it = obj.keys(); it.hasNext();) {
-                    String k = it.next();
-                    if (!"_sourceRow".equals(k)) {
-                        clean.put(k, obj.get(k));
-                    }
-                }
-            } catch (Exception ignored) {}
-            uniqueOut.put(clean);
-        }
-
-        int total = parsed.validQuestions.length() + parsed.errors.size();
-        return new BulkImportAnalysis(
-                parsed.format,
-                total,
-                uniqueOut,
-                parsed.errors,
-                inFileDupes,
-                existingDupes);
+        return EveAdminQuestionImport.analyzeWithDuplicates(rawInput, examId, existingNormalizedStems);
     }
 
     @NonNull
     public static List<JSONArray> splitIntoChunks(@Nullable JSONArray questions, int maxChunkSize) {
-        List<JSONArray> chunks = new ArrayList<>();
-        if (questions == null || questions.length() == 0) {
-            return chunks;
+        List<EveAdminQuestionImport.ImportChunk> chunks =
+                EveAdminQuestionImport.splitIntoByteAwareChunks(
+                        "",
+                        questions,
+                        null,
+                        maxChunkSize,
+                        EveAdminQuestionImport.MAX_CHUNK_UTF8_BYTES);
+        List<JSONArray> out = new ArrayList<>(chunks.size());
+        for (EveAdminQuestionImport.ImportChunk chunk : chunks) {
+            out.add(chunk.questions);
         }
-        int limit = Math.max(1, Math.min(BATCH_CHUNK_LIMIT, maxChunkSize));
-        JSONArray current = new JSONArray();
-        for (int i = 0; i < questions.length(); i++) {
-            JSONObject obj = questions.optJSONObject(i);
-            if (obj == null) continue;
-            current.put(obj);
-            if (current.length() >= limit) {
-                chunks.add(current);
-                current = new JSONArray();
-            }
-        }
-        if (current.length() > 0) {
-            chunks.add(current);
-        }
-        return chunks;
+        return out;
     }
 
     @NonNull
@@ -301,183 +270,8 @@ public final class EveAdminQuestionDialogs {
     }
 
     public static EveAdminDialogs.BulkImportParseResult parseBulkQuestionsInput(String rawInput, String examId) {
-        String raw = rawInput != null ? rawInput.trim() : "";
-        List<String> errors = new ArrayList<>();
-        JSONArray out = new JSONArray();
-        if (raw.isEmpty()) {
-            errors.add("Input is empty.");
-            return new EveAdminDialogs.BulkImportParseResult(out, errors, "empty");
-        }
-        if (raw.startsWith("[")) {
-            try {
-                JSONArray arr = new JSONArray(raw);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject q = arr.optJSONObject(i);
-                    if (q == null) {
-                        errors.add("Row #" + (i + 1) + ": item is not a JSON object.");
-                        continue;
-                    }
-                    String qText = q.optString("questionText", "").trim();
-                    String optA = q.optString("optionA", "").trim();
-                    String optB = q.optString("optionB", "").trim();
-                    String optC = q.optString("optionC", "").trim();
-                    String optD = q.optString("optionD", "").trim();
-                    String ans = q.optString("correctAnswer", "A").trim().toUpperCase(Locale.US);
-                    String topic = q.optString("topic", "").trim();
-                    String exp = q.optString("explanation", "").trim();
-                    boolean isPyq = q.optBoolean("isPyq", q.optInt("isPyq", 0) == 1);
-                    String pyqYearStr = q.optInt("pyqYear", 0) > 0 ? String.valueOf(q.optInt("pyqYear")) : "";
-                    QuestionValidationErrors val = validateQuestionFields(
-                            qText, optA, optB, optC, optD, ans, topic, exp, isPyq, pyqYearStr);
-                    if (!val.isValid()) {
-                        errors.add("Row #" + (i + 1) + ": " + val.firstSummary());
-                        continue;
-                    }
-                    JSONObject copy = new JSONObject(q.toString());
-                    if (!copy.has("examId") || copy.optString("examId").trim().isEmpty()) {
-                        copy.put("examId", examId != null ? examId : "");
-                    }
-                    copy.put("correctAnswer", ans);
-                    copy.put("_sourceRow", i + 1);
-                    out.put(copy);
-                }
-                return new EveAdminDialogs.BulkImportParseResult(out, errors, "JSON");
-            } catch (Exception e) {
-                errors.add("Invalid JSON array: " + e.getMessage());
-                return new EveAdminDialogs.BulkImportParseResult(out, errors, "JSON");
-            }
-        }
-
-        List<List<String>> rows = parseCsvRows(raw);
-        if (rows.isEmpty()) {
-            errors.add("No CSV rows found.");
-            return new EveAdminDialogs.BulkImportParseResult(out, errors, "CSV");
-        }
-        int startIdx = 0;
-        List<String> first = rows.get(0);
-        if (!first.isEmpty() && first.get(0).toLowerCase(Locale.US).contains("question")) {
-            startIdx = 1;
-        }
-        for (int r = startIdx; r < rows.size(); r++) {
-            List<String> cols = rows.get(r);
-            int displayRow = r + 1;
-            if (cols.size() < 6) {
-                errors.add("CSV row #" + displayRow + ": expected at least 6 columns (question, A, B, C, D, answer).");
-                continue;
-            }
-            String qText = cols.get(0).trim();
-            String optA = cols.get(1).trim();
-            String optB = cols.get(2).trim();
-            String optC = cols.get(3).trim();
-            String optD = cols.get(4).trim();
-            String ans = cols.get(5).trim().toUpperCase(Locale.US);
-            String explanation = cols.size() > 6 ? cols.get(6).trim() : "";
-            String topic = cols.size() > 7 ? cols.get(7).trim() : "";
-            String isPyqRaw = cols.size() > 8 ? cols.get(8).trim().toLowerCase(Locale.US) : "";
-            boolean isPyq = "true".equals(isPyqRaw) || "1".equals(isPyqRaw) || "yes".equals(isPyqRaw);
-            String pyqYearRaw = cols.size() > 9 ? cols.get(9).trim() : "";
-            String pyqPaper = cols.size() > 10 ? cols.get(10).trim() : "";
-            String qHi = cols.size() > 11 ? cols.get(11).trim() : "";
-            String aHi = cols.size() > 12 ? cols.get(12).trim() : "";
-            String bHi = cols.size() > 13 ? cols.get(13).trim() : "";
-            String cHi = cols.size() > 14 ? cols.get(14).trim() : "";
-            String dHi = cols.size() > 15 ? cols.get(15).trim() : "";
-            String expHi = cols.size() > 16 ? cols.get(16).trim() : "";
-
-            QuestionValidationErrors val = validateQuestionFields(
-                    qText, optA, optB, optC, optD, ans, topic, explanation, isPyq, pyqYearRaw);
-            if (!val.isValid()) {
-                errors.add("CSV row #" + displayRow + ": " + val.firstSummary());
-                continue;
-            }
-            int pyqYear = 0;
-            if (!pyqYearRaw.isEmpty()) {
-                try { pyqYear = Integer.parseInt(pyqYearRaw); } catch (NumberFormatException ignored) {}
-            }
-            try {
-                JSONObject obj = new JSONObject();
-                obj.put("examId", examId != null ? examId : "");
-                obj.put("questionText", qText);
-                obj.put("optionA", optA);
-                obj.put("optionB", optB);
-                obj.put("optionC", optC);
-                obj.put("optionD", optD);
-                obj.put("correctAnswer", ans);
-                obj.put("explanation", explanation);
-                obj.put("topic", topic);
-                obj.put("isPyq", isPyq);
-                obj.put("pyqYear", isPyq ? pyqYear : 0);
-                obj.put("pyqPaper", isPyq ? pyqPaper : "");
-                obj.put("questionTextHi", qHi);
-                obj.put("optionAHi", aHi);
-                obj.put("optionBHi", bHi);
-                obj.put("optionCHi", cHi);
-                obj.put("optionDHi", dHi);
-                obj.put("explanationHi", expHi);
-                obj.put("_sourceRow", displayRow);
-                out.put(obj);
-            } catch (Exception ignored) {
-            }
-        }
-        return new EveAdminDialogs.BulkImportParseResult(out, errors, "CSV");
-    }
-
-    private static List<List<String>> parseCsvRows(String input) {
-        List<List<String>> rows = new ArrayList<>();
-        List<String> currentRow = new ArrayList<>();
-        StringBuilder field = new StringBuilder();
-        boolean inQuotes = false;
-        for (int i = 0; i < input.length(); i++) {
-            char ch = input.charAt(i);
-            if (inQuotes) {
-                if (ch == '"') {
-                    if (i + 1 < input.length() && input.charAt(i + 1) == '"') {
-                        field.append('"');
-                        i++;
-                    } else {
-                        inQuotes = false;
-                    }
-                } else {
-                    field.append(ch);
-                }
-            } else if (ch == '"') {
-                inQuotes = true;
-            } else if (ch == ',') {
-                currentRow.add(field.toString());
-                field.setLength(0);
-            } else if (ch == '\n' || ch == '\r') {
-                if (ch == '\r' && i + 1 < input.length() && input.charAt(i + 1) == '\n') {
-                    i++;
-                }
-                currentRow.add(field.toString());
-                field.setLength(0);
-                boolean anyNonEmpty = false;
-                for (String c : currentRow) {
-                    if (!c.trim().isEmpty()) {
-                        anyNonEmpty = true;
-                        break;
-                    }
-                }
-                if (anyNonEmpty) {
-                    rows.add(currentRow);
-                }
-                currentRow = new ArrayList<>();
-            } else {
-                field.append(ch);
-            }
-        }
-        currentRow.add(field.toString());
-        boolean anyNonEmpty = false;
-        for (String c : currentRow) {
-            if (!c.trim().isEmpty()) {
-                anyNonEmpty = true;
-                break;
-            }
-        }
-        if (anyNonEmpty) {
-            rows.add(currentRow);
-        }
-        return rows;
+        EveAdminQuestionImport.StrictParseResult strict = EveAdminQuestionImport.parseStrict(rawInput, examId);
+        return new EveAdminDialogs.BulkImportParseResult(strict.validQuestions, strict.errors, strict.format);
     }
 
     public static void showBulkImportQuestionsDialog(

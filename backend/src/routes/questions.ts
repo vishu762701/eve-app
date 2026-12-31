@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { parseAndValidateQuestions } from "../util/questionValidation";
+import { handleBulkQuestionImport } from "../services/questionImport";
 import { Hono } from "hono";
 import { requirePermission } from "../middleware/authMiddleware";
 import { AuthUser, Env, GeneratedTestRow, QuestionRow } from "../types";
@@ -334,50 +335,7 @@ questionRoutes.post("/", requirePermission("manage_questions"), async (c) => {
 
 // POST /api/questions/batch - Batch add questions (Admin)
 questionRoutes.post("/batch", requirePermission("manage_questions"), async (c) => {
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => ({}));
-  const questions: any[] = Array.isArray(body.questions) ? body.questions : [];
-
-  if (questions.length === 0 || questions.length > 300) {
-    return c.json({ success: false, error: "Provide between 1 and 300 questions" }, 400);
-  }
-
-  try { const valid = parseAndValidateQuestions(JSON.stringify(questions)); questions.forEach((q, i) => Object.assign(q, valid[i])); } catch { return c.json({ success: false, error: "Batch contains invalid or duplicate questions" }, 400); }
-  if (questions.some((q) => !q.examId)) return c.json({ success: false, error: "Every question requires examId" }, 400);
-  const db = c.env.DB;
-  const records = questions.map((q) => ({
-    ...q, id: q.id || crypto.randomUUID(), explanation: String(q.explanation || ""),
-    topic: String(q.topic || ""), isPyq: q.isPyq ? 1 : 0, pyqYear: Number(q.pyqYear) || 0,
-    pyqPaper: String(q.pyqPaper || ""), questionTextHi: String(q.questionTextHi || ""),
-    optionAHi: String(q.optionAHi || ""), optionBHi: String(q.optionBHi || ""),
-    optionCHi: String(q.optionCHi || ""), optionDHi: String(q.optionDHi || ""),
-    explanationHi: String(q.explanationHi || ""),
-  }));
-  // A single set insert is atomic and avoids one D1 query per imported question.
-  const insertStmt = db.prepare(`INSERT INTO questions (
-    id, exam_id, question_text, option_a, option_b, option_c, option_d,
-    correct_answer, explanation, topic, is_pyq, pyq_year, pyq_paper,
-    question_text_hi, option_a_hi, option_b_hi, option_c_hi, option_d_hi, explanation_hi
-  ) SELECT json_extract(value, '$.id'), json_extract(value, '$.examId'),
-    json_extract(value, '$.questionText'), json_extract(value, '$.optionA'), json_extract(value, '$.optionB'),
-    json_extract(value, '$.optionC'), json_extract(value, '$.optionD'), json_extract(value, '$.correctAnswer'),
-    json_extract(value, '$.explanation'), json_extract(value, '$.topic'), json_extract(value, '$.isPyq'),
-    json_extract(value, '$.pyqYear'), json_extract(value, '$.pyqPaper'), json_extract(value, '$.questionTextHi'),
-    json_extract(value, '$.optionAHi'), json_extract(value, '$.optionBHi'), json_extract(value, '$.optionCHi'),
-    json_extract(value, '$.optionDHi'), json_extract(value, '$.explanationHi') FROM json_each(?)`)
-    .bind(JSON.stringify(records));
-
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "QUESTION_BATCH_CREATED",
-    description: `Batch imported ${questions.length} questions`,
-    targetType: "question",
-    targetId: "batch",
-    metadata: { count: questions.length },
-  });
-
-  await db.batch([insertStmt, auditStmt]);
-
-  return c.json({ success: true, count: questions.length }, 201);
+  return handleBulkQuestionImport(c, { source: "api_batch" });
 });
 
 // PUT /api/questions/:id - Update single question (Admin)

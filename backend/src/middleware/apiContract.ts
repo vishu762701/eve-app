@@ -1,5 +1,6 @@
 import { MiddlewareHandler } from 'hono';
 import { AuthUser, Env } from '../types';
+import { isBulkQuestionImportPath, MAX_IMPORT_RAW_BODY_BYTES } from '../services/questionImport';
 
 export function errorCodeForStatus(status: number): string {
   return ({ 400: 'INVALID_REQUEST', 401: 'AUTH_REQUIRED', 403: 'FORBIDDEN',
@@ -49,6 +50,20 @@ export const adminJsonContract: MiddlewareHandler<{ Bindings: Env; Variables: { 
   if (!c.get('user')?.isAdmin || !['POST', 'PUT', 'PATCH'].includes(c.req.method) ||
       !c.req.header('Content-Type')?.toLowerCase().includes('application/json') || c.req.raw.body === null) return next();
   if (c.req.path === '/api/admin/emoji/upload') return next();
+  if (isBulkQuestionImportPath(c.req.path)) {
+    const cl = c.req.header('Content-Length');
+    if (cl !== undefined && cl.trim() !== '') {
+      const len = Number(cl.trim());
+      if (Number.isFinite(len) && len > MAX_IMPORT_RAW_BODY_BYTES) {
+        return c.json({
+          success: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          error: `Request body exceeds the ${MAX_IMPORT_RAW_BODY_BYTES}-byte limit.`,
+        }, 413);
+      }
+    }
+    return next();
+  }
   let body: unknown;
   try { body = await c.req.raw.clone().json(); }
   catch { return c.json({ success: false, code: 'INVALID_JSON', error: 'Provide a valid JSON object.' }, 400); }

@@ -3,10 +3,16 @@ package org.telegram.ui.eve.admin;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -16,10 +22,10 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.json.JSONArray;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -34,21 +40,31 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
+import org.telegram.ui.eve.auth.EveAuthManager;
+import org.telegram.ui.eve.auth.EveBackendClient;
+import org.telegram.ui.eve.auth.EveUserProfile;
+import org.telegram.ui.eve.storage.EveStorage;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Telegram-native 2-Step Bulk Question Importer (JSON / CSV).
- * Questions attach at individual exam/sub-exam level (questions.exam_id = exams.id).
- * Step 1: Preview & Validate against schema + in-file + existing exam bank duplicates.
- * Step 2: Chunked Import (1..300 per POST /api/questions/batch call) preserving earlier chunks if a later chunk fails.
+ * - All provider metadata queries, bounded file reads (2 MiB cap), strict UTF-8 decoding,
+ *   single leading BOM stripping, JSON/CSV parsing, hashing, duplicate analysis, and chunk plan
+ *   persistence execute off the main thread on EveAdminRepository's bounded download executor.
+ * - Bounded preview prevents rendering full 2 MiB raw text in EditText.
+ * - Durable frozen chunk plan in EveStorage enables duplicate-free resume across network drops
+ *   and app kills with stable batch_id + chunk_index.
+ * - Preserves all 6 EVE-05 Telegram UI parity checkpoints via EveAdminUiChrome.
  */
 public class EveAdminBulkImportFragment extends BaseFragment {
 
@@ -65,19 +81,35 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     private final EveAdminRepository repo = EveAdminRepository.getInstance();
     @Nullable private final Runnable onImported;
 
+    private final AtomicInteger generation = new AtomicInteger(0);
+    private final List<String> chunkFailures = Collections.synchronizedList(new ArrayList<>());
+
     private EveAdminModels.AdminExamItem targetExam;
     private String initialRawText;
+    private int boundAccountSlot;
+    private String boundActorUid = "";
+
     private UniversalRecyclerView listView;
     private InputCardHolder inputCard;
     @Nullable private ProgressCardHolder progressCard;
 
-    private boolean validating = false;
-    private boolean importing = false;
-    private boolean destroyed = false;
+    private volatile boolean loadingFile = false;
+    private volatile boolean validating = false;
+    private volatile boolean importing = false;
+    private volatile boolean destroyed = false;
+
+    /** Full source text loaded from file (held off EditText when > MAX_PREVIEW_CHARS). */
+    @Nullable private String loadedFullSource = null;
+    private String loadedSourceName = "";
+    private String loadedSourceFingerprint = "";
+    private boolean showingBoundedFilePreview = false;
+    private boolean suppressEditorWatcher = false;
 
     @Nullable private EveAdminQuestionDialogs.BulkImportAnalysis lastAnalysis;
+    @Nullable private List<EveAdminQuestionImport.ImportChunk> lastChunks;
+    @Nullable private EveAdminQuestionImport.ImportPlan activePlan;
+    private boolean resumingFrozenPlan = false;
     private String finalImportSummary = "";
-    private final List<String> chunkFailures = new ArrayList<>();
 
     public EveAdminBulkImportFragment(
             @NonNull EveAdminModels.AdminExamItem targetExam,
@@ -90,6 +122,8 @@ public class EveAdminBulkImportFragment extends BaseFragment {
 
     @Override
     public boolean onFragmentCreate() {
+        boundAccountSlot = currentAccount;
+        boundActorUid = resolveCurrentActorUid();
         return EveAdminConfig.isAdminAvailable() && targetExam != null && super.onFragmentCreate();
     }
 
@@ -124,7 +158,14 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         destroyed = false;
         setHasOwnBackground(true);
 
-        inputCard = new InputCardHolder(context, getResourceProvider(), initialRawText);
+        String displayPrefill = EveAdminQuestionImport.buildBoundedPreview(
+                initialRawText, EveAdminQuestionImport.MAX_PREVIEW_CHARS);
+        if (initialRawText.length() > EveAdminQuestionImport.MAX_PREVIEW_CHARS) {
+            loadedFullSource = initialRawText;
+            showingBoundedFilePreview = true;
+        }
+
+        inputCard = new InputCardHolder(context, getResourceProvider(), displayPrefill, this::onManualEditorChange);
         progressCard = new ProgressCardHolder(context, getResourceProvider());
 
         EveAdminUiChrome.Chrome chrome = EveAdminUiChrome.setup(
@@ -161,7 +202,62 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        generation.incrementAndGet();
         super.onFragmentDestroy();
+    }
+
+    private boolean isStale(int expectedGen, int expectedAccount, @NonNull String expectedActorUid) {
+        if (destroyed || generation.get() != expectedGen) {
+            return true;
+        }
+        if (currentAccount != expectedAccount || UserConfig.selectedAccount != expectedAccount) {
+            return true;
+        }
+        String currentUid = resolveCurrentActorUid();
+        return !expectedActorUid.equals(currentUid);
+    }
+
+    @NonNull
+    private String resolveCurrentActorUid() {
+        try {
+            EveUserProfile profile = EveAuthManager.getInstance().getCurrentProfile();
+            if (profile != null && !TextUtils.isEmpty(profile.uid)) {
+                return profile.uid.trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "acct:" + boundAccountSlot;
+    }
+
+    private void onManualEditorChange() {
+        if (suppressEditorWatcher) {
+            return;
+        }
+        boolean hadState = loadingFile || validating || lastAnalysis != null
+                || lastChunks != null || activePlan != null
+                || !finalImportSummary.isEmpty() || !chunkFailures.isEmpty()
+                || showingBoundedFilePreview || !TextUtils.isEmpty(loadedSourceFingerprint);
+        if (showingBoundedFilePreview) {
+            loadedFullSource = null;
+            loadedSourceName = "";
+            loadedSourceFingerprint = "";
+            showingBoundedFilePreview = false;
+        } else {
+            loadedFullSource = null;
+            loadedSourceFingerprint = "";
+        }
+        generation.incrementAndGet();
+        validating = false;
+        loadingFile = false;
+        lastAnalysis = null;
+        lastChunks = null;
+        activePlan = null;
+        resumingFrozenPlan = false;
+        finalImportSummary = "";
+        chunkFailures.clear();
+        if (hadState) {
+            updateList();
+        }
     }
 
     private void updateList() {
@@ -199,8 +295,10 @@ public class EveAdminBulkImportFragment extends BaseFragment {
                 ID_PICK_FILE,
                 IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
                 R.drawable.msg_openin,
-                "Pick .json or .csv File",
-                "Load up to 2 MB JSON array or CSV rows into editor below",
+                loadingFile ? "Reading File..." : "Pick .json or .csv File",
+                showingBoundedFilePreview && !TextUtils.isEmpty(loadedSourceName)
+                        ? ("Loaded: " + loadedSourceName + " (preview capped at 4 KB)")
+                        : "Load up to 2 MiB strict UTF-8 JSON array or CSV rows",
                 null));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_EXPORT_CSV_TEMPLATE,
@@ -225,24 +323,38 @@ public class EveAdminBulkImportFragment extends BaseFragment {
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
                 R.drawable.msg_view_file,
                 validating ? "Validating & Checking Duplicates..." : "Step 1: Preview & Validate (Nothing Saved)",
-                "Checks schema, distinct options, in-file duplicates & exam bank duplicates",
+                "Strict A-D answer, Hindi/PYQ bounds, duplicates & frozen resume check",
                 null));
         items.add(UItem.asShadow(null));
 
         if (lastAnalysis != null) {
             items.add(UItem.asHeader("Step 1 Validation Summary (" + lastAnalysis.format + ")"));
             int dupeTotal = lastAnalysis.inFileDuplicates.size() + lastAnalysis.existingBankDuplicates.size();
-            String reportSummary = String.format(Locale.US,
+            StringBuilder reportSummary = new StringBuilder(String.format(Locale.US,
                     "Total parsed: %d\nReady to import (unique valid): %d\nInvalid rows: %d\nDuplicates skipped: %d (%d in-file, %d already in exam)",
                     lastAnalysis.totalRows,
                     lastAnalysis.uniqueValidQuestions.length(),
                     lastAnalysis.invalidRows.size(),
                     dupeTotal,
                     lastAnalysis.inFileDuplicates.size(),
-                    lastAnalysis.existingBankDuplicates.size());
-            items.add(UItem.asShadow(reportSummary));
+                    lastAnalysis.existingBankDuplicates.size()));
+            if (activePlan != null && resumingFrozenPlan) {
+                reportSummary.append(String.format(Locale.US,
+                        "\nResuming frozen plan: %d/%d chunk(s) already confirmed (batch %s)",
+                        activePlan.confirmedChunkCount(),
+                        activePlan.chunks.size(),
+                        activePlan.batchId));
+            }
+            if (!lastAnalysis.invalidRows.isEmpty()) {
+                reportSummary.append("\n\nErrors (showing first ")
+                        .append(Math.min(EveAdminQuestionImport.MAX_INLINE_ERRORS, lastAnalysis.invalidRows.size()))
+                        .append(" of ").append(lastAnalysis.invalidRows.size()).append("):\n")
+                        .append(EveAdminQuestionImport.formatBoundedErrors(
+                                lastAnalysis.invalidRows, EveAdminQuestionImport.MAX_INLINE_ERRORS));
+            }
+            items.add(UItem.asShadow(reportSummary.toString()));
 
-            if (!lastAnalysis.invalidRows.isEmpty() || dupeTotal > 0) {
+            if (!lastAnalysis.invalidRows.isEmpty() || dupeTotal > 0 || !chunkFailures.isEmpty()) {
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_COPY_ERROR_REPORT,
                         IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
@@ -252,20 +364,23 @@ public class EveAdminBulkImportFragment extends BaseFragment {
                         (lastAnalysis.invalidRows.size() + dupeTotal) + " issues"));
             }
 
-            if (lastAnalysis.uniqueValidQuestions.length() > 0) {
-                int chunks = EveAdminQuestionDialogs.splitIntoChunks(
-                        lastAnalysis.uniqueValidQuestions, EveAdminQuestionDialogs.BATCH_CHUNK_LIMIT).size();
+            if (lastChunks != null && !lastChunks.isEmpty()) {
+                int remainingChunks = activePlan != null ? (activePlan.chunks.size() - activePlan.confirmedChunkCount()) : lastChunks.size();
+                String actionTitle = importing
+                        ? "Importing Chunks..."
+                        : (resumingFrozenPlan && activePlan != null
+                                ? ("Step 2: Resume " + remainingChunks + " Remaining Chunk(s)")
+                                : ("Step 2: Import " + lastAnalysis.uniqueValidQuestions.length() + " Questions"));
+                String actionSub = lastChunks.size() > 1
+                        ? ("Byte-aware plan: " + lastChunks.size() + " chunk(s) (max 300 Qs / 1.5 MB each)")
+                        : "Uploads in 1 durable idempotent batch to POST /api/questions/batch";
                 items.add(SettingsActivity.SettingCell.Factory.of(
                         ID_STEP2_IMPORT,
                         IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
                         R.drawable.msg_select,
-                        importing
-                                ? "Importing Chunks..."
-                                : ("Step 2: Import " + lastAnalysis.uniqueValidQuestions.length() + " Questions"),
-                        chunks > 1
-                                ? ("Splits cleanly into " + chunks + " chunks of up to 300 questions")
-                                : "Uploads in 1 batch to POST /api/questions/batch",
-                        importing ? "Running" : "Confirm"));
+                        actionTitle,
+                        actionSub,
+                        importing ? "Running" : (resumingFrozenPlan ? "Resume" : "Confirm")));
             }
             items.add(UItem.asShadow(null));
         }
@@ -289,7 +404,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     }
 
     private void onClick(UItem item, View view, int position, float x, float y) {
-        if (importing || validating) return;
+        if (importing || validating || loadingFile) return;
         if (item.id == ID_TARGET_EXAM) {
             EveAdminUiChrome.safePresentFragment(this, new EveAdminExamPickerFragment(
                     "Target Exam",
@@ -297,9 +412,14 @@ public class EveAdminBulkImportFragment extends BaseFragment {
                     EveAdminControlCenterActivity.KEY_LAST_QUESTIONS_EXAM_ID,
                     null,
                     (picker, picked, all) -> {
+                        generation.incrementAndGet();
                         this.targetExam = picked;
                         this.lastAnalysis = null;
+                        this.lastChunks = null;
+                        this.activePlan = null;
+                        this.resumingFrozenPlan = false;
                         this.finalImportSummary = "";
+                        this.chunkFailures.clear();
                         updateList();
                         picker.finishFragment();
                     }));
@@ -316,11 +436,15 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         } else if (item.id == ID_STEP1_VALIDATE) {
             runStep1PreviewAndValidate();
         } else if (item.id == ID_COPY_ERROR_REPORT && lastAnalysis != null) {
-            String fullReport = buildFullErrorReport(lastAnalysis, chunkFailures);
+            List<String> snapshot;
+            synchronized (chunkFailures) {
+                snapshot = new ArrayList<>(chunkFailures);
+            }
+            String fullReport = buildFullErrorReport(lastAnalysis, snapshot);
             AndroidUtilities.addToClipboard(fullReport);
             BulletinFactory.of(this).createCopyBulletin("Error & duplicate report copied").show();
-        } else if (item.id == ID_STEP2_IMPORT && lastAnalysis != null) {
-            confirmStep2Import(lastAnalysis);
+        } else if (item.id == ID_STEP2_IMPORT && lastAnalysis != null && lastChunks != null && !lastChunks.isEmpty()) {
+            confirmStep2Import(lastAnalysis, lastChunks);
         }
     }
 
@@ -338,129 +462,387 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
         super.onActivityResultFragment(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK_IMPORT_FILE && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-            Activity act = getParentActivity();
-            if (act == null) return;
-            try (InputStream is = act.getContentResolver().openInputStream(data.getData());
-                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                if (is == null) return;
-                byte[] buf = new byte[4096];
-                int n;
-                int total = 0;
-                while ((n = is.read(buf)) != -1 && total < 2 * 1024 * 1024) {
-                    baos.write(buf, 0, n);
-                    total += n;
-                }
-                String content = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-                if (inputCard != null) {
-                    inputCard.setText(content);
-                }
-                lastAnalysis = null;
-                finalImportSummary = "";
-                BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Loaded file (" + (total / 1024) + " KB). Run Step 1 Validate.").show();
-                updateList();
-            } catch (Throwable t) {
-                EveErrorReporter.report("EveAdminBulkImportFragment", "file read failed", t);
-                BulletinFactory.of(this).createErrorBulletin("Could not read selected file.").show();
-            }
-        }
-    }
-
-    private void runStep1PreviewAndValidate() {
-        String raw = inputCard != null ? inputCard.getText() : "";
-        if (raw.trim().isEmpty()) {
-            BulletinFactory.of(this).createErrorBulletin("Paste JSON/CSV content or pick a file first.").show();
+        if (requestCode != REQ_PICK_IMPORT_FILE || resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
             return;
         }
-        validating = true;
+        Activity act = getParentActivity();
+        if (act == null) return;
+
+        final Uri uri = data.getData();
+        final ContentResolver resolver = act.getApplicationContext().getContentResolver();
+        final int expectedGen = generation.incrementAndGet();
+        final int expectedAccount = currentAccount;
+        final String expectedActorUid = resolveCurrentActorUid();
+        boundAccountSlot = expectedAccount;
+        boundActorUid = expectedActorUid;
+
+        loadingFile = true;
         lastAnalysis = null;
+        lastChunks = null;
+        activePlan = null;
+        resumingFrozenPlan = false;
         finalImportSummary = "";
         chunkFailures.clear();
         updateList();
 
-        EveAdminRepository.ResultCallback<EveAdminQuestionDialogs.BulkImportAnalysis> cb =
-                new EveAdminRepository.ResultCallback<EveAdminQuestionDialogs.BulkImportAnalysis>() {
-                    @Override
-                    public void onSuccess(EveAdminQuestionDialogs.BulkImportAnalysis result) {
-                        if (destroyed) return;
-                        validating = false;
-                        lastAnalysis = result;
-                        BulletinFactory.of(EveAdminBulkImportFragment.this).createSimpleBulletin(
-                                R.raw.info,
-                                result.uniqueValidQuestions.length() + " ready \u2022 " + result.invalidRows.size() + " invalid").show();
-                        updateList();
-                    }
+        repo.runDownloadTask(
+                () -> {
+                    String displayName = "";
+                    long declaredSize = -1L;
+                    try {
+                        try (Cursor cursor = resolver.query(
+                                uri,
+                                new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE },
+                                null, null, null)) {
+                            if (cursor != null && cursor.moveToFirst()) {
+                                int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                                    displayName = cursor.getString(nameIdx);
+                                }
+                                int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                    declaredSize = cursor.getLong(sizeIdx);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // Some providers omit OpenableColumns metadata; bounded stream read below still enforces cap.
+                        }
 
-                    @Override
-                    public void onError(String message, int httpStatus) {
-                        if (destroyed) return;
-                        validating = false;
-                        updateList();
-                        BulletinFactory.of(EveAdminBulkImportFragment.this)
-                                .createErrorBulletin(message != null ? message : "Validation failed.").show();
+                        EveAdminQuestionImport.checkDeclaredSizeBounded(
+                                declaredSize, EveAdminQuestionImport.MAX_IMPORT_BYTES);
+
+                        byte[] rawBytes;
+                        try (InputStream is = resolver.openInputStream(uri)) {
+                            if (is == null) {
+                                throw new IllegalStateException("Could not open selected file stream.");
+                            }
+                            rawBytes = EveAdminQuestionImport.readStreamBounded(
+                                    is, EveAdminQuestionImport.MAX_IMPORT_BYTES);
+                        }
+
+                        String content = EveAdminQuestionImport.decodeStrictUtf8StripSingleBom(rawBytes);
+                        String fingerprint = EveAdminQuestionImport.sha256Hex(rawBytes);
+                        String preview = EveAdminQuestionImport.buildBoundedPreview(
+                                content, EveAdminQuestionImport.MAX_PREVIEW_CHARS);
+                        final String finalName = displayName != null ? displayName : "";
+                        final int byteCount = rawBytes.length;
+                        final boolean truncatedPreview = content.length() > EveAdminQuestionImport.MAX_PREVIEW_CHARS;
+
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                            loadingFile = false;
+                            loadedFullSource = content;
+                            loadedSourceName = finalName;
+                            loadedSourceFingerprint = fingerprint;
+                            showingBoundedFilePreview = truncatedPreview;
+                            suppressEditorWatcher = true;
+                            try {
+                                if (inputCard != null) {
+                                    inputCard.setText(preview);
+                                    inputCard.setEditable(!truncatedPreview);
+                                }
+                            } finally {
+                                suppressEditorWatcher = false;
+                            }
+                            BulletinFactory.of(EveAdminBulkImportFragment.this)
+                                    .createSimpleBulletin(R.raw.contact_check,
+                                            "Loaded " + Math.max(1, byteCount / 1024) + " KB. Run Step 1 Validate.")
+                                    .show();
+                            updateList();
+                        });
+                    } catch (EveAdminQuestionImport.ImportSizeLimitException sizeErr) {
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                            loadingFile = false;
+                            updateList();
+                            BulletinFactory.of(EveAdminBulkImportFragment.this)
+                                    .createErrorBulletin(sizeErr.getMessage() != null ? sizeErr.getMessage() : "File exceeds 2 MiB limit.")
+                                    .show();
+                        });
+                    } catch (CharacterCodingException encErr) {
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                            loadingFile = false;
+                            updateList();
+                            BulletinFactory.of(EveAdminBulkImportFragment.this)
+                                    .createErrorBulletin("File is not valid UTF-8 text.")
+                                    .show();
+                        });
+                    } catch (Throwable t) {
+                        EveErrorReporter.report("EveAdminBulkImportFragment", "file read failed", t);
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                            loadingFile = false;
+                            updateList();
+                            BulletinFactory.of(EveAdminBulkImportFragment.this)
+                                    .createErrorBulletin("Could not read selected file.")
+                                    .show();
+                        });
                     }
-                };
-        repo.runWithAdminToken(cb, token -> {
-            List<EveAdminModels.AdminQuestionItem> existing = repo.fetchQuestions(token, targetExam.id);
-            Set<String> stems = new HashSet<>();
-            for (EveAdminModels.AdminQuestionItem q : existing) {
-                String s = EveAdminQuestionDialogs.normalizeQuestionStem(q.questionText);
-                if (!s.isEmpty()) stems.add(s);
-            }
-            EveAdminQuestionDialogs.BulkImportAnalysis analysis =
-                    EveAdminQuestionDialogs.analyzeBulkImportWithDuplicates(raw, targetExam.id, stems);
-            repo.postSuccess(cb, analysis);
-        });
+                },
+                () -> {
+                    if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                    loadingFile = false;
+                    updateList();
+                    BulletinFactory.of(EveAdminBulkImportFragment.this)
+                            .createErrorBulletin("Importer is busy. Please wait and retry.")
+                            .show();
+                });
     }
 
-    private void confirmStep2Import(@NonNull EveAdminQuestionDialogs.BulkImportAnalysis analysis) {
+    private void runStep1PreviewAndValidate() {
+        final String raw = loadedFullSource != null ? loadedFullSource : (inputCard != null ? inputCard.getText() : "");
+        if (raw.trim().isEmpty()) {
+            BulletinFactory.of(this).createErrorBulletin("Paste JSON/CSV content or pick a file first.").show();
+            return;
+        }
+        final int expectedGen = generation.incrementAndGet();
+        final int expectedAccount = currentAccount;
+        final String expectedActorUid = resolveCurrentActorUid();
+        final String examId = targetExam.id;
+        final String knownFingerprint = loadedSourceFingerprint;
+        boundAccountSlot = expectedAccount;
+        boundActorUid = expectedActorUid;
+
+        validating = true;
+        lastAnalysis = null;
+        lastChunks = null;
+        activePlan = null;
+        resumingFrozenPlan = false;
+        finalImportSummary = "";
+        chunkFailures.clear();
+        updateList();
+
+        repo.runDownloadTask(
+                () -> {
+                    try {
+                        EveAdminQuestionImport.checkPasteSizeBounded(raw, EveAdminQuestionImport.MAX_IMPORT_BYTES);
+                    } catch (EveAdminQuestionImport.ImportSizeLimitException sizeErr) {
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                            validating = false;
+                            updateList();
+                            BulletinFactory.of(EveAdminBulkImportFragment.this)
+                                    .createErrorBulletin(sizeErr.getMessage())
+                                    .show();
+                        });
+                        return;
+                    }
+
+                    final String sourceFingerprint = !knownFingerprint.isEmpty()
+                            ? knownFingerprint
+                            : EveAdminQuestionImport.sha256Hex(raw.getBytes(StandardCharsets.UTF_8));
+                    final EveStorage storage = EveStorage.getInstance(expectedAccount);
+
+                    // Check if a matching incomplete frozen plan already exists before touching network bank dedup.
+                    EveAdminQuestionImport.ImportPlan existingPlan =
+                            EveAdminQuestionImport.loadPlan(storage, expectedActorUid, examId, sourceFingerprint);
+                    if (existingPlan != null && !existingPlan.allConfirmed()) {
+                        try {
+                            Set<Integer> frozenSkipped = new HashSet<>(existingPlan.skippedBankSourceRows);
+                            EveAdminQuestionDialogs.BulkImportAnalysis resumedAnalysis =
+                                    EveAdminQuestionImport.analyzeForFrozenPlan(raw, examId, frozenSkipped);
+                            List<EveAdminQuestionImport.ImportChunk> resumedChunks =
+                                    EveAdminQuestionImport.splitIntoByteAwareChunks(
+                                            examId,
+                                            resumedAnalysis.uniqueValidQuestions,
+                                            resumedAnalysis.uniqueSourceRows,
+                                            EveAdminQuestionImport.MAX_CHUNK_QUESTIONS,
+                                            EveAdminQuestionImport.MAX_CHUNK_UTF8_BYTES);
+                            if (EveAdminQuestionImport.doesPlanMatchChunks(existingPlan, resumedChunks)) {
+                                AndroidUtilities.runOnUIThread(() -> {
+                                    if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                                    validating = false;
+                                    lastAnalysis = resumedAnalysis;
+                                    lastChunks = resumedChunks;
+                                    activePlan = existingPlan;
+                                    resumingFrozenPlan = true;
+                                    loadedSourceFingerprint = sourceFingerprint;
+                                    BulletinFactory.of(EveAdminBulkImportFragment.this).createSimpleBulletin(
+                                            R.raw.info,
+                                            "Found saved import plan (" + existingPlan.confirmedChunkCount()
+                                                    + "/" + existingPlan.chunks.size() + " chunks done)").show();
+                                    updateList();
+                                });
+                                return;
+                            }
+                        } catch (Throwable ignored) {
+                            // Fall through to normal validation if plan cannot be matched cleanly.
+                        }
+                    }
+
+                    // Normal Step 1: fetch existing bank stems off main thread using admin token.
+                    EveAdminRepository.ResultCallback<EveAdminQuestionDialogs.BulkImportAnalysis> cb =
+                            new EveAdminRepository.ResultCallback<EveAdminQuestionDialogs.BulkImportAnalysis>() {
+                                @Override
+                                public void onSuccess(EveAdminQuestionDialogs.BulkImportAnalysis result) {
+                                    if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                                    validating = false;
+                                    lastAnalysis = result;
+                                    loadedSourceFingerprint = sourceFingerprint;
+                                    BulletinFactory.of(EveAdminBulkImportFragment.this).createSimpleBulletin(
+                                            R.raw.info,
+                                            result.uniqueValidQuestions.length() + " ready \u2022 " + result.invalidRows.size() + " invalid").show();
+                                    updateList();
+                                }
+
+                                @Override
+                                public void onError(String message, int httpStatus) {
+                                    if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                                    validating = false;
+                                    updateList();
+                                    BulletinFactory.of(EveAdminBulkImportFragment.this)
+                                            .createErrorBulletin(message != null ? message : "Validation failed.").show();
+                                }
+                            };
+
+                    repo.runWithAdminToken(cb, token -> {
+                        if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                        List<EveAdminModels.AdminQuestionItem> existing = repo.fetchQuestions(token, examId);
+                        Set<String> stems = new HashSet<>();
+                        for (EveAdminModels.AdminQuestionItem q : existing) {
+                            String s = EveAdminQuestionDialogs.normalizeQuestionStem(q.questionText);
+                            if (!s.isEmpty()) stems.add(s);
+                        }
+                        EveAdminQuestionDialogs.BulkImportAnalysis analysis =
+                                EveAdminQuestionImport.analyzeWithDuplicates(raw, examId, stems);
+                        List<EveAdminQuestionImport.ImportChunk> chunks;
+                        try {
+                            chunks = EveAdminQuestionImport.splitIntoByteAwareChunks(
+                                    examId,
+                                    analysis.uniqueValidQuestions,
+                                    analysis.uniqueSourceRows,
+                                    EveAdminQuestionImport.MAX_CHUNK_QUESTIONS,
+                                    EveAdminQuestionImport.MAX_CHUNK_UTF8_BYTES);
+                        } catch (IllegalArgumentException chunkErr) {
+                            repo.postError(cb, chunkErr.getMessage(), 413);
+                            return;
+                        }
+                        EveAdminQuestionImport.ImportPlan plan = null;
+                        boolean isResume = false;
+                        if (!chunks.isEmpty()) {
+                            plan = EveAdminQuestionImport.resolveOrCreatePlan(
+                                    storage,
+                                    expectedAccount,
+                                    expectedActorUid,
+                                    examId,
+                                    sourceFingerprint,
+                                    analysis.totalRows,
+                                    analysis.invalidRows.size(),
+                                    analysis.inFileDuplicates.size(),
+                                    analysis.existingBankDuplicates.size(),
+                                    analysis.skippedBankSourceRows,
+                                    chunks);
+                            isResume = plan.confirmedChunkCount() > 0;
+                        }
+                        final List<EveAdminQuestionImport.ImportChunk> finalChunks = chunks;
+                        final EveAdminQuestionImport.ImportPlan finalPlan = plan;
+                        final boolean finalIsResume = isResume;
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                            validating = false;
+                            lastAnalysis = analysis;
+                            lastChunks = finalChunks;
+                            activePlan = finalPlan;
+                            resumingFrozenPlan = finalIsResume;
+                            loadedSourceFingerprint = sourceFingerprint;
+                            BulletinFactory.of(EveAdminBulkImportFragment.this).createSimpleBulletin(
+                                    R.raw.info,
+                                    analysis.uniqueValidQuestions.length() + " ready \u2022 " + analysis.invalidRows.size() + " invalid").show();
+                            updateList();
+                        });
+                    });
+                },
+                () -> {
+                    if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
+                    validating = false;
+                    updateList();
+                    BulletinFactory.of(EveAdminBulkImportFragment.this)
+                            .createErrorBulletin("Validator is busy. Please wait and retry.")
+                            .show();
+                });
+    }
+
+    private void confirmStep2Import(
+            @NonNull EveAdminQuestionDialogs.BulkImportAnalysis analysis,
+            @NonNull List<EveAdminQuestionImport.ImportChunk> chunks) {
         Activity act = getParentActivity();
-        if (act == null || analysis.uniqueValidQuestions.length() == 0) return;
+        if (act == null || chunks.isEmpty()) return;
         int ready = analysis.uniqueValidQuestions.length();
-        List<JSONArray> chunks = EveAdminQuestionDialogs.splitIntoChunks(
-                analysis.uniqueValidQuestions, EveAdminQuestionDialogs.BATCH_CHUNK_LIMIT);
         String safeExamName = EveAnimatedEmojiHelper.stripMarkupToPlainText(targetExam.examName);
+        String msg = resumingFrozenPlan && activePlan != null
+                ? ("Resume import for \"" + safeExamName + "\"? "
+                        + activePlan.confirmedChunkCount() + "/" + activePlan.chunks.size()
+                        + " chunk(s) already confirmed; remaining chunks reuse the same batch ID.")
+                : ("Import " + ready + " unique question(s) into \"" + safeExamName + "\" in "
+                        + chunks.size() + " byte-aware batch chunk(s)? All chunks are audit-logged.");
         showDialog(new AlertDialog.Builder(act, getResourceProvider())
-                .setTitle("Confirm Bulk Import")
-                .setMessage("Import " + ready + " unique question(s) into \"" + safeExamName + "\" in "
-                        + chunks.size() + " batch chunk(s)? All chunks are audit-logged.")
-                .setPositiveButton("Import Now", (d, w) -> executeChunkedImport(chunks, analysis))
+                .setTitle(resumingFrozenPlan ? "Resume Bulk Import" : "Confirm Bulk Import")
+                .setMessage(msg)
+                .setPositiveButton(resumingFrozenPlan ? "Resume Now" : "Import Now",
+                        (d, w) -> executeChunkedImport(chunks, analysis))
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .create());
     }
 
-    private void executeChunkedImport(List<JSONArray> chunks, EveAdminQuestionDialogs.BulkImportAnalysis analysis) {
+    private void executeChunkedImport(
+            @NonNull List<EveAdminQuestionImport.ImportChunk> chunks,
+            @NonNull EveAdminQuestionDialogs.BulkImportAnalysis analysis) {
+        final int expectedGen = generation.incrementAndGet();
+        final int expectedAccount = currentAccount;
+        final String expectedActorUid = resolveCurrentActorUid();
+        final String examId = targetExam.id;
+        final EveStorage storage = EveStorage.getInstance(expectedAccount);
+
+        EveAdminQuestionImport.ImportPlan planToUse = activePlan;
+        if (planToUse == null || !EveAdminQuestionImport.doesPlanMatchChunks(planToUse, chunks)) {
+            String fp = !loadedSourceFingerprint.isEmpty()
+                    ? loadedSourceFingerprint
+                    : EveAdminQuestionImport.sha256Hex(examId + ":" + chunks.size());
+            planToUse = EveAdminQuestionImport.resolveOrCreatePlan(
+                    storage, expectedAccount, expectedActorUid, examId, fp,
+                    analysis.totalRows, analysis.invalidRows.size(),
+                    analysis.inFileDuplicates.size(), analysis.existingBankDuplicates.size(),
+                    analysis.skippedBankSourceRows, chunks);
+        }
+        final EveAdminQuestionImport.ImportPlan plan = planToUse;
+        activePlan = plan;
+
         importing = true;
         finalImportSummary = "";
         chunkFailures.clear();
         if (progressCard != null) {
-            progressCard.setState("Starting chunked upload...", 0.05f);
+            progressCard.setState("Starting durable chunked upload...", 0.05f);
         }
         updateList();
 
         EveAdminRepository.ResultCallback<String> cb = new EveAdminRepository.ResultCallback<String>() {
             @Override
             public void onSuccess(String summary) {
-                if (destroyed) return;
+                if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
                 importing = false;
                 finalImportSummary = summary;
+                boolean allDone = plan.allConfirmed();
                 if (progressCard != null) {
-                    progressCard.setState(chunkFailures.isEmpty() ? "Import complete" : "Completed with chunk errors", 1.0f);
+                    progressCard.setState(allDone ? "Import complete" : "Completed with pending/failed chunks", 1.0f);
                 }
-                if (chunkFailures.isEmpty()) {
+                if (allDone) {
+                    resumingFrozenPlan = false;
                     BulletinFactory.of(EveAdminBulkImportFragment.this)
                             .createSimpleBulletin(R.raw.contact_check, "Bulk import completed").show();
+                    if (onImported != null) onImported.run();
                 } else {
+                    resumingFrozenPlan = true;
                     BulletinFactory.of(EveAdminBulkImportFragment.this)
-                            .createErrorBulletin("Partial import completed with " + chunkFailures.size() + " failed chunk(s)").show();
+                            .createErrorBulletin("Partial import: some chunks failed or are unconfirmed. Re-run Step 2 to safely resume.")
+                            .show();
                 }
-                if (onImported != null) onImported.run();
                 updateList();
             }
 
             @Override
             public void onError(String message, int httpStatus) {
-                if (destroyed) return;
+                if (isStale(expectedGen, expectedAccount, expectedActorUid)) return;
                 importing = false;
                 updateList();
                 BulletinFactory.of(EveAdminBulkImportFragment.this)
@@ -469,34 +851,108 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         };
 
         repo.runWithAdminToken(cb, token -> {
-            int imported = 0;
+            int newlySucceeded = 0;
+            int replayedTotal = 0;
+            int failedCount = 0;
+            int unknownCount = 0;
+
             for (int i = 0; i < chunks.size(); i++) {
-                final int chunkIdx = i;
-                final JSONArray chunk = chunks.get(i);
-                final float pct = (float) (i + 1) / Math.max(1, chunks.size());
+                if (isStale(expectedGen, expectedAccount, expectedActorUid)) {
+                    return;
+                }
+                final EveAdminQuestionImport.ImportChunk chunk = chunks.get(i);
+                final EveAdminQuestionImport.ChunkPlanEntry entry = plan.chunks.get(i);
+                final int displayIdx = i + 1;
+                final float pct = (float) displayIdx / Math.max(1, chunks.size());
+
+                if (entry.isDone()) {
+                    if (EveAdminQuestionImport.CHUNK_REPLAYED.equals(entry.state)) {
+                        replayedTotal += entry.committedCount;
+                    }
+                    continue;
+                }
+
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (!destroyed && progressCard != null) {
-                        progressCard.setState("Uploading chunk " + (chunkIdx + 1) + " of " + chunks.size() + " (" + chunk.length() + " Qs)...", pct);
+                    if (!isStale(expectedGen, expectedAccount, expectedActorUid) && progressCard != null) {
+                        progressCard.setState(
+                                "Uploading chunk " + displayIdx + " of " + chunks.size()
+                                        + " (" + chunk.questions.length() + " Qs)...",
+                                pct);
                     }
                 });
+
                 try {
-                    imported += repo.batchImportQuestions(token, chunk);
+                    EveAdminExamsRepository.BatchImportResult res =
+                            repo.batchImportQuestionsChunk(
+                                    token, examId, plan.batchId, chunk.chunkIndex, chunk.questions);
+                    entry.committedCount = res.count;
+                    entry.lastError = "";
+                    if (res.replayed) {
+                        entry.state = EveAdminQuestionImport.CHUNK_REPLAYED;
+                        replayedTotal += res.count;
+                    } else {
+                        entry.state = EveAdminQuestionImport.CHUNK_CONFIRMED;
+                        newlySucceeded += res.count;
+                    }
+                    EveAdminQuestionImport.savePlan(storage, plan);
+                } catch (EveBackendClient.BackendException ex) {
+                    String err = ex.getMessage() != null ? ex.getMessage() : "Chunk upload failed";
+                    entry.lastError = err;
+                    if (isOutcomeUnknown(ex)) {
+                        entry.state = EveAdminQuestionImport.CHUNK_UNKNOWN;
+                        unknownCount++;
+                        chunkFailures.add("Chunk " + displayIdx + " (" + chunk.questions.length() + " Qs) [outcome unknown — safe to retry]: " + err);
+                    } else {
+                        entry.state = EveAdminQuestionImport.CHUNK_FAILED;
+                        failedCount++;
+                        chunkFailures.add("Chunk " + displayIdx + " (" + chunk.questions.length() + " Qs): " + err);
+                    }
+                    EveAdminQuestionImport.savePlan(storage, plan);
                 } catch (Exception ex) {
                     String err = ex.getMessage() != null ? ex.getMessage() : "Chunk upload failed";
-                    chunkFailures.add("Chunk " + (i + 1) + " (" + chunk.length() + " Qs): " + err);
+                    entry.state = EveAdminQuestionImport.CHUNK_UNKNOWN;
+                    entry.lastError = err;
+                    unknownCount++;
+                    chunkFailures.add("Chunk " + displayIdx + " (" + chunk.questions.length() + " Qs) [outcome unknown]: " + err);
+                    EveAdminQuestionImport.savePlan(storage, plan);
                 }
             }
+
+            if (plan.allConfirmed()) {
+                EveAdminQuestionImport.deletePlan(storage, plan.actorUid, plan.examId, plan.sourceFingerprint);
+            }
+
             int dupes = analysis.inFileDuplicates.size() + analysis.existingBankDuplicates.size();
             StringBuilder summary = new StringBuilder();
-            summary.append("Imported: ").append(imported).append(" questions\n");
-            summary.append("Skipped duplicates: ").append(dupes).append("\n");
-            summary.append("Invalid rows (not sent): ").append(analysis.invalidRows.size()).append("\n");
-            summary.append("Failed chunks: ").append(chunkFailures.size());
-            for (String f : chunkFailures) {
+            summary.append("Batch ID: ").append(plan.batchId).append('\n');
+            summary.append("Succeeded (new): ").append(newlySucceeded).append(" questions\n");
+            summary.append("Replayed (already committed): ").append(replayedTotal).append(" questions\n");
+            summary.append("Total confirmed in plan: ")
+                    .append(plan.confirmedQuestionCount() + plan.replayedQuestionCount())
+                    .append(" (").append(plan.confirmedChunkCount()).append('/').append(plan.chunks.size()).append(" chunks)\n");
+            summary.append("Skipped duplicates: ").append(dupes).append('\n');
+            summary.append("Invalid rows (not sent): ").append(analysis.invalidRows.size()).append('\n');
+            summary.append("Failed chunks: ").append(failedCount).append('\n');
+            summary.append("Outcome-unknown chunks: ").append(unknownCount);
+            List<String> failuresSnapshot;
+            synchronized (chunkFailures) {
+                failuresSnapshot = new ArrayList<>(chunkFailures);
+            }
+            for (String f : failuresSnapshot) {
                 summary.append("\n\u2022 ").append(f);
             }
             repo.postSuccess(cb, summary.toString());
         });
+    }
+
+    private static boolean isOutcomeUnknown(EveBackendClient.BackendException ex) {
+        if (ex.kind == EveBackendClient.ErrorKind.NETWORK_TIMEOUT
+                || ex.kind == EveBackendClient.ErrorKind.NETWORK_OFFLINE
+                || ex.kind == EveBackendClient.ErrorKind.INVALID_RESPONSE
+                || ex.kind == EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR) {
+            return true;
+        }
+        return ex.httpStatus >= 500 || ex.httpStatus == 0;
     }
 
     private static String buildFullErrorReport(EveAdminQuestionDialogs.BulkImportAnalysis a, List<String> chunkErrs) {
@@ -533,7 +989,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         private final Theme.ResourcesProvider rp;
         private final EditTextBoldCursor input;
 
-        InputCardHolder(Context context, Theme.ResourcesProvider rp, String prefill) {
+        InputCardHolder(Context context, Theme.ResourcesProvider rp, String prefill, Runnable onManualEdit) {
             this.rp = rp;
             view = new LinearLayout(context);
             view.setOrientation(LinearLayout.VERTICAL);
@@ -549,11 +1005,28 @@ public class EveAdminBulkImportFragment extends BaseFragment {
             input.setMinLines(6);
             input.setMaxLines(12);
             input.setGravity(Gravity.TOP | Gravity.START);
+            input.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                    if (onManualEdit != null) onManualEdit.run();
+                }
+            });
             view.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             updateColors();
         }
 
         void setText(String text) { input.setText(text != null ? text : ""); }
+        void setEditable(boolean editable) {
+            input.setFocusable(editable);
+            input.setFocusableInTouchMode(editable);
+            input.setCursorVisible(editable);
+        }
         String getText() { return input.getText() != null ? input.getText().toString() : ""; }
 
         void updateColors() {

@@ -1340,16 +1340,82 @@ public final class EveAdminExamsRepository {
         return EveAdminModels.AdminQuestionItem.parseList(data != null ? data.optJSONArray("questions") : null);
     }
 
+    public static final class BatchImportResult {
+        public final int count;
+        public final boolean replayed;
+        public final String examId;
+        public final String batchId;
+        public final int chunkIndex;
+        public final String payloadSha256;
+
+        public BatchImportResult(int count, boolean replayed, String examId, String batchId, int chunkIndex, String payloadSha256) {
+            this.count = count;
+            this.replayed = replayed;
+            this.examId = examId != null ? examId : "";
+            this.batchId = batchId != null ? batchId : "";
+            this.chunkIndex = chunkIndex;
+            this.payloadSha256 = payloadSha256 != null ? payloadSha256 : "";
+        }
+    }
+
     public int batchImportQuestions(String token, JSONArray questionsArray) throws EveBackendClient.BackendException {
+        return batchImportQuestionsChunk(token, null, null, -1, questionsArray).count;
+    }
+
+    public BatchImportResult batchImportQuestionsChunk(
+            String token,
+            @Nullable String examId,
+            @Nullable String batchId,
+            int chunkIndex,
+            JSONArray questionsArray) throws EveBackendClient.BackendException {
         JSONObject payload = new JSONObject();
         try {
+            if (examId != null && !examId.trim().isEmpty()) {
+                payload.put("examId", examId.trim());
+            }
+            if (batchId != null && !batchId.trim().isEmpty()) {
+                payload.put("batchId", batchId.trim());
+                payload.put("chunkIndex", Math.max(0, chunkIndex));
+            }
             payload.put("questions", questionsArray != null ? questionsArray : new JSONArray());
         } catch (JSONException ignored) {
-            // Literal JSON keys with JSONArray values cannot throw JSONException.
+            // Literal JSON keys with primitive/String/JSONArray values cannot throw JSONException.
         }
         JSONObject root = core.client.postJsonRoot("/api/questions/batch", token, payload);
-        core.invalidateExamAndTestCaches(null);
-        return root.optInt("count", questionsArray != null ? questionsArray.length() : 0);
+        if (root == null || !root.has("count") || root.isNull("count")) {
+            throw new EveBackendClient.BackendException(
+                    0,
+                    "/api/questions/batch",
+                    "INVALID_RESPONSE",
+                    EveBackendClient.ErrorKind.INVALID_RESPONSE,
+                    "Server did not confirm imported question count.");
+        }
+        Object rawCount = root.opt("count");
+        if (!(rawCount instanceof Integer) && !(rawCount instanceof Long)) {
+            throw new EveBackendClient.BackendException(
+                    0,
+                    "/api/questions/batch",
+                    "INVALID_RESPONSE",
+                    EveBackendClient.ErrorKind.INVALID_RESPONSE,
+                    "Server returned an invalid import count.");
+        }
+        long countLong = ((Number) rawCount).longValue();
+        if (countLong < 0 || countLong > Integer.MAX_VALUE) {
+            throw new EveBackendClient.BackendException(
+                    0,
+                    "/api/questions/batch",
+                    "INVALID_RESPONSE",
+                    EveBackendClient.ErrorKind.INVALID_RESPONSE,
+                    "Server returned an out-of-range import count.");
+        }
+        core.invalidateExamAndTestCaches(examId);
+        return new BatchImportResult(
+                (int) countLong,
+                root.optBoolean("replayed", false),
+                root.optString("examId", examId != null ? examId : ""),
+                root.optString("batchId", batchId != null ? batchId : ""),
+                root.optInt("chunkIndex", chunkIndex),
+                root.optString("payloadSha256", ""));
     }
 
     public void updateQuestion(

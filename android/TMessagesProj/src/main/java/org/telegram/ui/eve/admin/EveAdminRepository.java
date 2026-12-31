@@ -447,6 +447,15 @@ public final class EveAdminRepository {
         return exams.batchImportQuestions(token, questionsArray);
     }
 
+    public EveAdminExamsRepository.BatchImportResult batchImportQuestionsChunk(
+            String token,
+            @Nullable String examId,
+            @Nullable String batchId,
+            int chunkIndex,
+            JSONArray questionsArray) throws EveBackendClient.BackendException {
+        return exams.batchImportQuestionsChunk(token, examId, batchId, chunkIndex, questionsArray);
+    }
+
     public void updateQuestion(
             String token, String questionId, String examId, String questionText, String optionA,
             String optionB, String optionC, String optionD, String correctAnswer, String explanation, String topic) throws EveBackendClient.BackendException {

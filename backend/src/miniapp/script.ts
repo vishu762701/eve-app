@@ -603,8 +603,9 @@ export const MINIAPP_SCRIPT = `
       html += '<div class="tg-card full-dividers">';
       list.forEach(function (q, idx) {
         html += '<div class="tg-row static"><div class="tg-row-body">' +
-          '<div class="tg-row-title">' + (idx + 1) + '. ' + esc(q.questionText) + '</div>' +
-          '<div class="tg-row-sub">Answer: <strong>' + esc(q.correctAnswer) + '</strong>' + (q.topic ? ' · ' + esc(q.topic) : '') + '</div></div>' +
+          '<div class="tg-row-title">' + (idx + 1) + '. ' + esc(q.questionText) + (q.isPyq ? ' <span class="badge warn">PYQ' + (q.pyqYear ? ' ' + esc(q.pyqYear) : '') + '</span>' : '') + '</div>' +
+          (q.questionTextHi ? '<div class="tg-row-sub">' + esc(q.questionTextHi) + '</div>' : '') +
+          '<div class="tg-row-sub">Answer: <strong>' + esc(q.correctAnswer) + '</strong>' + (q.topic ? ' · ' + esc(q.topic) : '') + (q.pyqPaper ? ' · ' + esc(q.pyqPaper) : '') + '</div></div>' +
           '<div class="btn-row">' +
           '<button class="tg-btn sec sm" data-act="open-edit-q" data-exam="' + esc(p.id) + '" data-id="' + esc(q.id) + '">Edit</button>' +
           '<button class="tg-btn danger sm" data-act="delete-q" data-exam="' + esc(p.id) + '" data-id="' + esc(q.id) + '">Del</button>' +
@@ -1471,21 +1472,33 @@ export const MINIAPP_SCRIPT = `
       return;
     }
     if (act === 'open-bulk-q') {
+      window.__eveMiniBulkState = { examId: id, raw: '', batchId: '' };
       openSheet('Bulk JSON Question Import',
-        '<div class="tg-field"><label>Paste JSON array of questions (up to 300)</label>' +
-        '<textarea id="bulkQJson" rows="7" class="tg-textarea" placeholder="[{&quot;questionText&quot;:&quot;...&quot;,&quot;optionA&quot;:&quot;...&quot;,&quot;optionB&quot;:&quot;...&quot;,&quot;optionC&quot;:&quot;...&quot;,&quot;optionD&quot;:&quot;...&quot;,&quot;correctAnswer&quot;:&quot;A&quot;,&quot;explanation&quot;:&quot;...&quot;}]"></textarea></div>' +
+        '<div class="tg-field"><label>Paste JSON array of questions (up to 300, supports Hindi &amp; PYQ fields)</label>' +
+        '<textarea id="bulkQJson" rows="7" class="tg-textarea" placeholder="[{&quot;questionText&quot;:&quot;...&quot;,&quot;optionA&quot;:&quot;...&quot;,&quot;optionB&quot;:&quot;...&quot;,&quot;optionC&quot;:&quot;...&quot;,&quot;optionD&quot;:&quot;...&quot;,&quot;correctAnswer&quot;:&quot;A&quot;,&quot;explanation&quot;:&quot;...&quot;,&quot;isPyq&quot;:true,&quot;pyqYear&quot;:2024,&quot;questionTextHi&quot;:&quot;...&quot;}]"></textarea></div>' +
         '<button class="tg-btn ok full" data-act="submit-bulk-q" data-id="' + esc(id) + '">Import Questions</button>'
       );
       return;
     }
     if (act === 'submit-bulk-q') {
+      var rawBulk = (document.getElementById('bulkQJson') || {}).value || '';
       var parsedBulk;
-      try { parsedBulk = JSON.parse(document.getElementById('bulkQJson').value); } catch (e) { toast('Invalid JSON format'); return; }
+      try { parsedBulk = JSON.parse(rawBulk); } catch (e) { toast('Invalid JSON format'); return; }
+      var bulkQuestions = Array.isArray(parsedBulk) ? parsedBulk : (parsedBulk && Array.isArray(parsedBulk.questions) ? parsedBulk.questions : null);
+      if (!bulkQuestions) { toast('Provide a JSON array of questions'); return; }
+      var prevBulk = window.__eveMiniBulkState || {};
+      var bulkBatchId = (prevBulk.examId === id && prevBulk.raw === rawBulk && prevBulk.batchId)
+        ? prevBulk.batchId
+        : ('mini_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10));
+      window.__eveMiniBulkState = { examId: id, raw: rawBulk, batchId: bulkBatchId };
       api('/exams/' + encodeURIComponent(id) + '/questions/import', {
         method: 'POST',
-        body: JSON.stringify({ questions: parsedBulk })
+        body: JSON.stringify({ examId: id, batchId: bulkBatchId, chunkIndex: 0, questions: bulkQuestions })
       }).then(function (res) {
-        haptic('success'); closeSheet(); swrInvalidate(['qbank:' + id, 'exams']); toast('Imported ' + (res.count || '') + ' questions!'); reloadCurrentView();
+        window.__eveMiniBulkState = null;
+        haptic('success'); closeSheet(); swrInvalidate(['qbank:' + id, 'exams']);
+        toast((res.replayed ? 'Already imported ' : 'Imported ') + (res.count || '') + ' questions!');
+        reloadCurrentView();
       }).catch(function (e) { haptic('error'); toast(e.message); });
       return;
     }
