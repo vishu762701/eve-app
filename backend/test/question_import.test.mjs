@@ -610,3 +610,95 @@ test("650-question partial-completion resume yields exactly 650 rows and 3 audit
   assert.equal(db.count("question_import_receipts"), 3);
   assert.equal(db.count("admin_audit_log"), 3);
 });
+
+test("topicId keyed replay and 409 conflict stay deterministic after topic or exam deletion; BOM and blank exam_id handled strictly", async (t) => {
+  const db = createLocalD1();
+  t.after(() => db.sqlite.close());
+  const app = makeApp(db);
+
+  db.sqlite.prepare("INSERT INTO exam_topics (id, exam_id, title, unit_name, created_at, updated_at) VALUES ('t-del', 'exam-a', 'Temp Topic', '', 1000, 1000)").run();
+  const payload = {
+    examId: "exam-a",
+    batchId: "batch-topic-replay",
+    chunkIndex: 0,
+    questions: [makeQ(1, { topicId: "t-del" })],
+  };
+
+  const first = await postBatch(app, payload);
+  assert.equal(first.status, 201);
+  assert.equal((await first.json()).replayed, false);
+
+  // Delete topic -> identical retry must still replay 201, conflicting retry must still return 409
+  db.sqlite.prepare("DELETE FROM exam_topics WHERE id = 't-del'").run();
+  const replayAfterTopicDel = await postBatch(app, payload);
+  assert.equal(replayAfterTopicDel.status, 201);
+  assert.equal((await replayAfterTopicDel.json()).replayed, true);
+
+  const conflictAfterTopicDel = await postBatch(app, { ...payload, questions: [makeQ(1, { topicId: "t-del", explanation: "Changed" })] });
+  assert.equal(conflictAfterTopicDel.status, 409);
+  assert.equal((await conflictAfterTopicDel.json()).code, "IDEMPOTENCY_CONFLICT");
+
+  // Soft-delete exam -> identical retry must still replay 201, cross-chunk exam conflict must still return 409
+  db.sqlite.prepare("UPDATE exams SET deleted_at = ? WHERE id = 'exam-a'").run(Date.now());
+  const replayAfterExamDel = await postBatch(app, payload);
+  assert.equal(replayAfterExamDel.status, 201);
+  assert.equal((await replayAfterExamDel.json()).replayed, true);
+
+  const crossChunkConflict = await postBatch(app, {
+    examId: "exam-b",
+    batchId: "batch-topic-replay",
+    chunkIndex: 1,
+    questions: [makeQ(2, { topicId: "t-del" })],
+  });
+  assert.equal(crossChunkConflict.status, 409);
+  assert.equal((await crossChunkConflict.json()).code, "IDEMPOTENCY_CONFLICT");
+
+  // Single leading UTF-8 BOM accepted; double BOM rejected
+  const validJson = JSON.stringify({ examId: "exam-b", questions: [makeQ(77)] });
+  const oneBom = new Uint8Array([0xEF, 0xBB, 0xBF, ...new TextEncoder().encode(validJson)]);
+  const oneBomRes = await app.request("/api/questions/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: oneBom,
+  });
+  assert.equal(oneBomRes.status, 201);
+
+  const twoBom = new Uint8Array([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, ...new TextEncoder().encode(validJson)]);
+  const twoBomRes = await app.request("/api/questions/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: twoBom,
+  });
+  assert.equal(twoBomRes.status, 400);
+
+  // Blank exam_id rejected consistently with blank examId
+  const blankSnake = validateBulkQuestionImportChunk([makeQ(1, { exam_id: "   " })], "exam-b");
+  assert.equal(blankSnake.ok, false);
+  assert.equal(blankSnake.errors[0].field, "examId");
+
+  // Cross-layer canonical hash parity fixture (shared with EveAdminQuestionImportTest.java)
+  const parity = validateBulkQuestionImportChunk([{
+    questionText: "Speed 1/2 \"km/h\" \\ test\nline2",
+    optionA: "a/b",
+    optionB: "c/d",
+    optionC: "e/f",
+    optionD: "g/h",
+    correctAnswer: "C",
+    explanation: "See https://example.com/path",
+    topic: "Physics/Math",
+    isPyq: true,
+    pyqYear: 2024,
+    pyqPaper: "SSC 2024/25",
+    questionTextHi: "चाल 1/2 किमी/घंटा",
+    optionAHi: "क/ख",
+    optionBHi: "ग",
+    optionCHi: "घ",
+    optionDHi: "ङ",
+    explanationHi: "उत्तर: 1/2",
+  }], "exam-parity");
+  assert.equal(parity.ok, true);
+  assert.equal(
+    await computeCanonicalImportPayloadHash("exam-parity", parity.questions),
+    "b4081eecddac751d82822d342cf487cea25e5d0a691d151f81577bc7def38055"
+  );
+});

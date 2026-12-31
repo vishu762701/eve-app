@@ -388,4 +388,57 @@ public class EveAdminQuestionImportTest {
         assertEquals(1, a.invalidRows.size());
         assertTrue(a.invalidRows.get(0).contains("#5"));
     }
+
+    @Test
+    public void crossLayerHashParityWrapperExamIdMixedRowsAndBackendByteOverhead() throws Exception {
+        // Exact SHA-256 parity with backend computeCanonicalImportPayloadHash() including '/', '"', '\\', '\n', and Hindi
+        JSONObject parityQ = new JSONObject();
+        parityQ.put("questionText", "Speed 1/2 \"km/h\" \\ test\nline2");
+        parityQ.put("optionA", "a/b");
+        parityQ.put("optionB", "c/d");
+        parityQ.put("optionC", "e/f");
+        parityQ.put("optionD", "g/h");
+        parityQ.put("correctAnswer", "C");
+        parityQ.put("explanation", "See https://example.com/path");
+        parityQ.put("topic", "Physics/Math");
+        parityQ.put("isPyq", true);
+        parityQ.put("pyqYear", 2024);
+        parityQ.put("pyqPaper", "SSC 2024/25");
+        parityQ.put("questionTextHi", "चाल 1/2 किमी/घंटा");
+        parityQ.put("optionAHi", "क/ख");
+        parityQ.put("optionBHi", "ग");
+        parityQ.put("optionCHi", "घ");
+        parityQ.put("optionDHi", "ङ");
+        parityQ.put("explanationHi", "उत्तर: 1/2");
+        assertEquals(
+                "b4081eecddac751d82822d342cf487cea25e5d0a691d151f81577bc7def38055",
+                EveAdminQuestionImport.computeChunkPayloadHash("exam-parity", new JSONArray().put(parityQ)));
+
+        // Wrapper-level examId mismatch must be rejected
+        String badWrapper = "{\"examId\":\"other-exam\",\"questions\":[{\"questionText\":\"Q1\",\"optionA\":\"A\",\"optionB\":\"B\",\"optionC\":\"C\",\"optionD\":\"D\",\"correctAnswer\":\"A\"}]}";
+        EveAdminQuestionImport.StrictParseResult badWrapperRes = EveAdminQuestionImport.parseStrict(badWrapper, "target-exam");
+        assertEquals(0, badWrapperRes.validQuestions.length());
+        assertFalse(badWrapperRes.errors.isEmpty());
+
+        // Mixed missing + present row examId with empty targetExamId rejected
+        String mixedMissing = "["
+                + "{\"questionText\":\"Q1\",\"optionA\":\"A\",\"optionB\":\"B\",\"optionC\":\"C\",\"optionD\":\"D\",\"correctAnswer\":\"A\"},"
+                + "{\"examId\":\"ex-1\",\"questionText\":\"Q2\",\"optionA\":\"A\",\"optionB\":\"B\",\"optionC\":\"C\",\"optionD\":\"D\",\"correctAnswer\":\"B\"}"
+                + "]";
+        EveAdminQuestionImport.StrictParseResult mixedRes = EveAdminQuestionImport.parseStrict(mixedMissing, "");
+        assertEquals(1, mixedRes.validQuestions.length());
+        assertEquals(1, mixedRes.errors.size());
+
+        // Zero-alloc UTF-8 byte counter matches Devanagari (3 bytes/char) and emoji surrogate pair (4 bytes)
+        assertEquals(6, EveAdminQuestionImport.countUtf8BytesBounded("अक", 100));
+        assertEquals(4, EveAdminQuestionImport.countUtf8BytesBounded("\uD83D\uDE00", 100));
+
+        // Chunk byte estimator reserves backend UUID id + topicId overhead
+        JSONObject q = validQuestion(1);
+        int rawBytes = q.toString().getBytes(StandardCharsets.UTF_8).length;
+        List<EveAdminQuestionImport.ImportChunk> chunks = EveAdminQuestionImport.splitIntoByteAwareChunks(
+                "ex-1", new JSONArray().put(q), Collections.singletonList(1), 300, 10_000);
+        assertEquals(1, chunks.size());
+        assertTrue("Expected backend overhead (>= 57 bytes) to be included", chunks.get(0).utf8Bytes >= rawBytes + 57);
+    }
 }

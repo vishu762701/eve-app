@@ -316,7 +316,7 @@ export async function readBoundedJsonBody(
 
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(merged);
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(merged);
   } catch {
     return {
       ok: false,
@@ -438,9 +438,11 @@ export function validateBulkQuestionImportChunk(
         pushError(errors, counter, rowNum, "examId", "exam_id must be a string");
       } else {
         const trimmedSnake = raw.exam_id.trim();
-        if (trimmedSnake && rowExamId && trimmedSnake !== rowExamId) {
+        if (!trimmedSnake) {
+          pushError(errors, counter, rowNum, "examId", "exam_id cannot be blank");
+        } else if (rowExamId && trimmedSnake !== rowExamId) {
           pushError(errors, counter, rowNum, "examId", "Conflicting examId and exam_id values");
-        } else if (trimmedSnake && !rowExamId) {
+        } else if (!rowExamId) {
           if (trimmedSnake.length > MAX_ID_LEN || CONTROL_CHAR_REGEX.test(trimmedSnake)) {
             pushError(errors, counter, rowNum, "examId", `exam_id is invalid or exceeds ${MAX_ID_LEN} characters`);
           } else {
@@ -868,9 +870,43 @@ export async function handleBulkQuestionImport(
   }
 
   const db = c.env.DB;
+  const isKeyed = batchId !== null && chunkIndex !== null;
+  const payloadSha256 = isKeyed
+    ? await computeCanonicalImportPayloadHash(targetExamId, questions)
+    : "";
+
+  // On keyed chunks with topicId, resolve existing receipts FIRST so lost-response replays (201)
+  // and conflicts (409) remain deterministic even if the exam or topic was later deleted.
+  const topicIds = Array.from(new Set(questions.map((q) => q.topicId).filter(Boolean)));
+  if (topicIds.length > 0 && isKeyed) {
+    const existing = await lookupReceipt(db, actorUid, batchId!, chunkIndex!);
+    if (existing) {
+      const res = evaluateExistingReceipt(existing, targetExamId, payloadSha256, batchId!, chunkIndex!);
+      return c.json(res.body, res.status);
+    }
+    const otherExamReceipt = await db
+      .prepare(
+        `SELECT exam_id FROM question_import_receipts
+         WHERE actor_uid = ? AND batch_id = ? AND exam_id != ?
+         LIMIT 1`
+      )
+      .bind(actorUid, batchId!, targetExamId)
+      .first<{ exam_id: string }>();
+    if (otherExamReceipt) {
+      return c.json(
+        {
+          success: false,
+          code: "IDEMPOTENCY_CONFLICT",
+          error: "Batch ID is already bound to a different exam.",
+          batchId: batchId!,
+          chunkIndex: chunkIndex!,
+        },
+        409
+      );
+    }
+  }
 
   // Verify topicId ownership ONLY when any row specifies topicId (zero extra queries on typical batches).
-  const topicIds = Array.from(new Set(questions.map((q) => q.topicId).filter(Boolean)));
   if (topicIds.length > 0) {
     const examRow = await db
       .prepare("SELECT id, COALESCE(deleted_at, 0) AS deleted_at FROM exams WHERE id = ? LIMIT 1")
@@ -909,11 +945,6 @@ export async function handleBulkQuestionImport(
       );
     }
   }
-
-  const isKeyed = batchId !== null && chunkIndex !== null;
-  const payloadSha256 = isKeyed
-    ? await computeCanonicalImportPayloadHash(targetExamId, questions)
-    : "";
 
   const auditDesc =
     options.source === "telegram_miniapp"

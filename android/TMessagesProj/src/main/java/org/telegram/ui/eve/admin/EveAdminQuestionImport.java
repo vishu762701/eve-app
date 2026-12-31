@@ -54,6 +54,10 @@ public final class EveAdminQuestionImport {
     public static final int MAX_ID_LEN = 128;
     public static final int MIN_PYQ_YEAR = 1950;
     public static final int MAX_PYQ_YEAR = 2035;
+    // Reserved overhead for backend-added fields when omitted client-side:
+    // "id":"00000000-0000-4000-8000-000000000000", (44 bytes) + "topicId":"", (13 bytes)
+    private static final int BACKEND_GENERATED_ID_OVERHEAD_BYTES = 44;
+    private static final int BACKEND_DEFAULT_TOPIC_ID_OVERHEAD_BYTES = 13;
 
     public static final String PLAN_KEY_PREFIX = "eve_qimp_plan_v1_";
     public static final String CHUNK_PENDING = "pending";
@@ -385,14 +389,39 @@ public final class EveAdminQuestionImport {
         }
     }
 
+    /**
+     * Zero-allocation UTF-8 byte counter that stops early once {@code maxBytes + 1} is exceeded.
+     */
+    public static int countUtf8BytesBounded(@NonNull String text, int maxBytes) {
+        int len = text.length();
+        int bytes = 0;
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(i);
+            if (ch <= 0x7F) {
+                bytes += 1;
+            } else if (ch <= 0x7FF) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+            if (bytes > maxBytes) {
+                return bytes;
+            }
+        }
+        return bytes;
+    }
+
     public static void checkPasteSizeBounded(@Nullable String text, int maxBytes) throws ImportSizeLimitException {
         if (text == null) return;
-        int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+        int bytes = countUtf8BytesBounded(text, maxBytes);
         if (bytes > maxBytes) {
             throw new ImportSizeLimitException(
                     bytes,
                     maxBytes,
-                    "Pasted content (" + bytes + " bytes) exceeds the 2 MiB limit.");
+                    "Pasted content exceeds the 2 MiB limit.");
         }
     }
 
@@ -660,11 +689,52 @@ public final class EveAdminQuestionImport {
         JSONArray out = new JSONArray();
         List<Integer> outRows = new ArrayList<>();
         JSONArray arr;
+        String resolvedExamId = targetExamId;
         try {
             if (trimmed.startsWith("[")) {
                 arr = new JSONArray(trimmed);
             } else {
                 JSONObject wrapper = new JSONObject(trimmed);
+                // Enforce wrapper-level examId / exam_id consistency matching backend handleBulkQuestionImport.
+                String wrapperExamId = "";
+                if (wrapper.has("examId") && !wrapper.isNull("examId")) {
+                    Object wv = wrapper.opt("examId");
+                    if (!(wv instanceof String)) {
+                        errors.add("JSON field 'examId' must be a string.");
+                        return new StrictParseResult("JSON", 0, out, outRows, errors, false);
+                    }
+                    wrapperExamId = ((String) wv).trim();
+                    if (wrapperExamId.isEmpty() || wrapperExamId.length() > MAX_ID_LEN || hasInvalidControlChars(wrapperExamId)) {
+                        errors.add("JSON field 'examId' is invalid.");
+                        return new StrictParseResult("JSON", 0, out, outRows, errors, false);
+                    }
+                }
+                if (wrapper.has("exam_id") && !wrapper.isNull("exam_id")) {
+                    Object wsv = wrapper.opt("exam_id");
+                    if (!(wsv instanceof String)) {
+                        errors.add("JSON field 'exam_id' must be a string.");
+                        return new StrictParseResult("JSON", 0, out, outRows, errors, false);
+                    }
+                    String snakeWrapperExam = ((String) wsv).trim();
+                    if (snakeWrapperExam.isEmpty() || snakeWrapperExam.length() > MAX_ID_LEN || hasInvalidControlChars(snakeWrapperExam)) {
+                        errors.add("JSON field 'exam_id' is invalid.");
+                        return new StrictParseResult("JSON", 0, out, outRows, errors, false);
+                    }
+                    if (!wrapperExamId.isEmpty() && !wrapperExamId.equals(snakeWrapperExam)) {
+                        errors.add("Conflicting wrapper examId and exam_id values.");
+                        return new StrictParseResult("JSON", 0, out, outRows, errors, false);
+                    }
+                    if (wrapperExamId.isEmpty()) {
+                        wrapperExamId = snakeWrapperExam;
+                    }
+                }
+                if (!wrapperExamId.isEmpty()) {
+                    if (!resolvedExamId.isEmpty() && !resolvedExamId.equals(wrapperExamId)) {
+                        errors.add("Wrapper examId '" + wrapperExamId + "' does not match target exam '" + resolvedExamId + "'.");
+                        return new StrictParseResult("JSON", 0, out, outRows, errors, false);
+                    }
+                    resolvedExamId = wrapperExamId;
+                }
                 if (wrapper.has("questions") && !wrapper.isNull("questions")) {
                     Object qsObj = wrapper.get("questions");
                     if (!(qsObj instanceof JSONArray)) {
@@ -692,8 +762,9 @@ public final class EveAdminQuestionImport {
             return new StrictParseResult("JSON", arr.length(), out, outRows, errors, true);
         }
 
-        String resolvedExamId = targetExamId;
+        final boolean allowOmittedRowExamId = !resolvedExamId.isEmpty();
         Set<String> seenIds = new HashSet<>();
+        boolean sawMissingExamId = false;
 
         for (int i = 0; i < arr.length(); i++) {
             int rowNum = i + 1;
@@ -703,14 +774,19 @@ public final class EveAdminQuestionImport {
                 continue;
             }
             JSONObject q = (JSONObject) item;
-            String err = validateAndNormalizeJsonRow(q, rowNum, resolvedExamId, seenIds, out);
+            String err = validateAndNormalizeJsonRow(q, rowNum, resolvedExamId, allowOmittedRowExamId, sawMissingExamId, seenIds, out);
             if (err != null) {
                 errors.add("Row #" + rowNum + ": " + err);
                 continue;
             }
             JSONObject added = out.optJSONObject(out.length() - 1);
-            if (resolvedExamId.isEmpty() && added != null) {
-                resolvedExamId = added.optString("examId", "");
+            if (added != null) {
+                String addedExam = added.optString("examId", "");
+                if (addedExam.isEmpty()) {
+                    sawMissingExamId = true;
+                } else if (resolvedExamId.isEmpty()) {
+                    resolvedExamId = addedExam;
+                }
             }
             outRows.add(rowNum);
         }
@@ -723,6 +799,8 @@ public final class EveAdminQuestionImport {
             JSONObject q,
             int rowNum,
             String resolvedExamId,
+            boolean allowOmittedRowExamId,
+            boolean sawMissingExamId,
             Set<String> seenIds,
             JSONArray out) {
         // Reject nonempty optionE
@@ -767,20 +845,26 @@ public final class EveAdminQuestionImport {
             Object ev = q.opt("exam_id");
             if (!(ev instanceof String)) return "exam_id must be a string.";
             String snakeExamId = ((String) ev).trim();
-            if (!snakeExamId.isEmpty()) {
-                if (!rowExamId.isEmpty() && !rowExamId.equals(snakeExamId)) {
-                    return "conflicting examId and exam_id values.";
-                }
-                if (rowExamId.isEmpty()) rowExamId = snakeExamId;
+            if (snakeExamId.isEmpty() || snakeExamId.length() > MAX_ID_LEN || hasInvalidControlChars(snakeExamId)) {
+                return "exam_id is invalid.";
             }
+            if (!rowExamId.isEmpty() && !rowExamId.equals(snakeExamId)) {
+                return "conflicting examId and exam_id values.";
+            }
+            if (rowExamId.isEmpty()) rowExamId = snakeExamId;
         }
         String finalExamId = resolvedExamId;
         if (!rowExamId.isEmpty()) {
             if (finalExamId.isEmpty()) {
+                if (sawMissingExamId) {
+                    return "conflicting examId '" + rowExamId + "' with earlier row missing examId.";
+                }
                 finalExamId = rowExamId;
             } else if (!finalExamId.equals(rowExamId)) {
                 return "conflicting examId '" + rowExamId + "' (expected '" + finalExamId + "').";
             }
+        } else if (!finalExamId.isEmpty() && !allowOmittedRowExamId) {
+            return "missing examId; entire batch must target '" + finalExamId + "'.";
         }
 
         // Required text fields
@@ -1180,42 +1264,142 @@ public final class EveAdminQuestionImport {
     }
 
     /**
+     * JS {@code JSON.stringify()}-compatible string encoder.
+     * Critically avoids escaping {@code /} as {@code \/} (which Android's org.json.JSONStringer does),
+     * ensuring byte-for-byte SHA-256 parity with backend {@code computeCanonicalImportPayloadHash()}.
+     */
+    private static void appendJsonString(@NonNull StringBuilder sb, @NonNull String value) {
+        sb.append('"');
+        int len = value.length();
+        for (int i = 0; i < len; i++) {
+            char ch = value.charAt(i);
+            switch (ch) {
+                case '"':
+                    sb.append("\\\"");
+                    break;
+                case '\\':
+                    sb.append("\\\\");
+                    break;
+                case '\b':
+                    sb.append("\\b");
+                    break;
+                case '\f':
+                    sb.append("\\f");
+                    break;
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                default:
+                    if (ch < 0x20) {
+                        sb.append("\\u00");
+                        char hi = Character.forDigit((ch >> 4) & 0xF, 16);
+                        char lo = Character.forDigit(ch & 0xF, 16);
+                        sb.append(hi).append(lo);
+                    } else {
+                        sb.append(ch);
+                    }
+                    break;
+            }
+        }
+        sb.append('"');
+    }
+
+    /**
      * Computes SHA-256 hex digest matching backend computeCanonicalImportPayloadHash().
      */
     @NonNull
     public static String computeChunkPayloadHash(@NonNull String examId, @NonNull JSONArray questions) {
-        JSONArray canonicalRows = new JSONArray();
+        StringBuilder sb = new StringBuilder(Math.max(128, questions.length() * 192));
+        sb.append('[');
+        appendJsonString(sb, examId);
+        sb.append(",[");
+        boolean firstRow = true;
         for (int i = 0; i < questions.length(); i++) {
             JSONObject q = questions.optJSONObject(i);
             if (q == null) continue;
-            JSONArray tuple = new JSONArray();
+            if (!firstRow) sb.append(',');
+            firstRow = false;
+            boolean isPyq = q.optBoolean("isPyq", false);
             String explicitId = q.has("id") && !q.isNull("id") ? q.optString("id", "").trim() : "";
-            tuple.put(explicitId.isEmpty() ? JSONObject.NULL : explicitId);
-            tuple.put(examId);
-            tuple.put(q.optString("questionText", ""));
-            tuple.put(q.optString("optionA", ""));
-            tuple.put(q.optString("optionB", ""));
-            tuple.put(q.optString("optionC", ""));
-            tuple.put(q.optString("optionD", ""));
-            tuple.put(q.optString("correctAnswer", ""));
-            tuple.put(q.optString("explanation", ""));
-            tuple.put(q.optString("topic", ""));
-            tuple.put(q.optString("topicId", ""));
-            tuple.put(q.optBoolean("isPyq", false) ? 1 : 0);
-            tuple.put(q.optBoolean("isPyq", false) ? q.optInt("pyqYear", 0) : 0);
-            tuple.put(q.optBoolean("isPyq", false) ? q.optString("pyqPaper", "") : "");
-            tuple.put(q.optString("questionTextHi", ""));
-            tuple.put(q.optString("optionAHi", ""));
-            tuple.put(q.optString("optionBHi", ""));
-            tuple.put(q.optString("optionCHi", ""));
-            tuple.put(q.optString("optionDHi", ""));
-            tuple.put(q.optString("explanationHi", ""));
-            canonicalRows.put(tuple);
+            sb.append('[');
+            if (explicitId.isEmpty()) {
+                sb.append("null");
+            } else {
+                appendJsonString(sb, explicitId);
+            }
+            sb.append(','); appendJsonString(sb, examId);
+            sb.append(','); appendJsonString(sb, q.optString("questionText", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionA", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionB", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionC", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionD", ""));
+            sb.append(','); appendJsonString(sb, q.optString("correctAnswer", ""));
+            sb.append(','); appendJsonString(sb, q.optString("explanation", ""));
+            sb.append(','); appendJsonString(sb, q.optString("topic", ""));
+            sb.append(','); appendJsonString(sb, q.optString("topicId", ""));
+            sb.append(',').append(isPyq ? '1' : '0');
+            sb.append(',').append(isPyq ? q.optInt("pyqYear", 0) : 0);
+            sb.append(','); appendJsonString(sb, isPyq ? q.optString("pyqPaper", "") : "");
+            sb.append(','); appendJsonString(sb, q.optString("questionTextHi", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionAHi", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionBHi", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionCHi", ""));
+            sb.append(','); appendJsonString(sb, q.optString("optionDHi", ""));
+            sb.append(','); appendJsonString(sb, q.optString("explanationHi", ""));
+            sb.append(']');
         }
-        JSONArray payload = new JSONArray();
-        payload.put(examId);
-        payload.put(canonicalRows);
-        return sha256Hex(payload.toString());
+        sb.append("]]");
+        return sha256Hex(sb.toString());
+    }
+
+    /**
+     * Estimates the exact normalized backend SQL bind UTF-8 byte length for a single question,
+     * including backend-generated {@code id} UUID and always-present {@code topicId} key overhead.
+     */
+    private static int estimateBackendRecordUtf8Bytes(@NonNull String cleanExam, @NonNull JSONObject q) {
+        StringBuilder sb = new StringBuilder(256);
+        boolean isPyq = q.optBoolean("isPyq", false);
+        String explicitId = q.has("id") && !q.isNull("id") ? q.optString("id", "").trim() : "";
+        String topicId = q.optString("topicId", "");
+        String rowExam = cleanExam.isEmpty() ? q.optString("examId", "") : cleanExam;
+        sb.append('{');
+        int overhead = 0;
+        if (explicitId.isEmpty()) {
+            overhead += BACKEND_GENERATED_ID_OVERHEAD_BYTES;
+        } else {
+            sb.append("\"id\":"); appendJsonString(sb, explicitId); sb.append(',');
+        }
+        sb.append("\"examId\":"); appendJsonString(sb, rowExam);
+        sb.append(",\"questionText\":"); appendJsonString(sb, q.optString("questionText", ""));
+        sb.append(",\"optionA\":"); appendJsonString(sb, q.optString("optionA", ""));
+        sb.append(",\"optionB\":"); appendJsonString(sb, q.optString("optionB", ""));
+        sb.append(",\"optionC\":"); appendJsonString(sb, q.optString("optionC", ""));
+        sb.append(",\"optionD\":"); appendJsonString(sb, q.optString("optionD", ""));
+        sb.append(",\"correctAnswer\":"); appendJsonString(sb, q.optString("correctAnswer", ""));
+        sb.append(",\"explanation\":"); appendJsonString(sb, q.optString("explanation", ""));
+        sb.append(",\"topic\":"); appendJsonString(sb, q.optString("topic", ""));
+        if (topicId.isEmpty()) {
+            overhead += BACKEND_DEFAULT_TOPIC_ID_OVERHEAD_BYTES;
+        } else {
+            sb.append(",\"topicId\":"); appendJsonString(sb, topicId);
+        }
+        sb.append(",\"isPyq\":").append(isPyq ? '1' : '0');
+        sb.append(",\"pyqYear\":").append(isPyq ? q.optInt("pyqYear", 0) : 0);
+        sb.append(",\"pyqPaper\":"); appendJsonString(sb, isPyq ? q.optString("pyqPaper", "") : "");
+        sb.append(",\"questionTextHi\":"); appendJsonString(sb, q.optString("questionTextHi", ""));
+        sb.append(",\"optionAHi\":"); appendJsonString(sb, q.optString("optionAHi", ""));
+        sb.append(",\"optionBHi\":"); appendJsonString(sb, q.optString("optionBHi", ""));
+        sb.append(",\"optionCHi\":"); appendJsonString(sb, q.optString("optionCHi", ""));
+        sb.append(",\"optionDHi\":"); appendJsonString(sb, q.optString("optionDHi", ""));
+        sb.append(",\"explanationHi\":"); appendJsonString(sb, q.optString("explanationHi", ""));
+        sb.append('}');
+        return countUtf8BytesBounded(sb.toString(), Integer.MAX_VALUE - overhead) + overhead;
     }
 
     @NonNull
@@ -1267,7 +1451,7 @@ public final class EveAdminQuestionImport {
             JSONObject obj = questions.optJSONObject(i);
             if (obj == null) continue;
             int rowNum = (sourceRows != null && i < sourceRows.size()) ? sourceRows.get(i) : (i + 1);
-            int itemBytes = obj.toString().getBytes(StandardCharsets.UTF_8).length;
+            int itemBytes = estimateBackendRecordUtf8Bytes(cleanExam, obj);
             if (itemBytes + 2 > byteCap) {
                 throw new IllegalArgumentException(
                         "Row #" + rowNum + " exceeds maximum chunk byte cap (" + byteCap + " bytes).");

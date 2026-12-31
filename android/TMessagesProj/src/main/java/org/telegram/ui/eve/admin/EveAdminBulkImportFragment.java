@@ -73,6 +73,7 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     private static final int ID_PICK_FILE = 102;
     private static final int ID_EXPORT_CSV_TEMPLATE = 103;
     private static final int ID_COPY_JSON_TEMPLATE = 104;
+    private static final int ID_CLEAR_LOADED_FILE = 105;
     private static final int ID_STEP1_VALIDATE = 201;
     private static final int ID_COPY_ERROR_REPORT = 202;
     private static final int ID_STEP2_IMPORT = 301;
@@ -317,6 +318,15 @@ public class EveAdminBulkImportFragment extends BaseFragment {
 
         items.add(UItem.asHeader("Paste JSON or CSV Content"));
         items.add(UItem.asCustom(inputCard.view));
+        if (showingBoundedFilePreview) {
+            items.add(SettingsActivity.SettingCell.Factory.of(
+                    ID_CLEAR_LOADED_FILE,
+                    IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom,
+                    R.drawable.msg_delete,
+                    "Clear Loaded File",
+                    "Unlock editor to paste new JSON or CSV content",
+                    null));
+        }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_STEP1_VALIDATE,
                 IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
@@ -432,6 +442,28 @@ public class EveAdminBulkImportFragment extends BaseFragment {
         } else if (item.id == ID_COPY_JSON_TEMPLATE) {
             AndroidUtilities.addToClipboard(EveAdminQuestionDialogs.buildJsonTemplate());
             BulletinFactory.of(this).createCopyBulletin("JSON template copied to clipboard").show();
+        } else if (item.id == ID_CLEAR_LOADED_FILE) {
+            generation.incrementAndGet();
+            loadedFullSource = null;
+            loadedSourceName = "";
+            loadedSourceFingerprint = "";
+            showingBoundedFilePreview = false;
+            lastAnalysis = null;
+            lastChunks = null;
+            activePlan = null;
+            resumingFrozenPlan = false;
+            finalImportSummary = "";
+            chunkFailures.clear();
+            suppressEditorWatcher = true;
+            try {
+                if (inputCard != null) {
+                    inputCard.setText("");
+                    inputCard.setEditable(true);
+                }
+            } finally {
+                suppressEditorWatcher = false;
+            }
+            updateList();
         } else if (item.id == ID_STEP1_VALIDATE) {
             runStep1PreviewAndValidate();
         } else if (item.id == ID_COPY_ERROR_REPORT && lastAnalysis != null) {
@@ -795,9 +827,16 @@ public class EveAdminBulkImportFragment extends BaseFragment {
 
         EveAdminQuestionImport.ImportPlan planToUse = activePlan;
         if (planToUse == null || !EveAdminQuestionImport.doesPlanMatchChunks(planToUse, chunks)) {
-            String fp = !loadedSourceFingerprint.isEmpty()
-                    ? loadedSourceFingerprint
-                    : EveAdminQuestionImport.sha256Hex(examId + ":" + chunks.size());
+            String fp;
+            if (!loadedSourceFingerprint.isEmpty()) {
+                fp = loadedSourceFingerprint;
+            } else {
+                StringBuilder fpBuilder = new StringBuilder(examId);
+                for (EveAdminQuestionImport.ImportChunk c : chunks) {
+                    fpBuilder.append('\0').append(c.payloadSha256);
+                }
+                fp = EveAdminQuestionImport.sha256Hex(fpBuilder.toString());
+            }
             planToUse = EveAdminQuestionImport.resolveOrCreatePlan(
                     storage, expectedAccount, expectedActorUid, examId, fp,
                     analysis.totalRows, analysis.invalidRows.size(),

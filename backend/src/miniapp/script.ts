@@ -1486,6 +1486,10 @@ export const MINIAPP_SCRIPT = `
       try { parsedBulk = JSON.parse(rawBulk); } catch (e) { toast('Invalid JSON format'); return; }
       var bulkQuestions = Array.isArray(parsedBulk) ? parsedBulk : (parsedBulk && Array.isArray(parsedBulk.questions) ? parsedBulk.questions : null);
       if (!bulkQuestions) { toast('Provide a JSON array of questions'); return; }
+      if (parsedBulk && !Array.isArray(parsedBulk) && parsedBulk.examId !== undefined && parsedBulk.examId !== null) {
+        var wrapperExam = String(parsedBulk.examId).trim();
+        if (wrapperExam && wrapperExam !== id) { toast('Payload examId does not match this exam'); return; }
+      }
       var prevBulk = window.__eveMiniBulkState || {};
       var bulkBatchId = (prevBulk.examId === id && prevBulk.raw === rawBulk && prevBulk.batchId)
         ? prevBulk.batchId
@@ -1497,7 +1501,8 @@ export const MINIAPP_SCRIPT = `
       }).then(function (res) {
         window.__eveMiniBulkState = null;
         haptic('success'); closeSheet(); swrInvalidate(['qbank:' + id, 'exams']);
-        toast((res.replayed ? 'Already imported ' : 'Imported ') + (res.count || '') + ' questions!');
+        var importedCount = (typeof res.count === 'number' ? res.count : '');
+        toast((res.replayed ? 'Already imported ' : 'Imported ') + importedCount + ' questions!');
         reloadCurrentView();
       }).catch(function (e) { haptic('error'); toast(e.message); });
       return;
