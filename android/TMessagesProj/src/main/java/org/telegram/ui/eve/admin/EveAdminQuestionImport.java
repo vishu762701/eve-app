@@ -97,7 +97,7 @@ public final class EveAdminQuestionImport {
     private EveAdminQuestionImport() {
     }
 
-    public static final class ImportSizeLimitException extends IOException {
+    public static final class ImportSizeLimitException extends Exception {
         public final long observedBytes;
         public final int maxBytes;
 
@@ -401,7 +401,8 @@ public final class EveAdminQuestionImport {
      * Rejects oversized inputs instead of silently truncating.
      */
     @NonNull
-    public static byte[] readStreamBounded(@NonNull InputStream inputStream, int maxBytes) throws IOException {
+    public static byte[] readStreamBounded(@NonNull InputStream inputStream, int maxBytes)
+            throws IOException, ImportSizeLimitException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.min(maxBytes, 16 * 1024));
         byte[] buf = new byte[8192];
         long total = 0L;
