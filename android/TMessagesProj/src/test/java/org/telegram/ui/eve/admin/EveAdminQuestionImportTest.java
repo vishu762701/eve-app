@@ -7,11 +7,21 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.app.Application;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.test.core.app.ApplicationProvider;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.ui.eve.auth.EveBackendClient;
 import org.telegram.ui.eve.storage.EveStorage;
 
@@ -33,8 +43,28 @@ import java.util.concurrent.atomic.AtomicInteger;
  * canonical SHA-256 hashing, dual count+byte chunking, durable frozen chunk plan
  * resume with EveStorage, actor isolation, and strict server response count verification.
  */
-@RunWith(JUnit4.class)
+@RunWith(RobolectricTestRunner.class)
+@Config(
+        sdk = 35,
+        manifest = Config.NONE,
+        application = Application.class,
+        shadows = {
+                EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
+                EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
+                EveAdminLeaderboardThemeTest.ShadowLocalization.class,
+                EveAdminLeaderboardThemeTest.ShadowLocationController.class
+        }
+)
 public class EveAdminQuestionImportTest {
+
+    private Context appContext;
+
+    @Before
+    public void setUp() {
+        appContext = ApplicationProvider.getApplicationContext();
+        ApplicationLoader.applicationContext = appContext;
+        ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+    }
 
     private static JSONObject validQuestion(int i) throws Exception {
         JSONObject q = new JSONObject();
@@ -246,10 +276,9 @@ public class EveAdminQuestionImportTest {
 
     @Test
     public void frozenChunkPlan_persistsAndResumesWithStableBatchIdAndActorIsolation() throws Exception {
-        File tmpDir = File.createTempFile("eve_qimp_test_", "");
-        assertTrue(tmpDir.delete());
-        assertTrue(tmpDir.mkdirs());
-        EveStorage storage = EveStorage.createIsolatedForTest(0, new File(tmpDir, "eve_cache4.db"));
+        File dbFile = new File(appContext.getCacheDir(), "eve_qimp_test_eve_cache4.db");
+        if (dbFile.exists()) dbFile.delete();
+        EveStorage storage = EveStorage.createIsolatedForTest(0, dbFile);
         try {
             JSONArray questions = new JSONArray();
             List<Integer> rows = new ArrayList<>();
@@ -294,9 +323,7 @@ public class EveAdminQuestionImportTest {
             assertNull(EveAdminQuestionImport.loadPlan(storage, "actor-a", "ex-1", fp));
         } finally {
             storage.close();
-            File dbFile = new File(tmpDir, "eve_cache4.db");
             if (dbFile.exists()) dbFile.delete();
-            tmpDir.delete();
         }
     }
 
