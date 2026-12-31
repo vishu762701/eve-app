@@ -477,7 +477,8 @@ public class EveAuthSuiteTest {
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+            EveSecureSessionStoreTest.ShadowMediaDataControllerNoPromo.class
     })
     public void hiddenAdminPortalUnlockAndLock_preservesActiveTelegramSession() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -544,7 +545,8 @@ public class EveAuthSuiteTest {
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+            EveSecureSessionStoreTest.ShadowMediaDataControllerNoPromo.class
     })
     public void eveMaintenanceFragment_customVisualAndSwitchAccountRenderWithoutGradientDrawable() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
@@ -593,17 +595,42 @@ public class EveAuthSuiteTest {
         assertFalse(EveMaintenanceFragment.shouldShowSwitchAccountButton());
         assertEquals(View.GONE, switchBtn.getVisibility());
 
-        // Verify Switch Account becomes visible when an Admin profile is present on the device (even on student slot)
+        // Verify Switch Account discovers an existing verified Admin profile strictly off-thread (never blocks UI thread)
         EveUserProfile cachedAdmin = new EveUserProfile(
                 "adm-maint", "EV-ADM9", "Admin Maint", "admin@eve.app", "", "google.com",
                 true, EveUserProfile.STATUS_ACTIVE, true, true, "admin9", "General", "", "", "",
                 1L, 1L, 1L, true);
+        EveAuthManager authManager = EveAuthManager.getInstance();
+        authManager.resetDeviceAdminScanForTest();
         context.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
                 .edit()
                 .putString("account_profile_json_tg_999001", cachedAdmin.toJson().toString())
                 .commit();
+        java.util.concurrent.CountDownLatch scanEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseScan = new java.util.concurrent.CountDownLatch(1);
+        authManager.setDeviceAdminScanHookForTest(() -> {
+            scanEntered.countDown();
+            try {
+                assertTrue("Timed out waiting to release maintenance admin scan",
+                        releaseScan.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        });
         try {
+            assertFalse("Cold main-thread check must stay memory-only before background scan finishes",
+                    EveMaintenanceFragment.shouldShowSwitchAccountButton());
+            assertTrue("Background scan must enter hook", scanEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse("Repeated cold check while scan is in flight must remain memory-only",
+                    EveMaintenanceFragment.shouldShowSwitchAccountButton());
+            releaseScan.countDown();
+            authManager.drainIoExecutorForTest();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("Background scan must run exactly once", 1, authManager.getDeviceAdminScanCountForTest());
             assertTrue(EveMaintenanceFragment.shouldShowSwitchAccountButton());
+            assertEquals("DeviceAdminStateListener must reveal Switch Account automatically after background scan",
+                    View.VISIBLE, switchBtn.getVisibility());
             fragment.onResume();
             assertEquals(View.VISIBLE, switchBtn.getVisibility());
             java.lang.reflect.Field pollScheduledField = EveMaintenanceFragment.class.getDeclaredField("pollScheduled");
@@ -612,10 +639,12 @@ public class EveAuthSuiteTest {
             fragment.onPause();
             assertFalse("onPause must cancel real-time maintenance polling", pollScheduledField.getBoolean(fragment));
         } finally {
+            releaseScan.countDown();
             context.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE)
                     .edit()
                     .remove("account_profile_json_tg_999001")
                     .commit();
+            authManager.resetDeviceAdminScanForTest();
         }
 
         java.lang.reflect.Field visualContainerField = EveMaintenanceFragment.class.getDeclaredField("visualContainer");
@@ -794,7 +823,8 @@ public class EveAuthSuiteTest {
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowConnectionsManager.class,
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowMessagesStorage.class,
             org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocalization.class,
-            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class
+            org.telegram.ui.eve.admin.EveAdminLeaderboardThemeTest.ShadowLocationController.class,
+            EveSecureSessionStoreTest.ShadowMediaDataControllerNoPromo.class
     })
     public void workerStudentSession_authenticatesUpdatesProfileAndPreservesAccountAndPublicCaches() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();

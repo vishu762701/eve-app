@@ -689,7 +689,9 @@ public class EveAttemptReliabilityTest {
         org.telegram.ui.eve.auth.EveAuthManager auth = org.telegram.ui.eve.auth.EveAuthManager.getInstance();
         SharedPreferences prefs = appContext.getSharedPreferences("eve_auth_session", Context.MODE_PRIVATE);
         prefs.edit().clear().commit();
-        String scope = "slot_0_test";
+        setTelegramSlotUser(0, 12345L, "Alice");
+        UserConfig.selectedAccount = 0;
+        String scope = "tg_12345";
 
         // 1. Persisted v2 token with NO subject UID -> MUST fail closed on reload
         prefs.edit()
@@ -741,6 +743,8 @@ public class EveAttemptReliabilityTest {
                 new EveBackendClient.StudentSessionResponse(
                         "tok_late", "tg:12345", "12345", "Alice", System.currentTimeMillis() + 600_000L, 600L);
         assertFalse(auth.saveStudentTokenRecordForIdentity(0, scope, "12345", gen, rightResp));
+        auth.evictMemoryTokenCacheForTest(scope);
+        UserConfig.getInstance(0).clearConfig();
     }
 
     @Test

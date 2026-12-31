@@ -25302,7 +25302,7 @@
       "upstream_sha256": null,
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
-      "eve_sha256": "5229bd15984df1b739c870964ab02ba3cbeda2193311a4b1287af16f87c9e27d"
+      "eve_sha256": "d8f1efbced14f48e6caefa69a883f6674af22abbedf66f6bda8de6181c9c1e44"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveAuthValidator.java",
@@ -25326,7 +25326,7 @@
       "upstream_sha256": null,
       "mode": "COMPOSED",
       "reason": "EVE-authored UI component extending Telegram native UI primitives",
-      "eve_sha256": "23bcf978b33d4edb62641895206ac5054fbf990d6e1f5a8022cf18584dd13123"
+      "eve_sha256": "607ab446742d8807f56291348b777928b6e0b92a07eaa9df0bb7d5351778f69b"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EvePresenceManager.java",
@@ -25335,6 +25335,14 @@
       "mode": "NEW",
       "reason": "EVE-authored feature model, repository, or controller",
       "eve_sha256": "2b549acca30b1af432662a93416196b47fc24a1a276ffdf764bfb8936c4db2ed"
+    },
+    {
+      "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveSecureSessionStore.java",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "mode": "NEW",
+      "reason": "EVE-authored Android Keystore-backed student session store",
+      "eve_sha256": "c887ba5e7ab3ec274b1fc8e3ee3472c6855347238ee9e55192daea45786235f4"
     },
     {
       "path": "android/TMessagesProj/src/main/java/org/telegram/ui/eve/auth/EveTelegramSessionManager.java",

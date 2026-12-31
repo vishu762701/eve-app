@@ -17,7 +17,6 @@ android/TMessagesProj_App/build/
 *service-account*.json
 backend/node_modules/
 backend/.wrangler/
-backend/package-lock.json
 __pycache__/
 *.pyc
 /firebase-debug.log

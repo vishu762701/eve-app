@@ -69,6 +69,42 @@ public class EveAdminRbacHardeningTest {
         Context appContext = ApplicationProvider.getApplicationContext();
         ApplicationLoader.applicationContext = appContext;
         ApplicationLoader.applicationHandler = new Handler(Looper.getMainLooper());
+        if (ApplicationLoader.applicationLoaderInstance == null) {
+            ApplicationLoader.applicationLoaderInstance = new ApplicationLoader() {
+                @Override
+                protected String onGetApplicationId() {
+                    return "com.eve.app";
+                }
+
+                @Override
+                protected org.telegram.messenger.ILocationServiceProvider onCreateLocationServiceProvider() {
+                    return new org.telegram.messenger.ILocationServiceProvider() {
+                        @Override public void init(Context ctx) {}
+                        @Override public ILocationRequest onCreateLocationRequest() {
+                            return new ILocationRequest() {
+                                @Override public void setPriority(int priority) {}
+                                @Override public void setInterval(long interval) {}
+                                @Override public void setFastestInterval(long interval) {}
+                            };
+                        }
+                        @Override public IMapApiClient onCreateLocationServicesAPI(
+                                Context ctx,
+                                IAPIConnectionCallbacks connectionCallbacks,
+                                IAPIOnConnectionFailedListener failedListener) {
+                            return new IMapApiClient() {
+                                @Override public void connect() {}
+                                @Override public void disconnect() {}
+                            };
+                        }
+                        @Override public boolean checkServices() { return false; }
+                        @Override public void getLastLocation(androidx.core.util.Consumer<android.location.Location> callback) {}
+                        @Override public void requestLocationUpdates(ILocationRequest request, ILocationListener locationListener) {}
+                        @Override public void removeLocationUpdates(ILocationListener locationListener) {}
+                        @Override public void checkLocationSettings(ILocationRequest request, androidx.core.util.Consumer<Integer> callback) {}
+                    };
+                }
+            };
+        }
     }
 
     @After

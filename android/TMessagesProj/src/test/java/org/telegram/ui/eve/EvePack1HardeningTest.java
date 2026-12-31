@@ -121,10 +121,24 @@ public class EvePack1HardeningTest {
     }
 
     @Test
-    public void backendClient_discriminatesStrictMaintenance503FromGenericErrors() {
+    public void backendClient_discriminatesStrictMaintenance503FromGenericErrors() throws Exception {
+        java.lang.reflect.Field observerField = EveBackendClient.class.getDeclaredField("maintenanceSignalObserver");
+        observerField.setAccessible(true);
+        java.lang.reflect.Field listenerField = EveBackendClient.class.getDeclaredField("maintenanceSignalListener");
+        listenerField.setAccessible(true);
+        java.lang.reflect.Field lastSignalField = EveBackendClient.class.getDeclaredField("lastMaintenanceSignal");
+        lastSignalField.setAccessible(true);
+
+        Object prevObserver = observerField.get(null);
+        Object prevListener = listenerField.get(null);
+        Object prevLastSignal = lastSignalField.get(null);
+        EveBackendClient.AppConfigResult prevRepoCfg = EveExamRepository.getInstance().getCachedAppConfig();
+
         EveBackendClient.clearLastMaintenanceSignal();
         AtomicInteger signalCalls = new AtomicInteger(0);
+        AtomicInteger observerCalls = new AtomicInteger(0);
         EveBackendClient.setMaintenanceSignalListener(msg -> signalCalls.incrementAndGet());
+        EveBackendClient.setMaintenanceSignalObserver(sig -> observerCalls.incrementAndGet());
         try {
             // 1. Generic HTTP 503 without MAINTENANCE_ACTIVE/MAINTENANCE_MODE code must NOT trigger maintenance
             EveBackendClient generic503Client = new EveBackendClient(
@@ -139,6 +153,7 @@ public class EvePack1HardeningTest {
                 assertFalse("Generic 503 must not set maintenanceMode", be.maintenanceMode);
                 assertEquals(EveBackendClient.ErrorKind.D1_OR_SERVER_ERROR, be.kind);
                 assertEquals(0, signalCalls.get());
+                assertEquals(0, observerCalls.get());
                 assertNull(EveBackendClient.getLastMaintenanceSignal());
             }
 
@@ -152,6 +167,7 @@ public class EvePack1HardeningTest {
             } catch (EveBackendClient.BackendException be) {
                 assertFalse(be.maintenanceMode);
                 assertEquals(0, signalCalls.get());
+                assertEquals(0, observerCalls.get());
             }
 
             // 3. Strict 503 with code="MAINTENANCE_ACTIVE" MUST populate signal metadata and trigger listener
@@ -172,6 +188,7 @@ public class EvePack1HardeningTest {
                 assertTrue(be.maintenanceMode);
                 assertEquals(EveBackendClient.ErrorKind.MAINTENANCE_MODE, be.kind);
                 assertEquals(1, signalCalls.get());
+                assertEquals(1, observerCalls.get());
                 EveBackendClient.MaintenanceSignal signal = EveBackendClient.getLastMaintenanceSignal();
                 assertNotNull(signal);
                 assertEquals("Scheduled DB upgrade", signal.message);
@@ -189,9 +206,12 @@ public class EvePack1HardeningTest {
                 assertEquals(serverNow, merged.serverTime);
                 assertEquals("digital_units", merged.maintenanceTimerStyle);
             }
+            assertEquals("Synthetic maintenance signal must not mutate repository cachedAppConfig",
+                    prevRepoCfg, EveExamRepository.getInstance().getCachedAppConfig());
         } finally {
-            EveBackendClient.setMaintenanceSignalListener(null);
-            EveBackendClient.clearLastMaintenanceSignal();
+            observerField.set(null, prevObserver);
+            listenerField.set(null, prevListener);
+            lastSignalField.set(null, prevLastSignal);
         }
     }
 

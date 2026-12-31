@@ -55,6 +55,11 @@ const app = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
 app.use("*", apiErrorContract);
 app.use("*", operationMonitor);
+app.use("/api/*", async (c, next) => {
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("Referrer-Policy", "no-referrer");
+  await next();
+});
 
 // 1. CORS Middleware
 app.use(
@@ -183,9 +188,76 @@ app.get("/api/floating-link", async (c) => {
     }
     return c.json({ success: true, data: { url, x, y }, url, x, y });
   } catch (err: any) {
-    return c.json({ success: false, error: err.message }, 500);
+    console.error("Floating link read failed", { name: err?.name || "error" });
+    return c.json({ success: false, error: "Floating link unavailable" }, 500);
   }
 });
+
+// Post-quantum TLS key-exchange observability (read-only, zero D1 writes, zero PII).
+// A Worker executes after edge TLS termination and cannot upgrade an existing connection.
+const HYBRID_PQ_TLS_GROUPS = new Set([
+  "X25519MLKEM768",
+  "SecP256r1MLKEM768",
+  "SecP384r1MLKEM1024",
+]);
+
+const CLASSICAL_TLS_GROUPS = new Set([
+  "X25519",
+  "X448",
+  "P-256",
+  "P-384",
+  "P-521",
+  "secp256r1",
+  "secp384r1",
+  "secp521r1",
+  "prime256v1",
+  "ffdhe2048",
+  "ffdhe3072",
+  "ffdhe4096",
+]);
+
+export type TlsNegotiationClass = "HYBRID_POST_QUANTUM" | "CLASSICAL" | "UNKNOWN";
+
+export interface TransportSecurityObservation {
+  negotiation: TlsNegotiationClass;
+  keyExchangeGroup: string | null;
+  tlsVersion: string | null;
+  postEdgeObservation: true;
+}
+
+export function classifyTlsKeyExchangeGroup(rawGroup: unknown): {
+  negotiation: TlsNegotiationClass;
+  keyExchangeGroup: string | null;
+} {
+  if (typeof rawGroup !== "string") {
+    return { negotiation: "UNKNOWN", keyExchangeGroup: null };
+  }
+  const group = rawGroup.trim();
+  if (!group || group.toUpperCase() === "UNK" || group.toLowerCase() === "unknown" || group.toLowerCase() === "none") {
+    return { negotiation: "UNKNOWN", keyExchangeGroup: null };
+  }
+  const safeGroup = /^[A-Za-z0-9._-]{1,48}$/.test(group) ? group : null;
+  if (HYBRID_PQ_TLS_GROUPS.has(group)) {
+    return { negotiation: "HYBRID_POST_QUANTUM", keyExchangeGroup: group };
+  }
+  if (CLASSICAL_TLS_GROUPS.has(group)) {
+    return { negotiation: "CLASSICAL", keyExchangeGroup: group };
+  }
+  return { negotiation: "UNKNOWN", keyExchangeGroup: safeGroup };
+}
+
+export function inspectRequestTransportSecurity(request: Request): TransportSecurityObservation {
+  const cf = (request as Request & { cf?: { tlsClientKeyExchangeGroup?: unknown; tlsVersion?: unknown } }).cf;
+  const { negotiation, keyExchangeGroup } = classifyTlsKeyExchangeGroup(cf?.tlsClientKeyExchangeGroup);
+  const rawTlsVersion = typeof cf?.tlsVersion === "string" ? cf.tlsVersion.trim() : "";
+  const tlsVersion = /^TLSv1\.[0-3]$/.test(rawTlsVersion) ? rawTlsVersion : null;
+  return {
+    negotiation,
+    keyExchangeGroup,
+    tlsVersion,
+    postEdgeObservation: true,
+  };
+}
 
 // These diagnostic routes are registered BEFORE the general /api/* auth
 // middleware, so c.get("user") cannot establish Firebase identity here.
@@ -218,6 +290,7 @@ async function isDiagnosticAuthorized(c: AppContext): Promise<boolean> {
 
 // Diagnostic Handler for D1 (strictly read-only — zero writes to production tables)
 async function handleD1Diagnostic(c: AppContext) {
+  c.header("Cache-Control", "no-store");
   if (!await isDiagnosticAuthorized(c)) {
     return c.json(
       {
@@ -258,14 +331,17 @@ async function handleD1Diagnostic(c: AppContext) {
       indexCount: (indexes || []).length,
       triggerCount: (triggers || []).length,
       readOnlyTest: "PASS",
+      transport: inspectRequestTransportSecurity(c.req.raw),
     });
   } catch (err: any) {
-    return c.json({ success: false, error: err.message }, 500);
+    console.error("D1 diagnostic failure", { name: err?.name || "error" });
+    return c.json({ success: false, error: "Diagnostic query failed" }, 500);
   }
 }
 
 // Diagnostic Handler for Telegram Media Vault / AssetStorage
 async function handleStorageDiagnostic(c: AppContext) {
+  c.header("Cache-Control", "no-store");
   if (!await isDiagnosticAuthorized(c)) {
     return c.json(
       {
@@ -315,7 +391,8 @@ async function handleStorageDiagnostic(c: AppContext) {
       sampleSyllabusRef: syllabusRef,
     });
   } catch (err: any) {
-    return c.json({ success: false, error: err.message }, 500);
+    console.error("Storage diagnostic failure", { name: err?.name || "error" });
+    return c.json({ success: false, error: "Storage diagnostic failed" }, 500);
   }
 }
 
@@ -325,7 +402,15 @@ app.route("/", mcpOAuthRoutes);
 // First-Party Remote MCP Server (Protected: dedicated EVE_MCP_SECRET)
 app.all("/mcp", handleMcpRequest);
 
-// Diagnostic Endpoints (Protected: requires admin or X-Diagnostic-Key)
+// Diagnostic Endpoints (Protected: requires admin or X-Diagnostic-Key; private no-store policy)
+const privateDiagnosticCache = async (c: AppContext, next: () => Promise<void>) => {
+  c.header("Cache-Control", "no-store");
+  await next();
+};
+app.use("/api/diag/d1", privateDiagnosticCache);
+app.use("/api/health/d1", privateDiagnosticCache);
+app.use("/api/diag/storage", privateDiagnosticCache);
+app.use("/api/health/storage", privateDiagnosticCache);
 app.get("/api/diag/d1", handleD1Diagnostic);
 app.get("/api/health/d1", handleD1Diagnostic);
 app.get("/api/diag/storage", handleStorageDiagnostic);

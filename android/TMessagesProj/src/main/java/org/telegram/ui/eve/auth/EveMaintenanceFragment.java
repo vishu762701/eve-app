@@ -138,6 +138,9 @@ public class EveMaintenanceFragment extends BaseFragment {
         }
     };
     private final Runnable effectSafetyTimeoutRunnable = this::stopPremiumStickerEffect;
+    private final EveAuthManager.DeviceAdminStateListener deviceAdminStateListener =
+            hasAdmin -> updateSwitchAccountVisibility();
+    private boolean deviceAdminListenerRegistered = false;
 
     public EveMaintenanceFragment(String maintenanceMessage, Runnable onResolved) {
         this(maintenanceMessage, "", "info", onResolved);
@@ -576,6 +579,10 @@ public class EveMaintenanceFragment extends BaseFragment {
         switchAccountButton.setPadding(dp(24), 0, dp(24), 0);
         switchAccountButton.setOnClickListener(v -> handleSwitchAccount());
         switchAccountButton.setVisibility(!previewMode && shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
+        if (!previewMode && !deviceAdminListenerRegistered) {
+            EveAuthManager.getInstance().addDeviceAdminStateListener(deviceAdminStateListener);
+            deviceAdminListenerRegistered = true;
+        }
         center.addView(switchAccountButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 8, 0, 0));
 
         closePreviewButton = new TextView(context);
@@ -1297,13 +1304,14 @@ public class EveMaintenanceFragment extends BaseFragment {
             return true;
         }
         EveAuthManager auth = EveAuthManager.getInstance();
-        return auth.isGoogleSignedInGlobally() || auth.hasAnyVerifiedAdminProfileOnDevice();
+        return auth.isGoogleSignedInGloballyMemoryOnly() || auth.hasAnyVerifiedAdminProfileOnDevice();
     }
 
     private void updateSwitchAccountVisibility() {
-        if (switchAccountButton != null) {
-            switchAccountButton.setVisibility(!previewMode && shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
+        if (destroyed || switchAccountButton == null) {
+            return;
         }
+        switchAccountButton.setVisibility(!previewMode && shouldShowSwitchAccountButton() ? View.VISIBLE : View.GONE);
     }
 
     private void scheduleNextPoll() {
@@ -1480,6 +1488,10 @@ public class EveMaintenanceFragment extends BaseFragment {
     public void onFragmentDestroy() {
         destroyed = true;
         resumed = false;
+        if (deviceAdminListenerRegistered) {
+            EveAuthManager.getInstance().removeDeviceAdminStateListener(deviceAdminStateListener);
+            deviceAdminListenerRegistered = false;
+        }
         stopPolling();
         AndroidUtilities.cancelRunOnUIThread(countdownTicker);
         AndroidUtilities.cancelRunOnUIThread(expiryRecheckRunnable);

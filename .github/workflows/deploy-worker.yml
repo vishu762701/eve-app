@@ -54,11 +54,11 @@ jobs:
         with:
           node-version: 22
           cache: 'npm'
-          cache-dependency-path: 'backend/package.json'
+          cache-dependency-path: 'backend/package-lock.json'
 
       - name: Install Dependencies
         working-directory: backend
-        run: npm install --no-package-lock
+        run: npm ci
 
       - name: Typecheck TypeScript Code
         working-directory: backend
@@ -138,11 +138,11 @@ jobs:
         with:
           node-version: 22
           cache: 'npm'
-          cache-dependency-path: 'backend/package.json'
+          cache-dependency-path: 'backend/package-lock.json'
 
       - name: Install Dependencies
         working-directory: backend
-        run: npm install --no-package-lock
+        run: npm ci
 
       - name: Verify exact-SHA trusted Build CI before D1 migrations
         env:

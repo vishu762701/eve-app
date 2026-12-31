@@ -12,7 +12,9 @@ EVE is an Android mock-test and exam preparation application for Indian competit
 - Production Worker deployment & remote D1 migrations run only on explicit manual dispatch via `.github/workflows/deploy-worker.yml`.
 
 ## Rules & Guidelines
-See [AGENTS.md](AGENTS.md) for the canonical engineering rulebook, [EVE_PROJECT_STATE.md](EVE_PROJECT_STATE.md) for historical state context, and [docs/BACKLOG.md](docs/BACKLOG.md) for out-of-scope engineering notes.
+See [AGENTS.md](AGENTS.md) for the canonical engineering rulebook, [THREAT-MODEL.md](THREAT-MODEL.md) for trust boundaries, the `S1`–`S35` security control matrix, and post-quantum readiness, [EVE_PROJECT_STATE.md](EVE_PROJECT_STATE.md) for historical state context, and [docs/BACKLOG.md](docs/BACKLOG.md) for out-of-scope engineering notes.
+
+Backend dependencies use a tracked `backend/package-lock.json` (`npm ci` in CI for reproducible installs).
 
 ## License
 Eve is licensed under the GNU General Public License (GPL). Telegram-derived files keep their original authorship and upstream headers. Eve is not affiliated with Telegram and does not use Telegram logos or branding. See [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [privacy-policy.html](docs/privacy-policy.html), and [terms.html](docs/terms.html).
