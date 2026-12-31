@@ -14,7 +14,8 @@ import {
   assembleTestFromBank,
   InsufficientBankQuestionsError,
 } from "../services/questionBank";
-import { cleanupMedia } from "../services/mediaCleanup";
+import { retainSyllabusMedia } from "../services/mediaCleanup";
+import { attachSyllabusToExam, clearSyllabusFromExam } from "../services/syllabusAttachment";
 import { isTelegramOwner } from "../services/telegramAdminAlerts";
 import { AssetStorage } from "../storage";
 import { AuthUser, Env, ExamRow, GeneratedTestRow, HomeBannerRow, PremiumOrderRow, QuestionReportRow, QuestionRow } from "../types";
@@ -333,7 +334,7 @@ telegramMiniAppApi.post("/config", async (c) => {
 telegramMiniAppApi.get("/exams", async (c) => {
   const readDb = getReadDb(c.env.DB);
   const [examsList, testsList, qCountRows] = await batchReadRows<any>(readDb, [
-    readDb.prepare("SELECT * FROM exams ORDER BY created_at DESC"),
+    readDb.prepare("SELECT * FROM exams ORDER BY display_order ASC, exam_name ASC, id ASC"),
     readDb.prepare(
       "SELECT id, exam_id, title, test_number, status, question_count, generated_at FROM generated_tests ORDER BY generated_at ASC LIMIT 300"
     ),
@@ -519,9 +520,32 @@ telegramMiniAppApi.delete("/exams/:id", async (c) => {
   if (!res.deleted) return c.json({ success: false, error: "Exam not found" }, 404);
 
   await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests"]);
-  const toDelete = [...res.avatarKeys, ...res.syllabusPaths];
-  if (toDelete.length > 0) {
-    try { await new AssetStorage(c.env).deleteFiles(toDelete); } catch {}
+  if (res.avatarKeys.length > 0) {
+    try { await new AssetStorage(c.env).deleteFiles(res.avatarKeys); } catch {}
+  }
+  // R1/R7: Retain syllabus PDFs safely in Vault and record durable receipts (zero deleteMessage).
+  const reqId = c.res.headers.get("X-Request-ID");
+  const actorUid = String(user?.uid || user?.email || "system");
+  for (const path of res.syllabusPaths) {
+    await retainSyllabusMedia(c.env, {
+      storageRef: path,
+      operation: "DELETE",
+      actorUid,
+      examId: id,
+      excludeExamIds: res.deletedExamIds,
+      requestId: reqId,
+    });
+  }
+  for (const badRef of res.malformedSyllabusRefs || []) {
+    await retainSyllabusMedia(c.env, {
+      storageRef: badRef,
+      operation: "DELETE",
+      actorUid,
+      examId: id,
+      excludeExamIds: res.deletedExamIds,
+      requestId: reqId,
+      errorCode: "MALFORMED_STORAGE_REF",
+    });
   }
   return c.json({ success: true });
 });
@@ -568,7 +592,7 @@ telegramMiniAppApi.post("/exams/:id/syllabus", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const db = c.env.DB;
-  const existing = await db.prepare("SELECT id, exam_name, syllabus_url FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+  const existing = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
   if (!existing) return c.json({ success: false, error: "Exam not found" }, 404);
 
   const contentType = c.req.header("content-type") || "";
@@ -661,7 +685,7 @@ telegramMiniAppApi.post("/exams/:id/syllabus", async (c) => {
     fileName,
     nowMs: uploadedAt,
     boardName: boardName || gateRes.board,
-    examId: id,
+    deferAssociation: true,
     examName: existing.exam_name || "",
     officialYear: officialYear ?? gateRes.cycle_year ?? null,
     sourceUrl,
@@ -681,28 +705,56 @@ telegramMiniAppApi.post("/exams/:id/syllabus", async (c) => {
     level: gateRes.level || "",
     post: gateRes.post || "",
   });
-  const refForUrl = vaultRes.storageRef;
-  const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
+  const attachedDoc = vaultRes.officialDoc ?? null;
+  const canonicalRef = attachedDoc?.storageRef || vaultRes.storageRef;
+  if (!attachedDoc || !canonicalRef) {
+    return c.json({ success: false, code: "STORAGE_FAILED", error: "Failed to store syllabus PDF." }, 503);
+  }
 
-  const updateStmt = db
-    .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
-    .bind(downloadUrl, fileName, bytes.byteLength, uploadedAt, id);
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "SYLLABUS_UPDATED",
-    description: `Uploaded syllabus '${fileName}' for '${existing.exam_name}' via Mini App`,
-    targetType: "exam",
-    targetId: id,
-    metadata: { fileName, syllabusSizeBytes: bytes.byteLength, sha256: pdfSha256 },
+  const attachRes = await attachSyllabusToExam(c.env, db, user, {
+    exam: existing,
+    attachedDoc,
+    canonicalStorageRef: canonicalRef,
+    losingStorageRef: vaultRes.losingStorageRef,
+    fileName,
+    fileSizeBytes: bytes.byteLength,
+    pdfSha256,
+    pdfBytes: bytes,
+    sourceUrl,
+    boardName: boardName || gateRes.board,
+    officialYear: officialYear ?? gateRes.cycle_year ?? null,
+    syllabusPageRange: resolvedPageRange,
+    department: gateRes.department || "",
+    subject: gateRes.subject || "",
+    paper: gateRes.paper || "",
+    level: gateRes.level || "",
+    post: gateRes.post || "",
+    captureMethod: "admin_upload",
+    verificationStatus: "admin_uploaded",
+    officialVerified: false,
+    forceAdminUploaded: true,
+    auditActionType: "SYLLABUS_UPDATED",
+    auditDescription: `Uploaded syllabus '${fileName}' for '${existing.exam_name}' via Mini App`,
+    requestId: c.res.headers.get("X-Request-ID"),
+    nowMs: uploadedAt,
   });
-  await db.batch([updateStmt, auditStmt]);
+  if (!attachRes.ok) {
+    return c.json({ success: false, code: attachRes.code, error: attachRes.error }, attachRes.status as any);
+  }
+
   await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({
     success: true,
     data: {
-      syllabusUrl: downloadUrl,
-      syllabusFileName: fileName,
-      syllabusSizeBytes: bytes.byteLength,
-      sha256: pdfSha256,
+      syllabusUrl: attachRes.data.syllabusUrl,
+      syllabusFileName: attachRes.data.syllabusFileName,
+      syllabusSizeBytes: attachRes.data.syllabusSizeBytes,
+      syllabusUploadedAt: attachRes.data.syllabusUploadedAt,
+      syllabusHash: attachRes.data.syllabusHash,
+      officialSyllabusUrl: attachRes.data.officialSyllabusUrl,
+      syllabusOutline: attachRes.data.syllabusOutline,
+      officialVerified: false,
+      sha256: attachRes.data.sha256,
     },
   });
 });
@@ -711,26 +763,18 @@ telegramMiniAppApi.delete("/exams/:id/syllabus", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const db = c.env.DB;
-  const exam = await db.prepare("SELECT syllabus_url FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+  const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
   if (!exam) return c.json({ success: false, error: "Exam not found" }, 404);
 
-  const updateStmt = db.prepare("UPDATE exams SET syllabus_url = '', syllabus_file_name = '' WHERE id = ?").bind(id);
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "SYLLABUS_DELETED",
+  const clearRes = await clearSyllabusFromExam(c.env, db, user, {
+    exam,
     description: `Removed syllabus PDF for exam '${id}' via Mini App`,
-    targetType: "exam",
-    targetId: id,
+    requestId: c.res.headers.get("X-Request-ID"),
   });
-  await db.batch([updateStmt, auditStmt]);
-  await purgeEdgeCache(c, ["/api/exams"]);
-  const raw = String(exam.syllabus_url || "");
-  if (raw) {
-    try {
-      const parsed = new URL(raw, "https://eve.local");
-      const ref = parsed.searchParams.get("k") || raw;
-      if (ref) await cleanupMedia(c.env, ref, c.res.headers.get("X-Request-ID"));
-    } catch {}
+  if (!clearRes.ok) {
+    return c.json({ success: false, code: clearRes.code, error: clearRes.error }, clearRes.status as any);
   }
+  await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({ success: true });
 });
 

@@ -34,6 +34,7 @@ import { activateUserPremium } from "./premium";
 import { safeSyllabusFilename, validSyllabusPdf } from "./exams";
 import { sha256Hex } from "../services/adminAiCopilot";
 import { buildExamSyllabusVaultPath, uploadOrReuseVaultSyllabusPdf } from "../services/adminSyllabusCopilot";
+import { attachSyllabusToExam } from "../services/syllabusAttachment";
 import { runOfficialDocGate } from "../services/officialDocGate";
 import {
   claimWebhookUpdate,
@@ -124,18 +125,59 @@ async function editOrReplyMessage(
   return replyMessage(env, chatId, text, inlineKeyboard);
 }
 
-async function findExamByQuery(db: D1Database, rawQuery: string): Promise<ExamRow | null> {
+type ExamQueryResult =
+  | { status: "found"; exam: ExamRow }
+  | { status: "not_found" }
+  | { status: "ambiguous"; matches: ExamRow[] };
+
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+async function findExamByQuery(db: D1Database, rawQuery: string): Promise<ExamQueryResult> {
   const q = rawQuery.trim();
-  if (!q) return null;
-  const exact = await db
-    .prepare("SELECT * FROM exams WHERE id = ? OR LOWER(exam_name) = LOWER(?) LIMIT 1")
-    .bind(q, q)
+  if (!q) return { status: "not_found" };
+
+  // 1. Exact ID lookup (unique primary key).
+  const byId = await db
+    .prepare("SELECT * FROM exams WHERE id = ? LIMIT 1")
+    .bind(q)
     .first<ExamRow>();
-  if (exact) return exact;
-  return await db
-    .prepare("SELECT * FROM exams WHERE LOWER(exam_name) LIKE LOWER(?) ORDER BY created_at DESC LIMIT 1")
-    .bind(`%${q}%`)
-    .first<ExamRow>();
+  if (byId) return { status: "found", exam: byId };
+
+  // 2. Exact case-insensitive name match (prefer active exams, detect duplicates across parent/sub-exams).
+  const { results: exactMatches } = await db
+    .prepare(
+      "SELECT * FROM exams WHERE LOWER(exam_name) = LOWER(?) AND COALESCE(deleted_at, 0) = 0 ORDER BY display_order ASC, exam_name ASC, id ASC LIMIT 5"
+    )
+    .bind(q)
+    .all<ExamRow>();
+  const exactRows = exactMatches || [];
+  if (exactRows.length === 1) return { status: "found", exam: exactRows[0] };
+  if (exactRows.length > 1) return { status: "ambiguous", matches: exactRows };
+
+  // 3. Partial match using safe escaped LIKE without nonexistent `created_at` column.
+  const escaped = escapeLikePattern(q);
+  const { results: partialMatches } = await db
+    .prepare(
+      "SELECT * FROM exams WHERE LOWER(exam_name) LIKE LOWER(?) ESCAPE '\\' AND COALESCE(deleted_at, 0) = 0 ORDER BY display_order ASC, exam_name ASC, id ASC LIMIT 5"
+    )
+    .bind(`%${escaped}%`)
+    .all<ExamRow>();
+  const partialRows = partialMatches || [];
+  if (partialRows.length === 0) return { status: "not_found" };
+  if (partialRows.length === 1) return { status: "found", exam: partialRows[0] };
+  return { status: "ambiguous", matches: partialRows };
+}
+
+function formatAmbiguousExamMessage(query: string, matches: ExamRow[]): string {
+  const lines = matches
+    .slice(0, 5)
+    .map((m) => `• <b>${escapeTelegramHtml(m.exam_name)}</b> (<code>${escapeTelegramHtml(m.id)}</code>)`)
+    .join("\n");
+  return (
+    `⚠️ Multiple exams match <b>${escapeTelegramHtml(query)}</b>. Please re-run with the exact exam name or ID:\n\n${lines}`
+  );
 }
 
 async function findStudentByIdentifier(db: D1Database, identifier: string): Promise<any | null> {
@@ -399,7 +441,7 @@ async function handleAuthorizedTelegramUpdate(
     } else if (data === "cb:exams") {
       const readDb = getReadDb(db);
       const { results: exams } = await readDb
-        .prepare("SELECT id, exam_name, category, question_count FROM exams ORDER BY created_at DESC LIMIT 8")
+        .prepare("SELECT id, exam_name, category, question_count FROM exams ORDER BY display_order ASC, exam_name ASC, id ASC LIMIT 8")
         .all<ExamRow>();
       const lines = (exams || []).map(
         (e, i) => `${i + 1}. <b>${escapeTelegramHtml(e.exam_name)}</b> (${e.question_count || 20} Qs)`
@@ -756,8 +798,12 @@ async function handleAuthorizedTelegramUpdate(
   // Direct Syllabus PDF Upload (Document with caption /syllabus <exam_name>)
   if (msg.document && caption.toLowerCase().startsWith("/syllabus")) {
     const examQuery = caption.slice("/syllabus".length).trim();
-    const exam = await findExamByQuery(db, examQuery);
-    if (!exam) {
+    const lookupRes = await findExamByQuery(db, examQuery);
+    if (lookupRes.status === "ambiguous") {
+      await replyMessage(c.env, chatId, formatAmbiguousExamMessage(examQuery, lookupRes.matches));
+      return c.json({ ok: true, ambiguous: true });
+    }
+    if (lookupRes.status !== "found") {
       await replyMessage(
         c.env,
         chatId,
@@ -765,6 +811,7 @@ async function handleAuthorizedTelegramUpdate(
       );
       return c.json({ ok: true });
     }
+    const exam = lookupRes.exam;
 
     const downloaded = await downloadTelegramFile(c.env, String(msg.document.file_id || ""));
     if (!downloaded) {
@@ -812,7 +859,7 @@ async function handleAuthorizedTelegramUpdate(
       fileName,
       nowMs: uploadedAt,
       boardName: gateRes.board || "",
-      examId: exam.id,
+      deferAssociation: true,
       examName: exam.exam_name || "",
       officialYear: gateRes.cycle_year ?? null,
       sourceUrl: "",
@@ -832,20 +879,50 @@ async function handleAuthorizedTelegramUpdate(
       level: gateRes.level || "",
       post: gateRes.post || "",
     });
-    const refForUrl = vaultRes.storageRef;
-    const downloadUrl = `/api/exams/${encodeURIComponent(exam.id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
+    const attachedDoc = vaultRes.officialDoc ?? null;
+    const canonicalRef = attachedDoc?.storageRef || vaultRes.storageRef;
+    if (!attachedDoc || !canonicalRef) {
+      await replyMessage(c.env, chatId, "❌ Failed to store syllabus PDF in Media Vault.");
+      return c.json({ ok: true });
+    }
 
-    const updateStmt = db
-      .prepare("UPDATE exams SET syllabus_url = ?, syllabus_file_name = ?, syllabus_size_bytes = ?, syllabus_uploaded_at = ? WHERE id = ?")
-      .bind(downloadUrl, fileName, downloaded.bytes.byteLength, uploadedAt, exam.id);
-    const { stmt: auditStmt } = prepareAdminAuditLog(db, actor, {
-      actionType: "SYLLABUS_UPLOADED",
-      description: `Uploaded PDF syllabus for '${exam.exam_name}' via Telegram Bot chat`,
-      targetType: "exam",
-      targetId: exam.id,
-      metadata: { fileName, sha256: pdfSha256 },
+    const attachRes = await attachSyllabusToExam(c.env, db, actor, {
+      exam,
+      attachedDoc,
+      canonicalStorageRef: canonicalRef,
+      losingStorageRef: vaultRes.losingStorageRef,
+      fileName,
+      fileSizeBytes: downloaded.bytes.byteLength,
+      pdfSha256,
+      pdfBytes: downloaded.bytes,
+      sourceUrl: "",
+      boardName: gateRes.board || "",
+      officialYear: gateRes.cycle_year ?? null,
+      syllabusPageRange: resolvedPageRange,
+      department: gateRes.department || "",
+      subject: gateRes.subject || "",
+      paper: gateRes.paper || "",
+      level: gateRes.level || "",
+      post: gateRes.post || "",
+      captureMethod: "admin_upload",
+      verificationStatus: "admin_uploaded",
+      officialVerified: false,
+      forceAdminUploaded: true,
+      auditActionType: "SYLLABUS_UPLOADED",
+      auditDescription: `Uploaded PDF syllabus for '${exam.exam_name}' via Telegram Bot chat`,
+      idempotencyKey: `tg_webhook_syl:${updateId}:${exam.id}`,
+      requestId: `tg_upd_${updateId}`,
+      nowMs: uploadedAt,
     });
-    await db.batch([updateStmt, auditStmt]);
+    if (!attachRes.ok) {
+      await replyMessage(
+        c.env,
+        chatId,
+        `⚠️ <b>Could not attach syllabus PDF</b>: ${escapeTelegramHtml(attachRes.error)}`
+      );
+      return c.json({ ok: true, attached: false });
+    }
+
     await purgeEdgeCache(c, ["/api/exams"]);
 
     await replyMessage(
@@ -891,8 +968,12 @@ async function handleAuthorizedTelegramUpdate(
   }
 
   if (cmd === "/assemble") {
-    const exam = await findExamByQuery(db, args);
-    if (!exam) {
+    const lookupRes = await findExamByQuery(db, args);
+    if (lookupRes.status === "ambiguous") {
+      await replyMessage(c.env, chatId, formatAmbiguousExamMessage(args, lookupRes.matches));
+      return c.json({ ok: true, ambiguous: true });
+    }
+    if (lookupRes.status !== "found") {
       await replyMessage(
         c.env,
         chatId,
@@ -900,6 +981,7 @@ async function handleAuthorizedTelegramUpdate(
       );
       return c.json({ ok: true });
     }
+    const exam = lookupRes.exam;
     try {
       const count = exam.question_count || 20;
       const res = await assembleTestFromBank(db, exam, count, {

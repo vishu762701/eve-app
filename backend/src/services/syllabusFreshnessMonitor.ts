@@ -6,9 +6,8 @@
 //   - POST /api/admin/ai/syllabus-updates/:id/decision
 // ============================================================================
 
-import { AuthUser, ExamRow } from "../types";
+import { AuthUser, Env, ExamRow } from "../types";
 import { prepareAdminAuditLog, runBatch } from "../util/auditLog";
-import { getTableColumns } from "../util/avatarMedia";
 import {
   CopilotDeps,
   CopilotError,
@@ -20,6 +19,7 @@ import {
   lookupOfficialDocumentByHash,
   OfficialAssociationTarget,
 } from "./adminSyllabusCopilot";
+import { attachSyllabusToExam } from "./syllabusAttachment";
 import {
   detectPosts,
   extractQualificationLevel,
@@ -254,75 +254,74 @@ export async function decidePendingSyllabusUpdate(
     });
   }
 
-  const stmts: D1PreparedStatement[] = [
-    db
-      .prepare(
-        `UPDATE syllabus_pending_updates
-         SET status = 'approved',
-             matched_exam_id = CASE WHEN ? != '' THEN ? ELSE matched_exam_id END,
-             reviewed_at = ?,
-             reviewed_by = ?,
-             updated_at = ?
-         WHERE id = ?`
-      )
-      .bind(targetExamId, targetExamId, nowMs, reviewer, nowMs, existing.id),
-  ];
+  const pendingApproveStmt = db
+    .prepare(
+      `UPDATE syllabus_pending_updates
+       SET status = 'approved',
+           matched_exam_id = CASE WHEN ? != '' THEN ? ELSE matched_exam_id END,
+           reviewed_at = ?,
+           reviewed_by = ?,
+           updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(targetExamId, targetExamId, nowMs, reviewer, nowMs, existing.id);
 
   let attachedExamId: string | null = null;
-  if (examRow && input.attachToExam !== false && existing.storageRef) {
-    const examCols = await getTableColumns(db, "exams");
-    const sets: string[] = [];
-    const binds: (string | number)[] = [];
-    const nextUrl = `/api/exams/${encodeURIComponent(examRow.id)}/syllabus?k=${encodeURIComponent(existing.storageRef)}&v=${nowMs}`;
-    if (examCols.has("syllabus_url")) {
-      sets.push("syllabus_url = ?");
-      binds.push(nextUrl);
-    }
-    if (examCols.has("syllabus_file_name")) {
-      sets.push("syllabus_file_name = ?");
-      binds.push(existing.fileName);
-    }
-    if (examCols.has("syllabus_size_bytes") && docRow?.fileSizeBytes) {
-      sets.push("syllabus_size_bytes = ?");
-      binds.push(docRow.fileSizeBytes);
-    }
-    if (examCols.has("syllabus_uploaded_at")) {
-      sets.push("syllabus_uploaded_at = ?");
-      binds.push(nowMs);
-    }
-    if (examCols.has("official_syllabus_url") && existing.sourceUrl) {
-      sets.push("official_syllabus_url = ?");
-      binds.push(existing.sourceUrl);
-    }
-    if (examCols.has("syllabus_hash")) {
-      sets.push("syllabus_hash = ?");
-      binds.push(existing.sha256);
-    }
-    if (examCols.has("syllabus_checked_at")) {
-      sets.push("syllabus_checked_at = ?");
-      binds.push(nowMs);
-    }
-    if (sets.length > 0) {
-      stmts.push(db.prepare(`UPDATE exams SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, examRow.id));
-      attachedExamId = examRow.id;
-    }
-  }
-
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "SYLLABUS_UPDATE_APPROVED",
-    description: `Approved pending syllabus update '${existing.fileName}' (${existing.boardName})${attachedExamId ? ` and attached to exam '${attachedExamId}'` : ""}`,
-    targetType: "syllabus_update",
-    targetId: existing.id,
-    metadata: {
+  if (examRow && input.attachToExam !== false && existing.storageRef && docRow) {
+    const serverVerified =
+      canVerifyOfficial &&
+      docRow.captureMethod === "worker_fetch" &&
+      docRow.verificationStatus === "verified_official";
+    const attachRes = await attachSyllabusToExam({ DB: db } as Env, db, user, {
+      exam: examRow,
+      attachedDoc: docRow,
+      canonicalStorageRef: docRow.storageRef || existing.storageRef,
+      fileName: existing.fileName || docRow.fileName,
+      fileSizeBytes: docRow.fileSizeBytes || 0,
+      pdfSha256: existing.sha256,
       sourceUrl: existing.sourceUrl,
-      sha256: existing.sha256,
-      attachedExamId,
-    },
-    source: "server",
-  });
-  stmts.push(auditStmt);
-
-  await runBatch(db, stmts);
+      boardName: existing.boardName,
+      department: targetDept,
+      subject: targetSubject,
+      paper: targetPaper,
+      officialYear: existing.officialYear,
+      syllabusPageRange: docRow.syllabusPageRange,
+      captureMethod: docRow.captureMethod,
+      verificationStatus: serverVerified ? "verified_official" : "admin_uploaded",
+      officialVerified: serverVerified,
+      forceAdminUploaded: !serverVerified,
+      syllabusCheckedAt: nowMs,
+      auditActionType: "SYLLABUS_UPDATE_APPROVED",
+      auditDescription: `Approved pending syllabus update '${existing.fileName}' (${existing.boardName}) and attached to exam '${examRow.id}'`,
+      auditMetadata: {
+        updateId: existing.id,
+        sourceUrl: existing.sourceUrl,
+        sha256: existing.sha256,
+        attachedExamId: examRow.id,
+      },
+      extraStatements: [pendingApproveStmt],
+      idempotencyKey: `freshness_approve:${existing.id}:${examRow.id}`,
+      nowMs,
+    });
+    if (!attachRes.ok) {
+      throw new CopilotError(attachRes.status === 503 ? 503 : 400, attachRes.code, attachRes.error);
+    }
+    attachedExamId = examRow.id;
+  } else {
+    const { stmt: auditStmt } = prepareAdminAuditLog(db, user, {
+      actionType: "SYLLABUS_UPDATE_APPROVED",
+      description: `Approved pending syllabus update '${existing.fileName}' (${existing.boardName})`,
+      targetType: "syllabus_update",
+      targetId: existing.id,
+      metadata: {
+        sourceUrl: existing.sourceUrl,
+        sha256: existing.sha256,
+        attachedExamId: null,
+      },
+      source: "server",
+    });
+    await runBatch(db, [pendingApproveStmt, auditStmt]);
+  }
 
   if (docRow?.id) {
     try {

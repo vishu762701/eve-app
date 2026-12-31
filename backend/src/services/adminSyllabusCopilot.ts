@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { z } from "zod";
-import { AssetStorage } from "../storage";
+import { AssetStorage, canonicalRefsMatch, parseCanonicalStorageRef } from "../storage";
 import { unscopedRajasthanConstableChoices } from "./examDiscoveryBudget";
 import {
   resolveAuthoritySeedUrls,
@@ -2843,8 +2843,8 @@ export async function upsertOfficialDocument(
            syllabus_page_range = CASE WHEN official_documents.syllabus_page_range != '' THEN official_documents.syllabus_page_range WHEN excluded.syllabus_page_range != '' THEN excluded.syllabus_page_range ELSE official_documents.syllabus_page_range END,
            file_name = CASE WHEN official_documents.file_name != '' THEN official_documents.file_name WHEN excluded.file_name != '' THEN excluded.file_name ELSE official_documents.file_name END,
            file_size_bytes = CASE WHEN excluded.file_size_bytes > 0 THEN excluded.file_size_bytes ELSE official_documents.file_size_bytes END,
-           vault_file_id = CASE WHEN official_documents.vault_file_id != '' THEN official_documents.vault_file_id WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
-           vault_message_id = CASE WHEN official_documents.vault_message_id != '' THEN official_documents.vault_message_id WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
+           vault_file_id = CASE WHEN official_documents.storage_ref != '' THEN official_documents.vault_file_id WHEN excluded.vault_file_id != '' THEN excluded.vault_file_id ELSE official_documents.vault_file_id END,
+           vault_message_id = CASE WHEN official_documents.storage_ref != '' THEN official_documents.vault_message_id WHEN excluded.vault_message_id != '' THEN excluded.vault_message_id ELSE official_documents.vault_message_id END,
            storage_ref = CASE WHEN official_documents.storage_ref != '' THEN official_documents.storage_ref ELSE excluded.storage_ref END,
            doc_type = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.doc_type WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.doc_type WHEN excluded.doc_type != 'unchecked' THEN excluded.doc_type ELSE official_documents.doc_type END,
            verify_json = CASE WHEN official_documents.revoked_at IS NOT NULL THEN official_documents.verify_json WHEN ${mergedScopedOutlinesOnly ? "1 = 1" : "0 = 1"} THEN excluded.verify_json WHEN official_documents.verification_status = 'verified_official' AND official_documents.approved_at IS NOT NULL AND excluded.verification_status != 'verified_official' THEN official_documents.verify_json WHEN excluded.verifier_version = '${LOCAL_VERIFIER_VERSION}' AND (excluded.verification_status = 'verified_official' OR (official_documents.verification_status = 'admin_uploaded' AND official_documents.source_url = excluded.source_url)) AND official_documents.verifier_version != '${LOCAL_VERIFIER_VERSION}' THEN excluded.verify_json WHEN official_documents.verify_json != '' THEN official_documents.verify_json WHEN excluded.verify_json != '' THEN excluded.verify_json ELSE official_documents.verify_json END,
@@ -3049,29 +3049,155 @@ export async function saveCachedVaultSyllabusByHash(
   });
 }
 
+export interface DeleteCachedVaultResult {
+  deleted: boolean;
+  status: "RETAINED" | "SKIPPED_SHARED" | "LOOKUP_ERROR" | "NOT_FOUND" | "DELETED_ORPHAN";
+}
+
+function isMissingOptionalTableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /no such table:/i.test(msg);
+}
+
+/**
+ * Safe rollback helper (R1/R2).
+ * NEVER deletes another exam's `official_document_links` or `official_documents` row.
+ * Fails safe on lookup errors, ambiguous refs, or any active exam/link/pending reference.
+ * By default retains the Vault metadata row instead of destructively deleting it.
+ */
 export async function deleteCachedVaultSyllabusByHash(
   db: D1Database | undefined,
-  sha256: string
-): Promise<void> {
+  sha256: string,
+  options?: {
+    ownerExamId?: string;
+    expectedDocumentId?: string;
+    expectedStorageRef?: string;
+    allowDeleteUnreferencedRow?: boolean;
+  }
+): Promise<DeleteCachedVaultResult> {
   const hash = String(sha256 || "").trim().toLowerCase();
-  if (!db || !hash) return;
+  if (!db || !hash) return { deleted: false, status: "NOT_FOUND" };
+
+  const lookup = await lookupOfficialDocumentByHashStrict(db, hash);
+  if (lookup.status === "error") {
+    return { deleted: false, status: "LOOKUP_ERROR" };
+  }
+  if (lookup.status === "missing") {
+    return { deleted: false, status: "NOT_FOUND" };
+  }
+  const doc = lookup.doc;
+  const docParsed = parseCanonicalStorageRef(doc.storageRef);
+  if (docParsed.kind === "malformed") {
+    return { deleted: false, status: "LOOKUP_ERROR" };
+  }
+  if (options?.expectedDocumentId && doc.id !== options.expectedDocumentId) {
+    return { deleted: false, status: "SKIPPED_SHARED" };
+  }
+  if (options?.expectedStorageRef) {
+    const expCmp = canonicalRefsMatch(docParsed, parseCanonicalStorageRef(options.expectedStorageRef));
+    if (expCmp !== "same") {
+      return { deleted: false, status: "SKIPPED_SHARED" };
+    }
+  }
+
+  const ownerExamId = String(options?.ownerExamId || "").trim();
+
+  // 1. Check official_document_links strictly: ANY link belonging to another exam or active link blocks deletion.
   try {
-    await db
-      .prepare("DELETE FROM official_document_links WHERE document_id IN (SELECT id FROM official_documents WHERE sha256 = ?)")
+    const { results: linkRows } = await db
+      .prepare("SELECT id, exam_id, is_latest FROM official_document_links WHERE document_id = ?")
+      .bind(doc.id)
+      .all<{ id?: string; exam_id?: string; is_latest?: number }>();
+    for (const row of linkRows || []) {
+      const eid = String(row?.exam_id || "").trim();
+      const isLatest = Number(row?.is_latest ?? 0) === 1;
+      if (ownerExamId) {
+        if (eid && eid !== ownerExamId) {
+          return { deleted: false, status: "SKIPPED_SHARED" };
+        }
+        if (eid === ownerExamId && isLatest) {
+          return { deleted: false, status: "SKIPPED_SHARED" };
+        }
+        if (!eid) {
+          return { deleted: false, status: "SKIPPED_SHARED" };
+        }
+      } else if (eid || isLatest) {
+        return { deleted: false, status: "SKIPPED_SHARED" };
+      }
+    }
+  } catch (err) {
+    if (!isMissingOptionalTableError(err)) {
+      return { deleted: false, status: "LOOKUP_ERROR" };
+    }
+  }
+
+  // 2. Check exams.syllabus_url using canonical Telegram/R2 ref comparison.
+  try {
+    const { results: examRows } = await db
+      .prepare("SELECT id, syllabus_url FROM exams WHERE syllabus_url IS NOT NULL AND syllabus_url != ''")
+      .all<{ id?: string; syllabus_url?: string }>();
+    for (const row of examRows || []) {
+      const cmp = canonicalRefsMatch(docParsed, parseCanonicalStorageRef(row?.syllabus_url));
+      if (cmp === "ambiguous") {
+        return { deleted: false, status: "LOOKUP_ERROR" };
+      }
+      if (cmp === "same") {
+        return { deleted: false, status: "SKIPPED_SHARED" };
+      }
+    }
+  } catch {
+    return { deleted: false, status: "LOOKUP_ERROR" };
+  }
+
+  // 3. Check pending freshness updates.
+  try {
+    const pending = await db
+      .prepare("SELECT storage_ref FROM syllabus_pending_updates WHERE sha256 = ? AND status = 'pending' LIMIT 1")
       .bind(hash)
+      .first<{ storage_ref?: string }>();
+    if (pending) {
+      return { deleted: false, status: "SKIPPED_SHARED" };
+    }
+  } catch (err) {
+    if (!isMissingOptionalTableError(err)) {
+      return { deleted: false, status: "LOOKUP_ERROR" };
+    }
+  }
+
+  // R1: Default to retaining Vault rows rather than destroying metadata on failed upload rollback.
+  if (options?.allowDeleteUnreferencedRow !== true) {
+    return { deleted: false, status: "RETAINED" };
+  }
+
+  // Conditional atomic orphan delete guarded against concurrent links/exams.
+  try {
+    if (ownerExamId) {
+      await db
+        .prepare(
+          "DELETE FROM official_document_links WHERE document_id = ? AND exam_id = ? AND is_latest = 0"
+        )
+        .bind(doc.id, ownerExamId)
+        .run();
+    }
+    const delRes = await db
+      .prepare(
+        `DELETE FROM official_documents
+         WHERE id = ? AND sha256 = ?
+           AND NOT EXISTS (SELECT 1 FROM official_document_links l WHERE l.document_id = official_documents.id)`
+      )
+      .bind(doc.id, hash)
       .run();
+    if (Number(delRes?.meta?.changes ?? 0) === 1) {
+      try {
+        await db.prepare("DELETE FROM ai_copilot_cache WHERE cache_key = ?").bind(`syl_vault_ref:${hash}`).run();
+      } catch {
+        // Non-fatal legacy cache cleanup
+      }
+      return { deleted: true, status: "DELETED_ORPHAN" };
+    }
+    return { deleted: false, status: "SKIPPED_SHARED" };
   } catch {
-    // Non-fatal cleanup
-  }
-  try {
-    await db.prepare("DELETE FROM official_documents WHERE sha256 = ?").bind(hash).run();
-  } catch {
-    // Non-fatal cleanup
-  }
-  try {
-    await db.prepare("DELETE FROM ai_copilot_cache WHERE cache_key = ?").bind(`syl_vault_ref:${hash}`).run();
-  } catch {
-    // Non-fatal legacy cache cleanup
+    return { deleted: false, status: "LOOKUP_ERROR" };
   }
 }
 
@@ -3081,6 +3207,7 @@ export interface VaultPdfUploadResult {
   sizeBytes: number;
   deduplicated: boolean;
   officialDoc?: OfficialDocumentRecord | null;
+  losingStorageRef?: string;
 }
 
 const inFlightVaultUploadsByDb = new WeakMap<object, Map<string, Promise<VaultPdfUploadResult>>>();
@@ -3283,12 +3410,17 @@ export async function uploadOrReuseVaultSyllabusPdf(params: {
       deferAssociation: params.deferAssociation,
       nowMs: params.nowMs,
     });
+    // R2: Cross-isolate ON CONFLICT(sha256) canonicalization — ALWAYS return the persisted
+    // D1 official_documents row's authoritative storage_ref, never a losing local upload ref.
+    const canonicalRef = saved?.storageRef || storageRef;
+    const lostRace = Boolean(saved?.storageRef && saved.storageRef !== storageRef);
     return {
-      storageRef,
+      storageRef: canonicalRef,
       fileName: saved?.fileName || params.fileName,
-      sizeBytes,
-      deduplicated: false,
+      sizeBytes: saved?.fileSizeBytes || sizeBytes,
+      deduplicated: lostRace,
       officialDoc: saved,
+      ...(lostRace ? { losingStorageRef: storageRef } : {}),
     };
   })();
 
@@ -3931,9 +4063,8 @@ export async function applySyllabusTopicsUpsert(
   try {
     await runBatch(db, statements);
   } catch (err) {
-    if (syllabusUploadRef) {
-      await new AssetStorage(env).deleteFiles([syllabusUploadRef]).catch(() => {});
-    }
+    // R1: Syllabus Vault PDFs are retained safely rather than physically deleted on rollback.
+    void syllabusUploadRef;
     throw err;
   }
 

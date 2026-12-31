@@ -1,5 +1,15 @@
-import { cleanupMedia } from '../services/mediaCleanup';
+import { inspectSyllabusRefUsage, retainSyllabusMedia } from '../services/mediaCleanup';
+import {
+  attachSyllabusToExam,
+  buildClearExamAttachmentStatements,
+  buildExamAttachmentLinkStmt,
+  buildExamSyllabusUrl,
+  buildReplaceExamAttachmentStatements,
+  clearSyllabusFromExam,
+  computeNextSyllabusUploadVersion,
+} from '../services/syllabusAttachment';
 import { cascadeDeleteRecord, deletionInfo } from '../services/deletion';
+import { recordVaultOperationReceipt } from '../services/vaultOperationReceipts';
 // ============================================================================
 // Exam Management Routes
 // ============================================================================
@@ -18,7 +28,7 @@ import {
   parseAvatarUploadPayload,
   serveStoredAvatarResponse,
 } from "../util/avatarMedia";
-import { serveCachedStorageMedia } from "../util/mediaCache";
+import { PRIVATE_MEDIA_CACHE_CONTROL, serveCachedStorageMedia } from "../util/mediaCache";
 import { matchStudentEdgeCache, purgeEdgeCache, storeStudentEdgeCache } from "../util/edgeCache";
 import { getReadDb } from "../util/d1Session";
 import { getActiveEmojiPlacements } from "./emoji";
@@ -44,8 +54,6 @@ import {
   buildExamSyllabusVaultPath,
   buildOfficialAssociationScope,
   checkScopedDocumentCompatibility,
-  deleteCachedVaultSyllabusByHash,
-  extractCleanManualSyllabusOutline,
   extractSyllabusStorageRef,
   hasReasonablePdfStructure,
   hasReviewSigningSecret,
@@ -57,7 +65,6 @@ import {
   isReviewedUnverifiedDocument,
   isReviewedUnverifiedForScope,
   isStagedOrDraftStorageRef,
-  computeEditionRank,
   lookupOfficialDocumentByHashStrict,
   lookupOfficialDocumentByStorageRef,
   lookupOfficialDocumentByStorageRefStrict,
@@ -435,205 +442,6 @@ function hasManageExamsPermissionForUser(user: AuthUser | undefined): boolean {
     u?.isOwner ||
       (Array.isArray(u?.rights) ? u.rights.includes("manage_exams") : u?.isAdmin)
   );
-}
-
-/** Shared create/edit attachment association, optionally gated by the edit audit witness. */
-function buildExamAttachmentLinkStmt(
-  db: D1Database,
-  linkCols: Set<string>,
-  nowMs: number,
-  doc: OfficialDocumentRecord,
-  target: {
-    examId: string;
-    examName: string;
-    boardName?: string;
-    post?: string;
-    department?: string;
-    subject?: string;
-    paper?: string;
-    paperRole?: PaperRole;
-    stage?: string;
-    level?: string;
-    officialYear?: number | null;
-    pageRange?: string;
-    sectionLabel?: string;
-    sourceUrl?: string;
-    fileName?: string;
-    reviewVerifyJson?: string;
-    captureMethod?: OfficialCaptureMethod;
-    forceAdminUploaded?: boolean;
-  },
-  auditId?: string
-): D1PreparedStatement | null {
-  if (linkCols.size === 0) return null;
-  const scope = buildOfficialAssociationScope({
-    examId: target.examId,
-    examName: target.examName,
-    boardName: target.boardName || doc.boardName,
-    post: target.post,
-    department: target.department || doc.department,
-    subject: target.subject || doc.subject,
-    paper: target.paper || doc.paper,
-    paperRole: target.paperRole,
-    stage: target.stage,
-    level: target.level,
-  });
-  const effYear = target.officialYear ?? doc.officialYear ?? null;
-  const rank = computeEditionRank({ officialYear: effYear, editionLabel: doc.editionLabel, fileName: doc.fileName });
-  const guard = auditId ? " WHERE EXISTS (SELECT 1 FROM admin_audit_log WHERE id = ?)" : "";
-  const guardBinds = auditId ? [auditId] : [];
-  const compat = checkScopedDocumentCompatibility(doc, {
-    examName: target.examName,
-    boardName: target.boardName,
-    post: target.post,
-    department: target.department,
-    subject: target.subject,
-    paper: target.paper,
-    stage: target.stage,
-    level: target.level,
-    paperRole: target.paperRole,
-    officialYear: target.officialYear,
-    pageRange: target.pageRange,
-  });
-  // S2C R2 + Batch 1.7 R2 + Batch 2.0 R8 + Mission 1 R1: Client-supplied custom page ranges,
-  // manual uploads, and reviewed per-link attachments never establish verified_official (even
-  // when SHA-deduplicated with a verified_official document row from another exam).
-  const linkVerStatus =
-    !target.forceAdminUploaded &&
-    !target.reviewVerifyJson &&
-    !isReviewedUnverifiedDocument(doc) &&
-    isApprovedOfficialDocument(doc) &&
-    compat.compatible &&
-    !compat.hasCustomUnverifiedPageRange &&
-    doc.verificationStatus === "verified_official" &&
-    doc.captureMethod === "worker_fetch"
-      ? "verified_official"
-      : "admin_uploaded";
-  const linkCaptureMethod: OfficialCaptureMethod =
-    linkVerStatus === "verified_official"
-      ? doc.captureMethod
-      : (target.captureMethod === "webview_capture" ? "webview_capture" : (target.captureMethod || (doc.captureMethod === "worker_fetch" && target.forceAdminUploaded ? "admin_upload" : doc.captureMethod)));
-  const linkVerifyJson =
-    linkVerStatus === "verified_official"
-      ? doc.verifyJson
-      : bindReviewVerifyJsonToExamId(target.reviewVerifyJson || "", scope.examId);
-  const linkPageRange = compat.hasCustomUnverifiedPageRange ? (target.pageRange || "") : (doc.syllabusPageRange || target.pageRange || "");
-  const linkId = `odlnk_${doc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
-  if (linkCols.has("cycle_year_key")) {
-    return db
-      .prepare(
-        `INSERT INTO official_document_links (
-           id, document_id, exam_id, exam_key, board_key, post_key,
-           department_key, subject_key, paper_key, level_key,
-           stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
-           verify_json, verification_status, capture_method, source_url, file_name,
-           official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-           created_at, updated_at
-         ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?${guard || " WHERE 1=1"}
-         ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
-           syllabus_page_range = excluded.syllabus_page_range,
-           section_label = excluded.section_label,
-           verify_json = excluded.verify_json, verification_status = excluded.verification_status,
-           capture_method = excluded.capture_method, source_url = excluded.source_url, file_name = excluded.file_name,
-           is_latest = 1, superseded_at = NULL, superseded_by_doc_id = '',
-           updated_at = excluded.updated_at`
-      )
-      .bind(
-        linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
-        scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
-        scope.stageKey, scope.paperRole, effYear ?? 0, linkPageRange, target.sectionLabel || "",
-        linkVerifyJson, linkVerStatus, linkCaptureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
-        effYear, rank, nowMs, nowMs, ...guardBinds
-      );
-  }
-  if (linkCols.has("paper_role") && linkCols.has("syllabus_page_range")) {
-    return db
-      .prepare(
-        `INSERT INTO official_document_links (
-           id, document_id, exam_id, exam_key, board_key, post_key,
-           department_key, subject_key, paper_key, level_key,
-           stage_key, paper_role, syllabus_page_range, section_label,
-           verify_json, verification_status, capture_method, source_url, file_name,
-           official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-           created_at, updated_at
-         ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?${guard || " WHERE 1=1"}
-         ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
-           syllabus_page_range = excluded.syllabus_page_range,
-           section_label = excluded.section_label,
-           verify_json = excluded.verify_json, verification_status = excluded.verification_status,
-           capture_method = excluded.capture_method, source_url = excluded.source_url, file_name = excluded.file_name,
-           is_latest = 1, superseded_at = NULL, superseded_by_doc_id = '',
-           updated_at = excluded.updated_at`
-      )
-      .bind(
-        linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
-        scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
-        scope.stageKey, scope.paperRole, linkPageRange, target.sectionLabel || "",
-        linkVerifyJson, linkVerStatus, linkCaptureMethod, target.sourceUrl || doc.sourceUrl, target.fileName || doc.fileName,
-        effYear, rank, nowMs, nowMs, ...guardBinds
-      );
-  }
-  return db
-    .prepare(
-      `INSERT INTO official_document_links (
-         id, document_id, exam_id, exam_key, board_key, post_key,
-         department_key, subject_key, paper_key, level_key,
-         official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-         created_at, updated_at
-       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?${guard || " WHERE 1=1"}
-       ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
-         is_latest = 1, superseded_at = NULL, superseded_by_doc_id = '',
-           updated_at = excluded.updated_at`
-    )
-    .bind(
-      linkId, doc.id, scope.examId, scope.examKey, scope.boardKey, scope.postKey,
-      scope.departmentKey, scope.subjectKey, scope.paperKey, scope.levelKey,
-      effYear, rank, nowMs, nowMs, ...guardBinds
-    );
-}
-
-async function buildClearExamAttachmentStatements(db: D1Database, id: string, auditId: string, nowMs: number): Promise<D1PreparedStatement[]> {
-  const linkCols = await getTableColumns(db, "official_document_links");
-  if (!linkCols.size) return [];
-  const guard = "EXISTS (SELECT 1 FROM admin_audit_log WHERE id = ?)";
-  return [
-    db.prepare(`UPDATE official_document_links SET is_latest=0, superseded_at=?,
-      superseded_by_doc_id='', updated_at=? WHERE exam_id=? AND is_latest=1 AND ${guard}`)
-      .bind(nowMs, nowMs, id, auditId),
-    db.prepare(`UPDATE official_documents SET is_latest=0, superseded_at=?, superseded_by_doc_id='', updated_at=?
-      WHERE ${guard} AND id IN (SELECT document_id FROM official_document_links WHERE exam_id=?
-        AND is_latest=0 AND superseded_at=? AND superseded_by_doc_id='')
-      AND NOT EXISTS (SELECT 1 FROM official_document_links l WHERE l.document_id=official_documents.id AND l.is_latest=1)`)
-      .bind(nowMs, nowMs, auditId, id, nowMs),
-  ];
-}
-
-async function buildReplaceExamAttachmentStatements(
-  db: D1Database, id: string, auditId: string, nowMs: number, previousUrl: string,
-  doc: OfficialDocumentRecord, target: Parameters<typeof buildExamAttachmentLinkStmt>[4]
-): Promise<D1PreparedStatement[]> {
-  const linkCols = await getTableColumns(db, "official_document_links");
-  const link = buildExamAttachmentLinkStmt(db, linkCols, nowMs, doc, target, auditId);
-  if (!link) throw new Error("Official attachment link schema unavailable");
-  const guard = "EXISTS (SELECT 1 FROM admin_audit_log WHERE id = ?)";
-  const previousRef = extractSyllabusStorageRef(previousUrl);
-  // Retire the former primary and replace any association for the same bytes;
-  // independent alternate-paper associations remain available.
-  return [
-    db.prepare(`UPDATE official_document_links SET is_latest=0, superseded_at=?, superseded_by_doc_id=?, updated_at=?
-      WHERE exam_id=? AND is_latest=1 AND ${guard}
-        AND (document_id=? OR document_id IN (SELECT id FROM official_documents WHERE storage_ref=?))`)
-      .bind(nowMs, doc.id, nowMs, id, auditId, doc.id, previousRef),
-    link,
-    db.prepare(`UPDATE official_documents SET is_latest=1, superseded_at=NULL, superseded_by_doc_id=''
-      WHERE id=? AND revoked_at IS NULL AND ${guard}`).bind(doc.id, auditId),
-    db.prepare(`UPDATE official_documents SET is_latest=0, superseded_at=?, superseded_by_doc_id=?, updated_at=?
-      WHERE id != ? AND ${guard}
-        AND id IN (SELECT document_id FROM official_document_links WHERE exam_id=? AND is_latest=0
-          AND superseded_at=? AND superseded_by_doc_id=?)
-        AND NOT EXISTS (SELECT 1 FROM official_document_links l WHERE l.document_id=official_documents.id AND l.is_latest=1)`)
-      .bind(nowMs, doc.id, nowMs, doc.id, auditId, id, nowMs, doc.id),
-  ];
 }
 
 /** A fresh audit witness gates the existing denormalized-name updates. */
@@ -3895,17 +3703,32 @@ examRoutes.delete("/:id", requirePermission("manage_exams"), async (c) => {
     try { await new AssetStorage(c.env).deleteFiles(res.avatarKeys); } catch {}
   }
 
-  let allSyllabusClean = true;
+  // R1/R7: NEVER physically delete syllabus PDFs from Telegram Vault on exam deletion.
+  // Logically detach (done inside cascadeDeleteRecord), retain bytes, and record durable receipts.
   const reqId = c.res.headers.get("X-Request-ID");
+  const actorUid = String(user?.uid || user?.email || "system");
   for (const path of res.syllabusPaths) {
-    if (!await isSyllabusRefStillUsed(db, path) && !await cleanupMedia(c.env, path, reqId)) {
-      allSyllabusClean = false;
-    }
+    await retainSyllabusMedia(c.env, {
+      storageRef: path,
+      operation: "DELETE",
+      actorUid,
+      examId: id,
+      excludeExamIds: res.deletedExamIds,
+      requestId: reqId,
+    });
+  }
+  for (const badRef of res.malformedSyllabusRefs || []) {
+    await retainSyllabusMedia(c.env, {
+      storageRef: badRef,
+      operation: "DELETE",
+      actorUid,
+      examId: id,
+      excludeExamIds: res.deletedExamIds,
+      requestId: reqId,
+      errorCode: "MALFORMED_STORAGE_REF",
+    });
   }
   await purgeEdgeCache(c, ["/api/exams", "/api/generated-tests", `/api/generated-tests?examId=${encodeURIComponent(id)}`]);
-  if (!allSyllabusClean) {
-    return c.json({ success: true, message: "Exam deleted. Media cleanup was not completed; check System Monitor." });
-  }
 
   return c.json({ success: true });
 });
@@ -3930,11 +3753,11 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
   }
   const db = c.env.DB;
   const source = await db.prepare(
-    "SELECT syllabus_url, syllabus_file_name FROM exams WHERE id = ?"
-  ).bind(sourceId).first<{ syllabus_url: string | null; syllabus_file_name: string | null }>();
+    "SELECT id, exam_name, syllabus_url, syllabus_file_name, syllabus_size_bytes, syllabus_uploaded_at, syllabus_hash, official_syllabus_url FROM exams WHERE id = ?"
+  ).bind(sourceId).first<ExamRow>();
   if (!source) return c.json({ success: false, error: "Source exam not found" }, 404);
-  const url = source.syllabus_url || "";
-  const fileName = source.syllabus_file_name || "";
+  const url = String(source.syllabus_url || "");
+  const fileName = String(source.syllabus_file_name || "");
   if (!url || url !== body.expectedSyllabusUrl || fileName !== body.expectedSyllabusFileName) {
     return c.json({ success: false, error: "Source syllabus changed; reload before reassigning" }, 409);
   }
@@ -3949,7 +3772,7 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
     return c.json({ success: false, code: "DOC_LOOKUP_FAILED", error: "Could not verify source syllabus authorization." }, 503);
   }
   const approvedDoc = sourceLookup.status === "found" ? sourceLookup.doc : null;
-  if (!isAttachableSyllabusDocument(approvedDoc)) {
+  if (!isAttachableSyllabusDocument(approvedDoc) || !approvedDoc) {
     return c.json(
       {
         success: false,
@@ -3959,12 +3782,67 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
       400
     );
   }
+  const targetExam = await db
+    .prepare("SELECT id, exam_name, syllabus_url, syllabus_file_name, syllabus_uploaded_at FROM exams WHERE id = ?")
+    .bind(targetId)
+    .first<ExamRow>();
+  if (!targetExam) {
+    return c.json({ success: false, error: "Syllabus transfer unconfirmed; reload both exams" }, 409);
+  }
+
+  // R4: Keep source/destination proxy URL, syllabus_hash, syllabus_size_bytes, syllabus_uploaded_at,
+  // official_syllabus_url, marking_rules_json.officialVerified, and official_document_links consistent.
+  const examCols = await getTableColumns(db, "exams");
+  const linkCols = await getTableColumns(db, "official_document_links");
+  const nowMs = Date.now();
+  const nextUploadedAt = computeNextSyllabusUploadVersion(
+    Math.max(Number(source.syllabus_uploaded_at || 0), Number(targetExam.syllabus_uploaded_at || 0)),
+    nowMs
+  );
+  const canonicalRef = approvedDoc.storageRef || sourceStorageRef;
+  const targetUrl = canonicalRef ? buildExamSyllabusUrl(targetId, canonicalRef, nextUploadedAt) : url;
+  const nextSizeBytes = approvedDoc.fileSizeBytes > 0 ? approvedDoc.fileSizeBytes : Number(source.syllabus_size_bytes || 0);
+  const nextHash = approvedDoc.sha256 || String(source.syllabus_hash || "");
+  const nextOfficialUrl = String(source.official_syllabus_url || approvedDoc.sourceUrl || "");
+  const targetCompat = checkScopedDocumentCompatibility(approvedDoc, {
+    examName: String(targetExam.exam_name || ""),
+    boardName: approvedDoc.boardName,
+  });
+  const targetOfficialVerified = computeServerOfficialVerified(approvedDoc, targetCompat);
+
+  const setClauses = [
+    "syllabus_url = CASE WHEN id = ? THEN '' ELSE ? END",
+    "syllabus_file_name = CASE WHEN id = ? THEN '' ELSE ? END",
+  ];
+  const setBinds: Array<string | number> = [sourceId, targetUrl, sourceId, fileName];
+  if (examCols.has("syllabus_size_bytes")) {
+    setClauses.push("syllabus_size_bytes = CASE WHEN id = ? THEN 0 ELSE ? END");
+    setBinds.push(sourceId, nextSizeBytes);
+  }
+  if (examCols.has("syllabus_uploaded_at")) {
+    setClauses.push("syllabus_uploaded_at = CASE WHEN id = ? THEN 0 ELSE ? END");
+    setBinds.push(sourceId, nextUploadedAt);
+  }
+  if (examCols.has("syllabus_hash")) {
+    setClauses.push("syllabus_hash = CASE WHEN id = ? THEN '' ELSE ? END");
+    setBinds.push(sourceId, nextHash);
+  }
+  if (examCols.has("official_syllabus_url")) {
+    setClauses.push("official_syllabus_url = CASE WHEN id = ? THEN '' ELSE ? END");
+    setBinds.push(sourceId, nextOfficialUrl);
+  }
+  if (examCols.has("marking_rules_json")) {
+    const dstFlag = targetOfficialVerified ? "true" : "false";
+    setClauses.push(
+      `marking_rules_json = CASE WHEN id = ? THEN (CASE WHEN json_valid(marking_rules_json) THEN json_set(marking_rules_json, '$.officialVerified', json('false')) ELSE '{}' END) ELSE (CASE WHEN json_valid(marking_rules_json) THEN json_set(marking_rules_json, '$.officialVerified', json('${dstFlag}')) ELSE json_object('officialVerified', json('${dstFlag}')) END) END`
+    );
+    setBinds.push(sourceId);
+  }
 
   // Both original rows must exist in the same SQL snapshot. Guard source
   // identity against stale clients and refuse to orphan an occupied target PDF.
   const transferSql = [
-    "UPDATE exams SET syllabus_url = CASE WHEN id = ? THEN '' ELSE ? END,",
-    "syllabus_file_name = CASE WHEN id = ? THEN '' ELSE ? END",
+    `UPDATE exams SET ${setClauses.join(", ")}`,
     "WHERE id IN (?, ?) AND EXISTS (SELECT 1 FROM exams AS src",
     "WHERE src.id = ? AND COALESCE(src.syllabus_url, '') = ?",
     "AND COALESCE(src.syllabus_file_name, '') = ?)",
@@ -3972,39 +3850,83 @@ examRoutes.post("/:id/syllabus/reassign", requirePermission("manage_syllabus"), 
     "AND COALESCE(dst.syllabus_url, '') = '' AND COALESCE(dst.syllabus_file_name, '') = '')"
   ].join(" ");
   const transfer = db.prepare(transferSql).bind(
-    sourceId, url, sourceId, fileName, sourceId, targetId, sourceId, url, fileName, targetId);
-  const { stmt: audit } = prepareAdminAuditLog(db, c.get("user"), {
+    ...setBinds, sourceId, targetId, sourceId, url, fileName, targetId);
+  const user = c.get("user");
+  const { id: auditId, stmt: audit } = prepareAdminAuditLog(db, user, {
     actionType: "SYLLABUS_REASSIGNED",
     description: "Reassigned syllabus from '" + sourceId + "' to '" + targetId + "'",
     targetType: "exam", targetId,
-    metadata: { sourceExamId: sourceId, targetExamId: targetId, fileName },
+    metadata: { sourceExamId: sourceId, targetExamId: targetId, fileName, sha256: nextHash },
     condition: { sql: "changes() = 2", bindings: [] },
   });
-  const results = await runBatch(db, [transfer, audit]);
-  if (results[0]?.success !== true || results[0]?.meta?.changes !== 2 ||
-      results[1]?.success !== true || results[1]?.meta?.changes !== 1) {
+  const linkStmts: D1PreparedStatement[] = [];
+  if (linkCols.size > 0) {
+    linkStmts.push(
+      db
+        .prepare(
+          `UPDATE official_document_links SET is_latest = 0, superseded_at = ?, superseded_by_doc_id = '', updated_at = ?
+           WHERE exam_id = ? AND document_id = ? AND is_latest = 1 AND EXISTS (SELECT 1 FROM admin_audit_log WHERE id = ?)`
+        )
+        .bind(nextUploadedAt, nextUploadedAt, sourceId, approvedDoc.id, auditId)
+    );
+    const dstLink = buildExamAttachmentLinkStmt(
+      db,
+      linkCols,
+      nextUploadedAt,
+      approvedDoc,
+      {
+        examId: targetId,
+        examName: String(targetExam.exam_name || ""),
+        boardName: approvedDoc.boardName,
+        department: approvedDoc.department,
+        subject: approvedDoc.subject,
+        paper: approvedDoc.paper,
+        officialYear: approvedDoc.officialYear,
+        pageRange: approvedDoc.syllabusPageRange,
+        sourceUrl: nextOfficialUrl,
+        fileName,
+      },
+      auditId
+    );
+    if (dstLink) linkStmts.push(dstLink);
+  }
+  const results = await runBatch(db, [transfer, audit, ...linkStmts]);
+  if (results[0]?.success === false || results[0]?.meta?.changes !== 2 ||
+      results[1]?.success === false || results[1]?.meta?.changes !== 1) {
     return c.json({ success: false, error: "Syllabus transfer unconfirmed; reload both exams" }, 409);
   }
+  await Promise.all([
+    invalidateBlueprintsForExam(db, sourceId, "syllabus_reassigned").catch(() => {}),
+    invalidateBlueprintsForExam(db, targetId, "syllabus_reassigned").catch(() => {}),
+  ]);
+  await purgeEdgeCache(c, ["/api/exams"]);
+  await recordVaultOperationReceipt(db, {
+    idempotencyKey: `reassign:${auditId}`,
+    operation: "REPLACE",
+    status: "COMMITTED",
+    examId: targetId,
+    documentId: approvedDoc.id,
+    pdfSha256: /^[a-f0-9]{64}$/i.test(nextHash) ? nextHash.toLowerCase() : null,
+    previousRef: canonicalRef,
+    resultRef: canonicalRef,
+    actorUid: String(user?.uid || user?.email || "system"),
+    nowMs: nextUploadedAt,
+  });
   return c.json({ success: true, data: {
-    sourceExamId: sourceId, targetExamId: targetId,
-    syllabusUrl: url, syllabusFileName: fileName,
+    sourceExamId: sourceId,
+    targetExamId: targetId,
+    syllabusUrl: targetUrl,
+    syllabusFileName: fileName,
+    syllabusSizeBytes: nextSizeBytes,
+    syllabusUploadedAt: nextUploadedAt,
+    syllabusHash: nextHash,
+    officialSyllabusUrl: nextOfficialUrl,
   } });
 });
 
 async function isSyllabusRefStillUsed(db: D1Database, storageRef: string, excludeExamId?: string): Promise<boolean> {
-  if (!storageRef) return false;
-  try {
-    const query = excludeExamId
-      ? db.prepare("SELECT syllabus_url FROM exams WHERE id != ? AND syllabus_url != ''").bind(excludeExamId)
-      : db.prepare("SELECT syllabus_url FROM exams WHERE syllabus_url != ''");
-    const { results } = await query.all<{ syllabus_url?: string }>();
-    for (const row of results || []) {
-      if (extractSyllabusStorageRef(String(row?.syllabus_url || "")) === storageRef) {
-        return true;
-      }
-    }
-  } catch { return true; }
-  return false;
+  const usage = await inspectSyllabusRefUsage(db, storageRef, { excludeExamId });
+  return usage.status !== "unused";
 }
 
 /** Share a parent exam's attached syllabus PDF to compatible sub-exams without clobbering independent PDFs. */
@@ -4055,9 +3977,9 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     );
   }
   const { results: subExams } = await db
-    .prepare("SELECT id, exam_name, syllabus_url, syllabus_hash FROM exams WHERE parent_exam_id = ?")
+    .prepare("SELECT id, exam_name, syllabus_url, syllabus_hash, syllabus_uploaded_at FROM exams WHERE parent_exam_id = ?")
     .bind(parentId)
-    .all<{ id: string; exam_name?: string; syllabus_url?: string; syllabus_hash?: string }>();
+    .all<{ id: string; exam_name?: string; syllabus_url?: string; syllabus_hash?: string; syllabus_uploaded_at?: number }>();
   const allChildren = subExams || [];
   if (allChildren.length === 0) {
     return c.json({ success: false, error: "This exam has no sub-exams to share with" }, 400);
@@ -4069,38 +3991,27 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     return c.json({ success: false, error: "No matching sub-exams found for targetExamIds" }, 400);
   }
 
+  const canonicalRef = approvedDoc.storageRef || ref;
   const sizeBytes = approvedDoc.fileSizeBytes > 0 ? approvedDoc.fileSizeBytes : Number(parent.syllabus_size_bytes || 0);
-  const uploadedAt = resolveSyllabusUploadedAt(parent) || Date.now();
+  const baseUploadedAt = resolveSyllabusUploadedAt(parent) || Date.now();
   const sharedHash = approvedDoc.sha256 || String(parent.syllabus_hash || "");
   const sharedOfficialUrl = String(parent.official_syllabus_url || approvedDoc.sourceUrl || "");
-  const parentDocScope = buildOfficialAssociationScope({
-    examName: approvedDoc.examName || parent.exam_name || "",
-    boardName: approvedDoc.boardName,
-    department: approvedDoc.department,
-    subject: approvedDoc.subject,
-    paper: approvedDoc.paper,
-  });
 
   const examCols = await getTableColumns(db, "exams");
   const linkCols = await getTableColumns(db, "official_document_links");
-  const hasS2aCols = linkCols.has("paper_role") && linkCols.has("syllabus_page_range");
-  const stmts: D1PreparedStatement[] = [];
+  const user = c.get("user");
   const skippedChildren: Array<{ id: string; reason: string }> = [];
+  const updatedChildIds: string[] = [];
   let sharedCount = 0;
 
   for (const child of children) {
     const childUrlCurrent = String(child.syllabus_url || "").trim();
     const childRefCurrent = extractSyllabusStorageRef(childUrlCurrent);
     // Preserve independent existing child attachments unless explicitly overwritten.
-    if (childRefCurrent && childRefCurrent !== ref && !overwriteExisting) {
+    if (childRefCurrent && childRefCurrent !== canonicalRef && !overwriteExisting) {
       skippedChildren.push({ id: child.id, reason: "existing_independent_attachment" });
       continue;
     }
-    const childScope = buildOfficialAssociationScope({
-      examId: child.id,
-      examName: String(child.exam_name || ""),
-      boardName: approvedDoc.boardName,
-    });
     // Never overwrite or share a conflicting subject/post/level/stage parent syllabus into an incompatible child!
     const childCompat = checkScopedDocumentCompatibility(approvedDoc, {
       examName: String(child.exam_name || ""),
@@ -4110,84 +4021,84 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
       skippedChildren.push({ id: child.id, reason: (childCompat.mismatchCode || "scope_mismatch").toLowerCase() });
       continue;
     }
-    const childUrl = ref
-      ? `/api/exams/${encodeURIComponent(child.id)}/syllabus?k=${encodeURIComponent(ref)}&v=${uploadedAt}`
-      : parentUrl;
+    const childUploadedAt = computeNextSyllabusUploadVersion(child.syllabus_uploaded_at, baseUploadedAt);
+    const childUrl = canonicalRef ? buildExamSyllabusUrl(child.id, canonicalRef, childUploadedAt) : parentUrl;
+    const childOfficialVerified = computeServerOfficialVerified(approvedDoc, childCompat);
     const updCols = [
       "syllabus_url = ?",
       "syllabus_file_name = ?",
       "syllabus_size_bytes = ?",
       "syllabus_uploaded_at = ?",
     ];
-    const updBinds: (string | number)[] = [childUrl, parentFileName || approvedDoc.fileName || "syllabus.pdf", sizeBytes, uploadedAt];
+    const updBinds: (string | number)[] = [childUrl, parentFileName || approvedDoc.fileName || "syllabus.pdf", sizeBytes, childUploadedAt];
     if (examCols.has("syllabus_hash") && sharedHash) {
       updCols.push("syllabus_hash = ?");
       updBinds.push(sharedHash);
     }
-    if (examCols.has("official_syllabus_url") && sharedOfficialUrl) {
+    if (examCols.has("official_syllabus_url")) {
       updCols.push("official_syllabus_url = ?");
       updBinds.push(sharedOfficialUrl);
     }
-    stmts.push(
-      db.prepare(`UPDATE exams SET ${updCols.join(", ")} WHERE id = ?`).bind(...updBinds, child.id)
-    );
-    if (linkCols.size > 0) {
-      const linkId = `odlnk_${approvedDoc.id.slice(0, 12)}_${crypto.randomUUID().slice(0, 12)}`;
-      const effRole: PaperRole = parentDocScope.subjectKey ? "subject_specific" : "common";
-      const rank = (approvedDoc.officialYear ?? 0) * 1_000_000;
-      if (linkCols.has("cycle_year_key")) {
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO official_document_links (
-                 id, document_id, exam_id, exam_key, board_key, post_key,
-                 department_key, subject_key, paper_key, level_key,
-                 stage_key, paper_role, cycle_year_key, syllabus_page_range, section_label,
-                 verify_json, verification_status, capture_method, source_url, file_name,
-                 official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-                 created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
-               ON CONFLICT(document_id, exam_id, exam_key, board_key, post_key, department_key, subject_key, paper_key, level_key, stage_key, paper_role, cycle_year_key) DO UPDATE SET
-                 updated_at = excluded.updated_at`
-            )
-            .bind(
-              linkId, approvedDoc.id, child.id, childScope.examKey, childScope.boardKey || parentDocScope.boardKey,
-              childScope.postKey || parentDocScope.postKey, childScope.departmentKey || parentDocScope.departmentKey,
-              childScope.subjectKey || parentDocScope.subjectKey, childScope.paperKey || parentDocScope.paperKey,
-              childScope.levelKey || parentDocScope.levelKey, childScope.stageKey || parentDocScope.stageKey,
-              effRole, approvedDoc.officialYear ?? 0, approvedDoc.syllabusPageRange, approvedDoc.verifyJson, approvedDoc.verificationStatus,
-              approvedDoc.captureMethod, sharedOfficialUrl, parentFileName || approvedDoc.fileName,
-              approvedDoc.officialYear, rank, uploadedAt, uploadedAt
-            )
-        );
-      } else if (hasS2aCols) {
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO official_document_links (
-                 id, document_id, exam_id, exam_key, board_key, post_key,
-                 department_key, subject_key, paper_key, level_key,
-                 stage_key, paper_role, syllabus_page_range, section_label,
-                 verify_json, verification_status, capture_method, source_url, file_name,
-                 official_year, edition_rank, is_latest, superseded_at, superseded_by_doc_id,
-                 created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, NULL, '', ?, ?)
-               ON CONFLICT(document_id, exam_key, department_key, subject_key, paper_key, level_key, exam_id) DO UPDATE SET
-                 updated_at = excluded.updated_at`
-            )
-            .bind(
-              linkId, approvedDoc.id, child.id, childScope.examKey, childScope.boardKey || parentDocScope.boardKey,
-              childScope.postKey || parentDocScope.postKey, childScope.departmentKey || parentDocScope.departmentKey,
-              childScope.subjectKey || parentDocScope.subjectKey, childScope.paperKey || parentDocScope.paperKey,
-              childScope.levelKey || parentDocScope.levelKey, childScope.stageKey || parentDocScope.stageKey,
-              effRole, approvedDoc.syllabusPageRange, approvedDoc.verifyJson, approvedDoc.verificationStatus,
-              approvedDoc.captureMethod, sharedOfficialUrl, parentFileName || approvedDoc.fileName,
-              approvedDoc.officialYear, rank, uploadedAt, uploadedAt
-            )
-        );
-      }
+    if (examCols.has("marking_rules_json")) {
+      const flag = childOfficialVerified ? "true" : "false";
+      updCols.push(
+        `marking_rules_json = CASE WHEN json_valid(marking_rules_json) THEN json_set(marking_rules_json, '$.officialVerified', json('${flag}')) ELSE json_object('officialVerified', json('${flag}')) END`
+      );
     }
-    sharedCount++;
+    // R4: Conditional write-time guard so concurrent child attachment cannot be clobbered.
+    const whereGuard = overwriteExisting
+      ? "WHERE id = ? AND COALESCE(syllabus_url, '') = ?"
+      : "WHERE id = ? AND COALESCE(syllabus_url, '') = ?";
+    const childAudit = prepareAdminAuditLog(db, user, {
+      actionType: "SYLLABUS_SHARED_TO_SUB_EXAM",
+      description: `Shared syllabus '${parentFileName || "syllabus.pdf"}' from '${parent.exam_name}' to '${child.exam_name || child.id}'`,
+      targetType: "exam",
+      targetId: child.id,
+      metadata: { parentExamId: parentId, sha256: sharedHash, overwriteExisting },
+      condition: { sql: "changes() = 1", bindings: [] },
+    });
+    const childStmts: D1PreparedStatement[] = [
+      db.prepare(`UPDATE exams SET ${updCols.join(", ")} ${whereGuard}`).bind(...updBinds, child.id, childUrlCurrent),
+      childAudit.stmt,
+    ];
+    if (linkCols.size > 0) {
+      const childLinkStmts = overwriteExisting
+        ? await buildReplaceExamAttachmentStatements(db, child.id, childAudit.id, childUploadedAt, childUrlCurrent, approvedDoc, {
+            examId: child.id,
+            examName: String(child.exam_name || ""),
+            boardName: approvedDoc.boardName,
+            department: approvedDoc.department,
+            subject: approvedDoc.subject,
+            paper: approvedDoc.paper,
+            officialYear: approvedDoc.officialYear,
+            pageRange: approvedDoc.syllabusPageRange,
+            sourceUrl: sharedOfficialUrl,
+            fileName: parentFileName || approvedDoc.fileName,
+          })
+        : (() => {
+            const stmt = buildExamAttachmentLinkStmt(db, linkCols, childUploadedAt, approvedDoc, {
+              examId: child.id,
+              examName: String(child.exam_name || ""),
+              boardName: approvedDoc.boardName,
+              department: approvedDoc.department,
+              subject: approvedDoc.subject,
+              paper: approvedDoc.paper,
+              officialYear: approvedDoc.officialYear,
+              pageRange: approvedDoc.syllabusPageRange,
+              sourceUrl: sharedOfficialUrl,
+              fileName: parentFileName || approvedDoc.fileName,
+            }, childAudit.id);
+            return stmt ? [stmt] : [];
+          })();
+      childStmts.push(...childLinkStmts);
+    }
+    const res = await db.batch(childStmts);
+    if (Number(res[0]?.meta?.changes ?? 0) === 1) {
+      sharedCount++;
+      updatedChildIds.push(child.id);
+    } else {
+      skippedChildren.push({ id: child.id, reason: "concurrent_attachment_conflict" });
+    }
   }
 
   if (sharedCount === 0) {
@@ -4202,14 +4113,20 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
     );
   }
 
-  const { stmt: auditStmt } = prepareAdminAuditLog(db, c.get("user"), {
-    actionType: "SYLLABUS_SHARED_TO_SUB_EXAMS",
-    description: `Shared syllabus '${parentFileName || "syllabus.pdf"}' from '${parent.exam_name}' to ${sharedCount} sub-exam(s) (${skippedChildren.length} skipped)`,
-    targetType: "exam",
-    targetId: parentId,
-    metadata: { sharedCount, skippedCount: skippedChildren.length, fileName: parentFileName, overwriteExisting },
-  });
-  await db.batch([...stmts, auditStmt]);
+  for (const childId of updatedChildIds) {
+    await invalidateBlueprintsForExam(db, childId, "syllabus_shared_from_parent").catch(() => {});
+    await recordVaultOperationReceipt(db, {
+      idempotencyKey: `share:${parentId}:${childId}:${baseUploadedAt}:${sharedHash}`,
+      operation: "UPLOAD",
+      status: "COMMITTED",
+      examId: childId,
+      documentId: approvedDoc.id,
+      pdfSha256: /^[a-f0-9]{64}$/i.test(sharedHash) ? sharedHash.toLowerCase() : null,
+      resultRef: canonicalRef,
+      actorUid: String(user?.uid || user?.email || "system"),
+      nowMs: baseUploadedAt,
+    });
+  }
   await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({
     success: true,
@@ -4218,6 +4135,8 @@ examRoutes.post("/:id/syllabus/share-sub-exams", requirePermission("manage_sylla
       skippedCount: skippedChildren.length,
       skippedChildren,
       syllabusFileName: parentFileName,
+      syllabusHash: sharedHash,
+      syllabusSizeBytes: sizeBytes,
     },
   });
 });
@@ -4270,7 +4189,10 @@ export function isPublicSyllabusUrl(rawUrl: string): boolean {
 }
 
 // GET /api/exams/:id/syllabus - Authorized proxy for primary or explicitly linked exam syllabus PDF
+// R6: Private cache headers + complete edge-cache bypass while preserving HTTP 200/206/416 range semantics.
+// COMPAT: Do NOT add mandatory student Bearer auth here (live Android EvePdfHelper.java fetches without Bearer).
 examRoutes.get("/:id/syllabus", async (c) => {
+  c.header("Cache-Control", PRIVATE_MEDIA_CACHE_CONTROL);
   const id = c.req.param("id") || "";
   const db = c.env.DB;
   const row = await db
@@ -4375,11 +4297,13 @@ examRoutes.get("/:id/syllabus", async (c) => {
     notFoundMessage: "Syllabus media unavailable",
     fallbackContentType: "application/pdf",
     contentDisposition: `inline; filename="${safeName}"`,
+    cachePolicy: "private",
   });
 });
 
 // Pack 21 R2 / S2A R4: GET /api/exams/:id/syllabi - List latest linked multi-paper/edition official syllabi for an exam
 examRoutes.get("/:id/syllabi", async (c) => {
+  c.header("Cache-Control", PRIVATE_MEDIA_CACHE_CONTROL);
   const id = c.req.param("id") || "";
   const db = getReadDb(c.env.DB);
   const existingExam = await db
@@ -4565,7 +4489,7 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   // Content-addressed permanent Media Vault dedup (NEVER downgrade an existing verified_official row
   // and NEVER inherit verified_official status onto manual uploads).
   let refForUrl = "";
-  let uploadedNewToVault = false;
+  let losingStorageRef: string | undefined;
   let attachedDoc: OfficialDocumentRecord | null = null;
   if (
     existingRevCheck.status === "found" &&
@@ -4574,7 +4498,6 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
   ) {
     attachedDoc = existingRevCheck.doc;
     refForUrl = existingRevCheck.doc.storageRef;
-    uploadedNewToVault = false;
   } else {
     const vaultRes = await uploadOrReuseVaultSyllabusPdf({
       db,
@@ -4600,14 +4523,14 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
       revokeReason: "",
       editionLabel: officialYear ? String(officialYear) : "",
     });
-    refForUrl = vaultRes.storageRef;
-    uploadedNewToVault = !vaultRes.deduplicated;
+    // R2: Always use the canonical persisted D1 official_documents storageRef.
     attachedDoc = vaultRes.officialDoc ?? null;
+    refForUrl = attachedDoc?.storageRef || vaultRes.storageRef;
+    losingStorageRef = vaultRes.losingStorageRef;
   }
   if (!attachedDoc || !refForUrl) {
     return c.json({ success: false, code: "STORAGE_FAILED", error: "Failed to store uploaded syllabus PDF." }, 503);
   }
-  const downloadUrl = `/api/exams/${encodeURIComponent(id)}/syllabus?k=${encodeURIComponent(refForUrl)}&v=${uploadedAt}`;
   const linkReviewVerifyJson = buildPerLinkReviewVerifyJson({
     reviewedByUid: String(user?.uid || ""),
     reviewedAt: uploadedAt,
@@ -4621,140 +4544,57 @@ examRoutes.post("/:id/syllabus", requirePermission("manage_syllabus"), async (c)
     reviewReason: "Direct admin syllabus PDF upload (unverified).",
   });
 
-  const examCols = await getTableColumns(db, "exams");
-  // R2: Clean noise-filtered outline extraction; isolated from upload success,
-  // and NEVER overwrites an admin's existing manual syllabus_outline.
-  const existingOutline = String(existingExam.syllabus_outline || "").trim();
-  const outlineRes = await extractCleanManualSyllabusOutline(pdfBytesU8, {
-    pageRange: resolvedPageRange || undefined,
-    maxChars: 4000,
-  });
-  const shouldWriteOutline = !existingOutline && outlineRes.syllabusOutlineStatus === "extracted" && Boolean(outlineRes.syllabusOutline) && examCols.has("syllabus_outline");
-  const nextSyllabusOutline = shouldWriteOutline
-    ? outlineRes.syllabusOutline
-    : String(existingExam.syllabus_outline || "");
-  // R3: Separate attachment byte SHA-256 digest (syllabusHash) from outline text fingerprint (syllabusOutlineHash).
-  const nextSyllabusHash = pdfSha256;
-  const syllabusOutlineHash = nextSyllabusOutline
-    ? await computeStoredSyllabusHash(String(existingExam.syllabus || ""), nextSyllabusOutline)
-    : "";
-
-  const updateSets = [
-    "syllabus_url = ?",
-    "syllabus_file_name = ?",
-    "syllabus_size_bytes = ?",
-    "syllabus_uploaded_at = ?",
-  ];
-  const updateBinds: (string | number)[] = [downloadUrl, fileName, syllabusSizeBytes, uploadedAt];
-  if (shouldWriteOutline) {
-    updateSets.push("syllabus_outline = ?");
-    updateBinds.push(nextSyllabusOutline);
-  }
-  if (examCols.has("syllabus_hash")) {
-    updateSets.push("syllabus_hash = ?");
-    updateBinds.push(nextSyllabusHash);
-  }
-  if (examCols.has("official_syllabus_url")) {
-    updateSets.push("official_syllabus_url = ?");
-    updateBinds.push(sourceUrl || "");
-  }
-  if (examCols.has("marking_rules_json")) {
-    updateSets.push("marking_rules_json = CASE WHEN json_valid(marking_rules_json) THEN json_set(marking_rules_json, '$.officialVerified', json('false')) ELSE '{}' END");
-  }
-  const updateStmt = db
-    .prepare(`UPDATE exams SET ${updateSets.join(", ")} WHERE id = ? AND COALESCE(syllabus_url,'')=?
-      AND EXISTS (SELECT 1 FROM official_documents WHERE id=? AND sha256=? AND storage_ref=? AND revoked_at IS NULL)`)
-    .bind(...updateBinds, id, String(existingExam.syllabus_url || ""), attachedDoc.id, pdfSha256, refForUrl);
-
-  const { id: auditId, stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "SYLLABUS_UPDATED",
-    description: `Uploaded syllabus '${fileName}' for exam '${id}'`,
-    targetType: "exam",
-    targetId: id,
-    metadata: {
-      fileName,
-      syllabusSizeBytes,
-      uploadedAt,
-      syllabusOutlineStatus: outlineRes.syllabusOutlineStatus,
-      syllabusOutlinePages: outlineRes.syllabusOutlinePages,
-      captureMethod,
-      verificationStatus,
-      officialVerified: false,
-      syllabusPageRange,
-    },
-    condition: {sql:"changes()=1",bindings:[]},
+  const attachRes = await attachSyllabusToExam(c.env, db, user, {
+    exam: existingExam,
+    attachedDoc,
+    canonicalStorageRef: refForUrl,
+    losingStorageRef,
+    fileName,
+    fileSizeBytes: syllabusSizeBytes,
+    pdfSha256,
+    pdfBytes: pdfBytesU8,
+    sourceUrl,
+    boardName,
+    officialYear,
+    syllabusPageRange: resolvedPageRange,
+    captureMethod,
+    verificationStatus,
+    officialVerified: false,
+    forceAdminUploaded: true,
+    reviewVerifyJson: linkReviewVerifyJson,
+    requestId: c.res.headers.get("X-Request-ID"),
+    nowMs: uploadedAt,
   });
 
-  try {
-    const attachmentStmts = await buildReplaceExamAttachmentStatements(db, id, auditId, uploadedAt,
-      String(existingExam.syllabus_url || ""), attachedDoc, {
-        examId: id,
-        examName: String(existingExam.exam_name || ""),
-        boardName: boardName || attachedDoc.boardName,
-        officialYear: officialYear ?? attachedDoc.officialYear,
-        pageRange: resolvedPageRange,
-        sourceUrl,
-        fileName,
-        reviewVerifyJson: linkReviewVerifyJson,
-        captureMethod,
-        forceAdminUploaded: true,
-      });
-    const results = await db.batch([updateStmt, auditStmt, ...attachmentStmts]);
-    if ((results[0]?.meta?.changes ?? 0) !== 1) {
-      throw new Error("Exam changed before syllabus upload was confirmed");
-    }
-  } catch {
-    // A concurrent identical upload is idempotent, not a conflicting replacement.
-    // Return the committed state (never the losing request's filename/version).
-    const current = await db.prepare("SELECT * FROM exams WHERE id=?").bind(id).first<ExamRow>();
-    if (current && current.syllabus_hash === pdfSha256 &&
-        extractSyllabusStorageRef(String(current.syllabus_url || "")) === refForUrl) {
-      return c.json({success:true,data:{
-        syllabusUrl:current.syllabus_url,syllabusFileName:current.syllabus_file_name,
-        syllabusSizeBytes:current.syllabus_size_bytes,syllabusUploadedAt:current.syllabus_uploaded_at,
-        syllabusHash:current.syllabus_hash,syllabusOutline:current.syllabus_outline,
-        syllabusOutlineStatus:outlineRes.syllabusOutlineStatus,syllabusOutlinePages:outlineRes.syllabusOutlinePages,
-        ...(syllabusOutlineHash ? { syllabusOutlineHash } : {}),
-        units:outlineRes.units,
-        verificationStatus,officialVerified:false,captureMethod,syllabusPageRange:resolvedPageRange,sha256:pdfSha256,
-      }});
-    }
-    // Remote upload can succeed before D1 rejects the mutation.
-    // Only clean up when this request created a brand-new unreferenced vault object.
-    const linked = await db.prepare("SELECT 1 FROM official_document_links WHERE document_id=? LIMIT 1")
-      .bind(attachedDoc.id).first().catch(() => ({unknown:true}));
-    if (uploadedNewToVault && !linked && !(await isSyllabusRefStillUsed(db, refForUrl))) {
-      await deleteCachedVaultSyllabusByHash(db, pdfSha256);
-      await cleanupMedia(c.env, refForUrl, c.res.headers.get("X-Request-ID"));
-    }
-    return c.json({ success: false, error: "Syllabus not linked; verify exam state before retrying" }, 409);
+  if (!attachRes.ok) {
+    return c.json({ success: false, code: attachRes.code, error: attachRes.error }, attachRes.status as any);
   }
 
-  await invalidateBlueprintsForExam(db,id,"syllabus_changed");
   await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({
     success: true,
     data: {
-      syllabusUrl: downloadUrl,
-      syllabusFileName: fileName,
-      syllabusSizeBytes,
-      syllabusUploadedAt: uploadedAt,
-      syllabusOutline: nextSyllabusOutline,
-      syllabusOutlineStatus: outlineRes.syllabusOutlineStatus,
-      syllabusOutlinePages: outlineRes.syllabusOutlinePages,
-      ...(syllabusOutlineHash ? { syllabusOutlineHash } : {}),
-      units: outlineRes.units,
-      syllabusHash: nextSyllabusHash,
-      verificationStatus,
+      syllabusUrl: attachRes.data.syllabusUrl,
+      syllabusFileName: attachRes.data.syllabusFileName,
+      syllabusSizeBytes: attachRes.data.syllabusSizeBytes,
+      syllabusUploadedAt: attachRes.data.syllabusUploadedAt,
+      syllabusOutline: attachRes.data.syllabusOutline,
+      syllabusOutlineStatus: attachRes.data.syllabusOutlineStatus,
+      syllabusOutlinePages: attachRes.data.syllabusOutlinePages,
+      ...(attachRes.data.syllabusOutlineHash ? { syllabusOutlineHash: attachRes.data.syllabusOutlineHash } : {}),
+      units: attachRes.data.units,
+      syllabusHash: attachRes.data.syllabusHash,
+      verificationStatus: attachRes.data.verificationStatus,
       officialVerified: false,
-      captureMethod,
-      syllabusPageRange: resolvedPageRange,
-      sha256: pdfSha256,
+      captureMethod: attachRes.data.captureMethod,
+      syllabusPageRange: attachRes.data.syllabusPageRange,
+      sha256: attachRes.data.sha256,
     },
   });
 });
 
 // DELETE /api/exams/:id/syllabus - Remove syllabus PDF (Admin)
+// R1/R7: NEVER physically delete syllabus PDFs from Telegram Vault; detach logically & record durable receipt.
 examRoutes.delete("/:id/syllabus", requirePermission("manage_syllabus"), async (c) => {
   const user = c.get("user");
   const id = c.req.param("id") || "";
@@ -4762,36 +4602,16 @@ examRoutes.delete("/:id/syllabus", requirePermission("manage_syllabus"), async (
 
   const exam = await db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
   if (!exam) return c.json({ success: false, error: "Exam not found" }, 404);
-  const previousUrl = String(exam.syllabus_url || "");
-  const nowMs = Date.now();
-  const cols = await getTableColumns(db, "exams");
-  const fields = ["syllabus_url = ''", "syllabus_file_name = ''", "syllabus_size_bytes = 0", "syllabus_uploaded_at = 0"];
-  for (const col of ["syllabus_hash", "official_syllabus_url"]) if (cols.has(col)) fields.push(col + " = ''");
-  if (cols.has("marking_rules_json")) {
-    fields.push("marking_rules_json = CASE WHEN json_valid(marking_rules_json) THEN json_set(marking_rules_json, '$.officialVerified', json('false')) ELSE '{}' END");
-  }
-  const updateStmt = db.prepare(`UPDATE exams SET ${fields.join(", ")} WHERE id=? AND COALESCE(syllabus_url,'')=?`)
-    .bind(id, previousUrl);
-  const { id: auditId, stmt: auditStmt } = prepareAdminAuditLog(db, user, {
-    actionType: "SYLLABUS_DELETED",
+
+  const clearRes = await clearSyllabusFromExam(c.env, db, user, {
+    exam,
     description: `Removed syllabus for exam '${id}'`,
-    targetType: "exam", targetId: id,
-    condition: { sql: "changes()=1", bindings: [] },
+    requestId: c.res.headers.get("X-Request-ID"),
   });
-  const results = await db.batch([updateStmt, auditStmt, ...await buildClearExamAttachmentStatements(db, id, auditId, nowMs)]);
-  if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1)
-    return c.json({ success: false, code: "STALE_ATTACHMENT", error: "Syllabus changed concurrently. Refresh and retry." }, 409);
-  await invalidateBlueprintsForExam(db, id, "syllabus_cleared");
-  await purgeEdgeCache(c, ["/api/exams"]);
-
-  // Vault history remains available only through the existing versioned-document
-  // controls; never destroy the shared bytes as a side effect of a clear.
-  const path = extractSyllabusStorageRef(previousUrl);
-  const vaultDoc = path ? await lookupOfficialDocumentByStorageRef(db, path) : null;
-  if (path && !vaultDoc && !await isSyllabusRefStillUsed(db, path, id) && !await cleanupMedia(c.env, path, c.res.headers.get("X-Request-ID"))) {
-    return c.json({ success: true, message: "Syllabus removed; legacy media cleanup was not completed." });
+  if (!clearRes.ok) {
+    return c.json({ success: false, code: clearRes.code, error: clearRes.error }, clearRes.status as any);
   }
-
+  await purgeEdgeCache(c, ["/api/exams"]);
   return c.json({ success: true });
 });
 

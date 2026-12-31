@@ -7,6 +7,7 @@ import { AssetStorage } from "../storage";
 import { Env } from "../types";
 
 export const PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=86400";
+export const PRIVATE_MEDIA_CACHE_CONTROL = "private, no-store";
 
 function getEdgeCache(): Cache | null {
   try {
@@ -97,9 +98,12 @@ export async function serveCachedStorageMedia(
     fallbackContentType?: string;
     contentDisposition?: string;
     extraHeaders?: Record<string, string>;
+    cachePolicy?: "public" | "private";
   }
 ): Promise<Response> {
-  const edgeCache = getEdgeCache();
+  const isPrivate = options?.cachePolicy === "private";
+  const cacheControl = isPrivate ? PRIVATE_MEDIA_CACHE_CONTROL : PUBLIC_MEDIA_CACHE_CONTROL;
+  const edgeCache = isPrivate ? null : getEdgeCache();
   let cacheKey: Request | null = null;
   if (edgeCache) {
     try {
@@ -116,12 +120,16 @@ export async function serveCachedStorageMedia(
   const storage = new AssetStorage(c.env);
   const asset = await storage.getObjectBytes(storageRef);
   if (!asset) {
-    return c.json({ success: false, error: options?.notFoundMessage || "Media not found" }, 404);
+    return c.json(
+      { success: false, error: options?.notFoundMessage || "Media not found" },
+      404,
+      isPrivate ? { "Cache-Control": PRIVATE_MEDIA_CACHE_CONTROL } : undefined
+    );
   }
 
   const headers: Record<string, string> = {
     "Content-Type": asset.contentType || options?.fallbackContentType || "application/octet-stream",
-    "Cache-Control": PUBLIC_MEDIA_CACHE_CONTROL,
+    "Cache-Control": cacheControl,
     "Accept-Ranges": "bytes",
     "Content-Length": String(asset.body.byteLength),
     ...(options?.contentDisposition ? { "Content-Disposition": options.contentDisposition } : {}),
@@ -134,7 +142,7 @@ export async function serveCachedStorageMedia(
   ) as ArrayBuffer;
   const response = new Response(payload, { status: 200, headers });
 
-  if (edgeCache && cacheKey && typeof edgeCache.put === "function") {
+  if (!isPrivate && edgeCache && cacheKey && typeof edgeCache.put === "function") {
     const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
     try {
       const ctx = c.executionCtx;

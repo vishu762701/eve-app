@@ -1,4 +1,5 @@
 import { AuthUser, Env } from '../types';
+import { parseCanonicalStorageRef } from '../storage';
 import { prepareAdminAuditLog } from '../util/auditLog';
 import { extractStorageAvatarKey } from '../util/avatarMedia';
 
@@ -8,23 +9,27 @@ export interface CascadeDeleteResult {
   attemptCount?: number;
   avatarKeys: string[];
   syllabusPaths: string[];
+  deletedExamIds?: string[];
+  malformedSyllabusRefs?: string[];
 }
 
-function extractExamSyllabusRef(rawUrl: string): string {
+function extractExamSyllabusRef(rawUrl: string): { ref: string; malformed: boolean } {
   const value = String(rawUrl || '').trim();
-  if (!value) return '';
-  if (value.startsWith('tg:')) return value;
-  if (value.startsWith('r2://')) return value.slice('r2://'.length).replace(/^\/+/, '');
-  if (value.includes('/syllabus')) {
-    try {
-      const parsed = new URL(value, 'https://eve.local');
-      const keyParam = parsed.searchParams.get('k');
-      if (keyParam && (keyParam.startsWith('tg:') || keyParam.startsWith('syllabi/'))) {
-        return keyParam;
-      }
-    } catch {}
+  if (!value) return { ref: '', malformed: false };
+  const parsed = parseCanonicalStorageRef(value);
+  if (parsed.kind === 'empty' || parsed.kind === 'bundled') {
+    return { ref: '', malformed: false };
   }
-  return '';
+  if (parsed.kind === 'malformed') {
+    return { ref: '', malformed: true };
+  }
+  if (parsed.kind === 'telegram') {
+    return { ref: parsed.canonical, malformed: false };
+  }
+  if (parsed.kind === 'r2') {
+    return { ref: parsed.key.startsWith('syllabi/') ? parsed.key : '', malformed: false };
+  }
+  return { ref: '', malformed: false };
 }
 
 async function getExistingTableNames(db: Env['DB']): Promise<Set<string>> {
@@ -257,11 +262,34 @@ export async function cascadeDeleteRecord(
 
   const avatarKeySet = new Set<string>();
   const syllabusPathSet = new Set<string>();
+  const malformedSyllabusRefSet = new Set<string>();
   for (const row of examRows) {
     const k = extractStorageAvatarKey(String(row.avatar_url || row.image_url || ''), 'exam-avatars/');
     if (k) avatarKeySet.add(k);
     const syl = extractExamSyllabusRef(String(row.syllabus_url || ''));
-    if (syl) syllabusPathSet.add(syl);
+    if (syl.ref) syllabusPathSet.add(syl.ref);
+    else if (syl.malformed) malformedSyllabusRefSet.add(String(row.syllabus_url || '').slice(0, 64));
+  }
+
+  if (existingTables.has('official_document_links') && existingTables.has('official_documents')) {
+    try {
+      const { results: linkedDocs } = await db
+        .prepare(
+          `SELECT DISTINCT d.storage_ref
+           FROM official_document_links l
+           JOIN official_documents d ON d.id = l.document_id
+           WHERE l.exam_id IN (SELECT value FROM json_each(?1))
+             AND l.is_latest = 1`
+        )
+        .bind(idsJson)
+        .all<{ storage_ref?: string }>();
+      for (const ld of linkedDocs || []) {
+        const parsed = extractExamSyllabusRef(String(ld?.storage_ref || ''));
+        if (parsed.ref) syllabusPathSet.add(parsed.ref);
+      }
+    } catch {
+      // Non-fatal: still delete exams and detach links inside the batch below.
+    }
   }
 
   try {
@@ -337,6 +365,18 @@ export async function cascadeDeleteRecord(
   if (existingTables.has('exam_topics')) {
     statements.push(db.prepare(`DELETE FROM exam_topics WHERE ${examIn}`).bind(idsJson));
   }
+  if (existingTables.has('official_document_links')) {
+    const detachNow = Date.now();
+    statements.push(
+      db
+        .prepare(
+          `UPDATE official_document_links
+           SET is_latest = 0, superseded_at = ?1, superseded_by_doc_id = '', updated_at = ?1
+           WHERE exam_id IN (SELECT value FROM json_each(?2)) AND is_latest = 1`
+        )
+        .bind(detachNow, idsJson),
+    );
+  }
   statements.push(
     db.prepare(`DELETE FROM questions WHERE ${examIn}`).bind(idsJson),
     db.prepare(`DELETE FROM generated_tests WHERE ${examIn}`).bind(idsJson),
@@ -348,5 +388,7 @@ export async function cascadeDeleteRecord(
     deleted: Number(result[result.length - 1]?.meta?.changes || 0) >= 1,
     avatarKeys: [...avatarKeySet],
     syllabusPaths: [...syllabusPathSet],
+    deletedExamIds: examIds,
+    malformedSyllabusRefs: [...malformedSyllabusRefSet],
   };
 }

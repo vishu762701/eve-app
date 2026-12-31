@@ -84,16 +84,16 @@ function createTestD1() {
   `);
   const migDir = path.resolve(import.meta.dirname, "../migrations");
   for (const fname of [
-    "0058_official_documents_vault.sql",
-    "0064_official_document_links_and_updates.sql",
-    "0068_multi_paper_and_syllabus_roles.sql",
-    "0076_official_document_links_verify_columns.sql",
+    "0069_pack18_official_documents_vault.sql",
+    "0070_pack20_official_doc_gate.sql",
+    "0071_pack21_syllabus_versions_and_links.sql",
+    "0076_paper_document_isolation.sql",
+    "0080_vault_operation_receipts.sql",
   ]) {
     const fpath = path.join(migDir, fname);
-    if (fs.existsSync(fpath)) {
-      const sql = fs.readFileSync(fpath, "utf8");
-      try { sqlite.exec(sql); } catch {}
-    }
+    assert.ok(fs.existsSync(fpath), `Expected real migration file ${fname} to exist`);
+    const sql = fs.readFileSync(fpath, "utf8");
+    sqlite.exec(sql);
   }
   // Ensure required tables/columns exist even if migrations overlap
   sqlite.exec(`

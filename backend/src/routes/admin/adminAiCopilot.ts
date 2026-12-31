@@ -348,6 +348,7 @@ export function createAdminAiCopilotRoutes(deps?: CopilotDeps) {
 
   // Pack 10A / Batch 1.7 R1-R3: GET /api/admin/ai/syllabus-stage/preview (Admin-only authorized preview)
   router.get("/syllabus-stage/preview", requirePermission("manage_exams"), async (c) => {
+    c.header("Cache-Control", "no-store");
     const rawKeyParam = String(c.req.query("k") || "").trim();
     const keyParam = extractSyllabusStorageRef(rawKeyParam);
     if (!keyParam) {

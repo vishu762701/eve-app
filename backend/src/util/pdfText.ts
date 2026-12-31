@@ -1312,20 +1312,15 @@ export async function ingestStoredSyllabusPdfLocally(
 
   const result = await extractTextFromPdfBytes(obj.body);
   if (result.extractedChars >= 40) {
-    const examCols = await getTableColumns(env.DB, "exams");
-    const syllabusHash = await computeStoredSyllabusHash(String(exam.syllabus || ""), result.text);
-    if (examCols.has("syllabus_hash")) {
-      await env.DB.prepare("UPDATE exams SET syllabus_outline = ?, syllabus_hash = ? WHERE id = ?")
-        .bind(result.text, syllabusHash, exam.id)
-        .run();
-    } else {
-      await env.DB.prepare("UPDATE exams SET syllabus_outline = ? WHERE id = ?")
-        .bind(result.text, exam.id)
-        .run();
-    }
+    // R4: Preserve the attached PDF's byte SHA-256 (`syllabus_hash`); never overwrite it with
+    // an extracted text/outline fingerprint. Only update `syllabus_outline`.
+    const existingSyllabusHash = String(exam.syllabus_hash || "");
+    await env.DB.prepare("UPDATE exams SET syllabus_outline = ? WHERE id = ?")
+      .bind(result.text, exam.id)
+      .run();
     return {
       syllabusOutline: result.text,
-      syllabusHash,
+      syllabusHash: existingSyllabusHash,
       extractedChars: result.extractedChars,
       method: result.method,
       updated: true,

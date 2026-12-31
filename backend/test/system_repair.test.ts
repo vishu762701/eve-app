@@ -596,7 +596,7 @@ test('confirmed syllabus upload stores sanitized label and creates one audit act
   } finally { globalThis.fetch = original; }
 });
 
-test('database failure after storage upload does not acknowledge a syllabus and compensates', async () => {
+test('database failure after storage upload does not acknowledge a syllabus, retains vault bytes, and records receipt', async () => {
   const db = new LocalD1(); const original = globalThis.fetch;
   const endpoints: string[] = []; db.failPattern = 'UPDATE exams SET syllabus_url';
   globalThis.fetch = async (input, init) => {
@@ -613,9 +613,13 @@ test('database failure after storage upload does not acknowledge a syllabus and 
     const response = await request('/api/exams/exam/syllabus', { base64: encoded });
     assert.equal(response.status, 409);
     assert.equal((await response.json() as any).success, false);
-    assert.deepEqual(endpoints, ['/sendDocument', '/deleteMessage']);
+    assert.deepEqual(endpoints, ['/sendDocument']);
     assert.equal((db.sqlite.prepare("SELECT syllabus_url FROM exams WHERE id = 'exam'").get() as any).syllabus_url || '', '');
     assert.equal((db.sqlite.prepare("SELECT COUNT(*) as n FROM admin_audit_log WHERE action_type = 'SYLLABUS_UPDATED'").get() as any).n, 0);
+    const receipts = db.sqlite.prepare("SELECT operation, status, exam_id, error_code, previous_ref_hash, result_ref_hash FROM vault_operation_receipts ORDER BY created_at ASC").all() as any[];
+    assert.ok(receipts.length >= 1, 'Expected durable vault recovery receipt');
+    assert.ok(receipts.every((r) => !JSON.stringify(r).includes('BQAC_pdf') && !JSON.stringify(r).includes('tg:201')));
+    assert.ok(receipts.some((r) => r.operation === 'UPLOAD' && (r.status === 'SKIPPED_SHARED' || r.status === 'RETAINED')));
   } finally { globalThis.fetch = original; }
 });
 

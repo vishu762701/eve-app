@@ -134,7 +134,7 @@ test("TelegramMediaVault enforces 20 MB upload cap and reports missing credentia
   assert.deepEqual(parseTelegramStorageRef("tg:55:FILE_XYZ"), { messageId: "55", fileId: "FILE_XYZ" });
 });
 
-test("Public media proxies (/api/exams/:id/syllabus & /api/banners/:id/media) cache responses via Cloudflare Edge Cache", async (t) => {
+test("Protected syllabus PDFs bypass Cloudflare Edge Cache with private, no-store while public banners remain cached", async (t) => {
   const { sqlite, d1 } = isolatedD1();
   t.after(() => sqlite.close());
   sqlite.exec(`
@@ -145,14 +145,18 @@ test("Public media proxies (/api/exams/:id/syllabus & /api/banners/:id/media) ca
   `);
 
   const edgeStore = new Map();
+  let edgeMatchCalls = 0;
+  let edgePutCalls = 0;
   const originalCaches = globalThis.caches;
   globalThis.caches = {
     default: {
       async match(req) {
+        edgeMatchCalls++;
         const hit = edgeStore.get(req.url);
         return hit ? hit.clone() : undefined;
       },
       async put(req, res) {
+        edgePutCalls++;
         edgeStore.set(req.url, res.clone());
       },
     },
@@ -185,24 +189,39 @@ test("Public media proxies (/api/exams/:id/syllabus & /api/banners/:id/media) ca
 
   const env = makeEnv({ DB: d1, OWNER_EMAILS: TEST_OWNER_EMAIL });
 
-  // First syllabus GET fetches from Telegram (getFile + file) and caches in edgeStore
+  // Pre-populate edge cache to prove protected syllabus routes bypass edgeCache.match() too.
+  edgeStore.set(
+    "http://localhost/api/exams/ex-1/syllabus?k=tg%3A701%3APDF_1&__ref=tg%3A701%3APDF_1",
+    new Response("STALE_POISONED_EDGE_BODY", { status: 200, headers: { "Content-Type": "application/pdf" } })
+  );
+
+  // First syllabus GET fetches directly from Telegram, emits private, no-store, and NEVER touches edge cache
   const s1 = await app.request("http://localhost/api/exams/ex-1/syllabus?k=tg%3A701%3APDF_1", undefined, env);
   assert.equal(s1.status, 200);
   assert.equal(s1.headers.get("Content-Type"), "application/pdf");
-  assert.equal(s1.headers.get("Cache-Control"), "public, max-age=86400");
+  assert.equal(s1.headers.get("Cache-Control"), "private, no-store");
   assert.equal(telegramFetchCalls, 2);
+  assert.equal(edgeMatchCalls, 0);
+  assert.equal(edgePutCalls, 0);
+  assert.deepEqual(new Uint8Array(await s1.arrayBuffer()), pdfBytes);
 
-  // Second syllabus GET is served from Cloudflare Edge Cache with 0 Telegram API calls
+  // Second syllabus GET also bypasses edge cache cleanly
   const s2 = await app.request("http://localhost/api/exams/ex-1/syllabus?k=tg%3A701%3APDF_1", undefined, env);
   assert.equal(s2.status, 200);
-  assert.equal(telegramFetchCalls, 2);
+  assert.equal(s2.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(telegramFetchCalls, 4);
+  assert.equal(edgeMatchCalls, 0);
+  assert.equal(edgePutCalls, 0);
 
-  // Banner media GET fetches once then hits cache cleanly
+  // Public banner media GET stays publicly cached via Cloudflare Edge Cache
   const b1 = await app.request("http://localhost/api/banners/ban-1/media?v=1", undefined, env);
   assert.equal(b1.status, 200);
   assert.equal(b1.headers.get("Content-Type"), "image/jpeg");
-  assert.equal(telegramFetchCalls, 4);
+  assert.equal(b1.headers.get("Cache-Control"), "public, max-age=86400");
+  assert.equal(telegramFetchCalls, 6);
+  assert.equal(edgePutCalls, 1);
   const b2 = await app.request("http://localhost/api/banners/ban-1/media?v=1", undefined, env);
   assert.equal(b2.status, 200);
-  assert.equal(telegramFetchCalls, 4);
+  assert.equal(telegramFetchCalls, 6);
+  assert.equal(edgeMatchCalls, 2);
 });

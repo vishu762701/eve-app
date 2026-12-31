@@ -2849,7 +2849,9 @@ export async function updateExamPromptForMcp(
 
   const syllabusContentUpdated =
     input.syllabus !== undefined || input.syllabusOutline !== undefined;
-  if (syllabusContentUpdated && examCols.has("syllabus_hash")) {
+  const hasExistingPdfAttachment = Boolean(String(existing.syllabus_url ?? "").trim());
+  // R4: Never overwrite an attached PDF's byte SHA-256 (`syllabus_hash`) with a text/outline fingerprint.
+  if (syllabusContentUpdated && !hasExistingPdfAttachment && examCols.has("syllabus_hash")) {
     const syllabusHash = await computeStoredSyllabusHash(nextSyllabus, nextSyllabusOutline);
     assignments.push("syllabus_hash = ?");
     binds.push(syllabusHash);
@@ -3119,7 +3121,8 @@ export async function syncOfficialSyllabusForMcp(
     assignments.push("official_syllabus_url = ?");
     binds.push(targetUrl);
   }
-  if (examCols.has("syllabus_hash") && !hasActiveVaultSyllabus) {
+  const hasAttachedPdf = Boolean(String(existing.syllabus_url ?? "").trim());
+  if (examCols.has("syllabus_hash") && !hasActiveVaultSyllabus && !hasAttachedPdf) {
     assignments.push("syllabus_hash = ?");
     binds.push(newHash);
   }
