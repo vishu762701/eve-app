@@ -42,7 +42,6 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.SettingsActivity;
 import org.telegram.ui.eve.auth.EveAuthManager;
 import org.telegram.ui.eve.auth.EveBackendClient;
-import org.telegram.ui.eve.auth.EveUserProfile;
 import org.telegram.ui.eve.storage.EveStorage;
 
 import java.io.InputStream;
@@ -220,9 +219,9 @@ public class EveAdminBulkImportFragment extends BaseFragment {
     @NonNull
     private String resolveCurrentActorUid() {
         try {
-            EveUserProfile profile = EveAuthManager.getInstance().getCurrentProfile();
-            if (profile != null && !TextUtils.isEmpty(profile.uid)) {
-                return profile.uid.trim();
+            String uid = EveAuthManager.getInstance().getUidForAccountSync(currentAccount);
+            if (!TextUtils.isEmpty(uid)) {
+                return uid.trim();
             }
         } catch (Throwable ignored) {
         }
