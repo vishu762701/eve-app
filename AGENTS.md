@@ -22,17 +22,49 @@ Automatic `Eve-debug-apk` artifacts on successful pushes to `main` exist for phy
 
 ## EVE-03: Break-It-First & Evidence-Based Review
 
-1. Separate **confirmed implementation** (observed code/test output), **expected requirements**, and **unknown behavior** (unexecuted, hardware-dependent, or production-only).
-2. Keep one implementation writer per shared workspace. Never present sequential same-context self-review as independent agent verification.
-3. Before editing executable code, trace affected callers, data flow, and trust boundaries (`TB-1`–`TB-7`), assess the **five mandatory Break-It-First angles**, and **run 10–15 selected defensive cases first** — observing failure and recovery before implementation, then rerunning the same cases after changes (justified N/A allowed only for genuinely unaffected angles):
+This section is the durable mission contract for every EVE task. Reading `AGENTS.md` alone conveys the core obligations; `.agents/skills/eve-team/SKILL.md` adds the thin routing procedure, reusable mission format, and review lenses without overriding policy. Prose rules guide agents and reviewers — they do **not** automatically enforce human review or tool execution.
+
+### Core Obligations
+
+1. Separate **confirmed implementation** (observed code/test output), **expected requirements**, and **unknown behavior** (unexecuted, hardware-dependent, or production-only). Never claim zero defects or silently drop unfinished requirements.
+2. Keep **one implementation writer** per shared workspace. Parallel checks must be read-only and non-overlapping with active writes. Never represent sequential same-context self-review as independent agent verification.
+3. Scale effort to risk — small documentation tasks do not inherit unrelated product tests. Choose the simplest complete change matching existing patterns: no speculative abstractions, unrelated refactors, or unrequested cleanups.
+4. Plain natural-language requests (including Hinglish) are sufficient; the agent derives task structure from verified repository facts. Ask only when ambiguity materially affects correctness, safety, or design.
+5. At relevant product or exam-UX decisions, compare multiple established mock-exam products across several countries using primary evidence. Suggest an occasional useful gap with student benefit, source, Telegram reuse path, cost, effort, and risk. Avoid repetitive suggestions; implementation requires explicit owner approval.
+6. Keep the five mandatory Break-It-First angles aligned with Gate 3 (`EVE-07`):
    1. **Auth/Boundary** — token/RBAC/input/size/route boundaries.
    2. **Cross-Account/Data Leak** — tenant/account isolation, caches, logs, answer-key secrecy.
    3. **Crash/ANR** — null/lifecycle/error paths and off-main-thread execution.
    4. **₹0 Free-Tier Load** — D1 reads/writes/binds, retries, middleware, batch expansion, Worker requests.
    5. **Telegram-Native Reuse** — pinned upstream primitive reuse vs justified gap.
-4. Choose the simplest complete change matching existing patterns. No speculative abstractions, unrelated refactors, or unrequested cleanups.
-5. Plain natural-language requests (including Hinglish) are sufficient; ask only when ambiguity materially affects correctness, safety, or design.
-6. At relevant product or exam-UX decisions, compare multiple established mock-exam products across several countries using primary evidence. Recommend an occasional useful gap with student benefit, source, Telegram reuse path, cost, effort, and risk. Avoid repetitive suggestions. Implementation requires explicit owner approval.
+   *(Justified N/A is allowed only for genuinely unaffected angles.)*
+
+### Pass 1 — Original Problem & Independent Expectations
+
+1. Confirm authorized mode (`EVE-02`), verified live base, exact allowed paths, protected data, explicit exclusions, and one writer. Assign one stable `R-ID` per user-visible outcome with trigger, expected change, forbidden side effects, recovery, and decisive check. Link prior findings instead of renumbering, group symptoms by shared cause, and reopen closed findings only on new evidence or a changed dependency.
+2. Trace callers, owners, storage, queues, lifecycle, retries, downstream consumers, affected siblings, error handlers, and older data or client shapes. For Android, follow `EVE-04` and `EVE-05` using the pinned Telegram source and actual port. Check trust boundaries (`TB-1`–`TB-7`), server authority, answer isolation, idempotency, and ₹0 budgets where relevant.
+3. Derive expected outcomes independently of the implementation and inspect what existing tests actually initialize and assert. Before editing executable code, evaluate the five angles and run **10–15 selected defensive cases** on the base (using disposable fixtures for missing coverage), establishing the failing trigger, a valid control, and recovery. Treat 10–15 as distinct selected cases total (with unit and integration for every affected suite) — neither a cap on full coverage nor a quota to fabricate failures. Preserve passing behavior; distinguish unproven risk from reproduced defect.
+4. Before fixing, have an available independent reviewer seek counterexamples from the requirements and base before seeing the proposed solution; otherwise disclose self-review. Preserve mandatory independent review for high-risk changes (auth, crypto, session storage, ownership, entitlements, security, CI/deploy).
+
+### Pass 2 — Repair & Test the Tests
+
+5. Fix shared causes and authorized companion paths together. Add permanent unit and integration tests for executable changes. Remove replaced code only after verifying all consumers and compatibility paths. Compare observable results and durable contents on both sides, including what must remain unchanged — count equality alone cannot establish ownership or data integrity.
+6. Use deterministic state sequences for lifecycle, persistence, and async changes. Control clocks, callback order, and retries; retain failing seeds or the shortest reproducible sequence; check invariants after transitions and exercise a real boundary. Use test doubles for timing and faults; never let the same mock both produce and judge a result; never substitute simulation for device or production evidence.
+7. For material changed behavior, challenge each critical invariant with a targeted wrong variant in an isolated copy, fixture, or replay of the original defect. A meaningful wrong variant must fail the intended assertion while the unmodified control passes (syntax, unrelated, or unexecuted failures are inconclusive). Investigate surviving variants, justify equivalent cases, and strengthen missing assertions. Keep deliberate faults out of the candidate; no mutation quotas or whole-repo mutation runs.
+
+### Pass 3 — Final Diff, Evidence & Closure
+
+8. Inspect all additions, modifications, deletions, renames, generated artifacts, and untracked files. Check decisive behavior from a second direction (e.g., schema replay, row snapshots, independent model, or downstream reader). Confirm invalid input is rejected while a nearby valid case still works. Watch for stale logs, test filtering, retries hiding flakiness, and weakened controls.
+9. Resolve in-scope failures in the same session, classifying product, test, environment, and unrelated base failures. When a failure repeats, shrink the reproduction and investigate the first divergence; stop identical retries without new evidence. Continue independent unblocked work. Do not expand scope for optional improvements; escalate only exact missing authority, inaccessible evidence, or real product decisions.
+10. Freeze the candidate by base SHA and changed content (including paths and file modes). Run `EVE-07` on the final tree with fresh evidence using Gate 3's exact machine-parsed format (`Base-SHA`, `Affected-Suites`, `Sources`, five angles, 10–15 unique exact `PASS` test IDs with `unit` and `integration` per affected suite). Invalidate affected results after edits; preserve reliable prior observations without recycling stale `PASS` logs. Follow `EVE-08` only within authorized mode. Keep distinct states separate: local pass, published commit, remote GREEN, verified APK, and production rollout.
+11. Return one consolidated result with per-ID evidence and verdict (`FIXED`, `ALREADY CORRECT`, `BLOCKED`, or `UNKNOWN`), tests run and limitations, unresolved risks, and candidate identity. Avoid routine requests for the same ZIP or unchanged report. Use direct GitHub inspection after publication. For requested local exports, verify actual Android shared Downloads, integrity, and native handoff; report UI visibility separately.
+
+### Routine Checks (Select by Relevance)
+
+- **Inputs & limits:** normal use, empty, missing, malformed, duplicate, stale, oversized values; just below, at, and above limits.
+- **State, auth & resilience:** user vs admin, wrong owner, expired state, account switch and slot reuse, late or reordered replies, lost success, reconnect, retry, partial write, rollback, cold restart, upgrades, cancellation, and resource release.
+- **UI:** first frame, loading, empty, failure, back, rotation, background, low memory, touch, text layout, accessibility, and lifecycle.
+- **Interactions:** affected combinations, especially order-dependent three-way interactions.
 
 ## EVE-04: Telegram-Native-First Engineering
 
@@ -45,7 +77,19 @@ Protect the Telegram-derived Android architecture and Cloudflare Worker backend:
 - **Storage ownership:** Keep EVE offline data in `EveStorage`. Never modify `MessagesStorage.java` or `cache4.db`.
 - **Compatibility:** API 23+, budget 3–4 GB RAM Android devices, unreliable 3G/4G/CGNAT networks, India + international exams.
 
-Inspect the actual pinned Telegram implementation before designing an equivalent component, and reuse the native flow, ownership, lifecycle, and updates end-to-end. Limit EVE-specific changes to necessary data, actions, and labels wherever possible. Reuse priority:
+**Trace the complete Telegram behavior before changing it.** For Android work, read the nearest flow in the pinned official source and compare the actual EVE port, including callers and existing tests. Trace input → owner → queue → storage or transport → event → render → teardown and recovery. Identify which layers apply. Match the module, class responsibilities, naming and call direction. Keep methods small. Adapt exam data and actions at the existing extension point. Keep scoring, authorization and other domain rules with their established owners.
+
+- **Repository roots.** For build, native or dependency changes, compare the pinned root `README.md`, `settings.gradle`, Gradle wrapper, `buildSrc` and Git submodule commits with EVE’s `android/` tree and root `.gitmodules`. Follow the actual dependency path. Preserve the approved module subset and reproducible build inputs. Never restore omitted modules or copy upstream build settings just to match the tree.
+- **Startup and ownership.** For startup, process recovery or service changes, trace the app and library manifests through `ApplicationLoaderImpl`, `ApplicationLoader` and the relevant service owner. Reuse the existing initialization path. Verify cold start and process recreation without duplicate observers, jobs or blocking work. Follow `BaseController` and `AccountInstance` for per-account services. Distinguish the selected slot from the authenticated identity and the lifetime of an operation. Capture the originating account, owner and relevant generation before dispatch. Validate ownership at the actual write, cache update and UI delivery. Never infer a delayed operation’s destination from the current selection. Scope private files, drafts, attempts, pending writes, subscriptions and cache keys accordingly.
+- **Switching.** Follow `LaunchActivity.switchToAccount` and its observer changes. A → B changes the active UI and subscriptions. It must preserve both accounts’ durable data. Retire stale callbacks across A → B → A, logout and same-slot reuse. Distinguish switch, logout, revocation and deletion. Require the correct event and verified owner for destructive cleanup. Allow authorized background work to finish for its original owner without updating another screen.
+- **Shared infrastructure.** Telegram has account-specific and global services. Reuse a shared service only with verified isolation. Route private events to the correct account. A global selection event is not authority to access private data. Reuse existing queues, media loaders, transport and build infrastructure. Do not duplicate a controller, cache, event bus, executor or renderer. Preserve EVE’s Worker/D1 contracts, privacy, idempotency and ₹0 constraints.
+- **Lifecycle and recovery.** Match registration with removal, binding with cancellation, and resource acquisition with release. Trace request, task, observer, timer, media and recycled-view lifetimes. Cancel obsolete screen work and guard late results even after cancellation. Verify the actual EVE transport’s cancellation behavior. Preserve durable work until confirmed completion and test offline restart and replay.
+- **Interaction and motion.** Follow native navigation, back and swipe handling, focus, insets, recycling, partial updates, theme, text direction and accessibility. Preserve the reference gesture thresholds, velocity, fling, interruption, timing and interpolation. Reuse native defaults where applicable. For exam rows trace `DialogsActivity` → `DialogsAdapter` → `DialogCell` and the port’s `EveExamDialogsMapper.toCustomDialog`. Never create fake Telegram messages to display exam data. Apply EVE-05.
+- **Distribution.** Before release, check the pinned README and applicable project licenses. Verify EVE’s own app identity, Telegram API credentials, Firebase configuration, signing inputs, notices and corresponding source availability. Never ship Telegram’s branding, sample credentials or signing material. Preserve EVE-02 release approval and EVE-06 secret handling.
+
+**One mission, one acceptance review.** Use the existing EVE-03 evidence. Record each outcome once with a stable ID, official path and symbol, EVE owner, smallest justified difference and observable acceptance test. Compare previous findings with the current tree. Verify already-correct behavior and group shared causes before editing. Respect EVE-02 and use one writer. Run the applicable negative and recovery cases first. Fix in-scope failures and rerun affected checks within the same mission. After the last edit, verify the complete candidate under EVE-07, including new files. Reopen a finding only on new evidence or a relevant change. Report one consolidated result with remaining blockers and UNKNOWN checks. Reuse available logs and artifacts. Request only missing evidence or decisions that materially block progress. Static checks cannot establish runtime parity.
+
+Apply this reuse order to the entire flow. If the upstream reference or ownership is unclear, resolve it before implementing that part. Continue independent authorized work.
 1. Direct official component reuse.
 2. Composition of official native components.
 3. Minimal compatible adapter or subclass.
