@@ -26,7 +26,7 @@ This section is the durable mission contract for every EVE task. Reading `AGENTS
 
 ### Core Obligations
 
-1. Separate **confirmed implementation** (observed code/test output), **expected requirements**, and **unknown behavior** (unexecuted, hardware-dependent, or production-only). Never claim zero defects or silently drop unfinished requirements.
+1. Separate **confirmed implementation** (observed code/test output), **expected requirements**, and **unknown behavior** (unexecuted, hardware-dependent, or production-only). Never claim zero defects, universal perfection, or production readiness from incomplete evidence, and never silently drop unfinished requirements.
 2. Keep **one implementation writer** per shared workspace. Parallel checks must be read-only and non-overlapping with active writes. Never represent sequential same-context self-review as independent agent verification.
 3. Scale effort to risk — small documentation tasks do not inherit unrelated product tests. Choose the simplest complete change matching existing patterns: no speculative abstractions, unrelated refactors, or unrequested cleanups.
 4. Plain natural-language requests (including Hinglish) are sufficient; the agent derives task structure from verified repository facts. Ask only when ambiguity materially affects correctness, safety, or design.
@@ -38,6 +38,24 @@ This section is the durable mission contract for every EVE task. Reading `AGENTS
    4. **₹0 Free-Tier Load** — D1 reads/writes/binds, retries, middleware, batch expansion, Worker requests.
    5. **Telegram-Native Reuse** — pinned upstream primitive reuse vs justified gap.
    *(Justified N/A is allowed only for genuinely unaffected angles.)*
+7. **Non-compensating quality:** No improvement (cost, latency, UX, or convenience) may compensate for broken authorization, incorrect scoring, lost student work, cross-account contamination, false official content, broken native compatibility, or violation of the ₹0 constraint. Evaluate each applicable requirement independently (`PASS`, `FAIL`, `UNKNOWN`, or justified `N/A` — distinct from Pass 3 closure verdicts); a `FAIL` on a required invariant blocks acceptance of that outcome, and `UNKNOWN` never counts as `PASS`. Keep account switching, logout, revocation, confirmed deletion, and authorized pending-work recovery distinct (`EVE-04`; confirmed deletion or applicable erasure takes precedence over retry).
+
+### Engineering Decision Contract (Before Substantive Changes)
+
+Evaluate only the dimensions relevant to the task (scaled to risk — trivial docs edits do not require artificial alternatives or product checklists):
+
+1. **Student outcomes, usability & accessibility** (task completion, recovery, English UI, Hindi/bilingual exam content, directionality where relevant).
+2. **Domain correctness & content integrity** (scoring rules, answer keys, official revisions, historical replay).
+3. **Architecture, simplicity & ownership** (single owner, minimal diff, upstream/helper reuse).
+4. **Native Android performance & lifecycle** (specify device, input, timed start/end points, load, sample count, and adverse cases for performance claims; separate first frame, usable screen/exit, and completed cleanup).
+5. **Durability, recovery & asynchronous correctness** (durable write-before-clear, retries, ordering, process death, offline replay).
+6. **Security, privacy, provenance & compliance** (`THREAT-MODEL.md` `TB-1`–`TB-7`, `S1`–`S35`, licenses, secret/PII hygiene).
+7. **Cloud economics & realistic capacity** (`EVE-06` full-journey ₹0 accounting, disjoint limits, measured vs estimated vs unknown).
+8. **AI factual accuracy & intelligent automation** (`EVE-06` independent verification, abstention, review gating).
+9. **Test quality, reproducibility & verification** (`EVE-07` deterministic tests, real boundaries, independent references).
+10. **Operational reliability & continuous improvement** (release-stop triggers, backwards compatibility, learning from confirmed defects).
+
+For substantive changes, compare **existing behavior**, **direct reuse**, and the **smallest complete feasible alternative**, and record the **decisive trade-off**. Before editing, define the applicable **invariants**, **baseline** (or its absence), **target**, **measurement conditions**, **independent correctness reference**, **failure trigger**, **recovery**, and **acceptance evidence** under the existing `R-ID` (no separate form).
 
 ### Pass 1 — Original Problem & Independent Expectations
 
@@ -48,7 +66,7 @@ This section is the durable mission contract for every EVE task. Reading `AGENTS
 
 ### Pass 2 — Repair & Test the Tests
 
-5. Fix shared causes and authorized companion paths together. Add permanent unit and integration tests for executable changes. Remove replaced code only after verifying all consumers and compatibility paths. Compare observable results and durable contents on both sides, including what must remain unchanged — count equality alone cannot establish ownership or data integrity.
+5. Fix shared causes and authorized companion paths together. Add permanent unit and integration tests for executable changes. For recurring confirmed mistakes, add the smallest reliable regression test, enforceable guard, or precise review check within authorized scope. Remove replaced code only after verifying all consumers and compatibility paths. Compare observable results and durable contents on both sides, including what must remain unchanged — count equality alone cannot establish ownership or data integrity.
 6. Use deterministic state sequences for lifecycle, persistence, and async changes. Control clocks, callback order, and retries; retain failing seeds or the shortest reproducible sequence; check invariants after transitions and exercise a real boundary. Use test doubles for timing and faults; never let the same mock both produce and judge a result; never substitute simulation for device or production evidence.
 7. For material changed behavior, challenge each critical invariant with a targeted wrong variant in an isolated copy, fixture, or replay of the original defect. A meaningful wrong variant must fail the intended assertion while the unmodified control passes (syntax, unrelated, or unexecuted failures are inconclusive). Investigate surviving variants, justify equivalent cases, and strengthen missing assertions. Keep deliberate faults out of the candidate; no mutation quotas or whole-repo mutation runs.
 
@@ -113,13 +131,19 @@ Keep all expensive SQLite, disk, network, JSON, Keystore, cryptographic, hashing
 
 ## EVE-06: Security, Provenance, ₹0 Engineering & Reliability
 
-1. **Strict ₹0 Engineering:** Zero additional recurring cost, no paid providers or infrastructure dependencies. Cloudflare Free ceilings govern design: D1 writes `100,000`/day, D1 reads `5,000,000`/day, Worker requests `100,000`/day, D1 DB storage `500 MB`, account storage `5 GB`. Treat 10M+ students and 100K–200K concurrent users strictly as design objectives — never claimed capacity without measured evidence.
+1. **Strict ₹0 & Resource-Aware Engineering:** Zero additional recurring cost, no paid providers or infrastructure dependencies. Cloudflare Free ceilings govern design: D1 writes `100,000`/day, D1 reads `5,000,000`/day, Worker requests `100,000`/day, D1 DB storage `500 MB`, account storage `5 GB`. Treat 10M+ students and 100K–200K concurrent users strictly as design objectives — never claimed capacity without measured evidence. For resource-sensitive changes:
+   - Measure complete journeys — including failed attempts, retries, concurrency, authentication, middleware, background work, cache behavior, and provider costs — counting each cost once and accounting for D1 index writes.
+   - Distinguish daily quotas, per-operation limits (CPU, SQL binds, payload), peak memory, storage growth, contention, and concurrent capacity; never treat batching alone as proof of reduced billed rows.
+   - Separate **measured**, **estimated**, and **unknown** values. For additive daily quotas with known positive marginal cost, bound headroom as `floor(max(0, quota * (1 - reserve) - other_use) / marginal_cost)` using disjoint terms (zero marginal cost sets no bound; unknown cost leaves capacity unproven).
+   - Never sacrifice correctness, authorization, or durable evidence to lower cost; preserve necessary local saves while eliminating redundant remote work, and degrade safely under exhaustion.
+   - Require measured baselines, explicit populations, and approved workloads before adopting performance percentages, timing targets, or reserves — never hardcode speculative targets as universal permanent limits.
 2. **Provenance:** Preserve `PORT_MANIFEST.json`, GPL/copyright notices, `// EVE-CUT` / `// EVE-SHIM` markers, and retained block records. `VERBATIM` files stay byte-identical to upstream; never modify, delete, reclassify, or regenerate hashes for protected upstream files. Keep EVE branding original.
 3. **Secrets & Privacy (`S1`–`S4`, `S29`, `S35`):** Never commit, log, prompt, or expose secrets, tokens, keys, keystores, service-account credentials, or student data. Keep `.env*`, `*.jks`, and `*service-account*.json` ignored.
 4. **Server Authority (`S5`–`S28`, `S30`–`S32`):** Enforce server-authoritative auth (RS256 Firebase tokens, v2 Student JWTs), RBAC, resource ownership, answer-key isolation, scoring, pricing, and entitlements. Bind all SQL values (max 100 binds per new/edited D1 statement). Keep `backend/migrations/` strictly append-only. Isolate local private data by account.
 5. **Idempotency & Resilience:** Make writes, submissions, and webhooks authentic and idempotent; enforce bounded timeouts/retries; preserve pending work on uncertain outcomes; reuse `rateLimiter.ts` with CGNAT fairness; treat external pages, PDFs, OCR, user inputs, and AI output as untrusted data.
 6. **Platform Crypto & PQC Readiness:** Protect persisted native session material with Android Keystore authenticated encryption (API 23+, no silent new plaintext fallback, no destructive alias deletion on ambiguous errors). Use maintained platform/provider cryptography exclusively; opportunistic hybrid TLS (`X25519MLKEM768`) only (never claim TLS 1.3 alone proves hybrid negotiation).
 7. **Ratchet Integrity:** Never weaken tests, `.github/rules_baseline.json`, `.github/phase1_baseline.json`, security checks, or provenance gates to turn a build green.
+8. **Content Truth & Review (`S27`):** Bind acceptance of scoring rules, answer keys, official documents, source revisions, and generated content to independent factual verification for the exact item, source, and revision (replaying historical attempts when scoring or keys change, with explicit regrade policy). AI confidence, OCR output, and schema validity alone never establish factual correctness. For automated, OCR, or AI-assisted approval/generation flows, evaluate representative held-out cases (valid items, plausible wrong keys, ambiguous/multiple-correct items, and superseded official revisions) and measure valid acceptance, false approval, unnecessary rejection, and abstention separately. Keep incorrect or unresolved content in review rather than publishing (including during provider outages).
 
 ## EVE-07: Verification
 
@@ -133,7 +157,7 @@ Keep all expensive SQLite, disk, network, JSON, Keystore, cryptographic, hashing
    - `python3 .github/scripts/verify_rules.py --repo-root . --base-sha <base-sha> --allow-dirty-head-base` (refuses clean self-comparison and omitted `--base-sha`)
    - `python3 .github/scripts/verify_phase1.py --repo-root . --base-sha <base-sha> --allow-dirty-head-base --commit-msg-file <proposed-msg-file> --governance-log /tmp/eve-governance.log --backend-log /tmp/eve-backend.tap [--android-log /tmp/eve-android-unit.log]` (requires the exact proposed message and fresh verbose non-empty logs for every affected suite; rejects missing/stale logs, invented IDs, duplicate outcomes, skips, focus, and failures; CI uses `--skip-working-tree` and per-suite `--check-suite-log` with no local-only relaxation)
    - `python3 .github/scripts/verify_telegram_port.py --repo-root . --upstream-root <pinned-telegram-dir>` (when upstream available; always enforced in CI)
-4. **Honest evidence limit:** Logs and Gate 3 verify structural format, base SHA, source existence, suite coverage, exact log `PASS` counts, and best-effort log mtime freshness only; they **cannot** prove test relevance, pre-change failure/recovery chronology, or human review quality. Report unavailable, skipped, or unexecuted checks honestly — never claim them as passed. Separate maintenance CI pass/fail from ₹0 `scale_readiness` (`RED` / `UNKNOWN`).
+4. **Honest evidence limit & operational readiness:** Distinguish five evidence grades: **source inspection**, **unit tests**, **integration tests**, **physical-device evidence**, and **authorized production evidence**. Missing required evidence blocks the corresponding claim — never substitute a lower grade or simulation for device or production evidence. Post-exposure production observations validate an authorized rollout after exposure; they must not become circular prerequisites for an initial deployment or substitute for missing deterministic pre-release controls. For risky changes, define release-stop conditions and backwards-compatible recovery (protecting older clients, persisted state, and append-only migrations) while preserving separate `MODE 4` authority (`EVE-02`). Logs and Gate 3 verify structural format, base SHA, source existence, suite coverage, exact log `PASS` counts, and best-effort log mtime freshness only; they **cannot** prove test relevance, pre-change failure/recovery chronology, or human review quality. Report unavailable, skipped, or unexecuted checks honestly — never claim them as passed. Separate maintenance CI pass/fail from ₹0 `scale_readiness` (`RED` / `UNKNOWN`).
 
 ## EVE-08: Git, CI and Delivery
 
