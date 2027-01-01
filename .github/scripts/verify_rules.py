@@ -17,6 +17,8 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from eve_ui_checks import (
+    APP_SRC_ROOTS,
+    BUILDSRC_PREFIX,
     EVE_UI_ROOT_REL,
     PROGRESS_BAR_PATTERN,
     SHARED_DEBT_PATTERNS,
@@ -153,11 +155,24 @@ def check_ui_bans(repo_root, baseline=None, **_kwargs):
         return [f"Missing required EVE UI source directory: '{EVE_UI_REL}'"]
 
     counts = {metric: 0 for metric in required_metrics}
+    # Scan both Android app modules & all source variants for prohibited Kotlin app sources (buildSrc allowed).
+    for src_root_rel in APP_SRC_ROOTS:
+        src_root_dir = os.path.join(repo_root, src_root_rel)
+        if not os.path.isdir(src_root_dir):
+            continue
+        for root, dirs, files in os.walk(src_root_dir):
+            dirs[:] = sorted(d for d in dirs if d not in ("build", ".cxx"))
+            for fn in sorted(files):
+                if fn.endswith((".kt", ".kts")):
+                    rel = os.path.relpath(os.path.join(root, fn), repo_root).replace(os.sep, "/")
+                    if not rel.startswith(BUILDSRC_PREFIX):
+                        counts["kotlin_files"] += 1
+
     for root, _, files in os.walk(eve_dir):
         for fn in sorted(files):
             full = os.path.join(root, fn)
             if fn.endswith(".kt"):
-                counts["kotlin_files"] += 1
+                # Already counted if under APP_SRC_ROOTS; avoid double counting.
                 continue
             if not fn.endswith(".java"):
                 continue
@@ -378,13 +393,31 @@ def compare_limits(previous, current):
     return errors
 
 
-def check_baseline(repo_root, baseline, base_sha=None):
+def check_baseline(repo_root, baseline, base_sha=None, allow_dirty_head_base=False, **_kwargs):
+    in_git = os.path.exists(os.path.join(repo_root, ".git"))
     if not base_sha:
-        if not os.path.exists(os.path.join(repo_root, ".git")):
+        if not in_git:
             return []
-        base_sha = "HEAD"
-    if base_sha != "HEAD" and not re.fullmatch("[0-9a-f]{40}", base_sha):
+        return ["Missing comparison base SHA (pass --base-sha <40-hex-commit>; implicit HEAD self-comparison is refused)."]
+    if not re.fullmatch("[0-9a-f]{40}", base_sha) or base_sha == "0" * 40:
         return ["Invalid baseline commit"]
+    if in_git:
+        exists_proc = subprocess.run(["git", "-C", repo_root, "cat-file", "-t", base_sha], capture_output=True, text=True)
+        obj_type = exists_proc.stdout.strip() if exists_proc.returncode == 0 else ""
+        if obj_type not in ("commit", "tree"):
+            return [f"Comparison base SHA '{base_sha}' is not an available commit/tree object"]
+        head_proc = subprocess.run(["git", "-C", repo_root, "rev-parse", "HEAD"], capture_output=True, text=True)
+        head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+        if head_sha and base_sha == head_sha:
+            if not allow_dirty_head_base:
+                return [f"Self-referencing comparison base refused: base_sha == HEAD ({head_sha})"]
+            wt = subprocess.run(["git", "-C", repo_root, "status", "--porcelain", "-u"], capture_output=True, text=True)
+            if wt.returncode != 0 or not wt.stdout.strip():
+                return [f"Self-referencing comparison base refused: working tree is clean at HEAD ({head_sha})"]
+        elif head_sha and obj_type == "commit":
+            anc = subprocess.run(["git", "-C", repo_root, "merge-base", "--is-ancestor", base_sha, head_sha], capture_output=True, text=True)
+            if anc.returncode != 0:
+                return [f"Invalid ancestry: base_sha '{base_sha}' is not an ancestor of HEAD '{head_sha}'"]
     prior = subprocess.run(["git", "-C", repo_root, "show", f"{base_sha}:{BASELINE_REL}"],
                            capture_output=True, text=True)
     if prior.returncode:
@@ -401,7 +434,7 @@ CHECKS = {
 }
 
 
-def run_verification(repo_root, base_sha=None):
+def run_verification(repo_root, base_sha=None, allow_dirty_head_base=False):
     print("=== EVE Rules Verifier ===")
     print(f"Repo root: {repo_root}")
 
@@ -413,7 +446,7 @@ def run_verification(repo_root, base_sha=None):
 
     all_errors = []
     for name, fn in CHECKS.items():
-        errs = fn(repo_root=repo_root, baseline=baseline, base_sha=base_sha)
+        errs = fn(repo_root=repo_root, baseline=baseline, base_sha=base_sha, allow_dirty_head_base=allow_dirty_head_base)
         if errs:
             print(f"FAIL [{name}]: {len(errs)} error(s)")
             for err in errs:
@@ -434,10 +467,11 @@ def main():
     parser = argparse.ArgumentParser(description="Verify EVE engineering rules.")
     parser.add_argument("--repo-root", default=".", help="Path to EVE repository root")
     parser.add_argument("--base-sha", help="Compare allowed counts against the pre-change commit")
+    parser.add_argument("--allow-dirty-head-base", action="store_true", help="MODE 2 local-only: allow base_sha == HEAD strictly when working tree has uncommitted or untracked changes")
     args = parser.parse_args()
 
     repo_root = os.path.abspath(args.repo_root)
-    sys.exit(run_verification(repo_root, args.base_sha))
+    sys.exit(run_verification(repo_root, args.base_sha, allow_dirty_head_base=args.allow_dirty_head_base))
 
 
 if __name__ == "__main__":

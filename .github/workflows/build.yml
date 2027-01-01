@@ -48,19 +48,106 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'eve-repo/backend/package-lock.json'
+
+      - name: Install backend dependencies for structural gates
+        working-directory: eve-repo/backend
+        run: npm ci
+
       - name: Run verifier unit tests
         run: |
-          python3 -m unittest discover -s eve-repo/.github/scripts -p "test_*.py"
+          set -euo pipefail
+          python3 -m unittest discover -s eve-repo/.github/scripts -p "test_*.py" -v 2>&1 | tee "$RUNNER_TEMP/eve-governance.log"
 
       - name: Run Telegram port integrity verifier
         run: |
           python3 eve-repo/.github/scripts/verify_telegram_port.py --repo-root eve-repo --upstream-root telegram-upstream
 
+      - name: Resolve trusted comparison base SHA
+        id: resolve_base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          ZERO_SHA: '0000000000000000000000000000000000000000'
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git -C eve-repo rev-parse HEAD)"
+          BASE_SHA=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
+            BASE_SHA="$PUSH_BEFORE_SHA"
+          else
+            BASE_SHA="$(git -C eve-repo rev-parse HEAD^)"
+          fi
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "$ZERO_SHA" ] || [ "$BASE_SHA" = "$HEAD_SHA" ]; then
+            echo "::error::Invalid or self-referencing comparison base SHA: '$BASE_SHA' (HEAD='$HEAD_SHA')"
+            exit 1
+          fi
+          if ! git -C eve-repo merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"; then
+            echo "::error::Comparison base '$BASE_SHA' is not an ancestor of HEAD '$HEAD_SHA'"
+            exit 1
+          fi
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved trusted comparison base SHA: $BASE_SHA (HEAD: $HEAD_SHA)"
+
       - name: Run rules verifier
         env:
-          RULES_BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          RULES_BASE: ${{ steps.resolve_base.outputs.base_sha }}
         run: |
           python3 eve-repo/.github/scripts/verify_rules.py --repo-root eve-repo --base-sha "$RULES_BASE"
+
+      - name: Run Phase 1 permanent ratchet gates (Gates 1-4)
+        env:
+          RULES_BASE: ${{ steps.resolve_base.outputs.base_sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PR_HEAD_SHA" ]; then
+            git -C eve-repo log -1 --format=%B "$PR_HEAD_SHA" > "$RUNNER_TEMP/eve-commit-msg.txt"
+          else
+            git -C eve-repo log -1 --format=%B HEAD > "$RUNNER_TEMP/eve-commit-msg.txt"
+          fi
+          # After initial bootstrap, verify candidate baseline using the trusted base commit's ratchet logic
+          # so a candidate cannot weaken its own compare_baselines check to inflate allowances.
+          if git -C eve-repo cat-file -e "$RULES_BASE:.github/phase1_baseline.json" 2>/dev/null \
+            && git -C eve-repo cat-file -e "$RULES_BASE:.github/scripts/phase1/gates.py" 2>/dev/null; then
+            TRUSTED_DIR="$RUNNER_TEMP/eve-trusted-phase1"
+            rm -rf "$TRUSTED_DIR"
+            mkdir -p "$TRUSTED_DIR/.github/scripts/phase1"
+            git -C eve-repo show "$RULES_BASE:.github/scripts/phase1/__init__.py" > "$TRUSTED_DIR/.github/scripts/phase1/__init__.py"
+            git -C eve-repo show "$RULES_BASE:.github/scripts/phase1/common.py" > "$TRUSTED_DIR/.github/scripts/phase1/common.py"
+            git -C eve-repo show "$RULES_BASE:.github/scripts/phase1/gates.py" > "$TRUSTED_DIR/.github/scripts/phase1/gates.py"
+            git -C eve-repo show "$RULES_BASE:.github/phase1_baseline.json" > "$TRUSTED_DIR/prev_baseline.json"
+            python3 - "$TRUSTED_DIR" "eve-repo/.github/phase1_baseline.json" <<'PY'
+          import json, sys
+          trusted_dir, cand_path = sys.argv[1], sys.argv[2]
+          sys.path.insert(0, f"{trusted_dir}/.github/scripts")
+          from phase1.gates import compare_baselines
+          with open(f"{trusted_dir}/prev_baseline.json", "r", encoding="utf-8") as f:
+              prev = json.load(f)
+          with open(cand_path, "r", encoding="utf-8") as f:
+              cand = json.load(f)
+          errs = compare_baselines(prev, cand)
+          if errs:
+              print("FAIL [trusted_base_ratchet]: candidate baseline violates trusted base ratchet:")
+              for e in errs:
+                  print(f"  - {e}")
+              sys.exit(1)
+          print("PASS [trusted_base_ratchet]")
+          PY
+          fi
+          python3 eve-repo/.github/scripts/verify_phase1.py \
+            --repo-root eve-repo \
+            --base-sha "$RULES_BASE" \
+            --commit-msg-file "$RUNNER_TEMP/eve-commit-msg.txt" \
+            --governance-log "$RUNNER_TEMP/eve-governance.log" \
+            --skip-working-tree
 
   backend:
     runs-on: ubuntu-latest
@@ -78,11 +165,26 @@ jobs:
         run: npm ci
       - name: Check backend types and tests
         working-directory: backend
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           npm run build
           npm test | tee "$RUNNER_TEMP/eve-backend.tap"
           python3 ../.github/scripts/verify_test_results.py backend "$RUNNER_TEMP/eve-backend.tap"
+          if [ -n "$PR_HEAD_SHA" ]; then
+            if ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA" || git fetch --no-tags --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            fi
+            git log -1 --format=%B "$PR_HEAD_SHA" > "$RUNNER_TEMP/eve-commit-msg.txt"
+          else
+            git log -1 --format=%B HEAD > "$RUNNER_TEMP/eve-commit-msg.txt"
+          fi
+          python3 ../.github/scripts/verify_phase1.py \
+            --repo-root .. \
+            --commit-msg-file "$RUNNER_TEMP/eve-commit-msg.txt" \
+            --check-suite-log "backend:$RUNNER_TEMP/eve-backend.tap"
 
   build:
     name: Build New Android App (android/)
@@ -353,10 +455,24 @@ jobs:
         env:
           EVE_TELEGRAM_APP_ID: ${{ secrets.EVE_TELEGRAM_APP_ID }}
           EVE_TELEGRAM_APP_HASH: ${{ secrets.EVE_TELEGRAM_APP_HASH }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           ./gradlew :TMessagesProj:testDebugUnitTest --stacktrace --console=plain 2>&1 | tee ../ci-android-unit.log
           python3 ../.github/scripts/verify_test_results.py android ../ci-android-unit.log
+          if [ -n "$PR_HEAD_SHA" ]; then
+            if ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA" || git fetch --no-tags --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            fi
+            git log -1 --format=%B "$PR_HEAD_SHA" > "$RUNNER_TEMP/eve-commit-msg.txt"
+          else
+            git log -1 --format=%B HEAD > "$RUNNER_TEMP/eve-commit-msg.txt"
+          fi
+          python3 ../.github/scripts/verify_phase1.py \
+            --repo-root .. \
+            --commit-msg-file "$RUNNER_TEMP/eve-commit-msg.txt" \
+            --check-suite-log "android:../ci-android-unit.log"
 
       - name: Credential preflight (authoritative Debug APK)
         env:

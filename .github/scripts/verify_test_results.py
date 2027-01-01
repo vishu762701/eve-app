@@ -11,6 +11,9 @@ REQUIRED = {
         "unit": "R1a: central 1..500 bounds and strict blueprint validation reject invalid explicit counts",
         "integration (submission)": "Dot D: true simultaneous duplicate submits yield exactly 1 attempt, 1 leaderboard, and 1 analytics increment",
         "integration (D1)": "History pages seek both cursor keys without reading answers or crossing accounts",
+        "phase1 (schema)": "Gate 4A replays migrations 0001-0081 cleanly and detects invalid SQL against migrated schema",
+        "phase1 (write budget)": "Gate 4C reproduces new-user counted-submit Q=100 base write budget (209 rows, RED scale readiness)",
+        "phase1 (offline guard)": "Caught outbound attempt still fails the Node process exit code under offlineNetworkGuard",
     },
     "android": {
         "unit": "EveAttemptReliabilityTest > w21bClosure_monotonicDeadlineConsumesExact15sAcross20PauseResumeCycles",

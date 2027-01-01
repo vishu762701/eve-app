@@ -7,6 +7,11 @@ verify_rules.py and verify_telegram_port.py. Pure Python 3 stdlib.
 import re
 
 EVE_UI_ROOT_REL = "android/TMessagesProj/src/main/java/org/telegram/ui/eve"
+APP_SRC_ROOTS = (
+    "android/TMessagesProj/src",
+    "android/TMessagesProj_App/src",
+)
+BUILDSRC_PREFIX = "android/buildSrc/"
 EVE_UI_PACKAGES = (
     "admin",
     "auth",

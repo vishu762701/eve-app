@@ -338,6 +338,67 @@ class VerifyRulesTest(unittest.TestCase):
         self.assertEqual(out_crlf, "a   \r\n   b   \r\nc")
         self.assertEqual(len(out_crlf), len(sample_crlf))
 
+    def test_kotlin_app_modules_and_self_referencing_base_rejected(self):
+        # buildSrc Kotlin remains allowed
+        bs = os.path.join(self.tmp, "android", "buildSrc", "src", "main", "kotlin", "BuildUtil.kt")
+        os.makedirs(os.path.dirname(bs), exist_ok=True)
+        with open(bs, "w", encoding="utf-8") as f:
+            f.write("object BuildUtil\n")
+        self.assertEqual(vr.check_ui_bans(self.tmp, self.baseline), [])
+
+        # .kt/.kts in either app module & any variant are rejected
+        for rel in (
+            "android/TMessagesProj/src/main/java/org/telegram/messenger/NewHelper.kt",
+            "android/TMessagesProj_App/src/debug/kotlin/NewScript.kts",
+        ):
+            full = os.path.join(self.tmp, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write("class Bad\n")
+            errs = vr.check_ui_bans(self.tmp, self.baseline)
+            self.assertTrue(any("kotlin_files" in e for e in errs), f"Expected failure for {rel}: {errs}")
+            os.remove(full)
+
+        # Zero SHA and self-referencing base_sha == HEAD are refused
+        import subprocess
+        self.assertTrue(vr.check_baseline(self.tmp, self.baseline, base_sha="0" * 40))
+        subprocess.run(["git", "-C", self.tmp, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", self.tmp, "config", "user.email", "t@eve.test"], check=True)
+        subprocess.run(["git", "-C", self.tmp, "config", "user.name", "Test"], check=True)
+        bl_path = os.path.join(self.tmp, vr.BASELINE_REL)
+        os.makedirs(os.path.dirname(bl_path), exist_ok=True)
+        with open(bl_path, "w", encoding="utf-8") as f:
+            json.dump(self.baseline, f)
+        subprocess.run(["git", "-C", self.tmp, "add", vr.BASELINE_REL], check=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-q", "-m", "init"], check=True)
+        head_sha = subprocess.check_output(["git", "-C", self.tmp, "rev-parse", "HEAD"], text=True).strip()
+        errs = vr.check_baseline(self.tmp, self.baseline, base_sha=head_sha)
+        self.assertTrue(any("Self-referencing" in e for e in errs), errs)
+
+    def test_r5_verify_rules_refuses_implicit_self_base(self):
+        import subprocess
+        subprocess.run(["git", "-C", self.tmp, "init", "-q", "-b", "main"], check=True)
+        subprocess.run(["git", "-C", self.tmp, "config", "user.email", "t@eve.test"], check=True)
+        subprocess.run(["git", "-C", self.tmp, "config", "user.name", "Test"], check=True)
+        bl_path = os.path.join(self.tmp, vr.BASELINE_REL)
+        os.makedirs(os.path.dirname(bl_path), exist_ok=True)
+        with open(bl_path, "w", encoding="utf-8") as f:
+            json.dump(self.baseline, f)
+        subprocess.run(["git", "-C", self.tmp, "add", vr.BASELINE_REL], check=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-q", "-m", "c1"], check=True)
+        c1 = subprocess.check_output(["git", "-C", self.tmp, "rev-parse", "HEAD"], text=True).strip()
+        with open(os.path.join(self.tmp, "README.md"), "w", encoding="utf-8") as f:
+            f.write("hello\n")
+        subprocess.run(["git", "-C", self.tmp, "add", "README.md"], check=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-q", "-m", "c2"], check=True)
+
+        # Clean git repo with omitted base_sha MUST refuse implicit HEAD self-comparison
+        implicit_errs = vr.check_baseline(self.tmp, self.baseline, base_sha=None)
+        self.assertTrue(implicit_errs, "Expected omitted base_sha in clean git repo to refuse self-comparison")
+        # Valid control with explicit ancestor base_sha passes
+        self.assertEqual(vr.check_baseline(self.tmp, self.baseline, base_sha=c1), [])
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

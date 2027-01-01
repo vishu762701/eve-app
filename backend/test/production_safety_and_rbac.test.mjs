@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { Hono } from "hono";
 import { isolatedD1 } from "./support/sqliteD1.mjs";
+import { withMockedFetch } from "./support/offlineNetworkGuard.mjs";
 import { adminRoutes } from "../src/routes/admin.ts";
 import { monitoringRoutes } from "../src/routes/monitoring.ts";
 import { adminAuditLogRoutes } from "../src/routes/reports.ts";
@@ -596,25 +597,45 @@ test("System health includes deployment metadata and timeline merges crashes, ge
     .prepare("INSERT OR REPLACE INTO app_content (id, title, body, updated_at, updated_by) VALUES ('app_config', 'App Configuration', ?, ?, ?)")
     .run(JSON.stringify({ ai_model: "gemini-3.8-flash", ai_thinking_level: "medium" }), Date.now(), OWNER_EMAIL);
 
-  const healthRes = await app.request("http://localhost/api/admin/system/health?refresh=1");
-  assert.equal(healthRes.status, 200);
-  const healthJson = await healthRes.json();
-  assert.equal(healthJson.success, true);
-  assert.equal(healthJson.data.worker.status, "verified");
-  assert.equal(healthJson.data.firestore, undefined);
-  assert.equal(healthJson.data.r2, undefined);
-  assert.equal(healthJson.data.ai, undefined);
-  assert.equal(healthJson.data.deployment, undefined);
-  assert.equal(healthJson.deployment.workerVersion, "v-2026-12-14");
-  assert.equal(healthJson.deployment.latestMigration, "0025_audit_trail.sql");
-  assert.equal(healthJson.deployment.appliedMigrationsCount, 2);
-  assert.equal(healthJson.deployment.activeAiModel, undefined);
-  assert.equal(healthJson.deployment.activeAiThinkingLevel, undefined);
-  assert.ok(healthJson.deployment.checkedAt > 0);
+  const expectedJwksUrl = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+  const jwksCalls = [];
+  const unexpectedFetchUrls = [];
+  const { noMigHealth } = await withMockedFetch(async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url || "");
+    if (url === expectedJwksUrl) {
+      jwksCalls.push(url);
+      return new Response(
+        JSON.stringify({ keys: [{ kty: "RSA", kid: "offline-fixture-key", use: "sig", alg: "RS256", n: "AQAB", e: "AQAB" }] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    unexpectedFetchUrls.push(url);
+    throw new Error(`Unexpected unmocked outbound fetch in production_safety_and_rbac test: ${url}`);
+  }, async () => {
+    const res1 = await app.request("http://localhost/api/admin/system/health?refresh=1");
+    assert.equal(res1.status, 200);
+    const res1Json = await res1.json();
+    assert.equal(res1Json.success, true);
+    assert.equal(res1Json.data.worker.status, "verified");
+    assert.equal(res1Json.data.firebase_auth.status, "verified");
+    assert.equal(res1Json.data.firestore, undefined);
+    assert.equal(res1Json.data.r2, undefined);
+    assert.equal(res1Json.data.ai, undefined);
+    assert.equal(res1Json.data.deployment, undefined);
+    assert.equal(res1Json.deployment.workerVersion, "v-2026-12-14");
+    assert.equal(res1Json.deployment.latestMigration, "0025_audit_trail.sql");
+    assert.equal(res1Json.deployment.appliedMigrationsCount, 2);
+    assert.equal(res1Json.deployment.activeAiModel, undefined);
+    assert.equal(res1Json.deployment.activeAiThinkingLevel, undefined);
+    assert.ok(res1Json.deployment.checkedAt > 0);
 
-  // Also works when d1_migrations is absent
-  sqlite.exec("DROP TABLE d1_migrations");
-  const noMigHealth = await app.request("http://localhost/api/admin/system/health?refresh=1");
+    // Also works when d1_migrations is absent
+    sqlite.exec("DROP TABLE d1_migrations");
+    const res2 = await app.request("http://localhost/api/admin/system/health?refresh=1");
+    return { noMigHealth: res2 };
+  });
+  assert.deepEqual(unexpectedFetchUrls, [], "Unexpected outbound fetch detected during health check");
+  assert.equal(jwksCalls.length, 2, "Expected explicit local JWKS fixture to intercept both forced health refreshes");
   assert.equal(noMigHealth.status, 200);
   const noMigJson = await noMigHealth.json();
   assert.equal(noMigJson.deployment.latestMigration, null);
